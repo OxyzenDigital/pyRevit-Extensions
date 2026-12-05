@@ -80,6 +80,9 @@ from Autodesk.Revit.DB import (
     WallKind,
     WallType,
     XYZ,
+    ReferencePlane,
+    ViewPlan,
+    ViewType,
     Options,
     PlanarFace,
     Solid,
@@ -101,7 +104,7 @@ if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
 import odi_theme
-from data_model import CatalogOption, WalkinCoolerViewModel, compute_light_offsets, format_feet_inches, outlet_count
+from data_model import CatalogOption, HINGE_SIDE_OPTIONS, WalkinCoolerViewModel, compute_light_offsets, format_feet_inches, outlet_count
 
 doc = revit.doc
 uidoc = revit.uidoc
@@ -426,6 +429,58 @@ def _mullion_type_width(mullion_type_id):
                 return p.AsDouble() * (2.0 if nm == "Radius" else 1.0)
         return None
     return total
+
+
+DEFAULT_MULLION_DEPTH_FT = 5.0 / 12.0
+
+
+def _door_mullion_depth(curtain_type):
+    """Depth (thickness through the wall) of the interior vertical mullion, in feet."""
+    try:
+        p = curtain_type.get_Parameter(BuiltInParameter.AUTO_MULLION_INTERIOR_VERT)
+        mt = doc.GetElement(p.AsElementId()) if p is not None else None
+        bip = getattr(BuiltInParameter, "RECT_MULLION_THICK", None)
+        q = mt.get_Parameter(bip) if (mt is not None and bip is not None) else None
+        if q is not None and q.HasValue and q.AsDouble() > 0.01:
+            return q.AsDouble()
+    except Exception:
+        pass
+    return DEFAULT_MULLION_DEPTH_FT
+
+
+def door_light_plane_name(cooler_id):
+    return "ODI Cooler {0} - Door Lights".format(cooler_id)
+
+
+def _reference_plane_view():
+    """A view that can host a new ReferencePlane (active view, else any non-template plan)."""
+    av = doc.ActiveView
+    if av is not None and av.ViewType in (
+        ViewType.FloorPlan, ViewType.CeilingPlan, ViewType.EngineeringPlan, ViewType.ThreeD,
+        ViewType.Section, ViewType.Elevation,
+    ):
+        return av
+    for v in FilteredElementCollector(doc).OfClass(ViewPlan):
+        if not v.IsTemplate:
+            return v
+    return av
+
+
+def _create_door_light_plane(frame, u_start, u_end, v, z0, cooler_id):
+    """Vertical ReferencePlane parallel to the door bank at depth v, normal facing into the cooler."""
+    p_a = frame.to_world(u_end, v, z0)
+    p_b = frame.to_world(u_start, v, z0)
+    rp = doc.Create.NewReferencePlane(p_a, p_b, XYZ.BasisZ, _reference_plane_view())
+    try:
+        if rp.Normal.DotProduct(frame.back_vec) < 0.0:
+            rp.Flip()
+    except Exception:
+        pass
+    try:
+        rp.Name = door_light_plane_name(cooler_id)
+    except Exception:
+        pass
+    return rp
 
 
 def get_door_frame_mullions(curtain_type):
@@ -974,6 +1029,96 @@ def _is_nearby_cooler_element(elem):
     return False
 
 
+NL = chr(10)
+RELOCATION_TOL_FT = 1.0 / 12.0  # moves smaller than 1" are treated as "not moved"
+
+
+def measure_existing_layout(ctx):
+    """Measure an existing tagged cooler against the layout the tool would generate.
+
+    Returns:
+      box_origin       exterior front-left corner (from the LEFT/RIGHT walls) so the
+                       rebuilt box stays put even if the doors were moved
+      bank_left_jamb   measured door-bank offset from the inside face of the left wall
+      bank_shift_ft    how far that differs from the nearest standard hinge offset
+      old_clear_w      measured clear width of the box
+      side_door_v      side walk-in door position (depth from the box front)
+      side_shift_ft    how far it sits off the centre of its wall
+    """
+    out = {}
+    rv = ctx["right_vec"]
+    bv = ctx["back_vec"]
+    by_role = {}
+    for eid in ctx.get("delete_ids", []):
+        el = doc.GetElement(eid)
+        if el is None:
+            continue
+        _, role = _parse_cooler_tag(el)
+        if role:
+            by_role.setdefault(role, el)
+
+    left = by_role.get("LEFT_WALL")
+    right = by_role.get("RIGHT_WALL")
+    if left is None or not isinstance(left, Wall):
+        return out
+    try:
+        panel_t = left.Width
+        half_t = 0.5 * panel_t
+        lc = left.Location.Curve
+        ds = ctx["door_start_pt"]
+
+        def v_of(p):
+            return (p - ds).DotProduct(bv)
+
+        front_l = min((lc.GetEndPoint(0), lc.GetEndPoint(1)), key=v_of)
+        box_origin = XYZ(
+            front_l.X - rv.X * half_t - bv.X * half_t,
+            front_l.Y - rv.Y * half_t - bv.Y * half_t,
+            front_l.Z,
+        )
+        out["box_origin"] = box_origin
+        out["old_panel_t"] = panel_t
+
+        def u_of(p):
+            return (p - box_origin).DotProduct(rv)
+
+        # Door bank: door_start_u = panel_t + left_jamb
+        left_jamb = u_of(ds) - panel_t
+        out["bank_left_jamb"] = left_jamb
+        nearest = min(HINGE_SIDE_OPTIONS, key=lambda o: abs(o.left_ft - left_jamb))
+        out["bank_shift_ft"] = left_jamb - nearest.left_ft
+        if right is not None and isinstance(right, Wall):
+            ext_w = u_of(right.Location.Curve.Evaluate(0.5, True)) + half_t
+            out["old_clear_w"] = ext_w - 2.0 * panel_t
+
+        # Side walk-in door: generated centred on its wall
+        sd = by_role.get("SIDE_DOOR")
+        if sd is not None:
+            pt = _get_element_xy(sd)
+            if pt is not None:
+                v_sd = (pt - box_origin).DotProduct(bv)
+                ext_d = lc.Length + panel_t
+                out["side_door_v"] = v_sd
+                out["side_shift_ft"] = v_sd - 0.5 * ext_d
+    except Exception:
+        pass
+    return out
+
+
+def describe_relocations(ctx):
+    """Human-readable notes for doors that were moved away from the generated layout."""
+    notes = []
+    shift = ctx.get("bank_shift_ft")
+    if shift is not None and abs(shift) > RELOCATION_TOL_FT:
+        notes.append("Display doors are {0} {1} of the standard hinge-side position.".format(
+            format_feet_inches(abs(shift)), "right" if shift > 0 else "left"))
+    s_shift = ctx.get("side_shift_ft")
+    if s_shift is not None and abs(s_shift) > RELOCATION_TOL_FT:
+        notes.append("Side walk-in door is {0} {1} of the wall centre.".format(
+            format_feet_inches(abs(s_shift)), "toward the back" if s_shift > 0 else "toward the front"))
+    return notes
+
+
 def detect_existing_cooler_selection():
     """Inspect current Revit selection for a cooler Group or Curtain Wall (grouped or ungrouped)."""
     sel_ids = list(uidoc.Selection.GetElementIds())
@@ -1016,7 +1161,9 @@ def detect_existing_cooler_selection():
             if m_el is None:
                 continue
             delete_ids.append(mid)
-            _, role = _parse_cooler_tag(m_el)
+            m_cid, role = _parse_cooler_tag(m_el)
+            if m_cid and not tagged_cid:
+                tagged_cid = m_cid  # keep the same cooler id across updates
             if isinstance(m_el, Wall):
                 if m_el.CurtainGrid is not None and (role == "DOOR_CW" or door_wall is None):
                     door_wall = m_el
@@ -1033,6 +1180,11 @@ def detect_existing_cooler_selection():
                         door_wall = el
                     elif role == "BACK_WALL":
                         back_wall_el = el
+        # Door-light reference plane can't carry a comment tag; it is matched by name
+        plane_name = door_light_plane_name(tagged_cid)
+        for rp in FilteredElementCollector(doc).OfClass(ReferencePlane):
+            if rp.Name == plane_name:
+                delete_ids.append(rp.Id)
     elif door_wall is not None:
         delete_ids.append(door_wall.Id)
 
@@ -1081,7 +1233,7 @@ def detect_existing_cooler_selection():
                 delete_ids.append(el.Id)
                 seen.add(get_id_val(el.Id))
 
-    return {
+    ctx = {
         "is_grouped": is_grouped,
         "group": group,
         "door_wall": door_wall,
@@ -1092,6 +1244,8 @@ def detect_existing_cooler_selection():
         "delete_ids": delete_ids,
         "cooler_id": tagged_cid or str(uuid.uuid4())[:8],
     }
+    ctx.update(measure_existing_layout(ctx))
+    return ctx
 
 
 def _option_by_symbol(options, symbol_id):
@@ -1437,6 +1591,19 @@ def _create_grouped_circuits(groups, enabled):
     return msg
 
 
+def _active_design_option_name():
+    """Name of the active design option, or None when editing the main model."""
+    try:
+        from Autodesk.Revit.DB import DesignOption
+        oid = DesignOption.GetActiveDesignOptionId(doc)
+        if oid is None or oid == ElementId.InvalidElementId:
+            return None
+        opt = doc.GetElement(oid)
+        return opt.Name if opt is not None else "?"
+    except Exception:
+        return None
+
+
 MAX_FIXTURES_PER_CIRCUIT = 8
 
 
@@ -1548,14 +1715,43 @@ def _find_device_symbol(keywords):
     return None
 
 
+MIN_JAMB_FT = 0.5  # narrowest solid panel kept beside a relocated door bank
+
+
+def get_jambs(vm, bank_w):
+    """(left_jamb, right_jamb) beside the door bank.
+
+    Normally the hinge-side catalog offsets. When the user chose to keep doors they
+    had relocated (vm.keep_door_layout), the measured left offset is kept and the
+    right side absorbs the rest of the existing clear width, so the box stays the
+    same size; it only grows if the new door bank no longer fits.
+    """
+    hinge = vm.SelectedHingeSide
+    keep = getattr(vm, "keep_door_layout", None)
+    if not keep or keep.get("left") is None:
+        return hinge.left_ft, hinge.right_ft
+    tol = 1.0 / 64.0 / 12.0  # measured walls carry float noise; 1/64" is "exactly the minimum"
+    left = max(MIN_JAMB_FT, keep["left"])
+    old_clear_w = keep.get("old_clear_w")
+    right = (old_clear_w - bank_w - left) if old_clear_w else hinge.right_ft
+    if right < MIN_JAMB_FT - tol:
+        right = hinge.right_ft  # new door bank no longer fits: box grows on the right
+    else:
+        right = max(right, MIN_JAMB_FT)
+    return left, right
+
+
 def compute_cooler_dims(vm, door_n, mullions):
     """Overall cooler dimensions (feet) for door_n doors, including the door-frame mullion allowance."""
     door_w = vm.SelectedDoorSize.width_ft
     panel_t = vm.SelectedPanelThickness.thickness_ft
     bank_w = (door_n * door_w) + frame_extra_ft(mullions)
-    clear_w = bank_w + vm.SelectedHingeSide.left_ft + vm.SelectedHingeSide.right_ft
+    left_jamb, right_jamb = get_jambs(vm, bank_w)
+    clear_w = bank_w + left_jamb + right_jamb
     clear_d = vm.get_parsed_clear_depth_ft()
     return {
+        "left_jamb": left_jamb,
+        "right_jamb": right_jamb,
         "bank_w": bank_w,
         "clear_w": clear_w,
         "clear_d": clear_d,
@@ -1565,13 +1761,20 @@ def compute_cooler_dims(vm, door_n, mullions):
 
 
 def resolve_cooler_frame(vm, origin, level, right_vec=None, back_vec=None, existing_ctx=None):
-    """Local frame of the cooler; in Update Mode it is anchored to the existing door bank start."""
+    """Local frame of the cooler.
+
+    Update Mode anchors to the existing box walls (exterior front-left corner), so
+    moved doors never drag the box along; older/partial coolers without a tagged
+    left wall fall back to the existing door bank start.
+    """
     panel_t = vm.SelectedPanelThickness.thickness_ft
     left_jamb = vm.SelectedHingeSide.left_ft
     z0 = level.Elevation
     rv = right_vec if right_vec is not None else XYZ(1.0, 0.0, 0.0)
     bv = back_vec if back_vec is not None else XYZ(0.0, 1.0, 0.0)
-    if existing_ctx is not None and existing_ctx.get("door_start_pt") is not None:
+    if existing_ctx is not None and existing_ctx.get("box_origin") is not None:
+        origin = existing_ctx["box_origin"]
+    elif existing_ctx is not None and existing_ctx.get("door_start_pt") is not None:
         ds = existing_ctx["door_start_pt"]
         origin = XYZ(
             ds.X - (rv.X * (panel_t + left_jamb)) - (bv.X * (0.5 * panel_t)),
@@ -1587,8 +1790,6 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
     door_h = vm.SelectedDoorSize.height_ft
     if door_n is None:
         door_n = vm.get_parsed_door_count()
-    left_jamb = vm.SelectedHingeSide.left_ft
-    right_jamb = vm.SelectedHingeSide.right_ft
     panel_in = vm.SelectedPanelThickness.thickness_in
     panel_t = vm.SelectedPanelThickness.thickness_ft
     ceil_h = vm.SelectedCeilingHeight.height_ft
@@ -1597,6 +1798,8 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
     mullions = estimate_door_frame_mullions(door_w, door_h)
     dims = compute_cooler_dims(vm, door_n, mullions)
     bank_w = dims["bank_w"]
+    left_jamb = dims["left_jamb"]
+    right_jamb = dims["right_jamb"]
     clear_w = dims["clear_w"]
     clear_d = dims["clear_d"]
     ext_w = dims["ext_w"]
@@ -1761,7 +1964,12 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     doc.Regenerate()
                 host_wall = left_wall if side_door_opt.wall == "Left" else right_wall
                 wall_u = half_t if side_door_opt.wall == "Left" else (ext_w - half_t)
-                side_pt = frame.to_world(wall_u, 0.5 * ext_d, z0)
+                side_v = 0.5 * ext_d
+                keep = getattr(vm, "keep_door_layout", None)
+                if keep and keep.get("side_door_v") is not None:
+                    # Keep the user's relocated position, clear of the box corners
+                    side_v = min(max(keep["side_door_v"], panel_t + 1.5), ext_d - panel_t - 1.5)
+                side_pt = frame.to_world(wall_u, side_v, z0)
                 try:
                     sd_inst = doc.Create.NewFamilyInstance(side_pt, side_sym, host_wall, level, StructuralType.NonStructural)
                     if sd_inst is not None:
@@ -1876,14 +2084,29 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     except Exception:
                         pass
 
-        # 10. Vertical 6' Door Strip Lights hosted on interior face of each mullion (between doors + ends)
+        # 10. Vertical door strip lights, one per mullion (between doors + ends), hosted on a
+        # reference plane against the interior face of the mullions. Mullion faces don't
+        # reliably accept face-based hosting, and the old level fallback dropped the lights
+        # flat on the floor.
+        door_light_plane = None
         if vm.AddDoorLights and vm.SelectedDoorLightingFamily and vm.SelectedDoorLightingFamily.symbol_id is not None:
             door_light_sym = doc.GetElement(vm.SelectedDoorLightingFamily.symbol_id)
             if door_light_sym is not None:
+                if not door_light_sym.IsActive:
+                    door_light_sym.Activate()
                 doc.Regenerate()
-                light_len = 6.0
-                # Top-aligned with door head if the door is taller than 6'; otherwise centered
+                light_len = _read_symbol_dim(door_light_sym, ("Length", "Fixture Length", "Overall Length"), 4.0)
+                # Top-aligned with door head if the door is taller than the light; otherwise centered
                 center_z = (door_h - 0.5 * light_len) if door_h >= light_len else (0.5 * door_h)
+                plane_v = half_t + 0.5 * _door_mullion_depth(door_wall_type)
+                if door_light_sym.Family.FamilyPlacementType == FamilyPlacementType.WorkPlaneBased:
+                    try:
+                        door_light_plane = _create_door_light_plane(
+                            frame, door_start_u, door_end_u, plane_v, z0, cooler_id
+                        )
+                        created_model_ids.Add(door_light_plane.Id)
+                    except Exception:
+                        door_light_plane = None
                 # Collect vertical mullions deduplicated by u-coordinate (keeping tallest at each position)
                 mullions_by_u = {}
                 try:
@@ -1908,11 +2131,18 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     targets += [(door_start_u + b_l + k * door_w - 0.5 * m_i, None) for k in range(1, door_n)]
                     targets.append((door_end_u - 0.5 * b_r, None))
                 for lu, mull in targets:
-                    dl_pt = frame.to_world(lu, half_t, z0 + center_z)
                     try:
-                        dl_inst = _place_hosted(
-                            door_light_sym, mull, frame.back_vec, dl_pt, XYZ.BasisZ, level, center_z, frame=frame
-                        )
+                        if door_light_plane is not None:
+                            # refDir = +Z: the fixture's length axis runs vertically
+                            dl_pt = frame.to_world(lu, plane_v, z0 + center_z)
+                            dl_inst = doc.Create.NewFamilyInstance(
+                                door_light_plane.GetReference(), dl_pt, XYZ.BasisZ, door_light_sym
+                            )
+                        else:
+                            dl_pt = frame.to_world(lu, half_t, z0 + center_z)
+                            dl_inst = _place_hosted(
+                                door_light_sym, mull, frame.back_vec, dl_pt, XYZ.BasisZ, level, center_z, frame=frame
+                            )
                         if dl_inst is not None:
                             _tag_element(dl_inst, cooler_id, "DOOR_LIGHT")
                             created_model_ids.Add(dl_inst.Id)
@@ -2005,14 +2235,28 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                 switch_status = "Skipped (no switch family in project)"
 
         # 11. Electrical Power Circuits (preserve existing circuits in Update Mode; otherwise create new)
-        circuit_status = _reconcile_circuit(
-            placed_light_ids, existing_ceil_sys, old_ceil_light_ids, vm.AddLights and vm.CreateCircuit
-        )
-        door_circuit_ids = List[ElementId](list(placed_door_light_ids) + list(placed_outlet_ids))
-        door_circuit_status = _reconcile_circuit(
-            door_circuit_ids, existing_door_sys, old_door_light_ids, vm.AddDoorLights and vm.CreateDoorLightCircuit,
-            groups=door_circuit_groups or None
-        )
+        option_name = _active_design_option_name()
+        if option_name is not None:
+            # Circuits live in the main model and Revit refuses any reference to elements
+            # inside a design option, which would roll back the whole cooler. Skip them.
+            leftover = List[ElementId]()
+            for oid in list(old_ceil_light_ids) + list(old_door_light_ids):
+                if doc.GetElement(oid) is not None:
+                    leftover.Add(oid)
+            if leftover.Count > 0:
+                doc.Delete(leftover)
+            circuit_status = door_circuit_status = (
+                "Skipped (design option '{0}' is active; circuits can't reference option elements)".format(option_name)
+            )
+        else:
+            circuit_status = _reconcile_circuit(
+                placed_light_ids, existing_ceil_sys, old_ceil_light_ids, vm.AddLights and vm.CreateCircuit
+            )
+            door_circuit_ids = List[ElementId](list(placed_door_light_ids) + list(placed_outlet_ids))
+            door_circuit_status = _reconcile_circuit(
+                door_circuit_ids, existing_door_sys, old_door_light_ids, vm.AddDoorLights and vm.CreateDoorLightCircuit,
+                groups=door_circuit_groups or None
+            )
 
         # 12. Group the Walk-In Cooler Assembly (if new or originally grouped)
         group = None
@@ -2250,12 +2494,43 @@ def main():
     # Door-frame mullion allowance shown in the dialog's size summary
     door_sz = vm.SelectedDoorSize
     vm.FrameExtraFt = frame_extra_ft(estimate_door_frame_mullions(door_sz.width_ft, door_sz.height_ft))
+    relocation_notes = []
     if existing_ctx is not None:
         _prefill_vm_from_context(vm, existing_ctx)
+        relocation_notes = describe_relocations(existing_ctx)
+        if relocation_notes:
+            vm.StatusText = "Moved doors detected: {0} You will be asked to keep or restore them.".format(
+                " ".join(relocation_notes)
+            )
 
     dialog = WalkinCoolerWindow(vm)
     if not dialog.show_dialog():
         return
+
+    relocation_status = "None detected"
+    if relocation_notes:
+        keep_opt = "Keep doors where they are"
+        restore_opt = "Restore original layout"
+        choice = forms.alert(
+            "These doors were moved after the cooler was placed:" + NL + NL + "- "
+            + (NL + "- ").join(relocation_notes) + NL + NL
+            + "Keep them in their new position, or restore the generated layout?",
+            title="Walk-In Cooler: doors relocated",
+            options=[keep_opt, restore_opt],
+        )
+        if not choice:
+            return
+        if choice == keep_opt:
+            bank_moved = abs(existing_ctx.get("bank_shift_ft") or 0.0) > RELOCATION_TOL_FT
+            side_moved = abs(existing_ctx.get("side_shift_ft") or 0.0) > RELOCATION_TOL_FT
+            vm.keep_door_layout = {
+                "left": existing_ctx.get("bank_left_jamb") if bank_moved else None,
+                "old_clear_w": existing_ctx.get("old_clear_w"),
+                "side_door_v": existing_ctx.get("side_door_v") if side_moved else None,
+            }
+            relocation_status = "Kept in place ({0})".format(" ".join(relocation_notes))
+        else:
+            relocation_status = "Restored to generated layout"
 
     origin = None
     right_vec = None
@@ -2299,6 +2574,7 @@ def main():
             "Doors: {door_count} x {door_label}\n"
             "Door Panel: {door_panel_status}\n"
             "Hinge / Opposite Offsets: {hinge_offsets}\n"
+            "Relocated Doors: {relocation_status}\n"
             "Side Walk-In Door: {side_door_status}\n"
             "Back Wall Shelving Units: {shelving_count}\n"
             "Floor: 1/4\" Quarry Tile (6\"x6\" Pattern)\n"
@@ -2307,7 +2583,7 @@ def main():
             "Box-Top Door Light Outlets: {outlet_status}\n"
             "Occupancy Sensor: {sensor_status}\n"
             "Door Switch: {switch_status}"
-        ).format(**result)
+        ).format(relocation_status=relocation_status, **result)
         title = "Walk-In Cooler Updated" if result.get("is_update") else "Walk-In Cooler Created"
         TaskDialog.Show(title, summary)
     except Exception:
