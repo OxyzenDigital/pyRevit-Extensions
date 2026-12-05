@@ -1,12 +1,14 @@
 # -*- coding: utf-8 -*-
-"""Convert and resize curtain wall to Cooler Doors.
-Changes Wall Type to 'Cooler Doors' and sets grid spacing based on selection."""
+"""Build a complete Walk-In Cooler assembly as a movable Revit Group.
 
-__title__ = 'Cooler\nDoors'
-__author__ = 'Claude'
-__helpurl__ = ''
+Creates insulated metal panel walls, curtain-wall glass display doors,
+1/4" quarry tile floor (6"x6" pattern), insulated ceiling, vapor-tight
+lighting fixtures, and an electrical power circuit.
+"""
+
+__title__ = "Walkin\nCooler"
+__author__ = "Oxyzen Digital Inc"
 __min_revit_ver__ = 2019
-__max_revit_ver__ = 2024
 
 def __context__(context):
     from Autodesk.Revit.DB import ViewType
@@ -17,340 +19,1955 @@ def __context__(context):
         return False
     allowed_types = [
         ViewType.FloorPlan, ViewType.CeilingPlan, ViewType.EngineeringPlan,
-        ViewType.AreaPlan, ViewType.ThreeD, ViewType.Section, ViewType.Elevation
+        ViewType.AreaPlan, ViewType.ThreeD
     ]
     return view.ViewType in allowed_types
 
-from Autodesk.Revit.DB import *
-from Autodesk.Revit.DB import WallType, BuiltInParameter
-from Autodesk.Revit.UI import TaskDialog
-from Autodesk.Revit.UI.Selection import ObjectType
-from Autodesk.Revit.Exceptions import OperationCanceledException
-from pyrevit import forms
-from pyrevit import script
+
+import os
+import re
+import sys
+import math
+import uuid
 import traceback
 
-doc = __revit__.ActiveUIDocument.Document
-uidoc = __revit__.ActiveUIDocument
+import clr
+clr.AddReference("System")
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
 
-# Dictionary of Standard Sizes: "Label": (Width_in_Feet, Height_in_Feet)
-DOOR_SIZES = {
-    "30\" Standard (2.5')": (2.5, 7.0),
-    "24\" Narrow (2.0')": (2.0, 7.0),
-    "36\" Wide (3.0')": (3.0, 7.0),
-    "Custom 4'": (4.0, 8.0)
-}
+from System.Collections.Generic import List
+from System.IO import FileStream, FileMode
+from System.Windows.Markup import XamlReader
+from System.Windows.Interop import WindowInteropHelper
 
-def get_curtain_wall():
-    """Get the selected curtain wall element or pick one."""
-    selection = uidoc.Selection.GetElementIds()
-    
-    # Check pre-selection
-    if len(selection) == 1:
-        el = doc.GetElement(selection[0])
-        if isinstance(el, Wall) and el.CurtainGrid:
-            return el
-            
-    # If no valid pre-selection, prompt to pick
+from Autodesk.Revit.DB import (
+    BuiltInCategory,
+    BuiltInParameter,
+    Color,
+    CompoundStructure,
+    CompoundStructureLayer,
+    CurveLoop,
+    ElementId,
+    ElementTransformUtils,
+    EndCapCondition,
+    FillGrid,
+    FillPattern,
+    FillPatternElement,
+    FillPatternHostOrientation,
+    FillPatternTarget,
+    FilteredElementCollector,
+    Floor,
+    FloorType,
+    Ceiling,
+    CeilingType,
+    FamilyPlacementType,
+    FamilySymbol,
+    Group,
+    GroupType,
+    Level,
+    Line,
+    Material,
+    MaterialFunctionAssignment,
+    OpeningWrappingCondition,
+    ShellLayerType,
+    Transaction,
+    UV,
+    Wall,
+    WallKind,
+    WallType,
+    XYZ,
+    Options,
+    PlanarFace,
+    Solid,
+    GeometryInstance,
+)
+from Autodesk.Revit.DB.Electrical import ElectricalSystem, ElectricalSystemType
+from Autodesk.Revit.DB.Structure import StructuralType
+from Autodesk.Revit.Exceptions import OperationCanceledException
+from Autodesk.Revit.UI import TaskDialog
+
+from pyrevit import forms, revit, HOST_APP
+
+# Ensure extension lib/ and local folder are importable
+_HERE = os.path.dirname(__file__)
+_LIB_DIR = os.path.abspath(os.path.join(_HERE, "..", "..", "..", "..", "lib"))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+if _LIB_DIR not in sys.path:
+    sys.path.insert(0, _LIB_DIR)
+
+import odi_theme
+from data_model import CatalogOption, WalkinCoolerViewModel, compute_light_offsets, format_feet_inches
+
+doc = revit.doc
+uidoc = revit.uidoc
+
+
+def get_id_val(element_id):
+    """Revit 2024+ safe integer ID value helper."""
+    if element_id is None:
+        return -1
+    if hasattr(element_id, "Value"):
+        return element_id.Value
+    return element_id.IntegerValue
+
+
+def get_element_name(elem):
+    """Safely read an Element or ElementType name across Revit versions."""
+    if elem is None:
+        return ""
     try:
-        with forms.WarningBar(title="Select a Curtain Wall to convert"):
-            ref = uidoc.Selection.PickObject(ObjectType.Element, "Select a Curtain Wall to convert")
-            el = doc.GetElement(ref)
-            if isinstance(el, Wall) and el.CurtainGrid:
-                return el
-            else:
-                forms.alert('Selected element is not a curtain wall.', exitscript=True)
-                return None
-    except OperationCanceledException:
-        return None
-    except Exception as e:
-        forms.alert('Error selecting wall: {}'.format(str(e)), exitscript=True)
-        return None
-
-def get_user_inputs(wall):
-    """Get door size and count from user."""
-    # 1. Select Size
-    selected_size_name = forms.CommandSwitchWindow.show(
-        sorted(DOOR_SIZES.keys()),
-        message='Select Cooler Door Size:',
-    )
-    if not selected_size_name:
-        return None
-        
-    door_width, door_height = DOOR_SIZES[selected_size_name]
-
-    # Calculate suggested count based on wall length
-    current_length = wall.Location.Curve.Length
-    suggested_count = int(round(current_length / door_width))
-    if suggested_count < 1: suggested_count = 1
-    
-    # 2. Select Count
+        p = elem.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
+        if p and p.HasValue:
+            return p.AsString() or ""
+    except Exception:
+        pass
     try:
-        count = forms.ask_for_string(
-            default=str(suggested_count),
-            prompt='Enter number of doors (Calculated from length):',
-            title='Door Count'
-        )
-        if not count:
-            return None
-        door_count = int(count)
-        if door_count <= 0:
-            forms.alert('Count must be positive.')
-            return None
-            
-        # 3. Position
-        maintain_center = forms.alert(
-            'Maintain center position?',
-            yes=True, no=True,
-            title='Position Option'
-        )
-        
-        return door_width, door_height, door_count, maintain_center
-    except ValueError:
-        forms.alert('Invalid number.')
+        return elem.Name or ""
+    except Exception:
+        return ""
+
+
+def get_active_level(active_view):
+    """Determine the target Level from the active view or lowest model level."""
+    if active_view is not None and hasattr(active_view, "GenLevel") and active_view.GenLevel is not None:
+        return active_view.GenLevel
+    levels = list(FilteredElementCollector(doc).OfClass(Level).ToElements())
+    if not levels:
         return None
+    levels.sort(key=lambda lv: lv.Elevation)
+    return levels[0]
 
-def setup_cooler_type(base_wall, door_width, door_height):
-    """Finds or creates 'Cooler Doors' WallType and updates spacing."""
-    target_name = "Cooler Doors - {:.0f}\" x {:.0f}\"".format(door_width * 12, door_height * 12)
-    
-    # Find existing WallType
-    wall_types = FilteredElementCollector(doc).OfClass(WallType).ToElements()
-    target_type = None
-    for wt in wall_types:
-        p_name = wt.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
-        if p_name and p_name.AsString() == target_name:
-            target_type = wt
-            break
-            
-    # Create if missing by duplicating the selected wall's type
-    if not target_type:
-        base_wall_type = doc.GetElement(base_wall.GetTypeId())
-        if not base_wall_type:
-            forms.alert("Could not determine Wall Type.", exitscript=True)
-            return None
-        target_type = base_wall_type.Duplicate(target_name)
-        
-    # Update Parameters on the WallType
-    # SPACING_LAYOUT_VERT: 1 = Fixed Distance
-    layout_param_v = target_type.get_Parameter(BuiltInParameter.SPACING_LAYOUT_VERT)
-    if layout_param_v and not layout_param_v.IsReadOnly:
-        layout_param_v.Set(1) # 1 = Fixed Distance
-        
-    # SPACING_LENGTH_VERT: Door Width
-    spacing_param_v = target_type.get_Parameter(BuiltInParameter.SPACING_LENGTH_VERT)
-    if spacing_param_v and not spacing_param_v.IsReadOnly:
-        spacing_param_v.Set(door_width)
 
-    # SPACING_LAYOUT_HORIZ: 1 = Fixed Distance
-    layout_param_h = target_type.get_Parameter(BuiltInParameter.SPACING_LAYOUT_HORIZ)
-    if layout_param_h and not layout_param_h.IsReadOnly:
-        layout_param_h.Set(1) # 1 = Fixed Distance
+# =========================================================================
+# Materials & Fill Patterns
+# =========================================================================
 
-    # SPACING_LENGTH_HORIZ: Door Height
-    spacing_param_h = target_type.get_Parameter(BuiltInParameter.SPACING_LENGTH_HORIZ)
-    if spacing_param_h and not spacing_param_h.IsReadOnly:
-        spacing_param_h.Set(door_height)
-        
-    return target_type
+def get_or_create_6in_tile_pattern():
+    """Find or create a 6\" x 6\" (0.5' x 0.5') Model crosshatch FillPatternElement."""
+    pattern_name = 'ODI - 6" Tile Grid'
+    for fpe in FilteredElementCollector(doc).OfClass(FillPatternElement):
+        if fpe.Name == pattern_name:
+            return fpe.Id
 
-def get_mullion_type_width(m_type):
-    """Calculates total width of a MullionType."""
-    if not m_type: return 0.0
-    
-    width = 0.0
-    
-    # 1. Rectangular Mullions (Width 1 + Width 2)
-    bip_w1 = getattr(BuiltInParameter, "MULLION_WIDTH1", None)
-    bip_w2 = getattr(BuiltInParameter, "MULLION_WIDTH2", None)
-    
-    if bip_w1 and bip_w2:
-        p1 = m_type.get_Parameter(bip_w1)
-        p2 = m_type.get_Parameter(bip_w2)
-        if p1: width += p1.AsDouble()
-        if p2: width += p2.AsDouble()
-        
-    if width > 0.001: return width
+    fp = FillPattern(pattern_name, FillPatternTarget.Model, FillPatternHostOrientation.ToHost)
+    grid_h = FillGrid()
+    grid_h.Angle = 0.0
+    grid_h.Offset = 0.5
+    grid_h.Origin = UV(0.0, 0.0)
 
-    # 2. Corner Mullions (Leg 1 + Leg 2)
-    bip_rw1 = getattr(BuiltInParameter, "RECT_MULLION_WIDTH1", None)
-    bip_rw2 = getattr(BuiltInParameter, "RECT_MULLION_WIDTH2", None)
-    
-    if bip_rw1 and bip_rw2:
-        p1 = m_type.get_Parameter(bip_rw1)
-        p2 = m_type.get_Parameter(bip_rw2)
-        if p1: width += p1.AsDouble()
-        if p2: width += p2.AsDouble()
-        
-    if width > 0.001: return width
+    grid_v = FillGrid()
+    grid_v.Angle = math.pi / 2.0
+    grid_v.Offset = 0.5
+    grid_v.Origin = UV(0.0, 0.0)
 
-    # 3. Trapezoid Mullions
-    bip_trap = getattr(BuiltInParameter, "TRAPEZOID_MULLION_WIDTH", None)
-    if bip_trap:
-        p = m_type.get_Parameter(bip_trap)
-        if p: width = p.AsDouble()
-        if width > 0.001: return width
-    
-    # 4. Circular Mullions (Radius * 2)
-    bip_rad = getattr(BuiltInParameter, "MULLION_RADIUS", None)
-    if bip_rad:
-        p_rad = m_type.get_Parameter(bip_rad)
-        if p_rad: width = p_rad.AsDouble() * 2.0
-        if width > 0.001: return width
-            
-    # 5. Fallback: Thickness (Depth)
-    bip_th = getattr(BuiltInParameter, "MULLION_THICKNESS", None)
-    if bip_th:
-        p_th = m_type.get_Parameter(bip_th)
-        if p_th: width = p_th.AsDouble()
-    
-    return width
+    grids = List[FillGrid]()
+    grids.Add(grid_h)
+    grids.Add(grid_v)
+    fp.SetFillGrids(grids)
 
-def get_assigned_mullion_id(wall_type, param_name):
-    """Gets the ElementId of the assigned mullion."""
-    bip = getattr(BuiltInParameter, param_name, None)
-    if not bip: return ElementId.InvalidElementId
-    
-    p = wall_type.get_Parameter(bip)
-    if not p: return ElementId.InvalidElementId
-    
-    return p.AsElementId()
+    fpe = FillPatternElement.Create(doc, fp)
+    return fpe.Id
 
-def get_existing_mullion_type(doc, wall):
-    """Finds the first vertical mullion type used in the wall instance."""
-    grid = wall.CurtainGrid
-    if not grid: return None
-    
-    m_ids = grid.GetMullionIds()
-    if not m_ids: return None
-    
-    for mid in m_ids:
-        m = doc.GetElement(mid)
-        if not m: continue
-        
-        # Check orientation (Vertical)
-        curve = m.Location.Curve
-        if isinstance(curve, Line):
-            direction = curve.Direction
-            if abs(direction.Z) > 0.9: 
-                return doc.GetElement(m.GetTypeId())
-    
-    # Fallback: Return first found
-    if m_ids:
-        m = doc.GetElement(m_ids[0])
-        return doc.GetElement(m.GetTypeId())
-        
+
+def get_or_create_material(name, rgb, surface_pattern_id=None):
+    """Find or create a Revit Material with optional model surface pattern."""
+    for mat in FilteredElementCollector(doc).OfClass(Material):
+        if mat.Name == name:
+            if surface_pattern_id is not None:
+                try:
+                    mat.SurfaceForegroundPatternId = surface_pattern_id
+                except Exception:
+                    pass
+            return mat.Id
+
+    mat_id = Material.Create(doc, name)
+    mat = doc.GetElement(mat_id)
+    if mat is not None:
+        mat.Color = Color(rgb[0], rgb[1], rgb[2])
+        if surface_pattern_id is not None:
+            try:
+                mat.SurfaceForegroundPatternId = surface_pattern_id
+            except Exception:
+                pass
+    return mat_id
+
+
+def ensure_cooler_materials():
+    """Ensure rigid insulation, metal panel skin, and 6\" tile materials exist."""
+    tile_pat_id = get_or_create_6in_tile_pattern()
+    mat_insul = get_or_create_material("ODI - Rigid Insulation (Cooler Core)", (255, 240, 175))
+    mat_metal = get_or_create_material("ODI - Insulated Metal Panel Skin", (215, 222, 228))
+    mat_tile = get_or_create_material('ODI - Quarry Tile 6"x6"', (165, 110, 95), surface_pattern_id=tile_pat_id)
+    return mat_insul, mat_metal, mat_tile
+
+
+# =========================================================================
+# Element Types (WallType, Curtain WallType, FloorType, CeilingType)
+# =========================================================================
+
+def _build_imp_compound_structure(thickness_ft, mat_insul_id, mat_metal_id, is_wall=True):
+    """Build 3-layer CompoundStructure: exterior metal skin + rigid core + interior metal skin."""
+    skin_t = 0.0625 / 12.0  # 1/16" metal skin each side
+    core_t = max(thickness_ft - (2.0 * skin_t), 0.1)
+
+    layers = List[CompoundStructureLayer]()
+    layers.Add(CompoundStructureLayer(skin_t, MaterialFunctionAssignment.Finish1, mat_metal_id))
+    layers.Add(CompoundStructureLayer(core_t, MaterialFunctionAssignment.Structure, mat_insul_id))
+    layers.Add(CompoundStructureLayer(skin_t, MaterialFunctionAssignment.Finish2, mat_metal_id))
+
+    cs = CompoundStructure.CreateSimpleCompoundStructure(layers)
+    cs.SetNumberOfShellLayers(ShellLayerType.Exterior, 1)
+    cs.SetNumberOfShellLayers(ShellLayerType.Interior, 1)
+    cs.StructuralMaterialIndex = 1
+    if not is_wall:
+        cs.EndCap = EndCapCondition.NoEndCap
+        cs.OpeningWrapping = getattr(OpeningWrappingCondition, "None")
+    return cs
+
+
+def get_or_create_insulation_wall_type(thickness_in, thickness_ft, mat_insul_id, mat_metal_id):
+    """Find or create the insulated metal panel WallType."""
+    target_name = 'ODI - Walkin Cooler Panel {0:.0f}"'.format(thickness_in)
+    basic_base = None
+    for wt in FilteredElementCollector(doc).OfClass(WallType):
+        if get_element_name(wt) == target_name:
+            return wt
+        if wt.Kind == WallKind.Basic and basic_base is None:
+            basic_base = wt
+
+    if basic_base is None:
+        raise RuntimeError("No Basic WallType found in project to duplicate.")
+
+    new_wt = basic_base.Duplicate(target_name)
+    cs = _build_imp_compound_structure(thickness_ft, mat_insul_id, mat_metal_id)
+    new_wt.SetCompoundStructure(cs)
+    return new_wt
+
+
+_RESOURCES_DIR = os.path.abspath(os.path.join(_HERE, "..", "_Resources"))
+
+
+def _find_symbol_by_family(fam_name, type_name=None):
+    """Find an already-loaded FamilySymbol matching fam_name (and optional type_name)."""
+    for sym in FilteredElementCollector(doc).OfClass(FamilySymbol):
+        if getattr(sym, "FamilyName", "") == fam_name:
+            if type_name is None or get_element_name(sym) == type_name:
+                return sym
     return None
 
-def main():
-    wall = get_curtain_wall()
-    if not wall:
-        return
-        
-    if wall.Pinned:
-        forms.alert("The selected wall is pinned. Please unpin it before running this tool.", exitscript=True)
-        return
-        
-    inputs = get_user_inputs(wall)
-    if not inputs:
-        return
-        
-    door_width, door_height, door_count, maintain_center = inputs
-    
+
+def _read_catalog_types(txt_path):
+    """Parse type names from a Revit .txt type catalog (supports UTF-8/UTF-16 and comma/semicolon)."""
+    types = []
     try:
-        with Transaction(doc, 'Create Cooler Doors') as t:
-            t.Start()
-            
-            # 1. Setup Type
-            cooler_type = setup_cooler_type(wall, door_width, door_height)
-            
-            # 2. Check Mullions (Type -> Instance -> Alert)
-            id_b1 = get_assigned_mullion_id(cooler_type, "AUTO_MULLION_BORDER1_VERT")
-            id_b2 = get_assigned_mullion_id(cooler_type, "AUTO_MULLION_BORDER2_VERT")
-            
-            if id_b1 == ElementId.InvalidElementId or id_b2 == ElementId.InvalidElementId:
-                # Try to get from instance
-                inst_m_type = get_existing_mullion_type(doc, wall)
-                if inst_m_type:
-                    mid = inst_m_type.Id
-                    if id_b1 == ElementId.InvalidElementId:
-                        cooler_type.get_Parameter(BuiltInParameter.AUTO_MULLION_BORDER1_VERT).Set(mid)
-                        id_b1 = mid
-                    if id_b2 == ElementId.InvalidElementId:
-                        cooler_type.get_Parameter(BuiltInParameter.AUTO_MULLION_BORDER2_VERT).Set(mid)
-                        id_b2 = mid
-                    
-                    # Update Interior too
-                    p_int = cooler_type.get_Parameter(BuiltInParameter.AUTO_MULLION_INTERIOR_VERT)
-                    if p_int and p_int.AsElementId() == ElementId.InvalidElementId:
-                        p_int.Set(mid)
-            
-            if id_b1 == ElementId.InvalidElementId or id_b2 == ElementId.InvalidElementId:
-                p_name = cooler_type.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
-                type_name = p_name.AsString() if p_name else "Cooler Doors"
-                
-                forms.alert(
-                    "Border Mullions are not defined for Wall Type '{}'.\n\nPlease Edit Type and assign Vertical Border Mullions, then run the tool again.".format(type_name),
-                    title="Missing Mullions"
-                )
-                t.Commit()
-                return
+        with open(txt_path, "rb") as f:
+            raw = f.read()
+        if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff") or b"\x00" in raw[:64]:
+            text = raw.decode("utf-16", "ignore")
+        else:
+            text = raw.decode("utf-8-sig", "ignore")
+        lines = text.splitlines()
+        if not lines:
+            return types
+        header = lines[0]
+        delim = ";" if (";" in header and "," not in header) else ","
+        for line in lines[1:]:
+            stripped = line.strip()
+            if not stripped:
+                continue
+            tname = stripped.split(delim, 1)[0].strip().strip('"')
+            if tname:
+                types.append(tname)
+    except Exception:
+        pass
+    return types
 
-            # 3. Apply Type
-            if wall.GetTypeId() != cooler_type.Id:
-                wall.ChangeTypeId(cooler_type.Id)
 
-            # 4. Calculate Length
-            b1_width = get_mullion_type_width(doc.GetElement(id_b1))
-            b2_width = get_mullion_type_width(doc.GetElement(id_b2))
-            
-            length_adjustment = (b1_width * 0.5) + (b2_width * 0.5)
-            
-            # 5. Set Height
-            height_param = wall.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM)
-            if height_param and not height_param.IsReadOnly:
-                height_param.Set(door_height)
+def preload_resource_families():
+    """Recursively preload all .rfa families in _Resources if not already present in the model."""
+    if not os.path.isdir(_RESOURCES_DIR):
+        return
 
-            # 6. Resize Geometry
-            wall_line = wall.Location.Curve
-            start_point = wall_line.GetEndPoint(0)
-            end_point = wall_line.GetEndPoint(1)
-            
-            new_length = (door_width * door_count) + length_adjustment
-            current_length = wall_line.Length
-            
-            direction = (end_point - start_point).Normalize()
-            
-            if maintain_center and current_length > 0:
-                mid_point = (start_point + end_point) * 0.5
-                half_length = new_length * 0.5
-                new_start = mid_point - direction * half_length
-                new_end = mid_point + direction * half_length
+    backup_re = re.compile(r"\.\d{4}\.rfa$", re.IGNORECASE)
+    preferred_wtz = ["WTZ4-4L-U-50-SACL", "WTZ2-2L-U-50-SACL"]
+
+    to_load_whole = []
+    to_load_symbols = []
+
+    for root, _dirs, files in os.walk(_RESOURCES_DIR):
+        for fname in sorted(files):
+            if not fname.lower().endswith(".rfa") or backup_re.search(fname):
+                continue
+            rfa_path = os.path.join(root, fname)
+            fam_name = os.path.splitext(fname)[0]
+            txt_path = os.path.splitext(rfa_path)[0] + ".txt"
+
+            if os.path.isfile(txt_path):
+                if fam_name == "WTZ-Linear-Vapor-Tight":
+                    missing_types = [
+                        tn for tn in preferred_wtz
+                        if _find_symbol_by_family(fam_name, tn) is None
+                    ]
+                    if missing_types:
+                        to_load_symbols.append((fam_name, rfa_path, missing_types))
+                elif _find_symbol_by_family(fam_name) is None:
+                    catalog_types = _read_catalog_types(txt_path)
+                    if catalog_types:
+                        to_load_symbols.append((fam_name, rfa_path, [catalog_types[0]]))
+                    else:
+                        to_load_whole.append((fam_name, rfa_path))
             else:
-                new_start = start_point
-                new_end = start_point + direction * new_length
-                
-            new_line = Line.CreateBound(new_start, new_end)
-            wall.Location.Curve = new_line
-            
-            # Set Grid Justification to Beginning and Offset to half mullion width
-            # This ensures the first panel starts after the border mullion
-            bip_just = getattr(BuiltInParameter, "CURTAIN_VERT_GRID_JUSTIFICATION", None)
-            if bip_just:
-                p_just = wall.get_Parameter(bip_just)
-                if p_just: p_just.Set(0) # Beginning
-            
-            bip_off = getattr(BuiltInParameter, "CURTAIN_VERT_GRID_OFFSET", None)
-            if bip_off:
-                p_off = wall.get_Parameter(bip_off)
-                if p_off: p_off.Set(b1_width * 0.5)
-            
-            t.Commit()
-            
-            TaskDialog.Show('Success', 'Created {} Cooler Doors ({:.2f}\' each).'.format(door_count, door_width))
-            
-    except Exception as e:
-        forms.alert('Error: {}'.format(traceback.format_exc()))
+                if _find_symbol_by_family(fam_name) is None:
+                    to_load_whole.append((fam_name, rfa_path))
 
-if __name__ == '__main__':
+    if not to_load_whole and not to_load_symbols:
+        return
+
+    with Transaction(doc, "Preload Walk-In Cooler Families") as t:
+        t.Start()
+        for fam_name, rfa_path in to_load_whole:
+            try:
+                doc.LoadFamily(rfa_path)
+            except Exception:
+                pass
+
+        for fam_name, rfa_path, type_names in to_load_symbols:
+            loaded_any = False
+            for tname in type_names:
+                try:
+                    if doc.LoadFamilySymbol(rfa_path, tname):
+                        loaded_any = True
+                except Exception:
+                    pass
+            if not loaded_any and _find_symbol_by_family(fam_name) is None:
+                try:
+                    doc.LoadFamily(rfa_path)
+                except Exception:
+                    pass
+        t.Commit()
+
+
+def ensure_cooler_door_panel_symbol():
+    """Find or load 'Door CW - Single - Cooler Door.rfa' from _Resources and return its FamilySymbol Id."""
+    fam_name = "Door CW - Single - Cooler Door"
+    sym = _find_symbol_by_family(fam_name)
+    if sym is None:
+        rfa_path = os.path.join(_RESOURCES_DIR, fam_name + ".rfa")
+        if os.path.exists(rfa_path):
+            try:
+                if doc.LoadFamily(rfa_path):
+                    doc.Regenerate()
+                    sym = _find_symbol_by_family(fam_name)
+            except Exception:
+                pass
+
+    if sym is not None:
+        if not sym.IsActive:
+            sym.Activate()
+            doc.Regenerate()
+        return sym.Id
+    return None
+
+
+def get_or_create_cooler_door_type(door_width_ft, door_height_ft, door_panel_symbol_id=None):
+    """Find or create Curtain WallType configured for cooler display doors."""
+    target_name = 'Cooler Doors - {0:.0f}" x {1:.0f}"'.format(door_width_ft * 12.0, door_height_ft * 12.0)
+
+    preferred_base = None
+    fallback_curtain = None
+    for wt in FilteredElementCollector(doc).OfClass(WallType):
+        if get_element_name(wt) == target_name and wt.Kind == WallKind.Curtain:
+            target_type = wt
+            break
+        if wt.Kind == WallKind.Curtain:
+            name_lower = get_element_name(wt).lower()
+            if "storefront" in name_lower or "cooler" in name_lower:
+                preferred_base = wt
+            elif fallback_curtain is None:
+                fallback_curtain = wt
+    else:
+        base_type = preferred_base or fallback_curtain
+        if base_type is None:
+            raise RuntimeError("No Curtain WallType found in project to duplicate for cooler doors.")
+        target_type = base_type.Duplicate(target_name)
+
+    # Assign the loaded Cooler Door Curtain Panel family
+    if door_panel_symbol_id is not None:
+        p_panel = target_type.get_Parameter(BuiltInParameter.AUTO_PANEL_WALL)
+        if p_panel and not p_panel.IsReadOnly:
+            p_panel.Set(door_panel_symbol_id)
+
+    # Configure fixed spacing for both vertical (door width) and horizontal (door height)
+    p_lv = target_type.get_Parameter(BuiltInParameter.SPACING_LAYOUT_VERT)
+    if p_lv and not p_lv.IsReadOnly:
+        p_lv.Set(1)  # Fixed Distance
+    p_sv = target_type.get_Parameter(BuiltInParameter.SPACING_LENGTH_VERT)
+    if p_sv and not p_sv.IsReadOnly:
+        p_sv.Set(door_width_ft)
+
+    p_lh = target_type.get_Parameter(BuiltInParameter.SPACING_LAYOUT_HORIZ)
+    if p_lh and not p_lh.IsReadOnly:
+        p_lh.Set(1)  # Fixed Distance
+    p_sh = target_type.get_Parameter(BuiltInParameter.SPACING_LENGTH_HORIZ)
+    if p_sh and not p_sh.IsReadOnly:
+        p_sh.Set(door_height_ft)
+
+    return target_type
+
+
+def get_or_create_tile_floor_type(mat_tile_id):
+    """Find or create 1/4\" Quarry Tile FloorType with 6\"x6\" surface pattern."""
+    target_name = 'ODI - Walkin Cooler Tile Floor 1/4"'
+    base_floor = None
+    for ft in FilteredElementCollector(doc).OfClass(FloorType):
+        if get_element_name(ft) == target_name:
+            return ft
+        if base_floor is None:
+            # Prefer a non-foundation floor type
+            if not getattr(ft, "IsFoundationSlab", False):
+                base_floor = ft
+
+    if base_floor is None:
+        raise RuntimeError("No FloorType found in project to duplicate.")
+
+    new_ft = base_floor.Duplicate(target_name)
+    tile_t = 0.25 / 12.0  # 1/4"
+    layers = List[CompoundStructureLayer]()
+    layers.Add(CompoundStructureLayer(tile_t, MaterialFunctionAssignment.Structure, mat_tile_id))
+    cs = new_ft.GetCompoundStructure()
+    if cs is None:
+        cs = CompoundStructure.CreateSimpleCompoundStructure(layers)
+    else:
+        cs.SetLayers(layers)
+    cs.SetNumberOfShellLayers(ShellLayerType.Exterior, 0)
+    cs.SetNumberOfShellLayers(ShellLayerType.Interior, 0)
+    cs.StructuralMaterialIndex = 0
+    cs.EndCap = EndCapCondition.NoEndCap
+    cs.OpeningWrapping = getattr(OpeningWrappingCondition, "None")
+    new_ft.SetCompoundStructure(cs)
+    return new_ft
+
+
+def get_or_create_insulation_ceiling_type(thickness_in, thickness_ft, mat_insul_id, mat_metal_id):
+    """Find or create insulated metal panel CeilingType."""
+    target_name = 'ODI - Walkin Cooler Ceiling {0:.0f}"'.format(thickness_in)
+    base_ceil = None
+    for ct in FilteredElementCollector(doc).OfClass(CeilingType):
+        if get_element_name(ct) == target_name:
+            return ct
+        if base_ceil is None:
+            base_ceil = ct
+
+    if base_ceil is None:
+        return None
+
+    new_ct = base_ceil.Duplicate(target_name)
+    try:
+        cs = _build_imp_compound_structure(thickness_ft, mat_insul_id, mat_metal_id, is_wall=False)
+        new_ct.SetCompoundStructure(cs)
+    except Exception:
+        # Some basic ceiling types (e.g. legacy generic) may not support compound layers cleanly
+        pass
+    return new_ct
+
+
+# =========================================================================
+# Geometry & Placement Helpers
+# =========================================================================
+
+class CoolerFrame(object):
+    """Local (u, v, z) coordinate frame supporting arbitrary rotation of the cooler assembly."""
+
+    def __init__(self, origin, right_vec=None, back_vec=None):
+        self.origin = origin
+        rv = right_vec if right_vec is not None else XYZ(1.0, 0.0, 0.0)
+        bv = back_vec if back_vec is not None else XYZ(0.0, 1.0, 0.0)
+        self.right_vec = XYZ(rv.X, rv.Y, 0.0).Normalize()
+        self.back_vec = XYZ(bv.X, bv.Y, 0.0).Normalize()
+        self.outward_vec = XYZ(-self.back_vec.X, -self.back_vec.Y, 0.0).Normalize()
+        self.rot_angle = math.atan2(self.right_vec.Y, self.right_vec.X)
+
+    def to_world(self, u, v, z_val=None):
+        z = self.origin.Z if z_val is None else z_val
+        return XYZ(
+            self.origin.X + (self.right_vec.X * u) + (self.back_vec.X * v),
+            self.origin.Y + (self.right_vec.Y * u) + (self.back_vec.Y * v),
+            z,
+        )
+
+    def rotate_instance(self, inst, world_pt, extra_angle=0.0):
+        angle = self.rot_angle + extra_angle
+        if abs(angle) > 1e-6:
+            try:
+                axis = Line.CreateBound(world_pt, XYZ(world_pt.X, world_pt.Y, world_pt.Z + 10.0))
+                ElementTransformUtils.RotateElement(doc, inst.Id, axis, angle)
+            except Exception:
+                pass
+
+    def make_rect_curveloop(self, u_min, v_min, u_max, v_max, z_val):
+        p0 = self.to_world(u_min, v_min, z_val)
+        p1 = self.to_world(u_max, v_min, z_val)
+        p2 = self.to_world(u_max, v_max, z_val)
+        p3 = self.to_world(u_min, v_max, z_val)
+        loop = CurveLoop()
+        loop.Append(Line.CreateBound(p0, p1))
+        loop.Append(Line.CreateBound(p1, p2))
+        loop.Append(Line.CreateBound(p2, p3))
+        loop.Append(Line.CreateBound(p3, p0))
+        return loop
+
+
+def _tag_element(elem, cooler_id, role):
+    """Embed cooler ID and role into ALL_MODEL_INSTANCE_COMMENTS."""
+    if elem is None:
+        return
+    try:
+        p = elem.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+        if p and not p.IsReadOnly:
+            p.Set("ODI_COOLER_ID={0}|ROLE={1}".format(cooler_id, role))
+    except Exception:
+        pass
+
+
+def _parse_cooler_tag(elem):
+    """Extract (cooler_id, role) from ALL_MODEL_INSTANCE_COMMENTS, or (None, None)."""
+    if elem is None:
+        return None, None
+    try:
+        p = elem.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+        if not p or not p.HasValue:
+            return None, None
+        txt = p.AsString() or ""
+        if "ODI_COOLER_ID=" not in txt:
+            return None, None
+        cid = None
+        role = None
+        for part in txt.split("|"):
+            if part.startswith("ODI_COOLER_ID="):
+                cid = part.split("=", 1)[1].strip()
+            elif part.startswith("ROLE="):
+                role = part.split("=", 1)[1].strip()
+        return cid, role
+    except Exception:
+        return None, None
+
+
+def _make_rect_curveloop(x_min, y_min, x_max, y_max, z_val):
+    p0 = XYZ(x_min, y_min, z_val)
+    p1 = XYZ(x_max, y_min, z_val)
+    p2 = XYZ(x_max, y_max, z_val)
+    p3 = XYZ(x_min, y_max, z_val)
+    loop = CurveLoop()
+    loop.Append(Line.CreateBound(p0, p1))
+    loop.Append(Line.CreateBound(p1, p2))
+    loop.Append(Line.CreateBound(p2, p3))
+    loop.Append(Line.CreateBound(p3, p0))
+    return loop
+
+
+def _ensure_exterior_facing(wall, outward_vec):
+    """Flip a wall if needed so its exterior face (Wall.Orientation) points along outward_vec."""
+    if wall is None or outward_vec is None:
+        return
+    try:
+        o = wall.Orientation
+        if XYZ(o.X, o.Y, 0.0).DotProduct(XYZ(outward_vec.X, outward_vec.Y, 0.0)) < 0.0:
+            wall.Flip()
+    except Exception:
+        pass
+
+
+def _curtain_exterior_vec(wall):
+    """Return the XY direction a curtain wall's panels actually face (its visible exterior).
+
+    Wall.Orientation is unreliable for curtain walls: it points opposite to a basic
+    wall drawn the same way, and Wall.Flip() turns the panels around without ever
+    updating it. Prefer the first panel's FacingOrientation; otherwise derive it
+    from Orientation + Flipped.
+    """
+    try:
+        grid = wall.CurtainGrid
+        if grid is not None:
+            for pid in grid.GetPanelIds():
+                pe = doc.GetElement(pid)
+                fo = getattr(pe, "FacingOrientation", None)
+                if fo is not None and XYZ(fo.X, fo.Y, 0.0).GetLength() > 1e-6:
+                    return XYZ(fo.X, fo.Y, 0.0).Normalize()
+    except Exception:
+        pass
+    try:
+        o = wall.Orientation
+        v = XYZ(-o.X, -o.Y, 0.0)
+        if wall.Flipped:
+            v = XYZ(o.X, o.Y, 0.0)
+        if v.GetLength() > 1e-6:
+            return v.Normalize()
+    except Exception:
+        pass
+    return None
+
+
+def _ensure_curtain_exterior_facing(wall, outward_vec):
+    """Flip a curtain wall if its panels face away from outward_vec. Requires a regenerated wall."""
+    ext = _curtain_exterior_vec(wall)
+    if ext is None or outward_vec is None:
+        return
+    if ext.DotProduct(XYZ(outward_vec.X, outward_vec.Y, 0.0)) < 0.0:
+        try:
+            wall.Flip()
+        except Exception:
+            pass
+
+
+def _create_floor(loop, floor_type_id, level, offset_ft):
+    """Create a Floor across Revit 2019-2026+ APIs."""
+    if hasattr(Floor, "Create"):
+        loops = List[CurveLoop]()
+        loops.Add(loop)
+        fl = Floor.Create(doc, loops, floor_type_id, level.Id)
+    else:
+        from Autodesk.Revit.DB import CurveArray
+        ca = CurveArray()
+        for crv in loop:
+            ca.Append(crv)
+        fl = doc.Create.NewFloor(ca, doc.GetElement(floor_type_id), level, False)
+
+    p_off = fl.get_Parameter(BuiltInParameter.FLOOR_HEIGHTABOVELEVEL_PARAM)
+    if p_off and not p_off.IsReadOnly:
+        p_off.Set(offset_ft)
+    return fl
+
+
+def _create_ceiling(loop, ceiling_type_id, level, height_above_level_ft, fallback_floor_type_id):
+    """Create a Ceiling at the given height above level."""
+    if ceiling_type_id is not None and hasattr(Ceiling, "Create"):
+        loops = List[CurveLoop]()
+        loops.Add(loop)
+        ceil = Ceiling.Create(doc, loops, ceiling_type_id, level.Id)
+        p_off = ceil.get_Parameter(BuiltInParameter.CEILING_HEIGHTABOVELEVEL_PARAM)
+        if p_off and not p_off.IsReadOnly:
+            p_off.Set(height_above_level_ft)
+        return ceil
+
+    # Fallback if Ceiling.Create is unavailable (Revit < 2022)
+    return _create_floor(loop, fallback_floor_type_id, level, height_above_level_ft)
+
+
+def _place_light_fixture(symbol, world_pt, elev_offset, level, host_elem=None, frame=None):
+    """Place a lighting fixture instance at world_pt (X, Y), supporting hosted & unhosted families and rotation."""
+    if not symbol.IsActive:
+        symbol.Activate()
+        doc.Regenerate()
+
+    placement_type = symbol.Family.FamilyPlacementType
+    inst = None
+
+    if placement_type == FamilyPlacementType.OneLevelBasedHosted and host_elem is not None:
+        pt = XYZ(world_pt.X, world_pt.Y, level.Elevation + elev_offset)
+        try:
+            inst = doc.Create.NewFamilyInstance(pt, symbol, host_elem, level, StructuralType.NonStructural)
+        except Exception:
+            inst = doc.Create.NewFamilyInstance(pt, symbol, host_elem, StructuralType.NonStructural)
+    else:
+        pt = XYZ(world_pt.X, world_pt.Y, level.Elevation)
+        inst = doc.Create.NewFamilyInstance(pt, symbol, level, StructuralType.NonStructural)
+        p_elev = inst.get_Parameter(BuiltInParameter.INSTANCE_ELEVATION_PARAM)
+        if p_elev and not p_elev.IsReadOnly:
+            p_elev.Set(elev_offset)
+        else:
+            p_free = inst.get_Parameter(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM)
+            if p_free and not p_free.IsReadOnly:
+                p_free.Set(elev_offset)
+        if frame is not None:
+            frame.rotate_instance(inst, pt)
+
+    return inst
+
+
+def _create_power_circuit(fixture_ids, enabled):
+    """Attempt to create an ElectricalSystem PowerCircuit for the given fixture IDs."""
+    if not enabled:
+        return "Not requested"
+    if fixture_ids.Count == 0:
+        return "Skipped (no fixtures placed)"
+    try:
+        elec_sys = ElectricalSystem.Create(doc, fixture_ids, ElectricalSystemType.PowerCircuit)
+        if elec_sys is not None:
+            return "Created Power Circuit ({0} fixture(s))".format(fixture_ids.Count)
+        return "Skipped (ElectricalSystem.Create returned None)"
+    except Exception as ex:
+        return "Skipped ({0})".format(str(ex))
+
+
+def _collect_symbol_options(category):
+    """Collect FamilySymbols in a BuiltInCategory."""
+    return list(
+        FilteredElementCollector(doc)
+        .OfCategory(category)
+        .OfClass(FamilySymbol)
+        .ToElements()
+    )
+
+
+def get_lighting_family_options():
+    """Collect all Lighting Fixture FamilySymbols in the active document."""
+    options = []
+    for sym in _collect_symbol_options(BuiltInCategory.OST_LightingFixtures):
+        fam_name = sym.FamilyName if hasattr(sym, "FamilyName") else ""
+        type_name = get_element_name(sym)
+        label = "{0} : {1}".format(fam_name, type_name) if fam_name else type_name
+        options.append(CatalogOption(label, symbol_id=sym.Id))
+
+    options.sort(key=lambda o: o.Label.lower())
+    return options
+
+
+def get_side_door_family_options():
+    """Collect regular Door FamilySymbols (excluding curtain wall panels)."""
+    options = []
+    for sym in _collect_symbol_options(BuiltInCategory.OST_Doors):
+        fam_name = sym.FamilyName if hasattr(sym, "FamilyName") else ""
+        fam_lower = fam_name.lower()
+        if "cw" in fam_lower or "curtain" in fam_lower:
+            continue
+        type_name = get_element_name(sym)
+        label = "{0} : {1}".format(fam_name, type_name) if fam_name else type_name
+        options.append(CatalogOption(label, symbol_id=sym.Id, family_name=fam_name))
+
+    options.sort(key=lambda o: (0 if "walk_in_door" in o.Label.lower() else 1, o.Label.lower()))
+    return options
+
+
+def get_display_door_family_options():
+    """Collect Curtain Wall Panel and CW Door FamilySymbols for cooler display doors."""
+    options = []
+    seen_ids = set()
+    for sym in _collect_symbol_options(BuiltInCategory.OST_CurtainWallPanels):
+        eid_val = get_id_val(sym.Id)
+        if eid_val in seen_ids:
+            continue
+        seen_ids.add(eid_val)
+        fam_name = sym.FamilyName if hasattr(sym, "FamilyName") else ""
+        type_name = get_element_name(sym)
+        label = "{0} : {1}".format(fam_name, type_name) if fam_name else type_name
+        options.append(CatalogOption(label, symbol_id=sym.Id, family_name=fam_name))
+
+    for sym in _collect_symbol_options(BuiltInCategory.OST_Doors):
+        fam_name = sym.FamilyName if hasattr(sym, "FamilyName") else ""
+        fam_lower = fam_name.lower()
+        if "cw" in fam_lower or "curtain" in fam_lower or "cooler door" in fam_lower:
+            eid_val = get_id_val(sym.Id)
+            if eid_val in seen_ids:
+                continue
+            seen_ids.add(eid_val)
+            type_name = get_element_name(sym)
+            label = "{0} : {1}".format(fam_name, type_name) if fam_name else type_name
+            options.append(CatalogOption(label, symbol_id=sym.Id, family_name=fam_name))
+
+    options.sort(key=lambda o: (0 if "cooler door" in o.Label.lower() else 1, o.Label.lower()))
+    return options
+
+
+def _project_bbox_uv(elem, frame):
+    """Project all 8 corners of an element's BoundingBox onto frame's (right_vec, back_vec)."""
+    bb = elem.get_BoundingBox(None)
+    if bb is None:
+        return None
+    xs = (bb.Min.X, bb.Max.X)
+    ys = (bb.Min.Y, bb.Max.Y)
+    zs = (bb.Min.Z, bb.Max.Z)
+    us = []
+    vs = []
+    for x in xs:
+        for y in ys:
+            for z in zs:
+                rel = XYZ(x, y, z) - frame.origin
+                us.append(rel.DotProduct(frame.right_vec))
+                vs.append(rel.DotProduct(frame.back_vec))
+    return min(us), max(us), min(vs), max(vs)
+
+
+# =========================================================================
+# Core Builder
+# =========================================================================
+
+def _read_symbol_dim(symbol, names, default_val):
+    """Safely read a dimension parameter (in feet) from a FamilySymbol."""
+    for name in names:
+        try:
+            p = symbol.LookupParameter(name)
+            if p and p.HasValue:
+                val = p.AsDouble()
+                if val > 0.25:
+                    return val
+        except Exception:
+            pass
+    return default_val
+
+
+def _get_element_xy(elem):
+    """Get representative XYZ point for a Wall, Floor, Ceiling, or FamilyInstance."""
+    loc = getattr(elem, "Location", None)
+    if loc is None:
+        return None
+    if hasattr(loc, "Point") and loc.Point is not None:
+        return loc.Point
+    if hasattr(loc, "Curve") and loc.Curve is not None:
+        return loc.Curve.Evaluate(0.5, True)
+    try:
+        bb = elem.get_BoundingBox(None)
+        if bb is not None:
+            return (bb.Min + bb.Max) * 0.5
+    except Exception:
+        pass
+    return None
+
+
+def _is_nearby_cooler_element(elem):
+    """Identify ungrouped, untagged elements belonging to a Walk-In Cooler assembly."""
+    if elem is None:
+        return False
+    t_name = ""
+    f_name = ""
+    try:
+        tid = elem.GetTypeId()
+        if tid != ElementId.InvalidElementId:
+            et = doc.GetElement(tid)
+            t_name = get_element_name(et).lower()
+            f_name = getattr(et, "FamilyName", "").lower()
+    except Exception:
+        pass
+
+    markers = (
+        "odi - walkin cooler",
+        "cooler doors",
+        "egl_open_wire_shelving",
+        "walk_in_door-elt",
+        "wtz-linear-vapor-tight",
+    )
+    for m in markers:
+        if m in t_name or m in f_name:
+            return True
+    return False
+
+
+def detect_existing_cooler_selection():
+    """Inspect current Revit selection for a cooler Group or Curtain Wall (grouped or ungrouped)."""
+    sel_ids = list(uidoc.Selection.GetElementIds())
+    if not sel_ids:
+        return None
+
+    group = None
+    door_wall = None
+    tagged_cid = None
+
+    for eid in sel_ids:
+        el = doc.GetElement(eid)
+        if el is None:
+            continue
+        if isinstance(el, Group):
+            group = el
+            break
+        gid = getattr(el, "GroupId", ElementId.InvalidElementId)
+        if gid is not None and gid != ElementId.InvalidElementId:
+            grp_el = doc.GetElement(gid)
+            if isinstance(grp_el, Group):
+                group = grp_el
+                break
+        if isinstance(el, Wall) and el.CurtainGrid is not None:
+            door_wall = el
+            tagged_cid, _ = _parse_cooler_tag(el)
+            break
+        cid, _ = _parse_cooler_tag(el)
+        if cid:
+            tagged_cid = cid
+
+    delete_ids = []
+    is_grouped = False
+    back_wall_el = None
+
+    if group is not None:
+        is_grouped = True
+        for mid in group.GetMemberIds():
+            m_el = doc.GetElement(mid)
+            if m_el is None:
+                continue
+            delete_ids.append(mid)
+            _, role = _parse_cooler_tag(m_el)
+            if isinstance(m_el, Wall):
+                if m_el.CurtainGrid is not None and (role == "DOOR_CW" or door_wall is None):
+                    door_wall = m_el
+                elif role == "BACK_WALL":
+                    back_wall_el = m_el
+    elif tagged_cid:
+        # Collect all ungrouped elements across the model sharing this ODI_COOLER_ID
+        for el in FilteredElementCollector(doc).WhereElementIsNotElementType():
+            cid, role = _parse_cooler_tag(el)
+            if cid == tagged_cid:
+                delete_ids.append(el.Id)
+                if isinstance(el, Wall):
+                    if el.CurtainGrid is not None and (role == "DOOR_CW" or door_wall is None):
+                        door_wall = el
+                    elif role == "BACK_WALL":
+                        back_wall_el = el
+    elif door_wall is not None:
+        delete_ids.append(door_wall.Id)
+
+    if door_wall is None:
+        return None
+
+    # Derive local coordinate vectors from the selected Curtain Wall (verified against opposite back_wall if present)
+    outward_vec = _curtain_exterior_vec(door_wall)
+    if outward_vec is None:
+        outward_vec = XYZ(0.0, -1.0, 0.0)
+    back_vec = XYZ(-outward_vec.X, -outward_vec.Y, 0.0).Normalize()
+
+    if back_wall_el is not None:
+        try:
+            dm = door_wall.Location.Curve.Evaluate(0.5, True)
+            bm = back_wall_el.Location.Curve.Evaluate(0.5, True)
+            to_back = XYZ(bm.X - dm.X, bm.Y - dm.Y, 0.0)
+            if to_back.GetLength() > 1e-6 and to_back.DotProduct(back_vec) < 0.0:
+                back_vec = XYZ(-back_vec.X, -back_vec.Y, 0.0).Normalize()
+        except Exception:
+            pass
+
+    right_vec = back_vec.CrossProduct(XYZ.BasisZ).Normalize()
+
+    curve = door_wall.Location.Curve
+    p0 = curve.GetEndPoint(0)
+    p1 = curve.GetEndPoint(1)
+    door_start_pt = p0 if p0.DotProduct(right_vec) <= p1.DotProduct(right_vec) else p1
+    door_bank_len = curve.Length
+
+    # If ungrouped and untagged (or only curtain wall selected), scan nearby view elements inside cooler footprint
+    if not is_grouped and not tagged_cid and doc.ActiveView is not None:
+        seen = set([get_id_val(i) for i in delete_ids])
+        for el in FilteredElementCollector(doc, doc.ActiveView.Id).WhereElementIsNotElementType():
+            if get_id_val(el.Id) in seen:
+                continue
+            if not _is_nearby_cooler_element(el):
+                continue
+            pt = _get_element_xy(el)
+            if pt is None:
+                continue
+            rel = pt - door_start_pt
+            u = rel.DotProduct(right_vec)
+            v = rel.DotProduct(back_vec)
+            if -3.0 <= u <= (door_bank_len + 3.0) and -1.5 <= v <= 20.0:
+                delete_ids.append(el.Id)
+                seen.add(get_id_val(el.Id))
+
+    return {
+        "is_grouped": is_grouped,
+        "group": group,
+        "door_wall": door_wall,
+        "door_start_pt": door_start_pt,
+        "door_bank_len": door_bank_len,
+        "right_vec": right_vec,
+        "back_vec": back_vec,
+        "delete_ids": delete_ids,
+        "cooler_id": tagged_cid or str(uuid.uuid4())[:8],
+    }
+
+
+def _option_by_symbol(options, symbol_id):
+    """Return the CatalogOption whose symbol_id matches symbol_id, or None."""
+    if symbol_id is None or symbol_id == ElementId.InvalidElementId:
+        return None
+    target = get_id_val(symbol_id)
+    for opt in options or []:
+        sid = getattr(opt, "symbol_id", None)
+        if sid is not None and get_id_val(sid) == target:
+            return opt
+    return None
+
+
+def _nearest_option(options, attr, value, tol):
+    """Return the option whose numeric attribute is closest to value (within tol), or None."""
+    best = None
+    best_diff = None
+    for opt in options or []:
+        v = getattr(opt, attr, None)
+        if v is None:
+            continue
+        diff = abs(v - value)
+        if best_diff is None or diff < best_diff:
+            best, best_diff = opt, diff
+    if best is not None and best_diff <= tol:
+        return best
+    return None
+
+
+def _has_circuit(elem):
+    """True if a family instance is assigned to any ElectricalSystem."""
+    mep = getattr(elem, "MEPModel", None)
+    if mep is None:
+        return False
+    try:
+        if hasattr(mep, "GetElectricalSystems"):
+            return bool(list(mep.GetElectricalSystems() or []))
+        if hasattr(mep, "ElectricalSystems"):
+            return bool(list(mep.ElectricalSystems or []))
+    except Exception:
+        pass
+    return False
+
+
+def _wall_height(wall):
+    p = wall.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM)
+    if p and p.HasValue:
+        return p.AsDouble()
+    return None
+
+
+def _prefill_vm_from_context(vm, ctx):
+    """Prefill the ViewModel with the settings the existing cooler was built with.
+
+    Reads back door size/count, display & side door families, panel thickness,
+    ceiling height, clear depth, hinge offsets, shelving, and ceiling/door light
+    families + spacing + circuit toggles from the tagged cooler elements, so that
+    re-running the tool keeps the user's previous choices instead of defaults.
+    """
+    if not ctx or not ctx.get("door_wall"):
+        return
+    dw = ctx["door_wall"]
+
+    # --- Collect existing members by role ---
+    by_role = {}
+    untagged_lights = []
+    light_cat_val = get_id_val(ElementId(BuiltInCategory.OST_LightingFixtures))
+    for eid in ctx.get("delete_ids", []):
+        el = doc.GetElement(eid)
+        if el is None:
+            continue
+        _, role = _parse_cooler_tag(el)
+        if role:
+            by_role.setdefault(role, []).append(el)
+        else:
+            cat = getattr(el, "Category", None)
+            if cat is not None and get_id_val(cat.Id) == light_cat_val:
+                untagged_lights.append(el)
+    is_tagged = bool(by_role)
+
+    def first(role):
+        items = by_role.get(role) or []
+        return items[0] if items else None
+
+    # --- Door count & size ---
+    door_count = None
+    grid = dw.CurtainGrid
+    if grid:
+        try:
+            door_count = len(list(grid.GetVGridLineIds())) + 1
+            if 1 <= door_count <= 50:
+                vm.DoorCount = str(door_count)
+            else:
+                door_count = None
+        except Exception:
+            door_count = None
+
+    try:
+        dw_type = doc.GetElement(dw.GetTypeId())
+        door_w = None
+        if dw_type is not None:
+            p_sv = dw_type.get_Parameter(BuiltInParameter.SPACING_LENGTH_VERT)
+            if p_sv and p_sv.HasValue and p_sv.AsDouble() > 0.5:
+                door_w = p_sv.AsDouble()
+        if door_w is None and door_count:
+            door_w = ctx["door_bank_len"] / float(door_count)
+        door_h = _wall_height(dw)
+        if door_w is not None:
+            candidates = list(vm.DoorSizeOptions)
+            if door_h:
+                candidates.sort(key=lambda o: (abs(o.width_ft - door_w) + abs(o.height_ft - door_h)))
+            else:
+                candidates.sort(key=lambda o: abs(o.width_ft - door_w))
+            vm.SelectedDoorSize = candidates[0]
+
+        # Display door (curtain panel) family from the curtain wall type
+        if dw_type is not None:
+            p_panel = dw_type.get_Parameter(BuiltInParameter.AUTO_PANEL_WALL)
+            if p_panel and p_panel.HasValue:
+                opt = _option_by_symbol(vm.DisplayDoorFamilyOptions, p_panel.AsElementId())
+                if opt is not None:
+                    vm.SelectedDisplayDoorFamily = opt
+    except Exception:
+        pass
+
+    # --- Panel thickness, ceiling height, clear depth (from the side/back walls) ---
+    side_wall = first("LEFT_WALL") or first("RIGHT_WALL") or first("BACK_WALL")
+    panel_t = vm.SelectedPanelThickness.thickness_ft
+    if side_wall is not None:
+        try:
+            opt = _nearest_option(vm.PanelThicknessOptions, "thickness_ft", side_wall.Width, 0.5 / 12.0)
+            if opt is not None:
+                vm.SelectedPanelThickness = opt
+                panel_t = opt.thickness_ft
+        except Exception:
+            pass
+        h = _wall_height(side_wall)
+        if h:
+            opt = _nearest_option(vm.CeilingHeightOptions, "height_ft", h, 0.25)
+            if opt is not None:
+                vm.SelectedCeilingHeight = opt
+    depth_wall = first("LEFT_WALL") or first("RIGHT_WALL")
+    if depth_wall is not None:
+        try:
+            # Side wall runs from half_t to ext_d - half_t  =>  length = clear_d + panel_t
+            clear_d = depth_wall.Location.Curve.Length - panel_t
+            if clear_d > 0.5:
+                vm.ClearDepthFt = "{0:.2f}".format(clear_d).rstrip("0").rstrip(".")
+        except Exception:
+            pass
+
+    # --- Hinge side (left jamb length = half_t + left_jamb) ---
+    lj = first("LEFT_JAMB")
+    if lj is not None:
+        try:
+            left_jamb = lj.Location.Curve.Length - 0.5 * panel_t
+            opt = _nearest_option(vm.HingeSideOptions, "left_ft", left_jamb, 0.2)
+            if opt is not None:
+                vm.SelectedHingeSide = opt
+        except Exception:
+            pass
+
+    # --- Side walk-in door: wall side + family ---
+    sd = first("SIDE_DOOR")
+    if sd is not None:
+        try:
+            pt = _get_element_xy(sd)
+            if pt is not None:
+                u = (pt - ctx["door_start_pt"]).DotProduct(ctx["right_vec"])
+                side = "Left" if u < 0.5 * ctx["door_bank_len"] else "Right"
+                for opt in vm.SideDoorOptions:
+                    if getattr(opt, "wall", None) == side:
+                        vm.SelectedSideDoor = opt
+                        break
+            opt = _option_by_symbol(vm.SideDoorFamilyOptions, sd.Symbol.Id)
+            if opt is not None:
+                vm.SelectedSideDoorFamily = opt
+        except Exception:
+            pass
+    elif is_tagged:
+        for opt in vm.SideDoorOptions:
+            if getattr(opt, "wall", "x") is None:
+                vm.SelectedSideDoor = opt
+                break
+
+    # --- Back wall shelving ---
+    if is_tagged:
+        vm.AddBackShelving = bool(by_role.get("SHELVING"))
+
+    # --- Ceiling lights: family, spacing, circuit ---
+    ceil_lights = by_role.get("CEIL_LIGHT") or ([] if is_tagged else untagged_lights)
+    if ceil_lights:
+        vm.AddLights = True
+        try:
+            opt = _option_by_symbol(vm.LightingFamilyOptions, ceil_lights[0].Symbol.Id)
+            if opt is not None:
+                vm.SelectedLightingFamily = opt
+        except Exception:
+            pass
+        vm.CreateCircuit = any(_has_circuit(l) for l in ceil_lights)
+        # Pick the spacing whose layout reproduces the existing fixture count
+        try:
+            n = vm.get_parsed_door_count()
+            cd = vm.get_parsed_clear_depth_ft()
+            if n and cd:
+                hs = vm.SelectedHingeSide
+                clear_w = n * vm.SelectedDoorSize.width_ft + hs.left_ft + hs.right_ft
+                matches = [
+                    o for o in vm.LightSpacingOptions
+                    if len(compute_light_offsets(clear_w, cd, o.spacing_ft)) == len(ceil_lights)
+                ]
+                if matches and vm.SelectedLightSpacing not in matches:
+                    vm.SelectedLightSpacing = matches[0]
+        except Exception:
+            pass
+    elif is_tagged:
+        vm.AddLights = False
+
+    # --- Door mullion lights: family, circuit ---
+    door_lights = by_role.get("DOOR_LIGHT") or []
+    if door_lights:
+        vm.AddDoorLights = True
+        try:
+            opt = _option_by_symbol(vm.DoorLightingFamilyOptions, door_lights[0].Symbol.Id)
+            if opt is not None:
+                vm.SelectedDoorLightingFamily = opt
+        except Exception:
+            pass
+        vm.CreateDoorLightCircuit = any(_has_circuit(l) for l in door_lights)
+    elif is_tagged:
+        vm.AddDoorLights = False
+
+
+def _find_existing_circuits(elem_ids):
+    """Detect existing ElectricalSystems on cooler lighting fixtures so circuits stay untouched."""
+    ceil_sys = None
+    door_sys = None
+    ceil_light_ids = []
+    door_light_ids = []
+    for eid in elem_ids:
+        el = doc.GetElement(eid)
+        if el is None:
+            continue
+        mep = getattr(el, "MEPModel", None)
+        if mep is None:
+            continue
+        systems = []
+        try:
+            if hasattr(mep, "GetElectricalSystems"):
+                systems = list(mep.GetElectricalSystems() or [])
+            elif hasattr(mep, "ElectricalSystems"):
+                systems = list(mep.ElectricalSystems or [])
+        except Exception:
+            systems = []
+        if not systems:
+            continue
+        _, role = _parse_cooler_tag(el)
+        if role == "DOOR_LIGHT":
+            door_light_ids.append(eid)
+            if door_sys is None:
+                door_sys = systems[0]
+        else:
+            ceil_light_ids.append(eid)
+            if ceil_sys is None:
+                ceil_sys = systems[0]
+    return ceil_sys, door_sys, ceil_light_ids, door_light_ids
+
+
+def _reconcile_circuit(placed_ids, existing_sys, old_ids, enabled):
+    """Preserve existing ElectricalSystem if present; otherwise create a new PowerCircuit."""
+    if existing_sys is not None:
+        # Attach new fixtures to the existing circuit before deleting old fixtures
+        if placed_ids.Count > 0:
+            try:
+                es = doc.Application.Create.NewElementSet()
+                for lid in placed_ids:
+                    el = doc.GetElement(lid)
+                    if el is not None:
+                        es.Insert(el)
+                existing_sys.AddToCircuit(es)
+                del_old = List[ElementId]()
+                for oid in old_ids:
+                    if doc.GetElement(oid) is not None:
+                        del_old.Add(oid)
+                if del_old.Count > 0:
+                    doc.Delete(del_old)
+                return "Preserved existing circuit ({0} fixture(s))".format(placed_ids.Count)
+            except Exception:
+                # Leave existing circuit and its fixtures untouched rather than breaking it
+                return "Existing circuit left untouched"
+        return "Existing circuit left untouched"
+
+    return _create_chunked_circuits(placed_ids, enabled)
+
+
+MAX_FIXTURES_PER_CIRCUIT = 8
+
+
+def _create_chunked_circuits(fixture_ids, enabled, chunk=MAX_FIXTURES_PER_CIRCUIT):
+    """Create one PowerCircuit per `chunk` fixtures (default 8)."""
+    if not enabled:
+        return "Not requested"
+    ids = list(fixture_ids)
+    if not ids:
+        return "Skipped (no fixtures placed)"
+    made = 0
+    errors = []
+    for i in range(0, len(ids), chunk):
+        batch = List[ElementId]()
+        for eid in ids[i:i + chunk]:
+            batch.Add(eid)
+        status = _create_power_circuit(batch, True)
+        if status.startswith("Created"):
+            made += 1
+        else:
+            errors.append(status)
+    msg = "{0} circuit(s) for {1} fixture(s) (max {2}/circuit)".format(made, len(ids), chunk)
+    if errors:
+        msg += "; " + errors[0]
+    return msg
+
+
+def _host_face_ref(host, want_normal):
+    """Return (Reference, Face) of the host planar face whose normal best matches want_normal."""
+    opt = Options()
+    opt.ComputeReferences = True
+    best = None
+    best_dot = 0.5
+    best_area = 0.0
+    try:
+        geo = host.get_Geometry(opt)
+    except Exception:
+        return None, None
+    if geo is None:
+        return None, None
+    stack = list(geo)
+    while stack:
+        g = stack.pop()
+        if isinstance(g, GeometryInstance):
+            try:
+                stack.extend(list(g.GetInstanceGeometry()))
+            except Exception:
+                pass
+            continue
+        if not isinstance(g, Solid) or g.Faces.Size == 0:
+            continue
+        for f in g.Faces:
+            if not isinstance(f, PlanarFace) or f.Reference is None:
+                continue
+            d = f.FaceNormal.DotProduct(want_normal)
+            if d > best_dot or (abs(d - best_dot) < 1e-6 and f.Area > best_area):
+                best, best_dot, best_area = f, d, f.Area
+    if best is None:
+        return None, None
+    return best.Reference, best
+
+
+def _place_on_face(symbol, host, want_normal, target_pt, ref_dir):
+    """Place a face-based (WorkPlaneBased) family on the host face nearest to want_normal."""
+    ref, face = _host_face_ref(host, want_normal)
+    if ref is None:
+        return None
+    try:
+        proj = face.Project(target_pt)
+        pt = proj.XYZPoint if proj is not None else target_pt
+    except Exception:
+        pt = target_pt
+    return doc.Create.NewFamilyInstance(ref, pt, ref_dir, symbol)
+
+
+def _place_hosted(symbol, host, want_normal, target_pt, ref_dir, level, fallback_elev, frame=None):
+    """Place a family on a host surface: face-based, host-based, or level-based fallback."""
+    if not symbol.IsActive:
+        symbol.Activate()
+        doc.Regenerate()
+    ptype = symbol.Family.FamilyPlacementType
+    if ptype == FamilyPlacementType.WorkPlaneBased and host is not None:
+        inst = _place_on_face(symbol, host, want_normal, target_pt, ref_dir)
+        if inst is not None:
+            return inst
+    if ptype == FamilyPlacementType.OneLevelBasedHosted and host is not None:
+        try:
+            return doc.Create.NewFamilyInstance(target_pt, symbol, host, level, StructuralType.NonStructural)
+        except Exception:
+            pass
+    pt = XYZ(target_pt.X, target_pt.Y, level.Elevation)
+    inst = doc.Create.NewFamilyInstance(pt, symbol, level, StructuralType.NonStructural)
+    p = inst.get_Parameter(BuiltInParameter.INSTANCE_ELEVATION_PARAM)
+    if p and not p.IsReadOnly:
+        p.Set(fallback_elev)
+    if frame is not None:
+        frame.rotate_instance(inst, pt)
+    return inst
+
+
+def _find_device_symbol(keywords):
+    """Find a Lighting Device / Electrical Fixture symbol whose name matches any keyword."""
+    for cat in (BuiltInCategory.OST_LightingDevices, BuiltInCategory.OST_ElectricalFixtures):
+        for sym in _collect_symbol_options(cat):
+            label = (getattr(sym, "FamilyName", "") + " " + get_element_name(sym)).lower()
+            for kw in keywords:
+                if kw in label:
+                    return sym
+    return None
+
+
+def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existing_ctx=None):
+    """Create or update the complete Walk-In Cooler assembly (grouped or ungrouped)."""
+    door_w = vm.SelectedDoorSize.width_ft
+    door_h = vm.SelectedDoorSize.height_ft
+    door_n = vm.get_parsed_door_count()
+    left_jamb = vm.SelectedHingeSide.left_ft
+    right_jamb = vm.SelectedHingeSide.right_ft
+    panel_in = vm.SelectedPanelThickness.thickness_in
+    panel_t = vm.SelectedPanelThickness.thickness_ft
+    clear_d = vm.get_parsed_clear_depth_ft()
+    ceil_h = vm.SelectedCeilingHeight.height_ft
+    light_spacing = vm.SelectedLightSpacing.spacing_ft
+
+    bank_w = door_n * door_w
+    clear_w = bank_w + left_jamb + right_jamb
+    ext_w = clear_w + (2.0 * panel_t)
+    ext_d = clear_d + (2.0 * panel_t)
+    z0 = level.Elevation
+    tile_t = 0.25 / 12.0
+
+    # Resolve local frame & origin (anchored to existing door_start_pt in Update Mode)
+    rv = right_vec if right_vec is not None else XYZ(1.0, 0.0, 0.0)
+    bv = back_vec if back_vec is not None else XYZ(0.0, 1.0, 0.0)
+    if existing_ctx is not None and existing_ctx.get("door_start_pt") is not None:
+        ds = existing_ctx["door_start_pt"]
+        origin = XYZ(
+            ds.X - (rv.X * (panel_t + left_jamb)) - (bv.X * (0.5 * panel_t)),
+            ds.Y - (rv.Y * (panel_t + left_jamb)) - (bv.Y * (0.5 * panel_t)),
+            z0,
+        )
+    frame = CoolerFrame(origin, rv, bv)
+
+    cooler_id = (existing_ctx.get("cooler_id") if existing_ctx else None) or str(uuid.uuid4())[:8]
+    should_group = True if existing_ctx is None else bool(existing_ctx.get("is_grouped", False))
+
+    created_model_ids = List[ElementId]()
+    placed_light_ids = List[ElementId]()
+    placed_door_light_ids = List[ElementId]()
+    door_panel_loaded = False
+    side_door_status = "None"
+    side_door_info = None
+    shelving_count = 0
+
+    existing_ceil_sys = None
+    existing_door_sys = None
+    old_ceil_light_ids = []
+    old_door_light_ids = []
+
+    tx_title = "Update Walk-In Cooler" if existing_ctx is not None else "Create Walk-In Cooler"
+    with Transaction(doc, tx_title) as t:
+        t.Start()
+
+        # 0. In Update Mode, detect existing circuits & remove non-circuited prior cooler elements
+        if existing_ctx is not None:
+            candidate_ids = (
+                list(existing_ctx["group"].GetMemberIds())
+                if existing_ctx.get("is_grouped") and existing_ctx.get("group") is not None
+                else list(existing_ctx.get("delete_ids", []))
+            )
+            existing_ceil_sys, existing_door_sys, old_ceil_light_ids, old_door_light_ids = _find_existing_circuits(candidate_ids)
+            deferred_ids = set(get_id_val(i) for i in (old_ceil_light_ids + old_door_light_ids))
+
+            if existing_ctx.get("is_grouped") and existing_ctx.get("group") is not None:
+                grp = existing_ctx["group"]
+                try:
+                    un_ids = grp.UngroupMembers()
+                    del_ids = List[ElementId]()
+                    for uid in un_ids:
+                        if get_id_val(uid) not in deferred_ids and doc.GetElement(uid) is not None:
+                            del_ids.Add(uid)
+                    if del_ids.Count > 0:
+                        doc.Delete(del_ids)
+                except Exception:
+                    try:
+                        doc.Delete(grp.Id)
+                    except Exception:
+                        pass
+            else:
+                del_ids = List[ElementId]()
+                for eid in existing_ctx.get("delete_ids", []):
+                    if get_id_val(eid) not in deferred_ids and doc.GetElement(eid) is not None:
+                        del_ids.Add(eid)
+                if del_ids.Count > 0:
+                    doc.Delete(del_ids)
+            doc.Regenerate()
+
+        # 1. Cooler Door Panel Family & Types
+        door_panel_symbol_id = None
+        if vm.SelectedDisplayDoorFamily is not None and getattr(vm.SelectedDisplayDoorFamily, "symbol_id", None) is not None:
+            door_panel_symbol_id = vm.SelectedDisplayDoorFamily.symbol_id
+        if door_panel_symbol_id is None:
+            door_panel_symbol_id = ensure_cooler_door_panel_symbol()
+        door_panel_loaded = door_panel_symbol_id is not None
+
+        if door_panel_symbol_id is not None:
+            dp_sym = doc.GetElement(door_panel_symbol_id)
+            if dp_sym is not None and not dp_sym.IsActive:
+                dp_sym.Activate()
+                doc.Regenerate()
+
+        mat_insul, mat_metal, mat_tile = ensure_cooler_materials()
+        wall_type = get_or_create_insulation_wall_type(panel_in, panel_t, mat_insul, mat_metal)
+        door_wall_type = get_or_create_cooler_door_type(door_w, door_h, door_panel_symbol_id)
+        floor_type = get_or_create_tile_floor_type(mat_tile)
+        ceiling_type = get_or_create_insulation_ceiling_type(panel_in, panel_t, mat_insul, mat_metal)
+
+        # 2. Perimeter Insulated Walls (Left, Back, Right) + Asymmetric Structural End Jambs (no auto-join)
+        half_t = 0.5 * panel_t
+        door_start_u = panel_t + left_jamb
+        door_end_u = door_start_u + bank_w
+
+        left_line = Line.CreateBound(frame.to_world(half_t, half_t, z0), frame.to_world(half_t, ext_d - half_t, z0))
+        back_line = Line.CreateBound(frame.to_world(half_t, ext_d - half_t, z0), frame.to_world(ext_w - half_t, ext_d - half_t, z0))
+        right_line = Line.CreateBound(frame.to_world(ext_w - half_t, ext_d - half_t, z0), frame.to_world(ext_w - half_t, half_t, z0))
+        # Front walls run right-to-left so the whole perimeter is drawn clockwise
+        # (exterior skin outward), matching Left -> Back -> Right above.
+        left_jamb_line = Line.CreateBound(frame.to_world(door_start_u, half_t, z0), frame.to_world(half_t, half_t, z0))
+        right_jamb_line = Line.CreateBound(frame.to_world(ext_w - half_t, half_t, z0), frame.to_world(door_end_u, half_t, z0))
+
+        left_wall = Wall.Create(doc, left_line, wall_type.Id, level.Id, ceil_h, 0.0, False, False)
+        back_wall = Wall.Create(doc, back_line, wall_type.Id, level.Id, ceil_h, 0.0, False, False)
+        right_wall = Wall.Create(doc, right_line, wall_type.Id, level.Id, ceil_h, 0.0, False, False)
+        left_jamb_wall = Wall.Create(doc, left_jamb_line, wall_type.Id, level.Id, ceil_h, 0.0, False, False)
+        right_jamb_wall = Wall.Create(doc, right_jamb_line, wall_type.Id, level.Id, ceil_h, 0.0, False, False)
+
+        left_out = XYZ(-frame.right_vec.X, -frame.right_vec.Y, 0.0)
+        for w, role, out_vec in (
+            (left_wall, "LEFT_WALL", left_out),
+            (back_wall, "BACK_WALL", frame.back_vec),
+            (right_wall, "RIGHT_WALL", frame.right_vec),
+            (left_jamb_wall, "LEFT_JAMB", frame.outward_vec),
+            (right_jamb_wall, "RIGHT_JAMB", frame.outward_vec),
+        ):
+            _ensure_exterior_facing(w, out_vec)
+            _tag_element(w, cooler_id, role)
+            created_model_ids.Add(w.Id)
+
+        # 3. Front Curtain Wall (Cooler Doors)
+        # Drawn right-to-left like the jambs/header (panels face outward natively).
+        # Facing is then verified from the door panels themselves, NOT Wall.Orientation,
+        # which is reversed for curtain walls and not updated by Flip().
+        door_line = Line.CreateBound(
+            frame.to_world(door_end_u, half_t, z0),
+            frame.to_world(door_start_u, half_t, z0),
+        )
+        door_wall = Wall.Create(doc, door_line, door_wall_type.Id, level.Id, door_h, 0.0, False, False)
+        doc.Regenerate()
+        _ensure_curtain_exterior_facing(door_wall, frame.outward_vec)
+        doc.Regenerate()
+        bip_just = getattr(BuiltInParameter, "CURTAIN_VERT_GRID_JUSTIFICATION", None)
+        p_just = door_wall.get_Parameter(bip_just) if bip_just is not None else door_wall.LookupParameter("Vertical Grid Justification")
+        if p_just and not p_just.IsReadOnly:
+            p_just.Set(0)  # Beginning
+        _tag_element(door_wall, cooler_id, "DOOR_CW")
+        created_model_ids.Add(door_wall.Id)
+
+        # 4. Header Insulated Wall above Doors (if ceiling > door height)
+        header_h = ceil_h - door_h
+        if header_h > 0.05:
+            header_line = Line.CreateBound(
+                frame.to_world(door_end_u, half_t, z0),
+                frame.to_world(door_start_u, half_t, z0),
+            )
+            header_wall = Wall.Create(doc, header_line, wall_type.Id, level.Id, header_h, door_h, False, False)
+            _ensure_exterior_facing(header_wall, frame.outward_vec)
+            _tag_element(header_wall, cooler_id, "HEADER_WALL")
+            created_model_ids.Add(header_wall.Id)
+
+        # 5. Side Walk-In Access Door (Centered on Left or Right Side Panel)
+        side_door_opt = vm.SelectedSideDoor
+        if side_door_opt is not None and side_door_opt.wall in ("Left", "Right"):
+            side_sym = None
+            if vm.SelectedSideDoorFamily is not None and getattr(vm.SelectedSideDoorFamily, "symbol_id", None) is not None:
+                side_sym = doc.GetElement(vm.SelectedSideDoorFamily.symbol_id)
+            if side_sym is None:
+                side_sym = _find_symbol_by_family("Walk_in_Door-ELT_Custom_Coolers-Single_Swing-Left_Hinge")
+
+            if side_sym is not None:
+                if not side_sym.IsActive:
+                    side_sym.Activate()
+                    doc.Regenerate()
+                host_wall = left_wall if side_door_opt.wall == "Left" else right_wall
+                wall_u = half_t if side_door_opt.wall == "Left" else (ext_w - half_t)
+                side_pt = frame.to_world(wall_u, 0.5 * ext_d, z0)
+                try:
+                    sd_inst = doc.Create.NewFamilyInstance(side_pt, side_sym, host_wall, level, StructuralType.NonStructural)
+                    if sd_inst is not None:
+                        side_door_info = (host_wall, side_door_opt.wall, side_sym)
+                        _tag_element(sd_inst, cooler_id, "SIDE_DOOR")
+                        created_model_ids.Add(sd_inst.Id)
+                        side_door_status = "{0} ({1})".format(
+                            side_door_opt.Label,
+                            vm.SelectedSideDoorFamily.Label if vm.SelectedSideDoorFamily else "",
+                        )
+                except Exception as ex:
+                    side_door_status = "Skipped ({0})".format(str(ex))
+            else:
+                side_door_status = "Skipped (family not loaded)"
+
+        # 6. 1/4" Quarry Tile Floor (over regular floor)
+        inner_loop = frame.make_rect_curveloop(panel_t, panel_t, ext_w - panel_t, ext_d - panel_t, z0)
+        tile_floor = _create_floor(inner_loop, floor_type.Id, level, tile_t)
+        _tag_element(tile_floor, cooler_id, "TILE_FLOOR")
+        created_model_ids.Add(tile_floor.Id)
+
+        # 7. Insulated Ceiling
+        outer_loop = frame.make_rect_curveloop(0.0, 0.0, ext_w, ext_d, z0)
+        ceil_elem = _create_ceiling(
+            outer_loop,
+            ceiling_type.Id if ceiling_type is not None else None,
+            level,
+            ceil_h,
+            floor_type.Id
+        )
+        _tag_element(ceil_elem, cooler_id, "INSUL_CEILING")
+        created_model_ids.Add(ceil_elem.Id)
+
+        # 8. Back Wall Open Wire Shelving Arrangement (BoundingBox-aligned, edge-to-edge, centered between Left & Right walls)
+        if vm.AddBackShelving:
+            shelf_sym = _find_symbol_by_family("EGL_Open_Wire_Shelving")
+            if shelf_sym is not None:
+                if not shelf_sym.IsActive:
+                    shelf_sym.Activate()
+                    doc.Regenerate()
+                base_pt = frame.to_world(0.0, 0.0, z0)
+                try:
+                    first_shelf = doc.Create.NewFamilyInstance(
+                        base_pt, shelf_sym, level, StructuralType.NonStructural
+                    )
+                    if first_shelf is not None:
+                        frame.rotate_instance(first_shelf, base_pt)
+                        doc.Regenerate()
+                        proj = _project_bbox_uv(first_shelf, frame)
+                        if proj is not None:
+                            u_min, u_max, v_min, v_max = proj
+                            if (v_max - v_min) > (u_max - u_min):
+                                axis = Line.CreateBound(base_pt, XYZ(base_pt.X, base_pt.Y, base_pt.Z + 10.0))
+                                ElementTransformUtils.RotateElement(doc, first_shelf.Id, axis, math.pi / 2.0)
+                                doc.Regenerate()
+                                proj = _project_bbox_uv(first_shelf, frame)
+                                u_min, u_max, v_min, v_max = proj
+
+                            shelf_w = u_max - u_min
+                            usable_w = max(0.0, clear_w - 0.5)
+                            count = int(usable_w // shelf_w) if shelf_w > 0.25 else 0
+                            if count >= 1:
+                                total_w = count * shelf_w
+                                desired_u_min = panel_t + (0.5 * (clear_w - total_w))
+                                desired_v_max = ext_d - panel_t - 0.08
+                                delta = XYZ(
+                                    (frame.right_vec.X * (desired_u_min - u_min)) + (frame.back_vec.X * (desired_v_max - v_max)),
+                                    (frame.right_vec.Y * (desired_u_min - u_min)) + (frame.back_vec.Y * (desired_v_max - v_max)),
+                                    0.0,
+                                )
+                                ElementTransformUtils.MoveElement(doc, first_shelf.Id, delta)
+                                _tag_element(first_shelf, cooler_id, "SHELVING")
+                                created_model_ids.Add(first_shelf.Id)
+                                shelving_count += 1
+
+                                for idx in range(1, count):
+                                    step_vec = XYZ(
+                                        frame.right_vec.X * (idx * shelf_w),
+                                        frame.right_vec.Y * (idx * shelf_w),
+                                        0.0,
+                                    )
+                                    copied_ids = ElementTransformUtils.CopyElement(doc, first_shelf.Id, step_vec)
+                                    for cid in copied_ids:
+                                        c_el = doc.GetElement(cid)
+                                        _tag_element(c_el, cooler_id, "SHELVING")
+                                        created_model_ids.Add(cid)
+                                        shelving_count += 1
+                            else:
+                                doc.Delete(first_shelf.Id)
+                        else:
+                            doc.Delete(first_shelf.Id)
+                except Exception:
+                    pass
+
+        # 9. Ceiling Vapor-Tight Light Fixtures (surface-hosted on ceiling underside)
+        down = XYZ(0.0, 0.0, -1.0)
+        if vm.AddLights and vm.SelectedLightingFamily and vm.SelectedLightingFamily.symbol_id is not None:
+            symbol = doc.GetElement(vm.SelectedLightingFamily.symbol_id)
+            if symbol is not None:
+                offsets = compute_light_offsets(clear_w, clear_d, light_spacing)
+                doc.Regenerate()
+                for ox, oy in offsets:
+                    l_pt = frame.to_world(panel_t + ox, panel_t + oy, z0 + ceil_h)
+                    try:
+                        light_inst = _place_hosted(
+                            symbol, ceil_elem, down, l_pt, frame.right_vec, level, ceil_h, frame=frame
+                        )
+                        if light_inst is not None:
+                            _tag_element(light_inst, cooler_id, "CEIL_LIGHT")
+                            created_model_ids.Add(light_inst.Id)
+                            placed_light_ids.Add(light_inst.Id)
+                    except Exception:
+                        pass
+
+        # 10. Vertical 6' Door Strip Lights hosted on interior face of each mullion (between doors + ends)
+        if vm.AddDoorLights and vm.SelectedDoorLightingFamily and vm.SelectedDoorLightingFamily.symbol_id is not None:
+            door_light_sym = doc.GetElement(vm.SelectedDoorLightingFamily.symbol_id)
+            if door_light_sym is not None:
+                doc.Regenerate()
+                light_len = 6.0
+                # Top-aligned with door head if the door is taller than 6'; otherwise centered
+                center_z = (door_h - 0.5 * light_len) if door_h >= light_len else (0.5 * door_h)
+                # Collect vertical mullions deduplicated by u-coordinate (keeping tallest at each position)
+                mullions_by_u = {}
+                try:
+                    for mid in door_wall.CurtainGrid.GetMullionIds():
+                        m = doc.GetElement(mid)
+                        crv = getattr(m.Location, "Curve", None) if m is not None else None
+                        if crv is not None and abs(crv.Direction.Z) > 0.9:
+                            mp = crv.Evaluate(0.5, True)
+                            mu = (mp - frame.origin).DotProduct(frame.right_vec)
+                            key = round(mu, 1)
+                            prev = mullions_by_u.get(key)
+                            if prev is None or crv.Length > prev[2]:
+                                mullions_by_u[key] = (mu, m, crv.Length)
+                except Exception:
+                    mullions_by_u = {}
+                targets = [(mu, m) for mu, m, _ln in sorted(mullions_by_u.values(), key=lambda x: x[0])]
+                if not targets:
+                    targets = [(door_start_u + i * door_w, None) for i in range(door_n + 1)]
+                for lu, mull in targets:
+                    dl_pt = frame.to_world(lu, half_t, z0 + center_z)
+                    try:
+                        dl_inst = _place_hosted(
+                            door_light_sym, mull, frame.back_vec, dl_pt, XYZ.BasisZ, level, center_z, frame=frame
+                        )
+                        if dl_inst is not None:
+                            _tag_element(dl_inst, cooler_id, "DOOR_LIGHT")
+                            created_model_ids.Add(dl_inst.Id)
+                            placed_door_light_ids.Add(dl_inst.Id)
+                    except Exception:
+                        pass
+
+        # 10b. Occupancy Sensor (ceiling, center of box) for the vapor-tight light circuit
+        sensor_status = "Not placed"
+        if vm.AddLights:
+            occ_sym = _find_device_symbol(("occupancy", "occ sensor", "motion", "sensor"))
+            if occ_sym is not None:
+                try:
+                    s_pt = frame.to_world(0.5 * ext_w, 0.5 * ext_d, z0 + ceil_h)
+                    occ = _place_hosted(occ_sym, ceil_elem, down, s_pt, frame.right_vec, level, ceil_h, frame=frame)
+                    if occ is not None:
+                        _tag_element(occ, cooler_id, "OCC_SENSOR")
+                        created_model_ids.Add(occ.Id)
+                        sensor_status = getattr(occ_sym, "FamilyName", "Occupancy Sensor")
+                except Exception as ex:
+                    sensor_status = "Skipped ({0})".format(str(ex))
+            else:
+                sensor_status = "Skipped (no occupancy sensor family in project)"
+
+        # 10c. Light Switch on exterior face of the entry-door wall, beside the latch side at 48" AFF
+        switch_status = "Not placed"
+        if side_door_info is not None:
+            sw_sym = _find_device_symbol(("switch",))
+            if sw_sym is not None:
+                sd_wall, sd_side, sd_sym = side_door_info
+                sd_w = _read_symbol_dim(sd_sym, ("Width",), 4.0)
+                p_w = sd_sym.get_Parameter(BuiltInParameter.DOOR_WIDTH)
+                if p_w and p_w.HasValue and p_w.AsDouble() > 0.5:
+                    sd_w = p_w.AsDouble()
+                sw_u = half_t if sd_side == "Left" else (ext_w - half_t)
+                sw_v = max(panel_t + 0.5, 0.5 * ext_d - (0.5 * sd_w + 0.5))
+                out_n = XYZ(-frame.right_vec.X, -frame.right_vec.Y, 0.0) if sd_side == "Left" else frame.right_vec
+                sw_pt = frame.to_world(sw_u, sw_v, z0 + 4.0)
+                try:
+                    sw = _place_hosted(sw_sym, sd_wall, out_n, sw_pt, XYZ.BasisZ, level, 4.0, frame=frame)
+                    if sw is not None:
+                        _tag_element(sw, cooler_id, "SWITCH")
+                        created_model_ids.Add(sw.Id)
+                        switch_status = getattr(sw_sym, "FamilyName", "Switch")
+                except Exception as ex:
+                    switch_status = "Skipped ({0})".format(str(ex))
+            else:
+                switch_status = "Skipped (no switch family in project)"
+
+        # 11. Electrical Power Circuits (preserve existing circuits in Update Mode; otherwise create new)
+        circuit_status = _reconcile_circuit(
+            placed_light_ids, existing_ceil_sys, old_ceil_light_ids, vm.AddLights and vm.CreateCircuit
+        )
+        door_circuit_status = _reconcile_circuit(
+            placed_door_light_ids, existing_door_sys, old_door_light_ids, vm.AddDoorLights and vm.CreateDoorLightCircuit
+        )
+
+        # 12. Group the Walk-In Cooler Assembly (if new or originally grouped)
+        group = None
+        if should_group:
+            group = doc.Create.NewGroup(created_model_ids)
+            group_name = 'Walkin Cooler - {0}x ({1:.0f}"x{2:.0f}")'.format(
+                door_n, door_w * 12.0, door_h * 12.0
+            )
+            try:
+                existing_names = set(
+                    get_element_name(gt) for gt in FilteredElementCollector(doc).OfClass(GroupType)
+                )
+                final_name = group_name
+                idx = 2
+                while final_name in existing_names:
+                    final_name = "{0} ({1})".format(group_name, idx)
+                    idx += 1
+                group.GroupType.Name = final_name
+            except Exception:
+                pass
+
+        t.Commit()
+
+    group_label = get_element_name(group.GroupType) if group else "Ungrouped (Updated In-Place)"
+    return {
+        "group_name": group_label,
+        "clear_dims": "{0} W x {1} D x {2} H".format(
+            format_feet_inches(clear_w),
+            format_feet_inches(clear_d),
+            format_feet_inches(ceil_h),
+        ),
+        "ext_dims": "{0} W x {1} D x {2} H".format(
+            format_feet_inches(ext_w),
+            format_feet_inches(ext_d),
+            format_feet_inches(ceil_h),
+        ),
+        "door_count": door_n,
+        "door_label": vm.SelectedDoorSize.Label,
+        "door_panel_status": "Door CW - Single - Cooler Door" if door_panel_loaded else "Default Curtain Panel (RFA not found)",
+        "hinge_offsets": "{0} / {1}".format(format_feet_inches(left_jamb), format_feet_inches(right_jamb)),
+        "side_door_status": side_door_status,
+        "shelving_count": shelving_count,
+        "light_count": placed_light_ids.Count,
+        "circuit_status": circuit_status,
+        "door_light_count": placed_door_light_ids.Count,
+        "door_circuit_status": door_circuit_status,
+        "sensor_status": sensor_status,
+        "switch_status": switch_status,
+        "is_update": existing_ctx is not None,
+    }
+
+
+# =========================================================================
+# WPF Window Wrapper
+# =========================================================================
+
+class WalkinCoolerWindow(object):
+    """Loads ui.xaml and binds WalkinCoolerViewModel."""
+
+    def __init__(self, view_model):
+        xaml_path = os.path.join(_HERE, "ui.xaml")
+        stream = FileStream(xaml_path, FileMode.Open)
+        try:
+            self.window = XamlReader.Load(stream)
+        finally:
+            stream.Close()
+
+        self.vm = view_model
+        self.confirmed = False
+        self.window.DataContext = self.vm
+
+        # Apply ODI light/dark theme matching Revit
+        is_dark = odi_theme.resolve_is_dark("Auto")
+        odi_theme.apply_window_theme(self.window, is_dark)
+
+        # Owner = Revit main window
+        try:
+            WindowInteropHelper(self.window).Owner = HOST_APP.main_window_handle
+        except Exception:
+            pass
+
+        # Wire UI events
+        title_bar = self.window.FindName("titleBar")
+        if title_bar is not None:
+            title_bar.MouseLeftButtonDown += self._on_drag_window
+
+        btn_close = self.window.FindName("btnClose")
+        if btn_close is not None:
+            btn_close.Click += self._on_cancel
+
+        btn_cancel = self.window.FindName("btnCancel")
+        if btn_cancel is not None:
+            btn_cancel.Click += self._on_cancel
+
+        btn_place = self.window.FindName("btnPlace")
+        if btn_place is not None:
+            btn_place.Click += self._on_place
+
+    def _on_drag_window(self, sender, args):
+        try:
+            self.window.DragMove()
+        except Exception:
+            pass
+
+    def _on_cancel(self, sender, args):
+        self.confirmed = False
+        self.window.DialogResult = False
+        self.window.Close()
+
+    def _on_place(self, sender, args):
+        if not self.vm.CanCreate:
+            return
+        self.confirmed = True
+        self.window.DialogResult = True
+        self.window.Close()
+
+    def show_dialog(self):
+        self.window.ShowDialog()
+        return self.confirmed
+
+
+def main():
+    level = get_active_level(doc.ActiveView)
+    if level is None:
+        forms.alert("No Level found in the project.", exitscript=True)
+        return
+
+    preload_resource_families()
+
+    existing_ctx = detect_existing_cooler_selection()
+    lighting_options = get_lighting_family_options()
+    side_door_options = get_side_door_family_options()
+    display_door_options = get_display_door_family_options()
+
+    if existing_ctx is not None:
+        mode_desc = "grouped" if existing_ctx["is_grouped"] else "ungrouped ({0} element(s))".format(len(existing_ctx["delete_ids"]))
+        vm = WalkinCoolerViewModel(
+            lighting_families=lighting_options,
+            side_door_families=side_door_options,
+            display_door_families=display_door_options,
+            is_update_mode=True,
+            initial_status="Detected {0} Walk-In Cooler selection. Adjust settings and click Update.".format(mode_desc),
+        )
+        _prefill_vm_from_context(vm, existing_ctx)
+    else:
+        vm = WalkinCoolerViewModel(
+            lighting_families=lighting_options,
+            side_door_families=side_door_options,
+            display_door_families=display_door_options,
+        )
+
+    dialog = WalkinCoolerWindow(vm)
+    if not dialog.show_dialog():
+        return
+
+    origin = None
+    right_vec = None
+    back_vec = None
+
+    if existing_ctx is not None:
+        right_vec = existing_ctx["right_vec"]
+        back_vec = existing_ctx["back_vec"]
+        origin = existing_ctx["door_start_pt"]
+    else:
+        # Prompt user for front-left exterior placement point
+        try:
+            with forms.WarningBar(title="Pick front-left exterior corner of Walk-In Cooler"):
+                origin = uidoc.Selection.PickPoint("Pick front-left exterior corner of Walk-In Cooler")
+        except OperationCanceledException:
+            return
+        except Exception:
+            forms.alert(
+                "Unable to pick point in the current view. Switch to a Floor Plan or 3D view with an active work plane.\n\n{0}".format(
+                    traceback.format_exc()
+                ),
+                exitscript=True,
+            )
+            return
+
+    try:
+        result = build_walkin_cooler(
+            vm, origin, level, right_vec=right_vec, back_vec=back_vec, existing_ctx=existing_ctx
+        )
+        summary = (
+            "Group: {group_name}\n"
+            "Clear Interior Size: {clear_dims}\n"
+            "Exterior Size: {ext_dims}\n"
+            "Doors: {door_count} x {door_label}\n"
+            "Door Panel: {door_panel_status}\n"
+            "Hinge / Opposite Offsets: {hinge_offsets}\n"
+            "Side Walk-In Door: {side_door_status}\n"
+            "Back Wall Shelving Units: {shelving_count}\n"
+            "Floor: 1/4\" Quarry Tile (6\"x6\" Pattern)\n"
+            "Ceiling Lights: {light_count} ({circuit_status})\n"
+            "Door Mullion Lights: {door_light_count} ({door_circuit_status})\n"
+            "Occupancy Sensor: {sensor_status}\n"
+            "Door Switch: {switch_status}"
+        ).format(**result)
+        title = "Walk-In Cooler Updated" if result.get("is_update") else "Walk-In Cooler Created"
+        TaskDialog.Show(title, summary)
+    except Exception:
+        forms.alert("Failed to create Walk-In Cooler:\n\n{0}".format(traceback.format_exc()))
+
+
+if __name__ == "__main__":
     main()

@@ -1,0 +1,626 @@
+# -*- coding: utf-8 -*-
+"""
+MVVM ViewModel and standard product catalog data for Walk-In Cooler Builder.
+Compatible with IronPython 2.7 (pyRevit) and CPython 3 (unit tests).
+"""
+
+import math
+
+try:
+    import clr
+    clr.AddReference("System")
+    from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs
+    _HAS_WPF_INPC = True
+except Exception:
+    INotifyPropertyChanged = object
+    PropertyChangedEventArgs = None
+    _HAS_WPF_INPC = False
+
+
+class ViewModelBase(INotifyPropertyChanged):
+    """Base ViewModel implementing INotifyPropertyChanged."""
+
+    def __init__(self):
+        self._property_changed_handlers = []
+
+    def add_PropertyChanged(self, handler):
+        if handler not in self._property_changed_handlers:
+            self._property_changed_handlers.append(handler)
+
+    def remove_PropertyChanged(self, handler):
+        if handler in self._property_changed_handlers:
+            self._property_changed_handlers.remove(handler)
+
+    def OnPropertyChanged(self, prop_name):
+        if not self._property_changed_handlers:
+            return
+        args = PropertyChangedEventArgs(prop_name) if PropertyChangedEventArgs is not None else prop_name
+        for handler in list(self._property_changed_handlers):
+            try:
+                handler(self, args)
+            except Exception:
+                pass
+
+
+class CatalogOption(object):
+    """Simple bindable catalog option item."""
+
+    def __init__(self, label, **kwargs):
+        self.Label = label
+        for key, value in kwargs.items():
+            setattr(self, key, value)
+
+    def __repr__(self):
+        return "<CatalogOption {0}>".format(self.Label)
+
+
+# Standard commercial glass display door dimensions (Anthony International & Styleline/Ardco)
+STANDARD_DOOR_SIZES = [
+    CatalogOption('24" x 67" — Anthony/Styleline Low Profile', width_in=24.0, height_in=67.0, width_ft=24.0 / 12.0, height_ft=67.0 / 12.0),
+    CatalogOption('24" x 75" — Anthony/Styleline Narrow', width_in=24.0, height_in=75.0, width_ft=24.0 / 12.0, height_ft=75.0 / 12.0),
+    CatalogOption('24" x 79" — Anthony Tall Narrow', width_in=24.0, height_in=79.0, width_ft=24.0 / 12.0, height_ft=79.0 / 12.0),
+    CatalogOption('26" x 75" — Styleline/Ardco Standard', width_in=26.0, height_in=75.0, width_ft=26.0 / 12.0, height_ft=75.0 / 12.0),
+    CatalogOption('28" x 75" — Anthony Medium', width_in=28.0, height_in=75.0, width_ft=28.0 / 12.0, height_ft=75.0 / 12.0),
+    CatalogOption('30" x 67" — Anthony Low Profile', width_in=30.0, height_in=67.0, width_ft=30.0 / 12.0, height_ft=67.0 / 12.0),
+    CatalogOption('30" x 72" — Styleline Standard', width_in=30.0, height_in=72.0, width_ft=30.0 / 12.0, height_ft=72.0 / 12.0),
+    CatalogOption('30" x 75" — Anthony/Styleline Standard (Most Common)', width_in=30.0, height_in=75.0, width_ft=30.0 / 12.0, height_ft=75.0 / 12.0),
+    CatalogOption('30" x 79" — Anthony Tall Merchandising', width_in=30.0, height_in=79.0, width_ft=30.0 / 12.0, height_ft=79.0 / 12.0),
+    CatalogOption('30" x 80" — Styleline/Ardco Tall', width_in=30.0, height_in=80.0, width_ft=30.0 / 12.0, height_ft=80.0 / 12.0),
+    CatalogOption('36" x 75" — Wide / ADA Specialty', width_in=36.0, height_in=75.0, width_ft=36.0 / 12.0, height_ft=75.0 / 12.0),
+    CatalogOption('36" x 79" — Wide Tall Specialty', width_in=36.0, height_in=79.0, width_ft=36.0 / 12.0, height_ft=79.0 / 12.0),
+]
+
+PANEL_THICKNESS_OPTIONS = [
+    CatalogOption('4" (Standard Cooler - R-28)', thickness_in=4.0, thickness_ft=4.0 / 12.0),
+    CatalogOption('5" (High-Efficiency Cooler - R-35)', thickness_in=5.0, thickness_ft=5.0 / 12.0),
+    CatalogOption('6" (Freezer / Heavy Duty - R-42)', thickness_in=6.0, thickness_ft=6.0 / 12.0),
+]
+
+CEILING_HEIGHT_OPTIONS = [
+    CatalogOption("7'-0\" (Standard Low)", height_ft=7.0),
+    CatalogOption("8'-0\" (Standard)", height_ft=8.0),
+    CatalogOption("9'-0\" (Standard High)", height_ft=9.0),
+]
+
+LIGHT_SPACING_OPTIONS = [
+    CatalogOption("6'-0\" O.C.", spacing_ft=6.0),
+    CatalogOption("8'-0\" O.C. (Standard)", spacing_ft=8.0),
+    CatalogOption("10'-0\" O.C.", spacing_ft=10.0),
+    CatalogOption("12'-0\" O.C.", spacing_ft=12.0),
+]
+
+HINGE_SIDE_OPTIONS = [
+    CatalogOption('Left Hinge Side (1\'-6" Left / 1\'-0" Right)', left_ft=1.5, right_ft=1.0),
+    CatalogOption('Right Hinge Side (1\'-0" Left / 1\'-6" Right)', left_ft=1.0, right_ft=1.5),
+]
+
+SIDE_DOOR_OPTIONS = [
+    CatalogOption("Left Wall (Centered)", wall="Left"),
+    CatalogOption("Right Wall (Centered)", wall="Right"),
+    CatalogOption("None", wall=None),
+]
+
+MIN_CLEAR_DEPTH_FT = 7.5  # 7'-6" minimum clear interior depth
+
+
+def format_feet_inches(feet_val):
+    """Format decimal feet into clean feet-inches display string."""
+    if feet_val is None or feet_val < 0:
+        return "0'-0\""
+    total_inches = int(round(feet_val * 12.0))
+    feet = total_inches // 12
+    inches = total_inches % 12
+    return "{0}'-{1}\"".format(feet, inches)
+
+
+def compute_light_offsets(interior_width_ft, interior_depth_ft, spacing_ft):
+    """
+    Compute centered vapor-tight fixture (x, y) offsets relative to interior box corner (0, 0).
+    Places fixtures down the central aisle(s) spaced evenly at <= spacing_ft O.C.
+    """
+    if interior_width_ft <= 0.5 or interior_depth_ft <= 0.5 or spacing_ft <= 0.5:
+        return []
+
+    # Determine number of fixtures along the width (aisle runs parallel to door bank)
+    nx = max(1, int(math.ceil(interior_width_ft / spacing_ft)))
+    # If box is very deep (> 10'), add rows along depth as well
+    ny = max(1, int(math.ceil(interior_depth_ft / max(spacing_ft, 10.0))))
+
+    step_x = interior_width_ft / float(nx)
+    step_y = interior_depth_ft / float(ny)
+
+    points = []
+    for iy in range(ny):
+        py = (iy + 0.5) * step_y
+        for ix in range(nx):
+            px = (ix + 0.5) * step_x
+            points.append((px, py))
+    return points
+
+
+class WalkinCoolerViewModel(ViewModelBase):
+    """ViewModel for configuring a Walk-In Cooler assembly."""
+
+    def __init__(
+        self,
+        lighting_families=None,
+        side_door_families=None,
+        display_door_families=None,
+        is_update_mode=False,
+        initial_status=None,
+    ):
+        super(WalkinCoolerViewModel, self).__init__()
+        self._is_update_mode = bool(is_update_mode)
+
+        self._door_size_options = list(STANDARD_DOOR_SIZES)
+        # Default to 30" x 75" (index 7)
+        self._selected_door_size = self._door_size_options[7]
+
+        self._door_count = "5"
+        self._clear_depth_ft = "8.0"
+
+        self._panel_thickness_options = list(PANEL_THICKNESS_OPTIONS)
+        # Default to 5" (index 1)
+        self._selected_panel_thickness = self._panel_thickness_options[1]
+
+        self._ceiling_height_options = list(CEILING_HEIGHT_OPTIONS)
+        # Default to 8'-0" (index 1)
+        self._selected_ceiling_height = self._ceiling_height_options[1]
+
+        self._light_spacing_options = list(LIGHT_SPACING_OPTIONS)
+        # Default to 8'-0" O.C. (index 1)
+        self._selected_light_spacing = self._light_spacing_options[1]
+
+        self._hinge_side_options = list(HINGE_SIDE_OPTIONS)
+        # Default to Left Hinge Side (1'-6" Left / 1'-0" Right)
+        self._selected_hinge_side = self._hinge_side_options[0]
+
+        self._side_door_options = list(SIDE_DOOR_OPTIONS)
+        # Default to Left Wall (Centered)
+        self._selected_side_door = self._side_door_options[0]
+
+        if side_door_families:
+            self._side_door_family_options = list(side_door_families)
+        else:
+            self._side_door_family_options = [
+                CatalogOption("Walk_in_Door-ELT_Custom_Coolers-Single_Swing-Left_Hinge", symbol_id=None)
+            ]
+        self._selected_side_door_family = self._select_default_lighting_family(
+            self._side_door_family_options,
+            ("walk_in_door-elt", "left_hinge", "cooler", "door"),
+        )
+
+        if display_door_families:
+            self._display_door_family_options = list(display_door_families)
+        else:
+            self._display_door_family_options = [
+                CatalogOption("Door CW - Single - Cooler Door", symbol_id=None)
+            ]
+        self._selected_display_door_family = self._select_default_lighting_family(
+            self._display_door_family_options,
+            ("door cw - single - cooler door", "cooler", "door cw"),
+        )
+
+        self._add_back_shelving = True
+        self._add_lights = True
+        self._create_circuit = True
+        self._add_door_lights = True
+        self._create_door_light_circuit = True
+
+        if lighting_families:
+            self._lighting_family_options = list(lighting_families)
+            self._door_lighting_family_options = list(lighting_families)
+        else:
+            self._lighting_family_options = [
+                CatalogOption("None found in project (Load Vapor-Tight fixture)", symbol_id=None)
+            ]
+            self._door_lighting_family_options = [
+                CatalogOption("None found in project (Load Tube/Strip fixture)", symbol_id=None)
+            ]
+        self._selected_lighting_family = self._select_default_lighting_family(
+            self._lighting_family_options,
+            ("wtz", "vapor", "vaportight", "vapor-tight", "cooler", "wet", "led"),
+        )
+        self._selected_door_lighting_family = self._select_default_lighting_family(
+            self._door_lighting_family_options,
+            ("wtz", "strip", "tube", "linear", "mullion", "vapor", "led"),
+        )
+
+        if initial_status:
+            self._status_text = initial_status
+        elif self._is_update_mode:
+            self._status_text = "Updating selected Walk-In Cooler layout (preserving orientation)."
+        else:
+            self._status_text = "Configure Walk-In Cooler specifications and click Place."
+
+    @staticmethod
+    def _select_default_lighting_family(options, keywords=None):
+        """Prefer a matching lighting family if present."""
+        if keywords is None:
+            keywords = ("wtz", "vapor", "vaportight", "vapor-tight", "cooler", "strip", "wet", "led")
+        for kw in keywords:
+            for opt in options:
+                label_lower = getattr(opt, "Label", "").lower()
+                if kw in label_lower:
+                    return opt
+        return options[0] if options else None
+
+    def _notify_summary_changed(self):
+        for prop in (
+            "DoorBankWidthDisplay",
+            "ClearInteriorDimensionsDisplay",
+            "ExteriorDimensionsDisplay",
+            "EstimatedLightCountDisplay",
+            "ValidationMessage",
+            "HasValidationMessage",
+            "CanCreate",
+        ):
+            self.OnPropertyChanged(prop)
+
+    # --- Catalog Collections ---
+
+    @property
+    def DoorSizeOptions(self):
+        return self._door_size_options
+
+    @property
+    def PanelThicknessOptions(self):
+        return self._panel_thickness_options
+
+    @property
+    def CeilingHeightOptions(self):
+        return self._ceiling_height_options
+
+    @property
+    def LightSpacingOptions(self):
+        return self._light_spacing_options
+
+    @property
+    def LightingFamilyOptions(self):
+        return self._lighting_family_options
+
+    @property
+    def HingeSideOptions(self):
+        return self._hinge_side_options
+
+    @property
+    def SideDoorOptions(self):
+        return self._side_door_options
+
+    @property
+    def SideDoorFamilyOptions(self):
+        return self._side_door_family_options
+
+    @property
+    def DisplayDoorFamilyOptions(self):
+        return self._display_door_family_options
+
+    @property
+    def DoorLightingFamilyOptions(self):
+        return self._door_lighting_family_options
+
+    # --- User Selections ---
+
+    @property
+    def SelectedDoorSize(self):
+        return self._selected_door_size
+
+    @SelectedDoorSize.setter
+    def SelectedDoorSize(self, value):
+        if value is not None and value != self._selected_door_size:
+            self._selected_door_size = value
+            self.OnPropertyChanged("SelectedDoorSize")
+            self._notify_summary_changed()
+
+    @property
+    def DoorCount(self):
+        return self._door_count
+
+    @DoorCount.setter
+    def DoorCount(self, value):
+        str_val = "" if value is None else str(value)
+        if str_val != self._door_count:
+            self._door_count = str_val
+            self.OnPropertyChanged("DoorCount")
+            self._notify_summary_changed()
+
+    @property
+    def ClearDepthFt(self):
+        return self._clear_depth_ft
+
+    @ClearDepthFt.setter
+    def ClearDepthFt(self, value):
+        str_val = "" if value is None else str(value)
+        if str_val != self._clear_depth_ft:
+            self._clear_depth_ft = str_val
+            self.OnPropertyChanged("ClearDepthFt")
+            self._notify_summary_changed()
+
+    @property
+    def SelectedPanelThickness(self):
+        return self._selected_panel_thickness
+
+    @SelectedPanelThickness.setter
+    def SelectedPanelThickness(self, value):
+        if value is not None and value != self._selected_panel_thickness:
+            self._selected_panel_thickness = value
+            self.OnPropertyChanged("SelectedPanelThickness")
+            self._notify_summary_changed()
+
+    @property
+    def SelectedCeilingHeight(self):
+        return self._selected_ceiling_height
+
+    @SelectedCeilingHeight.setter
+    def SelectedCeilingHeight(self, value):
+        if value is not None and value != self._selected_ceiling_height:
+            self._selected_ceiling_height = value
+            self.OnPropertyChanged("SelectedCeilingHeight")
+            self._notify_summary_changed()
+
+    @property
+    def SelectedLightSpacing(self):
+        return self._selected_light_spacing
+
+    @SelectedLightSpacing.setter
+    def SelectedLightSpacing(self, value):
+        if value is not None and value != self._selected_light_spacing:
+            self._selected_light_spacing = value
+            self.OnPropertyChanged("SelectedLightSpacing")
+            self._notify_summary_changed()
+
+    @property
+    def SelectedHingeSide(self):
+        return self._selected_hinge_side
+
+    @SelectedHingeSide.setter
+    def SelectedHingeSide(self, value):
+        if value is not None and value != self._selected_hinge_side:
+            self._selected_hinge_side = value
+            self.OnPropertyChanged("SelectedHingeSide")
+            self._notify_summary_changed()
+
+    @property
+    def SelectedSideDoor(self):
+        return self._selected_side_door
+
+    @SelectedSideDoor.setter
+    def SelectedSideDoor(self, value):
+        if value is not None and value != self._selected_side_door:
+            self._selected_side_door = value
+            self.OnPropertyChanged("SelectedSideDoor")
+            self._notify_summary_changed()
+
+    @property
+    def SelectedSideDoorFamily(self):
+        return self._selected_side_door_family
+
+    @SelectedSideDoorFamily.setter
+    def SelectedSideDoorFamily(self, value):
+        if value is not None and value != self._selected_side_door_family:
+            self._selected_side_door_family = value
+            self.OnPropertyChanged("SelectedSideDoorFamily")
+
+    @property
+    def SelectedDisplayDoorFamily(self):
+        return self._selected_display_door_family
+
+    @SelectedDisplayDoorFamily.setter
+    def SelectedDisplayDoorFamily(self, value):
+        if value is not None and value != self._selected_display_door_family:
+            self._selected_display_door_family = value
+            self.OnPropertyChanged("SelectedDisplayDoorFamily")
+
+    @property
+    def AddBackShelving(self):
+        return self._add_back_shelving
+
+    @AddBackShelving.setter
+    def AddBackShelving(self, value):
+        bool_val = bool(value)
+        if bool_val != self._add_back_shelving:
+            self._add_back_shelving = bool_val
+            self.OnPropertyChanged("AddBackShelving")
+
+    @property
+    def AddLights(self):
+        return self._add_lights
+
+    @AddLights.setter
+    def AddLights(self, value):
+        bool_val = bool(value)
+        if bool_val != self._add_lights:
+            self._add_lights = bool_val
+            self.OnPropertyChanged("AddLights")
+            self._notify_summary_changed()
+
+    @property
+    def CreateCircuit(self):
+        return self._create_circuit
+
+    @CreateCircuit.setter
+    def CreateCircuit(self, value):
+        bool_val = bool(value)
+        if bool_val != self._create_circuit:
+            self._create_circuit = bool_val
+            self.OnPropertyChanged("CreateCircuit")
+
+    @property
+    def SelectedLightingFamily(self):
+        return self._selected_lighting_family
+
+    @SelectedLightingFamily.setter
+    def SelectedLightingFamily(self, value):
+        if value != self._selected_lighting_family:
+            self._selected_lighting_family = value
+            self.OnPropertyChanged("SelectedLightingFamily")
+            self._notify_summary_changed()
+
+    @property
+    def AddDoorLights(self):
+        return self._add_door_lights
+
+    @AddDoorLights.setter
+    def AddDoorLights(self, value):
+        bool_val = bool(value)
+        if bool_val != self._add_door_lights:
+            self._add_door_lights = bool_val
+            self.OnPropertyChanged("AddDoorLights")
+            self._notify_summary_changed()
+
+    @property
+    def CreateDoorLightCircuit(self):
+        return self._create_door_light_circuit
+
+    @CreateDoorLightCircuit.setter
+    def CreateDoorLightCircuit(self, value):
+        bool_val = bool(value)
+        if bool_val != self._create_door_light_circuit:
+            self._create_door_light_circuit = bool_val
+            self.OnPropertyChanged("CreateDoorLightCircuit")
+
+    @property
+    def SelectedDoorLightingFamily(self):
+        return self._selected_door_lighting_family
+
+    @SelectedDoorLightingFamily.setter
+    def SelectedDoorLightingFamily(self, value):
+        if value != self._selected_door_lighting_family:
+            self._selected_door_lighting_family = value
+            self.OnPropertyChanged("SelectedDoorLightingFamily")
+            self._notify_summary_changed()
+
+    @property
+    def StatusText(self):
+        return self._status_text
+
+    @StatusText.setter
+    def StatusText(self, value):
+        str_val = "" if value is None else str(value)
+        if str_val != self._status_text:
+            self._status_text = str_val
+            self.OnPropertyChanged("StatusText")
+
+    # --- Parsing & Validation Helpers ---
+
+    def get_parsed_door_count(self):
+        try:
+            val = int(str(self._door_count).strip())
+            return val if val > 0 else None
+        except Exception:
+            return None
+
+    def get_parsed_clear_depth_ft(self):
+        try:
+            val = float(str(self._clear_depth_ft).strip())
+            return val if val > 0.0 else None
+        except Exception:
+            return None
+
+    def _validate(self):
+        door_count = self.get_parsed_door_count()
+        if door_count is None or door_count < 1 or door_count > 50:
+            return "Enter a valid number of doors (1 - 50)."
+
+        clear_d = self.get_parsed_clear_depth_ft()
+        if clear_d is None or clear_d < MIN_CLEAR_DEPTH_FT:
+            return "Clear interior depth must be at least 7.5 ft (7'-6\")."
+
+        door_h = self._selected_door_size.height_ft if self._selected_door_size else 6.25
+        ceil_h = self._selected_ceiling_height.height_ft if self._selected_ceiling_height else 8.0
+        if ceil_h < door_h + 0.25:
+            return "Ceiling height ({0}) must exceed door height ({1}) by at least 3\".".format(
+                format_feet_inches(ceil_h), format_feet_inches(door_h)
+            )
+
+        return ""
+
+    # --- Computed Summary Properties ---
+
+    @property
+    def DoorBankWidthDisplay(self):
+        door_count = self.get_parsed_door_count()
+        if not door_count or not self._selected_door_size:
+            return "—"
+        bank_w = door_count * self._selected_door_size.width_ft
+        return "{0} ({1} doors @ {2:.0f}\")".format(
+            format_feet_inches(bank_w),
+            door_count,
+            self._selected_door_size.width_in,
+        )
+
+    @property
+    def ClearInteriorDimensionsDisplay(self):
+        door_count = self.get_parsed_door_count()
+        clear_d = self.get_parsed_clear_depth_ft()
+        if not door_count or not clear_d or not self._selected_door_size or not self._selected_ceiling_height or not self._selected_hinge_side:
+            return "—"
+        bank_w = door_count * self._selected_door_size.width_ft
+        clear_w = bank_w + self._selected_hinge_side.left_ft + self._selected_hinge_side.right_ft
+        ceil_h = self._selected_ceiling_height.height_ft
+        return "{0} W x {1} D x {2} H (Clear)".format(
+            format_feet_inches(clear_w),
+            format_feet_inches(clear_d),
+            format_feet_inches(ceil_h),
+        )
+
+    @property
+    def ExteriorDimensionsDisplay(self):
+        door_count = self.get_parsed_door_count()
+        clear_d = self.get_parsed_clear_depth_ft()
+        if not door_count or not clear_d or not self._selected_door_size or not self._selected_panel_thickness or not self._selected_ceiling_height or not self._selected_hinge_side:
+            return "—"
+        bank_w = door_count * self._selected_door_size.width_ft
+        clear_w = bank_w + self._selected_hinge_side.left_ft + self._selected_hinge_side.right_ft
+        panel_t = self._selected_panel_thickness.thickness_ft
+        ext_w = clear_w + (2.0 * panel_t)
+        ext_d = clear_d + (2.0 * panel_t)
+        ceil_h = self._selected_ceiling_height.height_ft
+        return "{0} W x {1} D x {2} H (Exterior)".format(
+            format_feet_inches(ext_w),
+            format_feet_inches(ext_d),
+            format_feet_inches(ceil_h),
+        )
+
+    @property
+    def EstimatedLightCountDisplay(self):
+        door_count = self.get_parsed_door_count()
+        clear_d = self.get_parsed_clear_depth_ft()
+        if not door_count or not clear_d or not self._selected_door_size or not self._selected_light_spacing or not self._selected_hinge_side:
+            return "—"
+
+        parts = []
+        if self._add_lights:
+            clear_w = (door_count * self._selected_door_size.width_ft) + self._selected_hinge_side.left_ft + self._selected_hinge_side.right_ft
+            pts = compute_light_offsets(clear_w, clear_d, self._selected_light_spacing.spacing_ft)
+            has_sym = self._selected_lighting_family is not None and getattr(self._selected_lighting_family, "symbol_id", None) is not None
+            suffix = "" if has_sym else " (no family)"
+            parts.append("{0} ceiling{1}".format(len(pts), suffix))
+        else:
+            parts.append("Ceiling: Off")
+
+        if self._add_door_lights:
+            mullion_count = door_count + 1
+            has_door_sym = self._selected_door_lighting_family is not None and getattr(self._selected_door_lighting_family, "symbol_id", None) is not None
+            suffix = "" if has_door_sym else " (no family)"
+            parts.append("{0} door vertical{1}".format(mullion_count, suffix))
+        else:
+            parts.append("Doors: Off")
+
+        return "  |  ".join(parts)
+
+    @property
+    def ValidationMessage(self):
+        return self._validate()
+
+    @property
+    def HasValidationMessage(self):
+        return bool(self._validate())
+
+    @property
+    def CanCreate(self):
+        return not bool(self._validate())
+
+    @property
+    def ActionButtonText(self):
+        return "Update Walk-In Cooler" if self._is_update_mode else "Place Walk-In Cooler"
