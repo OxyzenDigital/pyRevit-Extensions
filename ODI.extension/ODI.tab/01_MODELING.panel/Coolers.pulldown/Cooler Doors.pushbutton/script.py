@@ -448,6 +448,58 @@ def _door_mullion_depth(curtain_type):
     return DEFAULT_MULLION_DEPTH_FT
 
 
+def _solid_z_extents(inst):
+    """(min_z, max_z) of an instance's visible solid geometry; falls back to its bounding box.
+
+    Lighting families often carry photometric/emitter boxes that inflate the
+    BoundingBox, so the real solids are measured first.
+    """
+    zs = []
+    try:
+        opt = Options()
+        opt.IncludeNonVisibleObjects = False
+        stack = list(inst.get_Geometry(opt) or [])
+        while stack:
+            g = stack.pop()
+            if isinstance(g, GeometryInstance):
+                stack.extend(list(g.GetInstanceGeometry()))
+            elif isinstance(g, Solid) and g.Volume > 1e-9:
+                b = g.GetBoundingBox()
+                tr = b.Transform
+                for p in (b.Min, b.Max, XYZ(b.Min.X, b.Min.Y, b.Max.Z), XYZ(b.Max.X, b.Max.Y, b.Min.Z)):
+                    zs.append(tr.OfPoint(p).Z)
+    except Exception:
+        zs = []
+    if not zs:
+        bb = inst.get_BoundingBox(None)
+        if bb is None:
+            return None
+        return bb.Min.Z, bb.Max.Z
+    return min(zs), max(zs)
+
+
+def _fit_vertical_light(inst, top_z, floor_z):
+    """Move a vertical door light so its top sits at the door head (top_z), never below floor_z.
+
+    Measured from the placed geometry, so it holds whatever the fixture length or
+    where the family's insertion point is (e.g. after editing the family to 6').
+    If the light is taller than the door, the bottom is kept at the floor instead.
+    """
+    doc.Regenerate()
+    ext = _solid_z_extents(inst)
+    if ext is None:
+        return
+    z_min, z_max = ext
+    dz = top_z - z_max
+    if z_min + dz < floor_z:
+        dz = floor_z - z_min
+    if abs(dz) > 1e-4:
+        try:
+            ElementTransformUtils.MoveElement(doc, inst.Id, XYZ(0.0, 0.0, dz))
+        except Exception:
+            pass
+
+
 def door_light_plane_name(cooler_id):
     return "ODI Cooler {0} - Door Lights".format(cooler_id)
 
@@ -2144,6 +2196,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                                 door_light_sym, mull, frame.back_vec, dl_pt, XYZ.BasisZ, level, center_z, frame=frame
                             )
                         if dl_inst is not None:
+                            _fit_vertical_light(dl_inst, z0 + door_h, z0)
                             _tag_element(dl_inst, cooler_id, "DOOR_LIGHT")
                             created_model_ids.Add(dl_inst.Id)
                             placed_door_light_ids.Add(dl_inst.Id)
