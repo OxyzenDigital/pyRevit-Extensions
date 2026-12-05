@@ -112,6 +112,33 @@ DEFAULT_FRAME_EXTRA_FT = 2.5 / 12.0
 DEFAULT_LIGHTS_PER_OUTLET = 8
 
 
+# Cambro Camshelving Premium (stationary starter units) placed behind the doors.
+# Cambro's "Width" is the front-to-back depth.
+SHELF_DEPTH_OPTIONS = [
+    CatalogOption('18" Deep', depth_in=18),
+    CatalogOption('21" Deep', depth_in=21),
+    CatalogOption('24" Deep', depth_in=24),
+]
+SHELF_HEIGHT_OPTIONS = [
+    CatalogOption('64" High', height_in=64),
+    CatalogOption('72" High', height_in=72),
+    CatalogOption('84" High', height_in=84),
+]
+SHELF_MIX_OPTIONS = [
+    CatalogOption("4 Shelves - All Vented (V4)", code="V4"),
+    CatalogOption("4 Shelves - 3 Vented + 1 Solid (VS4)", code="VS4"),
+    CatalogOption("5 Shelves - All Vented (V5)", code="V5"),
+    CatalogOption("5 Shelves - 4 Vented + 1 Solid (VS5)", code="VS5"),
+]
+CAMSHELVING_LENGTHS_IN = (24, 30, 36, 42, 48, 54, 60, 72)
+
+
+def door_shelf_length_in(door_width_in):
+    """Longest Camshelving length that fits one door opening (min 24")."""
+    fits = [l for l in CAMSHELVING_LENGTHS_IN if l <= door_width_in + 1e-6]
+    return fits[-1] if fits else CAMSHELVING_LENGTHS_IN[0]
+
+
 def outlet_count(door_light_count, lights_per_outlet):
     """Number of box-top outlets needed for door_light_count lights."""
     if door_light_count <= 0 or not lights_per_outlet or lights_per_outlet <= 0:
@@ -228,6 +255,16 @@ class WalkinCoolerViewModel(ViewModelBase):
         )
 
         self._add_back_shelving = True
+
+        # Camshelving units behind the display doors (one per door).
+        # Default CPU243072V4: 24" deep x 30" long x 72" high, 4 vented shelves.
+        self._add_door_shelving = True
+        self._shelf_depth_options = list(SHELF_DEPTH_OPTIONS)
+        self._selected_shelf_depth = self._shelf_depth_options[2]
+        self._shelf_height_options = list(SHELF_HEIGHT_OPTIONS)
+        self._selected_shelf_height = self._shelf_height_options[1]
+        self._shelf_mix_options = list(SHELF_MIX_OPTIONS)
+        self._selected_shelf_mix = self._shelf_mix_options[0]
         self._add_lights = True
         self._create_circuit = True
         self._add_door_lights = True
@@ -351,6 +388,7 @@ class WalkinCoolerViewModel(ViewModelBase):
         if value is not None and value != self._selected_door_size:
             self._selected_door_size = value
             self.OnPropertyChanged("SelectedDoorSize")
+            self.OnPropertyChanged("DoorShelvingDisplay")
             self._notify_summary_changed()
 
     @property
@@ -462,6 +500,80 @@ class WalkinCoolerViewModel(ViewModelBase):
         if bool_val != self._add_back_shelving:
             self._add_back_shelving = bool_val
             self.OnPropertyChanged("AddBackShelving")
+
+    @property
+    def AddDoorShelving(self):
+        return self._add_door_shelving
+
+    @AddDoorShelving.setter
+    def AddDoorShelving(self, value):
+        bool_val = bool(value)
+        if bool_val != self._add_door_shelving:
+            self._add_door_shelving = bool_val
+            self.OnPropertyChanged("AddDoorShelving")
+            self._notify_summary_changed()
+
+    @property
+    def ShelfDepthOptions(self):
+        return self._shelf_depth_options
+
+    @property
+    def SelectedShelfDepth(self):
+        return self._selected_shelf_depth
+
+    @SelectedShelfDepth.setter
+    def SelectedShelfDepth(self, value):
+        if value is not None and value != self._selected_shelf_depth:
+            self._selected_shelf_depth = value
+            self.OnPropertyChanged("SelectedShelfDepth")
+            self.OnPropertyChanged("DoorShelvingDisplay")
+            self._notify_summary_changed()
+
+    @property
+    def ShelfHeightOptions(self):
+        return self._shelf_height_options
+
+    @property
+    def SelectedShelfHeight(self):
+        return self._selected_shelf_height
+
+    @SelectedShelfHeight.setter
+    def SelectedShelfHeight(self, value):
+        if value is not None and value != self._selected_shelf_height:
+            self._selected_shelf_height = value
+            self.OnPropertyChanged("SelectedShelfHeight")
+            self.OnPropertyChanged("DoorShelvingDisplay")
+            self._notify_summary_changed()
+
+    @property
+    def ShelfMixOptions(self):
+        return self._shelf_mix_options
+
+    @property
+    def SelectedShelfMix(self):
+        return self._selected_shelf_mix
+
+    @SelectedShelfMix.setter
+    def SelectedShelfMix(self, value):
+        if value is not None and value != self._selected_shelf_mix:
+            self._selected_shelf_mix = value
+            self.OnPropertyChanged("SelectedShelfMix")
+            self.OnPropertyChanged("DoorShelvingDisplay")
+
+    def get_door_shelf_spec(self):
+        """(depth_in, length_in, height_in, code) for the units behind the doors."""
+        door_w_in = self._selected_door_size.width_in if self._selected_door_size else 30.0
+        return (
+            self._selected_shelf_depth.depth_in,
+            door_shelf_length_in(door_w_in),
+            self._selected_shelf_height.height_in,
+            self._selected_shelf_mix.code,
+        )
+
+    @property
+    def DoorShelvingDisplay(self):
+        d, l, h, code = self.get_door_shelf_spec()
+        return "CPU{0:02d}{1:02d}{2:02d}{3} - {1}\" long to match each door, one unit per door".format(d, l, h, code)
 
     @property
     def AddLights(self):
@@ -641,6 +753,13 @@ class WalkinCoolerViewModel(ViewModelBase):
             return "Ceiling height ({0}) must exceed door height ({1}) by at least 3\".".format(
                 format_feet_inches(ceil_h), format_feet_inches(door_h)
             )
+
+        if self._add_door_shelving:
+            sd, _sl, sh, _code = self.get_door_shelf_spec()
+            if sh / 12.0 > ceil_h - (1.0 / 12.0):
+                return "Shelving height ({0}\") must fit under the {1} ceiling.".format(sh, format_feet_inches(ceil_h))
+            if sd / 12.0 + 3.0 > clear_d:
+                return "Clear depth is too shallow for {0}\" deep shelving plus a 3'-0\" aisle.".format(sd)
 
         if self._add_door_lights and self._add_door_outlets:
             lpo = self.get_parsed_lights_per_outlet()

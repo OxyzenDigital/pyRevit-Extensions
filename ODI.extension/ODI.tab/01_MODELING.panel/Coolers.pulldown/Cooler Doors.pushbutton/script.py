@@ -104,6 +104,7 @@ if _LIB_DIR not in sys.path:
     sys.path.insert(0, _LIB_DIR)
 
 import odi_theme
+import camshelving_family
 from data_model import CatalogOption, HINGE_SIDE_OPTIONS, WalkinCoolerViewModel, compute_light_offsets, format_feet_inches, outlet_count
 
 doc = revit.doc
@@ -476,6 +477,26 @@ def _solid_z_extents(inst):
             return None
         return bb.Min.Z, bb.Max.Z
     return min(zs), max(zs)
+
+
+def _solid_v_max(inst, frame):
+    """Deepest point (largest v, into the box) of an instance's solid geometry, or None."""
+    vs = []
+    try:
+        opt = Options()
+        opt.IncludeNonVisibleObjects = False
+        stack = list(inst.get_Geometry(opt) or [])
+        while stack:
+            g = stack.pop()
+            if isinstance(g, GeometryInstance):
+                stack.extend(list(g.GetInstanceGeometry()))
+            elif isinstance(g, Solid) and g.Volume > 1e-9:
+                for edge in g.Edges:
+                    for pt in edge.Tessellate():
+                        vs.append((pt - frame.origin).DotProduct(frame.back_vec))
+    except Exception:
+        vs = []
+    return max(vs) if vs else None
 
 
 def _fit_vertical_light(inst, top_z, floor_z):
@@ -1072,6 +1093,7 @@ def _is_nearby_cooler_element(elem):
         "odi - walkin cooler",
         "cooler doors",
         "egl_open_wire_shelving",
+        "odi - camshelving",
         "walk_in_door-elt",
         "wtz-linear-vapor-tight",
     )
@@ -1489,6 +1511,29 @@ def _prefill_vm_from_context(vm, ctx):
     if is_tagged:
         vm.AddBackShelving = bool(by_role.get("SHELVING"))
 
+    # --- Camshelving behind the doors: depth, height, shelf mix from the type ---
+    if is_tagged:
+        door_shelves = by_role.get("DOOR_SHELF") or []
+        vm.AddDoorShelving = bool(door_shelves)
+        if door_shelves:
+            try:
+                sym = doc.GetElement(door_shelves[0].GetTypeId())
+                d_in = sym.LookupParameter("Depth").AsDouble() * 12.0
+                h_in = sym.LookupParameter("Height").AsDouble() * 12.0
+                opt = _nearest_option(vm.ShelfDepthOptions, "depth_in", d_in, 0.6)
+                if opt is not None:
+                    vm.SelectedShelfDepth = opt
+                opt = _nearest_option(vm.ShelfHeightOptions, "height_in", h_in, 0.6)
+                if opt is not None:
+                    vm.SelectedShelfHeight = opt
+                code = get_element_name(sym)[9:]  # CPU243072 + V4
+                for opt in vm.ShelfMixOptions:
+                    if opt.code == code:
+                        vm.SelectedShelfMix = opt
+                        break
+            except Exception:
+                pass
+
     # --- Ceiling lights: family, spacing, circuit ---
     ceil_lights = by_role.get("CEIL_LIGHT") or ([] if is_tagged else untagged_lights)
     if ceil_lights:
@@ -1767,6 +1812,8 @@ def _find_device_symbol(keywords):
     return None
 
 
+DOOR_SHELF_GAP_FT = 1.0 / 12.0  # clearance behind the mullions / deepest door strip light
+
 MIN_JAMB_FT = 0.5  # narrowest solid panel kept beside a relocated door bank
 
 
@@ -1875,6 +1922,8 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
     side_door_status = "None"
     side_door_info = None
     shelving_count = 0
+    door_shelf_status = "Not requested"
+    door_shelf_count = 0
 
     existing_ceil_sys = None
     existing_door_sys = None
@@ -2204,7 +2253,49 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     except Exception:
                         pass
 
-        # 10a. Box-top outlets for the door lights: surface-mounted on the TOP face of
+        # 10a. Camshelving behind the display doors: one stationary unit per door,
+        # centred on its door opening, front set back behind the mullions and the
+        # door strip lights so the doors and lights stay clear.
+        if vm.AddDoorShelving:
+            shelf_fam = camshelving_family.find_loaded_family(doc)
+            if shelf_fam is None:
+                door_shelf_status = "Skipped (Camshelving family not loaded)"
+            else:
+                s_d, s_l, s_h, s_code = vm.get_door_shelf_spec()
+                shelf_sym = camshelving_family.get_or_create_type(doc, shelf_fam, s_d, s_l, s_h, s_code)
+                if shelf_sym is not None and not shelf_sym.IsActive:
+                    shelf_sym.Activate()
+                doc.Regenerate()
+                b_l, b_r, m_i = mullions
+                mull_u = [door_start_u + 0.5 * b_l]
+                mull_u += [door_start_u + b_l + k * door_w - 0.5 * m_i for k in range(1, door_n)]
+                mull_u.append(door_end_u - 0.5 * b_r)
+                # Clear the back of the mullions and the deepest door strip light.
+                shelf_front_v = half_t + 0.5 * _door_mullion_depth(door_wall_type)
+                for _lu, lid in placed_door_lights_u:
+                    lv = _solid_v_max(doc.GetElement(lid), frame)
+                    if lv is not None and lv < 0.5 * ext_d:
+                        shelf_front_v = max(shelf_front_v, lv)
+                shelf_front_v += DOOR_SHELF_GAP_FT
+                shelf_v = shelf_front_v + 0.5 * s_d / 12.0
+                shelf_errors = []
+                for k in range(door_n):
+                    su = 0.5 * (mull_u[k] + mull_u[k + 1])
+                    s_pt = frame.to_world(su, shelf_v, z0)
+                    try:
+                        s_inst = doc.Create.NewFamilyInstance(s_pt, shelf_sym, level, StructuralType.NonStructural)
+                        frame.rotate_instance(s_inst, s_pt)
+                        _tag_element(s_inst, cooler_id, "DOOR_SHELF")
+                        created_model_ids.Add(s_inst.Id)
+                        door_shelf_count += 1
+                    except Exception as ex:
+                        shelf_errors.append(str(ex))
+                door_shelf_status = "{0} x {1}".format(
+                    door_shelf_count, get_element_name(shelf_sym) if shelf_sym else "?")
+                if shelf_errors:
+                    door_shelf_status += "; " + shelf_errors[0]
+
+        # 10b. Box-top outlets for the door lights: surface-mounted on the TOP face of
         # the insulated ceiling, just behind the door line, one per N door lights
         # (centred over its group) so the strip-light cords can be plugged in from the
         # accessible space above the box.
@@ -2245,7 +2336,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         elif vm.AddDoorLights and vm.AddDoorOutlets:
             outlet_status = "Skipped (no door lights placed)"
 
-        # 10b. Occupancy Sensor (ceiling, center of box) for the vapor-tight light circuit
+        # 10c. Occupancy Sensor (ceiling, center of box) for the vapor-tight light circuit
         sensor_status = "Not placed"
         if vm.AddLights:
             occ_sym = _find_device_symbol(("occupancy", "occ sensor", "motion", "sensor"))
@@ -2262,7 +2353,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
             else:
                 sensor_status = "Skipped (no occupancy sensor family in project)"
 
-        # 10c. Light Switch on exterior face of the entry-door wall, beside the latch side at 48" AFF
+        # 10d. Light Switch on exterior face of the entry-door wall, beside the latch side at 48" AFF
         switch_status = "Not placed"
         if side_door_info is not None:
             sw_sym = _find_device_symbol(("switch",))
@@ -2352,6 +2443,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         "hinge_offsets": "{0} / {1}".format(format_feet_inches(left_jamb), format_feet_inches(right_jamb)),
         "side_door_status": side_door_status,
         "shelving_count": shelving_count,
+        "door_shelf_status": door_shelf_status,
         "light_count": placed_light_ids.Count,
         "circuit_status": circuit_status,
         "door_light_count": placed_door_light_ids.Count,
@@ -2616,6 +2708,17 @@ def main():
     if door_n is None:
         return
 
+    # The shelving family is loaded (or generated from scratch and saved to
+    # _Resources) before the build transaction: LoadFamily can't run inside one.
+    shelf_family_note = ""
+    if vm.AddDoorShelving:
+        try:
+            _fam, how = camshelving_family.ensure_family(doc, HOST_APP.app, _RESOURCES_DIR)
+            if how != "loaded":
+                shelf_family_note = " (family {0})".format(how)
+        except Exception as ex:
+            shelf_family_note = " (family could not be built: {0})".format(ex)
+
     try:
         result = build_walkin_cooler(
             vm, origin, level, right_vec=right_vec, back_vec=back_vec, existing_ctx=existing_ctx, door_n=door_n
@@ -2630,13 +2733,14 @@ def main():
             "Relocated Doors: {relocation_status}\n"
             "Side Walk-In Door: {side_door_status}\n"
             "Back Wall Shelving Units: {shelving_count}\n"
+            "Camshelving Behind Doors: {door_shelf_status}{shelf_family_note}\n"
             "Floor: 1/4\" Quarry Tile (6\"x6\" Pattern)\n"
             "Ceiling Lights: {light_count} ({circuit_status})\n"
             "Door Mullion Lights: {door_light_count} ({door_circuit_status})\n"
             "Box-Top Door Light Outlets: {outlet_status}\n"
             "Occupancy Sensor: {sensor_status}\n"
             "Door Switch: {switch_status}"
-        ).format(relocation_status=relocation_status, **result)
+        ).format(relocation_status=relocation_status, shelf_family_note=shelf_family_note, **result)
         title = "Walk-In Cooler Updated" if result.get("is_update") else "Walk-In Cooler Created"
         TaskDialog.Show(title, summary)
     except Exception:

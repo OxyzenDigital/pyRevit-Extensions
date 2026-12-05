@@ -428,6 +428,41 @@
                                 <CheckBox Content="Arrange Open Wire Shelving Along Back Wall"
                                           IsChecked="{Binding AddBackShelving, Mode=TwoWay}"
                                           Margin="0,8,0,0"/>
+
+                                <CheckBox Content="Place Camshelving Behind Each Display Door"
+                                          IsChecked="{Binding AddDoorShelving, Mode=TwoWay}"
+                                          Margin="0,8,0,0"/>
+                                <StackPanel IsEnabled="{Binding AddDoorShelving}" Margin="18,4,0,0">
+                                    <Grid>
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="10"/>
+                                            <ColumnDefinition Width="*"/>
+                                            <ColumnDefinition Width="10"/>
+                                            <ColumnDefinition Width="1.8*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Depth" Style="{StaticResource FieldLabelStyle}"/>
+                                            <ComboBox ItemsSource="{Binding ShelfDepthOptions}"
+                                                      SelectedItem="{Binding SelectedShelfDepth, Mode=TwoWay}"
+                                                      DisplayMemberPath="Label"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Height" Style="{StaticResource FieldLabelStyle}"/>
+                                            <ComboBox ItemsSource="{Binding ShelfHeightOptions}"
+                                                      SelectedItem="{Binding SelectedShelfHeight, Mode=TwoWay}"
+                                                      DisplayMemberPath="Label"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4">
+                                            <TextBlock Text="Shelves" Style="{StaticResource FieldLabelStyle}"/>
+                                            <ComboBox ItemsSource="{Binding ShelfMixOptions}"
+                                                      SelectedItem="{Binding SelectedShelfMix, Mode=TwoWay}"
+                                                      DisplayMemberPath="Label"/>
+                                        </StackPanel>
+                                    </Grid>
+                                    <TextBlock Text="{Binding DoorShelvingDisplay}" FontSize="11.5"
+                                               Foreground="{DynamicResource CardSubTextBrush}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                                </StackPanel>
                             </StackPanel>
                         </Border>
 
