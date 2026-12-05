@@ -102,15 +102,39 @@ SIDE_DOOR_OPTIONS = [
 
 MIN_CLEAR_DEPTH_FT = 7.5  # 7'-6" minimum clear interior depth
 
+# Door-frame allowance added to (doors x door width) so every door panel is equal:
+# border mullion + border mullion - interior mullion (2.5" for Revit's default
+# 2.5" x 5" rectangular mullion). The script overrides it from the actual
+# curtain wall type via WalkinCoolerViewModel.FrameExtraFt.
+DEFAULT_FRAME_EXTRA_FT = 2.5 / 12.0
+
+# One box-top outlet per this many door mullion lights (lights plug into it).
+DEFAULT_LIGHTS_PER_OUTLET = 8
+
+
+def outlet_count(door_light_count, lights_per_outlet):
+    """Number of box-top outlets needed for door_light_count lights."""
+    if door_light_count <= 0 or not lights_per_outlet or lights_per_outlet <= 0:
+        return 0
+    return int(math.ceil(door_light_count / float(lights_per_outlet)))
+
 
 def format_feet_inches(feet_val):
-    """Format decimal feet into clean feet-inches display string."""
+    """Format decimal feet as feet-inches to the nearest 1/8" (e.g. 27'-8 1/2")."""
     if feet_val is None or feet_val < 0:
         return "0'-0\""
-    total_inches = int(round(feet_val * 12.0))
-    feet = total_inches // 12
-    inches = total_inches % 12
-    return "{0}'-{1}\"".format(feet, inches)
+    total_eighths = int(round(feet_val * 96.0))
+    feet = total_eighths // 96
+    rem = total_eighths % 96
+    inches = rem // 8
+    eighths = rem % 8
+    if eighths == 0:
+        return "{0}'-{1}\"".format(feet, inches)
+    num, den = eighths, 8
+    while num % 2 == 0:
+        num //= 2
+        den //= 2
+    return "{0}'-{1} {2}/{3}\"".format(feet, inches, num, den)
 
 
 def compute_light_offsets(interior_width_ft, interior_depth_ft, spacing_ft):
@@ -146,6 +170,7 @@ class WalkinCoolerViewModel(ViewModelBase):
         lighting_families=None,
         side_door_families=None,
         display_door_families=None,
+        receptacle_families=None,
         is_update_mode=False,
         initial_status=None,
     ):
@@ -158,6 +183,7 @@ class WalkinCoolerViewModel(ViewModelBase):
 
         self._door_count = "5"
         self._clear_depth_ft = "8.0"
+        self._frame_extra_ft = DEFAULT_FRAME_EXTRA_FT
 
         self._panel_thickness_options = list(PANEL_THICKNESS_OPTIONS)
         # Default to 5" (index 1)
@@ -206,6 +232,21 @@ class WalkinCoolerViewModel(ViewModelBase):
         self._create_circuit = True
         self._add_door_lights = True
         self._create_door_light_circuit = True
+
+        # Box-top outlets feeding the door mullion lights (surface-mounted on
+        # top of the insulated ceiling, above the door bank).
+        self._add_door_outlets = True
+        self._lights_per_outlet = str(DEFAULT_LIGHTS_PER_OUTLET)
+        if receptacle_families:
+            self._receptacle_family_options = list(receptacle_families)
+        else:
+            self._receptacle_family_options = [
+                CatalogOption("None found in project (Load a Duplex Receptacle)", symbol_id=None)
+            ]
+        self._selected_receptacle_family = self._select_default_lighting_family(
+            self._receptacle_family_options,
+            ("duplex receptacle : standard", "duplex", "receptacle", "outlet"),
+        )
 
         if lighting_families:
             self._lighting_family_options = list(lighting_families)
@@ -491,6 +532,52 @@ class WalkinCoolerViewModel(ViewModelBase):
             self._notify_summary_changed()
 
     @property
+    def ReceptacleFamilyOptions(self):
+        return self._receptacle_family_options
+
+    @property
+    def SelectedReceptacleFamily(self):
+        return self._selected_receptacle_family
+
+    @SelectedReceptacleFamily.setter
+    def SelectedReceptacleFamily(self, value):
+        if value != self._selected_receptacle_family:
+            self._selected_receptacle_family = value
+            self.OnPropertyChanged("SelectedReceptacleFamily")
+            self._notify_summary_changed()
+
+    @property
+    def AddDoorOutlets(self):
+        return self._add_door_outlets
+
+    @AddDoorOutlets.setter
+    def AddDoorOutlets(self, value):
+        bool_val = bool(value)
+        if bool_val != self._add_door_outlets:
+            self._add_door_outlets = bool_val
+            self.OnPropertyChanged("AddDoorOutlets")
+            self._notify_summary_changed()
+
+    @property
+    def LightsPerOutlet(self):
+        return self._lights_per_outlet
+
+    @LightsPerOutlet.setter
+    def LightsPerOutlet(self, value):
+        str_val = "" if value is None else str(value)
+        if str_val != self._lights_per_outlet:
+            self._lights_per_outlet = str_val
+            self.OnPropertyChanged("LightsPerOutlet")
+            self._notify_summary_changed()
+
+    def get_parsed_lights_per_outlet(self):
+        try:
+            val = int(str(self._lights_per_outlet).strip())
+            return val if val > 0 else None
+        except Exception:
+            return None
+
+    @property
     def StatusText(self):
         return self._status_text
 
@@ -500,6 +587,28 @@ class WalkinCoolerViewModel(ViewModelBase):
         if str_val != self._status_text:
             self._status_text = str_val
             self.OnPropertyChanged("StatusText")
+
+    @property
+    def FrameExtraFt(self):
+        """Mullion allowance (ft) added to the door bank beyond doors x door width."""
+        return self._frame_extra_ft
+
+    @FrameExtraFt.setter
+    def FrameExtraFt(self, value):
+        try:
+            val = max(0.0, float(value))
+        except Exception:
+            return
+        if val != self._frame_extra_ft:
+            self._frame_extra_ft = val
+            self._notify_summary_changed()
+
+    def get_bank_width_ft(self, door_count=None):
+        """Door bank (curtain wall) length: doors x door width + frame mullion allowance."""
+        n = self.get_parsed_door_count() if door_count is None else door_count
+        if not n or not self._selected_door_size:
+            return None
+        return (n * self._selected_door_size.width_ft) + self._frame_extra_ft
 
     # --- Parsing & Validation Helpers ---
 
@@ -533,6 +642,11 @@ class WalkinCoolerViewModel(ViewModelBase):
                 format_feet_inches(ceil_h), format_feet_inches(door_h)
             )
 
+        if self._add_door_lights and self._add_door_outlets:
+            lpo = self.get_parsed_lights_per_outlet()
+            if lpo is None or lpo > 50:
+                return "Enter valid door lights per outlet (1 - 50)."
+
         return ""
 
     # --- Computed Summary Properties ---
@@ -542,7 +656,7 @@ class WalkinCoolerViewModel(ViewModelBase):
         door_count = self.get_parsed_door_count()
         if not door_count or not self._selected_door_size:
             return "—"
-        bank_w = door_count * self._selected_door_size.width_ft
+        bank_w = self.get_bank_width_ft(door_count)
         return "{0} ({1} doors @ {2:.0f}\")".format(
             format_feet_inches(bank_w),
             door_count,
@@ -555,7 +669,7 @@ class WalkinCoolerViewModel(ViewModelBase):
         clear_d = self.get_parsed_clear_depth_ft()
         if not door_count or not clear_d or not self._selected_door_size or not self._selected_ceiling_height or not self._selected_hinge_side:
             return "—"
-        bank_w = door_count * self._selected_door_size.width_ft
+        bank_w = self.get_bank_width_ft(door_count)
         clear_w = bank_w + self._selected_hinge_side.left_ft + self._selected_hinge_side.right_ft
         ceil_h = self._selected_ceiling_height.height_ft
         return "{0} W x {1} D x {2} H (Clear)".format(
@@ -570,7 +684,7 @@ class WalkinCoolerViewModel(ViewModelBase):
         clear_d = self.get_parsed_clear_depth_ft()
         if not door_count or not clear_d or not self._selected_door_size or not self._selected_panel_thickness or not self._selected_ceiling_height or not self._selected_hinge_side:
             return "—"
-        bank_w = door_count * self._selected_door_size.width_ft
+        bank_w = self.get_bank_width_ft(door_count)
         clear_w = bank_w + self._selected_hinge_side.left_ft + self._selected_hinge_side.right_ft
         panel_t = self._selected_panel_thickness.thickness_ft
         ext_w = clear_w + (2.0 * panel_t)
@@ -591,7 +705,7 @@ class WalkinCoolerViewModel(ViewModelBase):
 
         parts = []
         if self._add_lights:
-            clear_w = (door_count * self._selected_door_size.width_ft) + self._selected_hinge_side.left_ft + self._selected_hinge_side.right_ft
+            clear_w = self.get_bank_width_ft(door_count) + self._selected_hinge_side.left_ft + self._selected_hinge_side.right_ft
             pts = compute_light_offsets(clear_w, clear_d, self._selected_light_spacing.spacing_ft)
             has_sym = self._selected_lighting_family is not None and getattr(self._selected_lighting_family, "symbol_id", None) is not None
             suffix = "" if has_sym else " (no family)"
@@ -604,6 +718,10 @@ class WalkinCoolerViewModel(ViewModelBase):
             has_door_sym = self._selected_door_lighting_family is not None and getattr(self._selected_door_lighting_family, "symbol_id", None) is not None
             suffix = "" if has_door_sym else " (no family)"
             parts.append("{0} door vertical{1}".format(mullion_count, suffix))
+            if self._add_door_outlets:
+                n_out = outlet_count(mullion_count, self.get_parsed_lights_per_outlet())
+                has_rec = self._selected_receptacle_family is not None and getattr(self._selected_receptacle_family, "symbol_id", None) is not None
+                parts.append("{0} box-top outlet(s){1}".format(n_out, "" if has_rec else " (no family)"))
         else:
             parts.append("Doors: Off")
 

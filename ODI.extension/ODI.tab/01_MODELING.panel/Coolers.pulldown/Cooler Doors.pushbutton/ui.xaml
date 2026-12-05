@@ -480,6 +480,27 @@
                                               Margin="0,0,0,4"/>
                                     <CheckBox Content="Create Door Lighting Power Circuit"
                                               IsChecked="{Binding CreateDoorLightCircuit, Mode=TwoWay}"/>
+
+                                    <CheckBox Content="Surface-Mount Outlets on Top of Ceiling (above doors)"
+                                              IsChecked="{Binding AddDoorOutlets, Mode=TwoWay}"
+                                              Margin="0,6,0,0"/>
+                                    <Grid IsEnabled="{Binding AddDoorOutlets}" Margin="18,0,0,0">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1.6*"/>
+                                            <ColumnDefinition Width="10"/>
+                                            <ColumnDefinition Width="*"/>
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Outlet Family" Style="{StaticResource FieldLabelStyle}"/>
+                                            <ComboBox ItemsSource="{Binding ReceptacleFamilyOptions}"
+                                                      SelectedItem="{Binding SelectedReceptacleFamily, Mode=TwoWay}"
+                                                      DisplayMemberPath="Label"/>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Door Lights per Outlet" Style="{StaticResource FieldLabelStyle}"/>
+                                            <TextBox Text="{Binding LightsPerOutlet, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>
+                                        </StackPanel>
+                                    </Grid>
                                 </StackPanel>
                             </StackPanel>
                         </Border>
