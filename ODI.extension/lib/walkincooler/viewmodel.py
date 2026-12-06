@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-MVVM ViewModel and standard product catalog data for Walk-In Cooler Builder.
+MVVM ViewModel and standard product catalog data for the Walk-In Cooler window.
 Compatible with IronPython 2.7 (pyRevit) and CPython 3 (unit tests).
+
+WalkinCoolerViewModel: the box, doors, shelving and lighting settings the builder uses.
+CoolerAppViewModel: adds the refrigeration / electrical design inputs the engine uses (loadcalc, rules).
 """
 
 import math
@@ -71,9 +74,9 @@ STANDARD_DOOR_SIZES = [
 ]
 
 PANEL_THICKNESS_OPTIONS = [
-    CatalogOption('4" (Standard Cooler - R-28)', thickness_in=4.0, thickness_ft=4.0 / 12.0),
-    CatalogOption('5" (High-Efficiency Cooler - R-35)', thickness_in=5.0, thickness_ft=5.0 / 12.0),
-    CatalogOption('6" (Freezer / Heavy Duty - R-42)', thickness_in=6.0, thickness_ft=6.0 / 12.0),
+    CatalogOption('4" urethane (R-32 labelled)', thickness_in=4.0, thickness_ft=4.0 / 12.0),
+    CatalogOption('5" urethane (R-40 labelled)', thickness_in=5.0, thickness_ft=5.0 / 12.0),
+    CatalogOption('6" urethane (R-48 labelled)', thickness_in=6.0, thickness_ft=6.0 / 12.0),
 ]
 
 CEILING_HEIGHT_OPTIONS = [
@@ -861,3 +864,130 @@ class WalkinCoolerViewModel(ViewModelBase):
     @property
     def ActionButtonText(self):
         return "Update Walk-In Cooler" if self._is_update_mode else "Place Walk-In Cooler"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Refrigeration / electrical design inputs (engine: loadcalc, electrical, rules)
+# ---------------------------------------------------------------------------------------------------------------------
+def _engine_options():
+    from walkincooler import catalog as C
+    box = [CatalogOption(C.BOX_TYPES[k].label, key=k) for k in C.BOX_TYPE_ORDER]
+    prod = [CatalogOption(C.PRODUCTS[k].label, key=k) for k in C.PRODUCT_ORDER]
+    usage = [CatalogOption(C.USAGE[k][0], key=k) for k in ("light", "typical", "heavy")]
+    refr = [CatalogOption(u"{0} (GWP {1:,.0f}, {2})".format(k, C.REFRIGERANTS[k][0], C.REFRIGERANTS[k][1]), key=k)
+            for k in C.REFRIGERANT_ORDER]
+    volt = [CatalogOption(C.VOLTAGES[k].label, key=k) for k in C.VOLTAGE_ORDER]
+    exp = []
+    for k in ("sales", "conditioned", "kitchen", "unconditioned", "exterior", "plenum", "ceiling_solar", "slab"):
+        label, t = C.EXPOSURES[k]
+        exp.append(CatalogOption(u"{0} ({1})".format(label, u"{0:.0f} \u00b0F".format(t) if t is not None
+                                                     else u"outdoor design"), key=k, temp_f=t))
+    return box, prod, usage, refr, volt, exp
+
+
+def _by_key(options, key):
+    for o in options:
+        if getattr(o, "key", None) == key:
+            return o
+    return options[0] if options else None
+
+
+class CoolerAppViewModel(WalkinCoolerViewModel):
+    """WalkinCoolerViewModel plus the refrigeration / electrical design inputs. Any change raises PropertyChanged;
+    the window recomputes the load, equipment, electrical and checks from it."""
+
+    _CHOICES = ("BoxType", "Product", "Usage", "Refrigerant", "Voltage", "FrontExposure", "BackExposure",
+                "SideExposure", "CeilingExposure", "FloorExposure")
+    _TEXTS = ("ExteriorDesignF", "RoofAmbientF", "LightHours", "SafetyPct", "MaxEvaporators")
+
+    def __init__(self, *args, **kw):
+        super(CoolerAppViewModel, self).__init__(*args, **kw)
+        box, prod, usage, refr, volt, exp = _engine_options()
+        self._opts = {"BoxType": box, "Product": prod, "Usage": usage, "Refrigerant": refr, "Voltage": volt,
+                      "FrontExposure": exp, "BackExposure": exp, "SideExposure": exp, "CeilingExposure": exp,
+                      "FloorExposure": exp}
+        self._sel = {"BoxType": _by_key(box, "cooler"), "Product": _by_key(prod, "general"),
+                     "Usage": _by_key(usage, "typical"), "Refrigerant": _by_key(refr, "R-454C"),
+                     "Voltage": _by_key(volt, "208-230/3"), "FrontExposure": _by_key(exp, "sales"),
+                     "BackExposure": _by_key(exp, "kitchen"), "SideExposure": _by_key(exp, "kitchen"),
+                     "CeilingExposure": _by_key(exp, "plenum"), "FloorExposure": _by_key(exp, "slab")}
+        self._txt = {"ExteriorDesignF": "95", "RoofAmbientF": "105", "LightHours": "24", "SafetyPct": "10",
+                     "MaxEvaporators": "2"}
+        self._floor_insulated = True
+
+    def _get_sel(self, name):
+        return self._sel[name]
+
+    def _set_sel(self, name, value):
+        if value is not None and value is not self._sel[name]:
+            self._sel[name] = value
+            self.OnPropertyChanged("Selected" + name)
+
+    def _set_txt(self, name, value):
+        v = "" if value is None else str(value)
+        if v != self._txt[name]:
+            self._txt[name] = v
+            self.OnPropertyChanged(name)
+
+    def select_key(self, name, key):
+        """Select the option of choice `name` (e.g. "Refrigerant") whose key is `key`."""
+        for o in self._opts[name]:
+            if o.key == key:
+                self._set_sel(name, o)
+                return True
+        return False
+
+    @property
+    def FloorInsulated(self):
+        return self._floor_insulated
+
+    @FloorInsulated.setter
+    def FloorInsulated(self, value):
+        if bool(value) != self._floor_insulated:
+            self._floor_insulated = bool(value)
+            self.OnPropertyChanged("FloorInsulated")
+
+    def settings(self):
+        """The design inputs as plain data (for storing with a placed cooler)."""
+        d = dict((n, self._sel[n].key) for n in self._CHOICES)
+        d.update(self._txt)
+        d["FloorInsulated"] = self._floor_insulated
+        return d
+
+    def apply_settings(self, d):
+        for n in self._CHOICES:
+            if n in d:
+                self.select_key(n, d[n])
+        for n in self._TEXTS:
+            if n in d:
+                self._set_txt(n, d[n])
+        if "FloorInsulated" in d:
+            self.FloorInsulated = d["FloorInsulated"]
+
+
+def _add_choice(name):
+    def opts(self):
+        return self._opts[name]
+
+    def get(self):
+        return self._sel[name]
+
+    def set_(self, value):
+        self._set_sel(name, value)
+    setattr(CoolerAppViewModel, name + "Options", property(opts))
+    setattr(CoolerAppViewModel, "Selected" + name, property(get, set_))
+
+
+def _add_text(name):
+    def get(self):
+        return self._txt[name]
+
+    def set_(self, value):
+        self._set_txt(name, value)
+    setattr(CoolerAppViewModel, name, property(get, set_))
+
+
+for _n in CoolerAppViewModel._CHOICES:
+    _add_choice(_n)
+for _n in CoolerAppViewModel._TEXTS:
+    _add_text(_n)

@@ -228,7 +228,7 @@ class Evaporator(object):
         self.fans = fans
         self.fan_w = float(fan_w)              # per fan, ECM
         self.cfm = cfm
-        self.throw_ft = throw_ft
+        self.throw_ft = float(throw_ft)
         self.w_in, self.d_in, self.h_in = w_in, d_in, h_in
         self.defrost_w = float(defrost_w)      # electric defrost heaters (freezer models)
         self.low_temp = low_temp
@@ -244,11 +244,10 @@ class Evaporator(object):
 
 def _evaps():
     out = []
-    # (btuh @10TD, fans, w, throw)
-    for i, (cap, fans, w, throw) in enumerate([(2500, 1, 27, 20), (4000, 1, 30, 22), (5500, 2, 47, 24),
-                                               (7000, 2, 52, 26), (9000, 3, 68, 30), (11000, 3, 76, 32),
-                                               (14000, 4, 92, 35), (17000, 4, 104, 40), (21000, 5, 122, 45),
-                                               (26000, 6, 140, 50)]):
+    # (btuh @10TD, fans, throw ft); length about 10" + 18" per fan (low-profile unit coolers, TYP)
+    for cap, fans, throw in [(2500, 1, 20), (4000, 1, 22), (5500, 2, 24), (7000, 2, 26), (9000, 3, 30),
+                             (11000, 3, 32), (14000, 3, 35), (17000, 4, 40), (21000, 4, 45), (26000, 5, 50)]:
+        w = 10 + 18 * fans
         out.append(Evaporator(u"LP-{0:03d} (cooler)".format(cap // 100), cap, fans, 30.0, 550 * fans, throw,
                               w, 17, 14))
         low_cap = int(round(cap * 0.95))

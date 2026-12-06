@@ -33,8 +33,16 @@ class Finding(object):
         return "<Finding {0} {1}>".format(self.status, self.key)
 
 
+def _opt_float(v):
+    return None if v is None else float(v)
+
+
 class Facts(object):
-    """Layout / model facts the checks use. None = unknown."""
+    """Layout / model facts the checks use. None = unknown. Numbers are kept as floats (IronPython's str.format
+    refuses "{0:.0f}" on an int)."""
+
+    _NUMBERS = ("light_lm_per_w", "lowest_shelf_in", "min_aisle_in", "charge_lb", "roof_above_grade_ft",
+                "roof_edge_ft", "intake_ft", "service_receptacle_ft", "evap_clear_in")
 
     def __init__(self, **kw):
         self.box_lights = kw.get("box_lights")              # count of box light fixtures
@@ -57,6 +65,8 @@ class Facts(object):
         self.intake_ft = kw.get("intake_ft")                # unit to nearest outdoor-air intake
         self.service_receptacle_ft = kw.get("service_receptacle_ft")
         self.evap_clear_in = kw.get("evap_clear_in")        # behind the unit cooler
+        for n in self._NUMBERS:
+            setattr(self, n, _opt_float(getattr(self, n)))
 
 
 def _f(fmt, *a):
@@ -85,6 +95,12 @@ def check(d, sel, elec, facts=None):
             else None
         add(Finding("capacity", FAIL, _f(u"Equipment short of the {0:,.0f} Btu/h load", load.required_btuh),
                     u", ".join(short) + u" Btu/h. " + u" ".join(sel.notes), "cold_holding", fix))
+    if sel.evaporator is not None and sel.evap_wall is None:
+        add(Finding("evap_fit", WARN, _f(u"{0} ×{1} is longer than the box walls", sel.evaporator.model,
+                                         sel.evap_count),
+                    u"Use a ceiling-hung / center-mount unit cooler or more, smaller units; confirm with the "
+                    u"manufacturer.", "load_method",
+                    (u"Allow another unit cooler", {"max_evaporators": d.max_evaporators + 1})))
     lo, hi = LC.SANITY_BTUH_PER_FT3[d.box_type]
     per = LC.btuh_per_ft3(sel, d)
     if not lo <= per <= hi:

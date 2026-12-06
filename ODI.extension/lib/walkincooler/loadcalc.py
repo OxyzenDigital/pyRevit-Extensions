@@ -66,8 +66,12 @@ def air_heat_per_ft3(in_f, in_rh, coil_f):
 
 
 # ---------------------------------------------------------------------------
-# Inputs
+# Inputs (numbers are kept as floats: IronPython's str.format refuses "{0:.0f}" on an int)
 # ---------------------------------------------------------------------------
+def _opt_float(v):
+    return None if v is None else float(v)
+
+
 WALLS = ("front", "back", "left", "right")
 
 
@@ -87,29 +91,29 @@ class BoxDesign(object):
         self.walls.update(kw.get("walls", {}))
         self.ceiling = kw.get("ceiling", "plenum")
         self.floor = kw.get("floor", "slab")
-        self.exterior_f = kw.get("exterior_f", 95.0)      # outdoor design dry bulb (walls / ceiling outdoors)
-        self.roof_ambient_f = kw.get("roof_ambient_f", 105.0)   # condensing-unit design ambient on the roof
-        self.inflow_f = kw.get("inflow_f", 90.0)          # air that comes in through the doors
-        self.inflow_rh = kw.get("inflow_rh", 0.50)
+        self.exterior_f = float(kw.get("exterior_f", 95.0))      # outdoor design dry bulb (walls / ceiling outdoors)
+        self.roof_ambient_f = float(kw.get("roof_ambient_f", 105.0))   # condensing-unit design ambient on the roof
+        self.inflow_f = float(kw.get("inflow_f", 90.0))          # air that comes in through the doors
+        self.inflow_rh = float(kw.get("inflow_rh", 0.50))
         self.usage = kw.get("usage", "typical")
         self.product = kw.get("product", "general")
-        self.product_lb_day = kw.get("product_lb_day")    # None: lb = room volume ft3 (Heatcraft typical)
-        self.entering_f = kw.get("entering_f")            # None: box type default
+        self.product_lb_day = _opt_float(kw.get("product_lb_day"))   # None: lb = room volume ft3 (Heatcraft)
+        self.entering_f = _opt_float(kw.get("entering_f"))           # None: box type default
         self.pulldown_h = kw.get("pulldown_h", 24.0)
-        self.light_w = kw.get("light_w")                  # None: 1 W per ft2 of floor
-        self.light_hours = kw.get("light_hours", 24.0)
-        self.people = kw.get("people")                    # None: 1 per 25,000 ft3
-        self.people_hours = kw.get("people_hours", 24.0)
-        self.motor_hp = kw.get("motor_hp")                # None: from the evaporators (or 1 HP / 12,500 ft3)
+        self.light_w = _opt_float(kw.get("light_w"))      # None: 1 W per ft2 of floor
+        self.light_hours = float(kw.get("light_hours", 24.0))
+        self.people = _opt_float(kw.get("people"))        # None: 1 per 25,000 ft3
+        self.people_hours = float(kw.get("people_hours", 24.0))
+        self.motor_hp = _opt_float(kw.get("motor_hp"))    # None: from the evaporators (or 1 HP / 12,500 ft3)
         self.display_doors = int(kw.get("display_doors", 0))
         self.door_w_in = kw.get("door_w_in", 30.0)
         self.door_h_in = kw.get("door_h_in", 75.0)
         self.entry_doors = int(kw.get("entry_doors", 1))
         self.entry_w_in = kw.get("entry_w_in", 36.0)
         self.entry_h_in = kw.get("entry_h_in", 78.0)
-        self.safety = kw.get("safety", 0.10)
-        self.run_hours = kw.get("run_hours")              # None: box type default
-        self.td_f = kw.get("td_f")                        # None: box type default
+        self.safety = float(kw.get("safety", 0.10))
+        self.run_hours = _opt_float(kw.get("run_hours"))  # None: box type default
+        self.td_f = _opt_float(kw.get("td_f"))            # None: box type default
         self.max_evaporators = kw.get("max_evaporators", 2)
 
     # -- derived ----------------------------------------------------------
@@ -261,6 +265,7 @@ class Selection(object):
         self.load = None
         self.evaporator = None
         self.evap_count = 0
+        self.evap_wall = None
         self.evap_btuh = 0.0
         self.condensing_unit = None
         self.cu_btuh = 0.0
@@ -281,18 +286,36 @@ class Selection(object):
         return self.condensing_unit is not None and self.cu_btuh >= self.load.required_btuh - 1e-6
 
 
+UNIT_GAP_FT = 1.0     # end clearance beside / between unit coolers on a wall (TYP)
+
+
+def fits_on_wall(e, n, wall_len_ft):
+    return n * e.w_in / 12.0 + (n + 1) * UNIT_GAP_FT <= wall_len_ft + 1e-9
+
+
 def select_evaporators(btuh, d):
-    """(unit, count): the smallest unit cooler, one or more, covering btuh at the box TD, whose air throw reaches
-    the far wall (units on one wall blow along the long side; two units split the throw)."""
+    """(unit, count, wall): the fewest, then smallest, unit coolers covering btuh at the box TD that fit on a wall and
+    whose air throw reaches the opposite wall.
+
+    wall "side": on a side wall, blowing along the door wall (keeps the air off the glass doors); "back": on the back
+    wall above the shelving, blowing toward the doors, used when the units are longer than the box is deep."""
     low = d.bt.frozen
     cands = [e for e in C.EVAPORATORS if e.low_temp == low]
     cands.sort(key=lambda e: e.btuh_10td)
-    throw_need = max(d.width_ft, d.depth_ft)
     for n in range(1, max(1, d.max_evaporators) + 1):
         for e in cands:
-            if e.capacity(d.td) * n >= btuh and e.throw_ft * (1 if n == 1 else 2) >= throw_need:
-                return e, n
-    return (cands[-1], max(1, d.max_evaporators)) if cands else (None, 0)
+            if e.capacity(d.td) * n < btuh:
+                continue
+            if fits_on_wall(e, n, d.depth_ft) and e.throw_ft >= d.width_ft:
+                return e, n, "side"
+            if fits_on_wall(e, n, d.width_ft) and e.throw_ft >= d.depth_ft:
+                return e, n, "back"
+    # nothing fits a wall: the fewest, smallest units that carry the load; wall None = "does not fit" (rules warn)
+    for n in range(1, max(1, d.max_evaporators) + 1):
+        for e in cands:
+            if e.capacity(d.td) * n >= btuh:
+                return e, n, None
+    return (cands[-1], max(1, d.max_evaporators), None) if cands else (None, 0, None)
 
 
 def select_condensing_unit(btuh, sst_f, ambient_f, low_temp):
@@ -308,18 +331,18 @@ def design(d):
     """Load + equipment for BoxDesign d. Feeds the selected evaporators' fan motors back into the load."""
     s = Selection()
     load = box_load(d)
-    evap, n = select_evaporators(load.required_btuh, d)
+    evap, n, wall = select_evaporators(load.required_btuh, d)
     if d.motor_hp is None:
         for _ in range(3):
             if evap is None:
                 break
             load = box_load(d, motor_hp=evap.fan_hp * n)
-            e2, n2 = select_evaporators(load.required_btuh, d)
+            e2, n2, w2 = select_evaporators(load.required_btuh, d)
             if (e2, n2) == (evap, n):
                 break
-            evap, n = e2, n2
+            evap, n, wall = e2, n2, w2
     s.load = load
-    s.evaporator, s.evap_count = evap, n
+    s.evaporator, s.evap_count, s.evap_wall = evap, n, wall
     s.evap_btuh = evap.capacity(d.td) * n if evap else 0.0
     s.sst_f, s.ambient_f = d.sst_f, d.roof_ambient_f
     cu = select_condensing_unit(load.required_btuh, d.sst_f, d.roof_ambient_f, d.bt.frozen)

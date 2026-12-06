@@ -5,6 +5,7 @@ Run:  python dev_tools/verify_walkincooler.py
 """
 
 import ast
+import io
 import os
 import re
 import sys
@@ -18,6 +19,8 @@ from walkincooler import catalog as C  # noqa: E402
 from walkincooler import electrical as E  # noqa: E402
 from walkincooler import loadcalc as LC  # noqa: E402
 from walkincooler import rules as R  # noqa: E402
+from walkincooler import layout as LY  # noqa: E402
+from walkincooler import viewmodel as VM  # noqa: E402
 
 FAILS = []
 
@@ -120,6 +123,8 @@ def test_selection():
         for w, l in ((6, 8), (8, 10), (10, 12), (12, 20)):
             d = LC.BoxDesign(w, l, 8, bt, display_doors=4 if bt == "cooler" else 0)
             s = LC.design(d)
+            check(s.evap_wall is not None and s.evap_count == 1,
+                  "%s %dx%d: one unit cooler on the %s wall" % (bt, w, l, s.evap_wall))
             check(s.evap_ok and s.cu_ok, "%s %dx%d: %s x%d (%.0f) + %s (%.0f) >= %.0f Btu/h" % (
                 bt, w, l, s.evaporator.model, s.evap_count, s.evap_btuh, s.condensing_unit.model, s.cu_btuh,
                 s.load.required_btuh))
@@ -131,8 +136,20 @@ def test_selection():
     check(cu.capacity(25.0, 95.0) == cu.btuh_rated and cu.capacity(25.0, 115.0) < cu.btuh_rated,
           "condensing unit derates with roof ambient")
     d = LC.BoxDesign(8, 30, 8, "cooler")
-    e, n = LC.select_evaporators(5000.0, d)
-    check(e.throw_ft * (1 if n == 1 else 2) >= 30.0, "evaporator throw reaches a 30 ft box")
+    e, n, wall = LC.select_evaporators(5000.0, d)
+    reach = d.width_ft if wall == "side" else d.depth_ft
+    along = d.depth_ft if wall == "side" else d.width_ft
+    check(e.throw_ft >= reach and LC.fits_on_wall(e, n, along),
+          "8x30 box: %s x%d on the %s wall fits and its air reaches across" % (e.model, n, wall))
+    d = LC.BoxDesign(30.2, 8, 8, "cooler", display_doors=11)
+    s = LC.design(d)
+    check(s.evap_wall == "back" and LC.fits_on_wall(s.evaporator, s.evap_count, d.width_ft),
+          "long shallow 11-door box: unit cooler on the back wall (%s, %.0f\")" % (s.evaporator.model,
+                                                                                  s.evaporator.w_in))
+    d = LC.BoxDesign(10, 12, 8, "cooler")
+    s = LC.design(d)
+    check(s.evap_wall == "side" and LC.fits_on_wall(s.evaporator, s.evap_count, d.depth_ft),
+          "10x12 box: unit cooler on a side wall (%s)" % s.evaporator.model)
 
 
 def test_electrical():
@@ -209,21 +226,78 @@ def test_rules():
     fb = R.check(big, sb, None, R.Facts())
     check("large_cooler" in _keys(fb, R.WARN), "large cooler margin warning")
 
+    cramped = LC.BoxDesign(4, 4, 8, "cooler", display_doors=6)
+    sc = LC.design(cramped)
+    fc = R.check(cramped, sc, None, R.Facts())
+    check(sc.evap_wall is None and "evap_fit" in _keys(fc, R.WARN) and sc.evap_ok,
+          "unit cooler too long for a tiny box: warned, still sized for the load")
+
     tiny = LC.BoxDesign(40, 40, 8, "cooler")
     st = LC.design(tiny)
     ft = R.check(tiny, st, None, R.Facts())
     check("capacity" in _keys(ft, R.FAIL) or st.cu_ok, "capacity shortfall reported when equipment runs out")
 
 
+def test_layout():
+    vm = VM.CoolerAppViewModel()
+    vm.DoorCount = "11"
+    p = LY.plan_from(vm)
+    check(p.ok and p.door_n == 11, "plan from the default view model, 11 doors")
+    want_w = 11 * 2.5 + vm.FrameExtraFt + vm.SelectedHingeSide.left_ft + vm.SelectedHingeSide.right_ft
+    check(near(p.clear_w, want_w, 1e-9) and near(p.ext_w, want_w + 2 * vm.SelectedPanelThickness.thickness_ft, 1e-9),
+          "clear / exterior width as builder.compute_cooler_dims")
+    check(len([i for i in p.items if i.kind == "door"]) == 11, "11 display doors drawn")
+    check(len([i for i in p.items if i.key == "door_shelving"]) == 11, "one Camshelving unit per door")
+    check(p.aisle_in is not None and p.aisle_in > 36.0, "aisle between the rows: %.0f\"" % p.aisle_in)
+    check(p.hit(p.ext_w / 2.0, 0.1) == "doors", "click on the door bank selects the doors")
+    d = LY.box_design(vm, p)
+    check(near(d.width_ft, p.clear_w, 1e-9) and d.display_doors == 11 and d.entry_doors == 1,
+          "box design from the plan")
+    s = LC.design(d)
+    p2 = LY.plan_from(vm, s)
+    ev = [i for i in p2.items if i.kind == "evap"]
+    t = p2.panel_t
+    inside = lambda r: t - 1e-9 <= r.u0 and r.u1 <= p2.ext_w - t + 1e-9 and t - 1e-9 <= r.v0 and r.v1 <= p2.ext_d - t + 1e-9
+    check(ev and all(inside(i.rect) for i in ev), "proposed unit cooler inside the box (%s wall)" % p2.evap_wall)
+    check(all(inside(i.rect) for i in p2.items if i.kind == "throw"), "air throw stays inside the box")
+    c = LY.counts(vm, p2)
+    check(c["door_lights"] == 12 and c["box_lights"] == len(p2.lights) and c["box_outlets"] == 2,
+          "electrical counts from the layout %r" % c)
+    f = R.check(d, s, E.electrical(s, d, **c), LY.facts(vm, p2))
+    check(not [x for x in f if x.status == R.FAIL], "default 11-door cooler: no failures")
+    vm.select_key("Refrigerant", "R-404A")
+    vm.select_key("BoxType", "freezer")
+    st = vm.settings()
+    vm2 = VM.CoolerAppViewModel()
+    vm2.apply_settings(st)
+    check(vm2.SelectedRefrigerant.key == "R-404A" and vm2.SelectedBoxType.key == "freezer",
+          "design settings round trip")
+    vm.ClearDepthFt = ""
+    check(not LY.plan_from(vm).ok, "no plan without a depth")
+
+
 def test_sources():
-    for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py"):
+    for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
+                "builder.py", "app.py", "planview.py", "camshelving_family.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
-        src = open(path, encoding="utf-8").read()
+        src = io.open(path, encoding="utf-8").read()
         ast.parse(src)
         # IronPython 2.7: no f-strings, no keyword-only args, no print-as-statement checks needed
         check(not re.search(r"(?<![A-Za-z0-9_])f[\"']", src), mod + ": no f-strings (IronPython 2.7)")
         check("nonlocal" not in src and ":=" not in src, mod + ": no py3-only syntax")
         check(src.startswith("# -*- coding: utf-8 -*-"), mod + ": coding header")
+    xaml = os.path.join(LIB_DIR, "walkincooler", "app.xaml")
+    import xml.etree.ElementTree as ET
+    root = ET.parse(xaml).getroot()
+    names = set(el.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name") for el in root.iter())
+    app_src = io.open(os.path.join(LIB_DIR, "walkincooler", "app.py"), encoding="utf-8").read()
+    for n in sorted(set(re.findall(r"self\.((?:txt|btn|pnl|sp|exp|cv|sv)[A-Z]\w*)", app_src))):
+        check(n in names, "app.xaml has " + n)
+    btn = os.path.join(REPO_ROOT, "ODI.extension", "ODI.tab", "01_MODELING.panel", "Coolers.pulldown",
+                       "Cooler Doors.pushbutton", "script.py")
+    bsrc = io.open(btn, encoding="utf-8").read()
+    ast.parse(bsrc)
+    check("app.launch(" in bsrc, "button opens the window")
 
 
 if __name__ == "__main__":
@@ -234,6 +308,7 @@ if __name__ == "__main__":
     test_selection()
     test_electrical()
     test_rules()
+    test_layout()
     test_sources()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
