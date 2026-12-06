@@ -11,7 +11,7 @@ Family geometry (family coordinates, before hosting):
 Placed with reference direction +Z (world up), a light inserted at the door head hangs down the
 mullion from the head, centred on the mullion, standing proud of the plane by Depth.
 
-One electrical power connector (120 V, 1 pole, 24 VA) on the back face, so the lights can be circuited.
+One balanced power connector (120 V, 1 pole) on the back face whose load follows the type (4 W per foot).
 Type names: "ODI Door LED 72in"; the tool picks the longest standard length that fits the door.
 """
 
@@ -37,6 +37,7 @@ from Autodesk.Revit.DB import (
 from Autodesk.Revit.DB.Electrical import ElectricalSystemType
 
 from walkincooler import camshelving_family as _cf
+from walkincooler import equipment_family as _ef
 
 FAMILY_NAME = "ODI - Cooler Door Light"
 IN = 1.0 / 12.0
@@ -44,7 +45,7 @@ LENGTHS_IN = (48, 60, 66, 72)
 DEFAULT_LENGTH_IN = 60
 WIDTH_IN = 1.0
 DEPTH_IN = 1.25
-CONNECTOR_VA = 24.0           # per strip, on the connector (the API can't link it to a type parameter); 72" strip
+WATTS_PER_FT = 4.0            # LED door strip: 20 W for a 5 ft strip (catalog.DOOR_LIGHT_W)
 VOLTAGE = 120.0
 HEAD_CLEARANCE_IN = 4.0       # the strip stops this far short of the door height, at most
 
@@ -58,6 +59,10 @@ def length_for_door(door_h_ft):
     room = door_h_ft * 12.0 - HEAD_CLEARANCE_IN
     fits = [l for l in LENGTHS_IN if l <= room + 1e-6]
     return float(max(fits) if fits else min(LENGTHS_IN))
+
+
+def watts_for(length_in):
+    return round(WATTS_PER_FT * length_in / 12.0, 1)
 
 
 def _internal(value, unit):
@@ -78,6 +83,7 @@ def _back_face(elem):
 
 def _apply_type(fm, P, length_in):
     fm.Set(P["Length"], length_in * IN)
+    _ef.set_power(fm, P, watts_for(length_in), VOLTAGE, 1)
     _cf._set_text(fm, BuiltInParameter.ALL_MODEL_DESCRIPTION,
                   "LED door strip for walk-in cooler mullions, {0}\" long".format(int(length_in)))
     _cf._set_text(fm, BuiltInParameter.ALL_MODEL_MODEL, type_name(length_in))
@@ -108,6 +114,7 @@ def build_family_document(app, template_path=None):
         P["Width"] = fm.AddParameter("Width", G.Geometry, SpecTypeId.Length, False)
         P["Depth"] = fm.AddParameter("Depth", G.Geometry, SpecTypeId.Length, False)
         P["Material"] = fm.AddParameter("Lens Material", G.Materials, SpecTypeId.Reference.Material, False)
+        P.update(_ef.add_power_parameters(fm))
 
         fm.NewType(type_name(DEFAULT_LENGTH_IN))
         _apply_type(fm, P, DEFAULT_LENGTH_IN)
@@ -152,16 +159,9 @@ def build_family_document(app, template_path=None):
         fdoc.Regenerate()
 
         face = _back_face(body)
-        if face is not None:
-            from Autodesk.Revit.DB import ConnectorElement
-            con = ConnectorElement.CreateElectricalConnector(fdoc, ElectricalSystemType.PowerCircuit, face.Reference)
-            for bip, val in ((BuiltInParameter.RBS_ELEC_APPARENT_LOAD, _internal(CONNECTOR_VA, UnitTypeId.VoltAmperes)),
-                             (BuiltInParameter.RBS_ELEC_VOLTAGE, _internal(VOLTAGE, UnitTypeId.Volts)),
-                             (BuiltInParameter.RBS_ELEC_NUMBER_OF_POLES, 1)):
-                try:
-                    con.get_Parameter(bip).Set(val)
-                except Exception:
-                    pass
+        missing = _ef.add_power_connector(fdoc, fm, face, P) if face is not None else ["connector"]
+        if missing:
+            raise Exception("Door light connector: could not link " + ", ".join(missing))
 
         for length_in in LENGTHS_IN:
             if length_in == DEFAULT_LENGTH_IN:
@@ -204,4 +204,5 @@ def get_or_create_type(doc, family, length_in):
     p = sym.LookupParameter("Length")
     if p is not None and not p.IsReadOnly:
         p.Set(length_in * IN)
+    _ef._set_power(sym, watts_for(length_in), VOLTAGE, 1)
     return sym

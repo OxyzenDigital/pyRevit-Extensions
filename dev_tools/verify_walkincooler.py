@@ -278,7 +278,8 @@ def test_layout():
 
 def test_sources():
     for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
-                "builder.py", "app.py", "planview.py", "camshelving_family.py", "doorlight_family.py"):
+                "builder.py", "app.py", "planview.py", "camshelving_family.py", "doorlight_family.py",
+                "equipment_family.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
         src = io.open(path, encoding="utf-8").read()
         ast.parse(src)
@@ -323,6 +324,37 @@ def test_door_light():
           "display-door wall carries the whole-cooler signature")
 
 
+def test_equipment():
+    vm = VM.CoolerAppViewModel()
+    check(vm.AddEquipment and vm.RoofElevationFt == "", "equipment modelled by default, roof found automatically")
+    vm.AddEquipment = False
+    vm.RoofElevationFt = "14"
+    vm2 = VM.CoolerAppViewModel()
+    vm2.apply_settings(vm.settings())
+    check(vm2.AddEquipment is False and vm2.RoofElevationFt == "14", "equipment settings round trip")
+    b_src = io.open(os.path.join(LIB_DIR, "walkincooler", "builder.py"), encoding="utf-8").read()
+    for role, sig in (("EVAP", "evap"), ("COND_UNIT", "cu")):
+        check('_tag_element(%s, cooler_id, "%s", sigs["%s"])' % ("uc" if role == "EVAP" else "cu_inst", role, sig)
+              in b_src, role + " tagged with its build signature")
+    check("created_model_ids.Add(cu_inst.Id)" not in b_src,
+          "condensing unit stays outside the group (its roof plane is the user's to move)")
+    # every unit cooler fits where the layout puts it, and its connector values are sane
+    for e in C.EVAPORATORS:
+        va = e.fans * e.fan_w / 0.9 + e.defrost_w
+        volts = 208.0 if e.defrost_w else 120.0
+        check(0 < va / volts < 16.0, "%s: %.0f VA at %.0f V fits one branch circuit" % (e.model, va, volts))
+    plan_vm = VM.CoolerAppViewModel()
+    plan_vm.DoorCount = "6"
+    plan_vm.ClearDepthFt = "10"
+    sel = LC.design(LY.box_design(plan_vm, LY.plan_from(plan_vm)))
+    plan = LY.plan_from(plan_vm, sel)
+    evs = [it for it in plan.items if it.kind == "evap"]
+    t = plan.panel_t
+    check(evs and all(t - 1e-6 <= it.rect.u0 and it.rect.u1 <= plan.ext_w - t + 1e-6 and
+                      t - 1e-6 <= it.rect.v0 and it.rect.v1 <= plan.ext_d - t + 1e-6 for it in evs),
+          "unit coolers placed inside the box (%s wall)" % plan.evap_wall)
+
+
 if __name__ == "__main__":
     test_tables()
     test_psychrometrics()
@@ -334,6 +366,7 @@ if __name__ == "__main__":
     test_layout()
     test_sources()
     test_door_light()
+    test_equipment()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

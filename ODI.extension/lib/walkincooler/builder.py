@@ -68,6 +68,13 @@ from Autodesk.Revit.DB import (
     PlanarFace,
     Solid,
     GeometryInstance,
+    View3D,
+    IFailuresPreprocessor,
+    FailureSeverity,
+    FailureProcessingResult,
+    ReferenceIntersector,
+    FindReferenceTarget,
+    ElementMulticategoryFilter,
 )
 from Autodesk.Revit.DB.Electrical import ElectricalSystem, ElectricalSystemType
 from Autodesk.Revit.DB.Structure import StructuralType
@@ -78,6 +85,9 @@ from pyrevit import forms, HOST_APP
 
 from walkincooler import camshelving_family
 from walkincooler import doorlight_family
+from walkincooler import equipment_family
+from walkincooler import layout as LY
+from walkincooler import loadcalc as LC
 from walkincooler.viewmodel import CatalogOption, CoolerAppViewModel, HINGE_SIDE_OPTIONS, WalkinCoolerViewModel, compute_light_offsets, format_feet_inches, outlet_count
 
 # The active document, bound by bind() at the start of every call made in Revit's API context: the window is
@@ -783,7 +793,34 @@ def _rnd(x, step=1.0 / 192.0):
     return int(round(float(x) / step))
 
 
-def build_signatures(vm, frame, level, door_n, dims, mullions):
+def equipment_selection(vm):
+    """(loadcalc.Selection, layout.Plan with the unit coolers) for the window's settings, or (None, None)."""
+    try:
+        plan0 = LY.plan_from(vm)
+        if not plan0.ok:
+            return None, None
+        sel = LC.design(LY.box_design(vm, plan0))
+        return sel, LY.plan_from(vm, sel)
+    except Exception:
+        return None, None
+
+
+def _equipment_keys(vm, sel, plan):
+    """(evaporator key, condensing-unit key) for the signatures."""
+    if sel is None or plan is None or not getattr(vm, "AddEquipment", True):
+        return None, None
+    ev = sel.evaporator
+    evk = None
+    if ev is not None:
+        rects = tuple((_rnd(it.rect.u0), _rnd(it.rect.v0), _rnd(it.rect.u1), _rnd(it.rect.v1))
+                      for it in plan.items if it.kind == "evap")
+        evk = (ev.model, sel.evap_count, plan.evap_wall, rects)
+    cu = sel.condensing_unit
+    cuk = (cu.model, vm.SelectedVoltage.key) if cu is not None else None
+    return evk, cuk
+
+
+def build_signatures(vm, frame, level, door_n, dims, mullions, sel=None, eplan=None):
     """Signatures of the model inputs: 'all' (the whole cooler) and one per kept-on-update subsystem."""
     o = frame.origin
     fkey = (_rnd(o.X), _rnd(o.Y), _rnd(o.Z), round(frame.right_vec.X, 4), round(frame.right_vec.Y, 4),
@@ -804,12 +841,17 @@ def build_signatures(vm, frame, level, door_n, dims, mullions):
         shelf = vm.get_door_shelf_spec()
     except Exception:
         shelf = None
+    evk, cuk = _equipment_keys(vm, sel, eplan)
+    evap = _sig("evap", ceiling, evk)
+    cu = _sig("cu", cuk)
+    roof = (getattr(vm, "AddEquipment", True), (getattr(vm, "RoofElevationFt", "") or "").strip())
     everything = _sig(
         "all", door, ceiling, ceil_lights, outlets, _label(vm.SelectedHingeSide), _label(vm.SelectedSideDoor),
         _label(vm.SelectedSideDoorFamily), _label(vm.SelectedDisplayDoorFamily), vm.AddBackShelving,
         vm.AddDoorShelving, shelf, vm.CreateCircuit, vm.CreateDoorLightCircuit,
-        repr(sorted((getattr(vm, "keep_door_layout", None) or {}).items())))
-    return {"all": everything, "door": door, "ceiling": ceiling, "ceil_lights": ceil_lights, "outlets": outlets}
+        repr(sorted((getattr(vm, "keep_door_layout", None) or {}).items())), evap, cu, roof)
+    return {"all": everything, "door": door, "ceiling": ceiling, "ceil_lights": ceil_lights, "outlets": outlets,
+            "evap": evap, "cu": cu}
 
 
 # Roles kept on Update when their signature still matches, and the signature each one is compared with.
@@ -819,7 +861,10 @@ KEEP_ROLES = {
     "CEIL_LIGHT": "ceil_lights",
     "OCC_SENSOR": "ceil_lights",
     "DOOR_OUTLET": "outlets",
+    "EVAP": "evap",
+    "COND_UNIT": "cu",
 }
+EQUIPMENT_ROLES = ("EVAP", "COND_UNIT")
 
 
 def plan_keep(members, sigs, cooler_id):
@@ -839,8 +884,15 @@ def plan_keep(members, sigs, cooler_id):
         if want and all(_parse_cooler_sig(e) == want for e in els):
             keep[role] = els
     if "INSUL_CEILING" not in keep:
-        for role in ("CEIL_LIGHT", "OCC_SENSOR", "DOOR_OUTLET"):
+        for role in ("CEIL_LIGHT", "OCC_SENSOR", "DOOR_OUTLET", "EVAP"):
             keep.pop(role, None)
+    # The roof reference plane is the user's to move: always kept while equipment is modelled.
+    roof_name = roof_plane_name(cooler_id)
+    roof = [el for el in members if isinstance(el, ReferencePlane) and el.Name == roof_name]
+    if roof:
+        keep["ROOF_PLANE"] = roof[:1]
+    else:
+        keep.pop("COND_UNIT", None)
     if "DOOR_LIGHT" not in keep:
         keep.pop("DOOR_OUTLET", None)
     else:
@@ -856,6 +908,221 @@ def plan_keep(members, sigs, cooler_id):
             keep.pop("DOOR_LIGHT", None)
             keep.pop("DOOR_OUTLET", None)
     return keep
+
+
+def roof_plane_name(cooler_id):
+    return "ODI Cooler Roof Reference - {0}".format(cooler_id)
+
+
+DEFAULT_ROOF_ABOVE_BOX_FT = 10.0
+
+
+def _view3d():
+    for v in FilteredElementCollector(doc).OfClass(View3D):
+        if not v.IsTemplate:
+            return v
+    return None
+
+
+def find_roof_above(frame, ext_w, ext_d, top_z):
+    """(top-face z, element) of the nearest roof / upper floor above the box centre, or (None, None)."""
+    v3 = _view3d()
+    if v3 is None:
+        return None, None
+    cats = List[BuiltInCategory]()
+    cats.Add(BuiltInCategory.OST_Roofs)
+    cats.Add(BuiltInCategory.OST_Floors)
+    try:
+        ri = ReferenceIntersector(ElementMulticategoryFilter(cats), FindReferenceTarget.Element, v3)
+        c = frame.to_world(0.5 * ext_w, 0.5 * ext_d, top_z + 0.05)
+        hit = ri.FindNearest(c, XYZ.BasisZ)
+        if hit is None:
+            return None, None
+        el = doc.GetElement(hit.GetReference().ElementId)
+        bb = el.get_BoundingBox(None)
+        z = bb.Max.Z if bb is not None else hit.GetReference().GlobalPoint.Z
+        try:
+            down = ReferenceIntersector(el.Id, FindReferenceTarget.Face, v3)
+            top = down.FindNearest(XYZ(c.X, c.Y, z + 1.0), XYZ(0.0, 0.0, -1.0))
+            if top is not None:
+                z = top.GetReference().GlobalPoint.Z
+        except Exception:
+            pass
+        return z, el
+    except Exception:
+        return None, None
+
+
+def roof_reference_z(vm, frame, level, ext_w, ext_d, top_z):
+    """(z, note): the 'Roof elevation' field (above the level), else a roof / upper floor found above the box,
+    else the next level above the box, else box top + 10 ft."""
+    txt = (getattr(vm, "RoofElevationFt", "") or "").strip()
+    if txt:
+        try:
+            return level.Elevation + float(txt), "at the entered roof elevation ({0} ft)".format(txt)
+        except ValueError:
+            pass
+    z, el = find_roof_above(frame, ext_w, ext_d, top_z)
+    if z is not None:
+        cat = el.Category.Name if el is not None and el.Category is not None else "element"
+        return z, "on the {0} found above the box ({1})".format(cat.lower().rstrip("s"), get_element_name(el))
+    above = [lv for lv in FilteredElementCollector(doc).OfClass(Level) if lv.Elevation > top_z + 0.5]
+    if above:
+        lv = min(above, key=lambda x: x.Elevation)
+        return lv.Elevation, "reference only, at level {0}: move it to the roof when it is modelled".format(lv.Name)
+    return top_z + DEFAULT_ROOF_ABOVE_BOX_FT, "reference only, 10 ft above the box: move it to the roof when it is modelled"
+
+
+def create_roof_plane(frame, ext_w, ext_d, z, cooler_id):
+    """Horizontal ReferencePlane (normal up) over the box, named for the cooler."""
+    p_a = frame.to_world(-2.0, 0.5 * ext_d, z)
+    p_b = frame.to_world(ext_w + 2.0, 0.5 * ext_d, z)
+    rp = None
+    for view in (_reference_plane_view(), _view3d()):
+        if view is None:
+            continue
+        try:
+            # normal = cut vector x (free - bubble): with -back x right that is +Z, no flip needed
+            rp = doc.Create.NewReferencePlane(p_a, p_b, XYZ(-frame.back_vec.X, -frame.back_vec.Y, 0.0), view)
+            break
+        except Exception:
+            rp = None
+    if rp is None:
+        return None
+    if rp.Normal.Z < 0.0:
+        rp.Flip()
+    try:
+        rp.Name = roof_plane_name(cooler_id)
+    except Exception:
+        pass
+    return rp
+
+
+def evaporator_targets(plan, frame, z):
+    """[(world point at the back-centre of the unit, discharge direction)] for the plan's unit coolers."""
+    out = []
+    for it in plan.items:
+        if it.kind != "evap":
+            continue
+        r = it.rect
+        if plan.evap_wall == "Back":
+            u, v, disch = 0.5 * (r.u0 + r.u1), r.v1, frame.outward_vec
+        elif plan.evap_wall == "Right":
+            u, v, disch = r.u1, 0.5 * (r.v0 + r.v1), XYZ(-frame.right_vec.X, -frame.right_vec.Y, 0.0)
+        else:
+            u, v, disch = r.u0, 0.5 * (r.v0 + r.v1), frame.right_vec
+        out.append((frame.to_world(u, v, z), disch))
+    return out
+
+
+def place_unit_cooler(symbol, ceiling, pt, disch):
+    """Unit cooler on the underside of the ceiling, back at pt, blowing along disch."""
+    ref, face = _host_face_ref(ceiling, XYZ(0.0, 0.0, -1.0))
+    if ref is None:
+        return None
+    try:
+        proj = face.Project(pt)
+        if proj is not None:
+            pt = proj.XYZPoint
+    except Exception:
+        pass
+    hand = disch.CrossProduct(XYZ(0.0, 0.0, -1.0)).Normalize()
+    inst = doc.Create.NewFamilyInstance(ref, pt, hand, symbol)
+    doc.Regenerate()
+    try:
+        if inst.FacingOrientation.DotProduct(disch) < 0.0:
+            axis = Line.CreateBound(pt, XYZ(pt.X, pt.Y, pt.Z + 1.0))
+            ElementTransformUtils.RotateElement(doc, inst.Id, axis, math.pi)
+    except Exception:
+        pass
+    return inst
+
+
+def _equipment_circuits(members):
+    """{role: (first ElectricalSystem, [circuited element ids])} for the old unit coolers / condensing unit."""
+    out = {}
+    for el in members:
+        _cid, role = _parse_cooler_tag(el)
+        if role not in EQUIPMENT_ROLES:
+            continue
+        got = _systems_of(el)
+        if got:
+            sys_, ids = out.get(role, (None, []))
+            out[role] = (sys_ or got[0], ids + [el.Id])
+    return out
+
+
+def _set_circuit_rating(es, amps):
+    """Breaker rating of a new circuit (Revit's default is 20 A)."""
+    if es is None or not amps:
+        return
+    try:
+        p = es.get_Parameter(BuiltInParameter.RBS_ELEC_CIRCUIT_RATING_PARAM)
+        if p is not None and not p.IsReadOnly:
+            from Autodesk.Revit.DB import UnitTypeId, UnitUtils
+            p.Set(UnitUtils.ConvertToInternalUnits(float(amps), UnitTypeId.Amperes))
+    except Exception:
+        pass
+
+
+def _delete_if_spare(es):
+    """Delete a circuit left with nothing on it (Revit would keep it as a spare and ask)."""
+    try:
+        if es is not None and es.IsValidObject and es.Elements.Size == 0:
+            doc.Delete(es.Id)
+    except Exception:
+        pass
+
+
+def _equipment_circuit(new_ids, old, label, rating_a=None):
+    """Carry an old equipment circuit over to the new units (same panel / circuit number) when it still fits
+    them, else give them a new circuit rated rating_a. Old units and an emptied old circuit are removed."""
+    if not new_ids:
+        old_sys, old_ids = old if old else (None, [])
+        dead = List[ElementId]([i for i in old_ids if doc.GetElement(i) is not None])
+        if dead.Count:
+            doc.Delete(dead)
+        _delete_if_spare(old_sys)
+        return "Not placed"
+    old_sys, old_ids = old if old else (None, [])
+    carried = False
+    if old_sys is not None and old_sys.IsValidObject:
+        try:
+            es = doc.Application.Create.NewElementSet()
+            for i in new_ids:
+                es.Insert(doc.GetElement(i))
+            old_sys.AddToCircuit(es)
+            doc.Regenerate()
+            carried = all(any(get_id_val(x.Id) == get_id_val(old_sys.Id) for x in _systems_of(doc.GetElement(i)))
+                          for i in new_ids)
+        except Exception:
+            carried = False
+    dead = List[ElementId]([i for i in old_ids if doc.GetElement(i) is not None])
+    if dead.Count:
+        try:
+            doc.Delete(dead)
+        except Exception:
+            pass
+    if carried:
+        _set_circuit_rating(old_sys, rating_a)
+        return "existing {0} circuit kept, new unit(s) on it".format(label)
+    _delete_if_spare(old_sys)
+    try:
+        es = ElectricalSystem.Create(doc, List[ElementId](new_ids), ElectricalSystemType.PowerCircuit)
+        _set_circuit_rating(es, rating_a)
+        return "new circuit, {0} A".format(int(rating_a)) if rating_a else "new circuit"
+    except Exception as ex:
+        return "not circuited ({0})".format(ex)
+
+
+def _evap_breaker(sel):
+    """Breaker for the unit-cooler circuit: 125 % of the units' current, at least 15 A (TYP)."""
+    if sel is None or sel.evaporator is None:
+        return None
+    from walkincooler import catalog as C
+    va, volts, _poles = equipment_family.unit_cooler_values(sel.evaporator)
+    amps = va * max(1, sel.evap_count) / volts
+    return max(15, C.std_ocpd_up(1.25 * amps))
 
 
 def stored_signature(existing_ctx):
@@ -1324,7 +1591,17 @@ def detect_existing_cooler_selection():
         if cid:
             tagged_cid = cid
 
+    if group is None and tagged_cid:
+        # e.g. the condensing unit (kept outside the group) was selected: edit its cooler's group
+        for el in FilteredElementCollector(doc).WhereElementIsNotElementType():
+            if _parse_cooler_tag(el)[0] == tagged_cid:
+                gid = getattr(el, "GroupId", ElementId.InvalidElementId)
+                if gid is not None and gid != ElementId.InvalidElementId and isinstance(doc.GetElement(gid), Group):
+                    group = doc.GetElement(gid)
+                    break
+
     delete_ids = []
+    extra_ids = []
     is_grouped = False
     back_wall_el = None
 
@@ -1343,6 +1620,15 @@ def detect_existing_cooler_selection():
                     door_wall = m_el
                 elif role == "BACK_WALL":
                     back_wall_el = m_el
+        # Roof equipment and its reference plane live outside the group (the plane is the user's to move)
+        if tagged_cid:
+            member_vals = set(get_id_val(i) for i in group.GetMemberIds())
+            for el in FilteredElementCollector(doc).WhereElementIsNotElementType():
+                if _parse_cooler_tag(el)[0] == tagged_cid and get_id_val(el.Id) not in member_vals:
+                    extra_ids.append(el.Id)
+            for rp in FilteredElementCollector(doc).OfClass(ReferencePlane):
+                if rp.Name == roof_plane_name(tagged_cid):
+                    extra_ids.append(rp.Id)
     elif tagged_cid:
         # Collect all ungrouped elements across the model sharing this ODI_COOLER_ID
         for el in FilteredElementCollector(doc).WhereElementIsNotElementType():
@@ -1355,9 +1641,9 @@ def detect_existing_cooler_selection():
                     elif role == "BACK_WALL":
                         back_wall_el = el
         # Door-light reference plane can't carry a comment tag; it is matched by name
-        plane_name = door_light_plane_name(tagged_cid)
+        plane_names = (door_light_plane_name(tagged_cid), roof_plane_name(tagged_cid))
         for rp in FilteredElementCollector(doc).OfClass(ReferencePlane):
-            if rp.Name == plane_name:
+            if rp.Name in plane_names:
                 delete_ids.append(rp.Id)
     elif door_wall is not None:
         delete_ids.append(door_wall.Id)
@@ -1416,6 +1702,7 @@ def detect_existing_cooler_selection():
         "right_vec": right_vec,
         "back_vec": back_vec,
         "delete_ids": delete_ids,
+        "extra_ids": extra_ids,
         "cooler_id": tagged_cid or str(uuid.uuid4())[:8],
     }
     ctx.update(measure_existing_layout(ctx))
@@ -1722,6 +2009,8 @@ def _find_existing_circuits(elem_ids):
         if not systems:
             continue
         _, role = _parse_cooler_tag(el)
+        if role in EQUIPMENT_ROLES:
+            continue   # unit coolers / condensing unit: see _equipment_circuits
         if role in ("DOOR_LIGHT", "DOOR_OUTLET"):
             door_light_ids.append(eid)
             if door_sys is None:
@@ -2051,6 +2340,22 @@ def resolve_cooler_frame(vm, origin, level, right_vec=None, back_vec=None, exist
     return CoolerFrame(XYZ(origin.X, origin.Y, z0), rv, bv)
 
 
+class _QuietBuildWarnings(IFailuresPreprocessor):
+    """Drops the warnings a rebuild raises on its own way to a good result: a new circuit is over Revit's default
+    20 A rating until the tool sets the real breaker, and the rebuilt group is edited outside group edit mode."""
+    QUIET = ("exceeding 80% of the defined rating", "changed outside group edit mode")
+
+    def PreprocessFailures(self, accessor):
+        for fm in list(accessor.GetFailureMessages()):
+            try:
+                if fm.GetSeverity() == FailureSeverity.Warning and any(
+                        q in (fm.GetDescriptionText() or "") for q in self.QUIET):
+                    accessor.DeleteWarning(fm)
+            except Exception:
+                pass
+        return FailureProcessingResult.Continue
+
+
 def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existing_ctx=None, door_n=None):
     """Create or update the complete Walk-In Cooler assembly (grouped or ungrouped)."""
     door_w = vm.SelectedDoorSize.width_ft
@@ -2078,8 +2383,16 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
 
     cooler_id = (existing_ctx.get("cooler_id") if existing_ctx else None) or str(uuid.uuid4())[:8]
     should_group = True if existing_ctx is None else bool(existing_ctx.get("is_grouped", False))
-    sigs = build_signatures(vm, frame, level, door_n, dims, mullions)
+    eq_sel, eq_plan = equipment_selection(vm) if getattr(vm, "AddEquipment", True) else (None, None)
+    sigs = build_signatures(vm, frame, level, door_n, dims, mullions, eq_sel, eq_plan)
     keep = {}           # role -> existing elements kept untouched (see plan_keep)
+    old_equipment = {}  # role -> (circuit, ids) of circuited old unit coolers / condensing unit
+    old_cu_point = None
+    old_systems = []    # every circuit the old cooler's fixtures were on: removed at the end if left empty
+    evap_status = cu_status = roof_status = "Not requested"
+    evap_circuit_status = cu_circuit_status = ""
+    placed_evap_ids = []
+    placed_cu_ids = []
 
     created_model_ids = List[ElementId]()
     placed_light_ids = List[ElementId]()
@@ -2102,6 +2415,9 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
 
     tx_title = "Update Walk-In Cooler" if existing_ctx is not None else "Create Walk-In Cooler"
     with Transaction(doc, tx_title) as t:
+        opts = t.GetFailureHandlingOptions()
+        opts.SetFailuresPreprocessor(_QuietBuildWarnings())
+        t.SetFailureHandlingOptions(opts)
         t.Start()
 
         # 0. In Update Mode: ungroup, keep the subsystems whose signature still matches (plan_keep), detect
@@ -2120,15 +2436,26 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                         pass
             else:
                 candidate_ids = list(existing_ctx.get("delete_ids", []))
+            candidate_ids += list(existing_ctx.get("extra_ids", []))
             members = [m for m in (doc.GetElement(i) for i in candidate_ids) if m is not None]
-            name = door_light_plane_name(cooler_id)
-            if not any(isinstance(m, ReferencePlane) for m in members):
-                members += [rp for rp in FilteredElementCollector(doc).OfClass(ReferencePlane) if rp.Name == name]
+            have = set(get_id_val(m.Id) for m in members)
+            for name in (door_light_plane_name(cooler_id), roof_plane_name(cooler_id)):
+                members += [rp for rp in FilteredElementCollector(doc).OfClass(ReferencePlane)
+                            if rp.Name == name and get_id_val(rp.Id) not in have]
             keep = plan_keep(members, sigs, cooler_id)
+            if not getattr(vm, "AddEquipment", True):
+                keep.pop("ROOF_PLANE", None)
+            for m in members:
+                if _parse_cooler_tag(m)[1] == "COND_UNIT":
+                    old_cu_point = getattr(m.Location, "Point", None)
+            old_equipment = _equipment_circuits(members)
+            old_systems = [x for m in members for x in _systems_of(m)]
             kept_ids = set(get_id_val(e.Id) for els in keep.values() for e in els)
             existing_ceil_sys, existing_door_sys, old_ceil_light_ids, old_door_light_ids = _find_existing_circuits(
                 [m.Id for m in members])
             deferred_ids = set(get_id_val(i) for i in (old_ceil_light_ids + old_door_light_ids)) | kept_ids
+            for _sys, ids in old_equipment.values():
+                deferred_ids.update(get_id_val(i) for i in ids)
             # Ungrouping also returns a kept element's own parts (a ceiling's Sketch and SketchPlane):
             # deleting those would take the kept element with them.
             for els in keep.values():
@@ -2151,8 +2478,13 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                 if any(not e.IsValidObject for e in keep[role]):
                     keep.pop(role)
             if "INSUL_CEILING" not in keep:
-                for role in ("CEIL_LIGHT", "OCC_SENSOR", "DOOR_OUTLET"):
+                for role in ("CEIL_LIGHT", "OCC_SENSOR", "DOOR_OUTLET", "EVAP"):
                     keep.pop(role, None)
+            if "ROOF_PLANE" not in keep:
+                keep.pop("COND_UNIT", None)
+            for role in EQUIPMENT_ROLES:
+                if role in keep:
+                    old_equipment.pop(role, None)
             if "DOOR_LIGHT" not in keep or "PLANE" not in keep:
                 for role in ("DOOR_LIGHT", "PLANE", "DOOR_OUTLET"):
                     keep.pop(role, None)
@@ -2633,17 +2965,97 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
             else:
                 switch_status = "Skipped (no switch family in project)"
 
+        # 10e. Refrigeration equipment: unit cooler(s) under the ceiling (loadcalc selection, layout position),
+        # condensing unit on the roof reference plane. The plane and the condensing unit stay outside the group:
+        # the plane is the user's to move to the real roof, and the unit moves with it.
+        if getattr(vm, "AddEquipment", True):
+            if eq_sel is None or eq_sel.evaporator is None:
+                evap_status = "Skipped (no unit cooler selected: check the refrigeration inputs)"
+            elif "EVAP" in keep:
+                for el in keep["EVAP"]:
+                    created_model_ids.Add(el.Id)
+                evap_status = "{0} x {1} kept unchanged".format(len(keep["EVAP"]), eq_sel.evaporator.model)
+            else:
+                uc_sym = equipment_family.unit_cooler_type(doc, eq_sel.evaporator)
+                if uc_sym is None:
+                    evap_status = "Skipped (unit cooler family not loaded)"
+                else:
+                    if not uc_sym.IsActive:
+                        uc_sym.Activate()
+                        doc.Regenerate()
+                    errs = []
+                    for pt, disch in evaporator_targets(eq_plan, frame, z0 + ceil_h):
+                        try:
+                            uc = place_unit_cooler(uc_sym, ceil_elem, pt, disch)
+                            if uc is not None:
+                                _tag_element(uc, cooler_id, "EVAP", sigs["evap"])
+                                created_model_ids.Add(uc.Id)
+                                placed_evap_ids.append(uc.Id)
+                        except Exception as ex:
+                            errs.append(str(ex))
+                    evap_status = "{0} x {1} on the {2} wall".format(
+                        len(placed_evap_ids), eq_sel.evaporator.model, (eq_plan.evap_wall or "side").lower())
+                    if errs:
+                        evap_status += "; " + errs[0]
+
+            roof_plane = keep["ROOF_PLANE"][0] if "ROOF_PLANE" in keep else None
+            if roof_plane is not None:
+                roof_status = "kept where it is (z {0})".format(format_feet_inches(roof_plane.BubbleEnd.Z - z0))
+            else:
+                rz, note = roof_reference_z(vm, frame, level, ext_w, ext_d, z0 + ceil_h + panel_t)
+                roof_plane = create_roof_plane(frame, ext_w, ext_d, rz, cooler_id)
+                roof_status = ("{0}, {1} above the level".format(note, format_feet_inches(rz - z0))
+                               if roof_plane is not None else "Skipped (reference plane could not be made)")
+            cu_sel = eq_sel.condensing_unit if eq_sel is not None else None
+            if cu_sel is None:
+                cu_status = "Skipped (no condensing unit selected)"
+            elif "COND_UNIT" in keep:
+                cu_status = "{0} kept unchanged".format(cu_sel.model)
+            elif roof_plane is not None:
+                cu_sym = equipment_family.condensing_unit_type(doc, cu_sel, vm.SelectedVoltage.key,
+                                                               getattr(vm.SelectedRefrigerant, "key", None))
+                if cu_sym is None:
+                    cu_status = "Skipped (condensing unit family not loaded)"
+                else:
+                    if not cu_sym.IsActive:
+                        cu_sym.Activate()
+                        doc.Regenerate()
+                    rz = roof_plane.BubbleEnd.Z
+                    if old_cu_point is not None:
+                        c_pt = XYZ(old_cu_point.X, old_cu_point.Y, rz)
+                    else:
+                        targets = evaporator_targets(eq_plan, frame, rz) if eq_plan is not None else []
+                        c_pt = targets[0][0] if targets else frame.to_world(0.5 * ext_w, 0.5 * ext_d, rz)
+                        # pull it inside the box footprint by half the unit, so it sits over the box
+                        half = 0.5 * max(cu_sel.w_in, cu_sel.d_in) / 12.0
+                        rel = c_pt - frame.origin
+                        cu_u = min(max(rel.DotProduct(frame.right_vec), half), ext_w - half)
+                        cu_v = min(max(rel.DotProduct(frame.back_vec), half), ext_d - half)
+                        c_pt = frame.to_world(cu_u, cu_v, rz)
+                    try:
+                        cu_inst = doc.Create.NewFamilyInstance(roof_plane.GetReference(), c_pt, frame.right_vec, cu_sym)
+                        _tag_element(cu_inst, cooler_id, "COND_UNIT", sigs["cu"])
+                        placed_cu_ids.append(cu_inst.Id)
+                        cu_status = "{0} ({1}) on the roof reference".format(cu_sel.model, vm.SelectedVoltage.key)
+                    except Exception as ex:
+                        cu_status = "Skipped ({0})".format(ex)
+            else:
+                cu_status = "Skipped (no roof reference)"
+
         # 11. Electrical Power Circuits (preserve existing circuits in Update Mode; otherwise create new)
         option_name = _active_design_option_name()
         if option_name is not None:
             # Circuits live in the main model and Revit refuses any reference to elements
             # inside a design option, which would roll back the whole cooler. Skip them.
             leftover = List[ElementId]()
-            for oid in list(old_ceil_light_ids) + list(old_door_light_ids):
+            for oid in list(old_ceil_light_ids) + list(old_door_light_ids) + [
+                    i for _s, ids in old_equipment.values() for i in ids]:
                 if doc.GetElement(oid) is not None:
                     leftover.Add(oid)
             if leftover.Count > 0:
                 doc.Delete(leftover)
+            for es_ in old_systems:
+                _delete_if_spare(es_)
             circuit_status = door_circuit_status = (
                 "Skipped (design option '{0}' is active; circuits can't reference option elements)".format(option_name)
             )
@@ -2664,6 +3076,20 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     door_circuit_ids, existing_door_sys, old_door_light_ids, vm.AddDoorLights and vm.CreateDoorLightCircuit,
                     groups=door_circuit_groups or None
                 )
+            if placed_evap_ids or "EVAP" in old_equipment:
+                evap_circuit_status = _equipment_circuit(placed_evap_ids, old_equipment.get("EVAP"), "unit cooler",
+                                                         _evap_breaker(eq_sel))
+            elif "EVAP" in keep:
+                evap_circuit_status = "existing circuit kept unchanged" if any(
+                    _systems_of(e) for e in keep["EVAP"]) else "not circuited"
+            if placed_cu_ids or "COND_UNIT" in old_equipment:
+                cu_circuit_status = _equipment_circuit(
+                    placed_cu_ids, old_equipment.get("COND_UNIT"), "condensing unit",
+                    equipment_family.condensing_unit_values(eq_sel.condensing_unit, vm.SelectedVoltage.key)[6]
+                    if (eq_sel is not None and eq_sel.condensing_unit is not None) else None)
+            elif "COND_UNIT" in keep:
+                cu_circuit_status = "existing circuit kept unchanged" if any(
+                    _systems_of(e) for e in keep["COND_UNIT"]) else "not circuited"
             # A kept subsystem skips the reconcile, which is what normally deletes its old circuited
             # fixtures (e.g. the box-top outlets of kept door lights when the ceiling was rebuilt).
             leftover = List[ElementId]()
@@ -2677,6 +3103,8 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     doc.Delete(leftover)
                 except Exception:
                     pass
+            for es_ in old_systems:
+                _delete_if_spare(es_)
 
         # 12. Group the Walk-In Cooler Assembly (if new or originally grouped)
         group = None
@@ -2729,7 +3157,10 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         "switch_status": switch_status,
         "is_update": existing_ctx is not None,
         "group_id": group.Id if group else None,
-        "kept": sorted(r for r in keep if r != "PLANE"),
+        "kept": sorted(r for r in keep if r not in ("PLANE", "ROOF_PLANE")),
+        "evap_status": evap_status + (" ({0})".format(evap_circuit_status) if evap_circuit_status else ""),
+        "cu_status": cu_status + (" ({0})".format(cu_circuit_status) if cu_circuit_status else ""),
+        "roof_status": roof_status,
         "door_light_note": door_light_status or "",
         "created_ids": list(created_model_ids),
     }
@@ -2875,11 +3306,15 @@ SUMMARY = (
     "Box-Top Door Light Outlets: {outlet_status}\n"
     "Occupancy Sensor: {sensor_status}\n"
     "Door Switch: {switch_status}\n"
+    "Unit Coolers: {evap_status}\n"
+    "Condensing Unit: {cu_status}\n"
+    "Roof Reference Plane: {roof_status}\n"
     "Kept Unchanged (circuits untouched): {kept_note}"
 )
 
 KEPT_LABELS = {"INSUL_CEILING": "ceiling", "CEIL_LIGHT": "ceiling lights", "OCC_SENSOR": "occupancy sensor",
-               "DOOR_LIGHT": "door lights", "DOOR_OUTLET": "box-top outlets"}
+               "DOOR_LIGHT": "door lights", "DOOR_OUTLET": "box-top outlets", "EVAP": "unit coolers",
+               "COND_UNIT": "condensing unit"}
 
 UNCHANGED_SUMMARY = (
     "Nothing changed: the cooler already matches these settings, so the model was not touched "
@@ -2945,7 +3380,9 @@ def place(vm, existing_ctx=None, relocation_notes=None):
 
     if existing_ctx is not None and not relocation_notes:
         mull = estimate_door_frame_mullions(vm.SelectedDoorSize.width_ft, vm.SelectedDoorSize.height_ft)
-        sigs = build_signatures(vm, frame, level, door_n, compute_cooler_dims(vm, door_n, mull), mull)
+        eq_sel, eq_plan = equipment_selection(vm) if getattr(vm, "AddEquipment", True) else (None, None)
+        sigs = build_signatures(vm, frame, level, door_n, compute_cooler_dims(vm, door_n, mull), mull,
+                                eq_sel, eq_plan)
         if stored_signature(existing_ctx) == sigs["all"]:
             grp = existing_ctx.get("group")
             wall = existing_ctx.get("door_wall")
@@ -2958,6 +3395,11 @@ def place(vm, existing_ctx=None, relocation_notes=None):
 
     # LoadFamily can't run inside a transaction: load / generate the shelving family first.
     shelf_family_note = ""
+    if getattr(vm, "AddEquipment", True):
+        try:
+            equipment_family.ensure_families(doc, HOST_APP.app, _RESOURCES_DIR)
+        except Exception as ex:
+            shelf_family_note += " (equipment families could not be built: {0})".format(ex)
     if vm.AddDoorLights and getattr(vm.SelectedDoorLightingFamily, "builtin", False):
         try:
             doorlight_family.ensure_family(doc, HOST_APP.app, _RESOURCES_DIR)

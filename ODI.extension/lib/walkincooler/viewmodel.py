@@ -902,7 +902,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
 
     _CHOICES = ("BoxType", "Product", "Usage", "Refrigerant", "Voltage", "FrontExposure", "BackExposure",
                 "SideExposure", "CeilingExposure", "FloorExposure")
-    _TEXTS = ("ExteriorDesignF", "RoofAmbientF", "LightHours", "SafetyPct", "MaxEvaporators")
+    _TEXTS = ("ExteriorDesignF", "RoofAmbientF", "LightHours", "SafetyPct", "MaxEvaporators", "RoofElevationFt")
 
     def __init__(self, *args, **kw):
         super(CoolerAppViewModel, self).__init__(*args, **kw)
@@ -916,8 +916,9 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
                      "BackExposure": _by_key(exp, "kitchen"), "SideExposure": _by_key(exp, "kitchen"),
                      "CeilingExposure": _by_key(exp, "plenum"), "FloorExposure": _by_key(exp, "slab")}
         self._txt = {"ExteriorDesignF": "95", "RoofAmbientF": "105", "LightHours": "24", "SafetyPct": "10",
-                     "MaxEvaporators": "2"}
+                     "MaxEvaporators": "2", "RoofElevationFt": ""}
         self._floor_insulated = True
+        self._add_equipment = True
 
     def _get_sel(self, name):
         return self._sel[name]
@@ -951,11 +952,23 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
             self._floor_insulated = bool(value)
             self.OnPropertyChanged("FloorInsulated")
 
+    @property
+    def AddEquipment(self):
+        """Model the unit cooler(s) and the roof condensing unit (with the roof reference plane)."""
+        return self._add_equipment
+
+    @AddEquipment.setter
+    def AddEquipment(self, value):
+        if bool(value) != self._add_equipment:
+            self._add_equipment = bool(value)
+            self.OnPropertyChanged("AddEquipment")
+
     def settings(self):
         """The design inputs as plain data (for storing with a placed cooler)."""
         d = dict((n, self._sel[n].key) for n in self._CHOICES)
         d.update(self._txt)
         d["FloorInsulated"] = self._floor_insulated
+        d["AddEquipment"] = self._add_equipment
         return d
 
     def apply_settings(self, d):
@@ -967,6 +980,8 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
                 self._set_txt(n, d[n])
         if "FloorInsulated" in d:
             self.FloorInsulated = d["FloorInsulated"]
+        if "AddEquipment" in d:
+            self.AddEquipment = d["AddEquipment"]
 
 
 def _add_choice(name):
