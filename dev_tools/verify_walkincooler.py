@@ -278,7 +278,7 @@ def test_layout():
 
 def test_sources():
     for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
-                "builder.py", "app.py", "planview.py", "camshelving_family.py"):
+                "builder.py", "app.py", "planview.py", "camshelving_family.py", "doorlight_family.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
         src = io.open(path, encoding="utf-8").read()
         ast.parse(src)
@@ -300,6 +300,29 @@ def test_sources():
     check("app.launch(" in bsrc, "button opens the window")
 
 
+def test_door_light():
+    vm = VM.CoolerAppViewModel()
+    opt = vm.SelectedDoorLightingFamily
+    check(getattr(opt, "builtin", False), "door lights default to the built-in ODI linear light")
+    check(vm.DoorLightingFamilyOptions[0] is opt, "built-in door light listed first")
+    check("(no family)" not in vm.EstimatedLightCountDisplay.split("|")[1], "built-in door light counts as a family")
+    dl = io.open(os.path.join(LIB_DIR, "walkincooler", "doorlight_family.py"), encoding="utf-8").read()
+    m = re.search(r'FAMILY_NAME = "([^"]+)"', dl)
+    check(m is not None and m.group(1) == VM.BUILTIN_DOOR_LIGHT_FAMILY, "door light family name matches the option")
+    # length_for_door, re-implemented from the module's constants (the module itself needs the Revit API)
+    lengths = tuple(int(x) for x in re.search(r"LENGTHS_IN = \(([^)]*)\)", dl).group(1).split(","))
+    clear = float(re.search(r"HEAD_CLEARANCE_IN = ([0-9.]+)", dl).group(1))
+    for door_h, want in ((80, 72), (75, 66), (67, 60)):
+        got = max(l for l in lengths if l <= door_h - clear)
+        check(got == want, '%d" door: %d" strip' % (door_h, got))
+    b_src = io.open(os.path.join(LIB_DIR, "walkincooler", "builder.py"), encoding="utf-8").read()
+    for role in ("DOOR_LIGHT", "INSUL_CEILING", "CEIL_LIGHT", "OCC_SENSOR", "DOOR_OUTLET"):
+        check(re.search(r'_tag_element\([^)]*"%s", sigs\[' % role, b_src) is not None,
+              role + " is tagged with its build signature")
+    check('_tag_element(door_wall, cooler_id, "DOOR_CW", sigs["all"])' in b_src,
+          "display-door wall carries the whole-cooler signature")
+
+
 if __name__ == "__main__":
     test_tables()
     test_psychrometrics()
@@ -310,6 +333,7 @@ if __name__ == "__main__":
     test_rules()
     test_layout()
     test_sources()
+    test_door_light()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

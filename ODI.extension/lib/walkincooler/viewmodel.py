@@ -45,6 +45,10 @@ class ViewModelBase(INotifyPropertyChanged):
                 pass
 
 
+BUILTIN_DOOR_LIGHT_FAMILY = "ODI - Cooler Door Light"   # walkincooler.doorlight_family.FAMILY_NAME
+BUILTIN_DOOR_LIGHT_LABEL = BUILTIN_DOOR_LIGHT_FAMILY + " (linear LED, sized to the door)"
+
+
 class CatalogOption(object):
     """Simple bindable catalog option item."""
 
@@ -288,24 +292,22 @@ class WalkinCoolerViewModel(ViewModelBase):
             ("duplex receptacle : standard", "duplex", "receptacle", "outlet"),
         )
 
-        if lighting_families:
-            self._lighting_family_options = list(lighting_families)
-            self._door_lighting_family_options = list(lighting_families)
+        # The built-in ODI door light (walkincooler.doorlight_family) is always offered first: it is loaded or
+        # built on Place, sized to the door. Its loaded types are not listed again.
+        builtin_door_light = CatalogOption(BUILTIN_DOOR_LIGHT_LABEL, symbol_id=None, builtin=True)
+        others = [o for o in (lighting_families or []) if not o.Label.startswith(BUILTIN_DOOR_LIGHT_FAMILY)]
+        if others:
+            self._lighting_family_options = list(others)
         else:
             self._lighting_family_options = [
                 CatalogOption("None found in project (Load Vapor-Tight fixture)", symbol_id=None)
             ]
-            self._door_lighting_family_options = [
-                CatalogOption("None found in project (Load Tube/Strip fixture)", symbol_id=None)
-            ]
+        self._door_lighting_family_options = [builtin_door_light] + list(others)
         self._selected_lighting_family = self._select_default_lighting_family(
             self._lighting_family_options,
             ("wtz", "vapor", "vaportight", "vapor-tight", "cooler", "wet", "led"),
         )
-        self._selected_door_lighting_family = self._select_default_lighting_family(
-            self._door_lighting_family_options,
-            ("wtz", "strip", "tube", "linear", "mullion", "vapor", "led"),
-        )
+        self._selected_door_lighting_family = builtin_door_light
 
         if initial_status:
             self._status_text = initial_status
@@ -837,7 +839,9 @@ class WalkinCoolerViewModel(ViewModelBase):
 
         if self._add_door_lights:
             mullion_count = door_count + 1
-            has_door_sym = self._selected_door_lighting_family is not None and getattr(self._selected_door_lighting_family, "symbol_id", None) is not None
+            has_door_sym = self._selected_door_lighting_family is not None and (
+                getattr(self._selected_door_lighting_family, "symbol_id", None) is not None
+                or getattr(self._selected_door_lighting_family, "builtin", False))
             suffix = "" if has_door_sym else " (no family)"
             parts.append("{0} door vertical{1}".format(mullion_count, suffix))
             if self._add_door_outlets:

@@ -510,7 +510,12 @@ class CoolerWindow(forms.WPFWindow):
                         HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](ids))
                     except Exception:
                         pass
-                title = u"Walk-In Cooler Updated" if result.get("is_update") else u"Walk-In Cooler Created"
+                if result.get("unchanged"):
+                    title = u"Walk-In Cooler Unchanged"
+                elif result.get("is_update"):
+                    title = u"Walk-In Cooler Updated"
+                else:
+                    title = u"Walk-In Cooler Created"
                 TaskDialog.Show(title, summary)
                 name = result.get("group_name")
 

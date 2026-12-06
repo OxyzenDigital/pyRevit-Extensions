@@ -390,18 +390,31 @@ def find_loaded_family(doc):
     return None
 
 
+def find_family_named(doc, name):
+    for sym in FilteredElementCollector(doc).OfClass(FamilySymbol):
+        if sym.FamilyName == name:
+            return sym.Family
+    return None
+
+
 def ensure_family(doc, app, resources_dir):
     """Return the shelving Family in doc: already loaded, loaded from resources_dir,
     or built from scratch (and saved to resources_dir when possible).
 
     Must run outside any open transaction on doc. Returns (family, how).
     """
-    fam = find_loaded_family(doc)
+    return ensure_built_family(doc, app, resources_dir, FAMILY_NAME, build_family_document)
+
+
+def ensure_built_family(doc, app, resources_dir, family_name, build_fn):
+    """Generic: family_name loaded in doc, else loaded from resources_dir/<name>.rfa, else built with
+    build_fn(app) (and saved to resources_dir when possible). Outside any transaction. (family, how)."""
+    fam = find_family_named(doc, family_name)
     if fam is not None:
         return fam, "loaded"
-    rfa_path = os.path.join(resources_dir, FAMILY_NAME + ".rfa") if resources_dir else None
+    rfa_path = os.path.join(resources_dir, family_name + ".rfa") if resources_dir else None
     if rfa_path and os.path.isfile(rfa_path):
-        t = Transaction(doc, "Load Camshelving Family")
+        t = Transaction(doc, "Load " + family_name)
         t.Start()
         try:
             doc.LoadFamily(rfa_path)
@@ -409,11 +422,11 @@ def ensure_family(doc, app, resources_dir):
         except Exception:
             if t.GetStatus() == TransactionStatus.Started:
                 t.RollBack()
-        fam = find_loaded_family(doc)
+        fam = find_family_named(doc, family_name)
         if fam is not None:
             return fam, "from _Resources"
 
-    fdoc = build_family_document(app)
+    fdoc = build_fn(app)
     how = "built"
     try:
         if rfa_path:
@@ -428,20 +441,20 @@ def ensure_family(doc, app, resources_dir):
         fdoc.LoadFamily(doc, _OverwriteLoadOptions())
     finally:
         fdoc.Close(False)
-    fam = find_loaded_family(doc)
+    fam = find_family_named(doc, family_name)
     if fam is None:
         # An unsaved family loads under its document title (Family1...); rename it.
         from Autodesk.Revit.DB import Family
         for f in FilteredElementCollector(doc).OfClass(Family):
             if f.Name == title:
-                t = Transaction(doc, "Name Camshelving Family")
+                t = Transaction(doc, "Name " + family_name)
                 t.Start()
-                f.Name = FAMILY_NAME
+                f.Name = family_name
                 t.Commit()
                 fam = f
                 break
     if fam is None:
-        raise Exception("Shelving family did not load")
+        raise Exception(family_name + " did not load")
     return fam, how
 
 

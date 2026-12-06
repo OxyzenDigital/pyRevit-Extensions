@@ -12,6 +12,7 @@ import re
 import sys
 import math
 import uuid
+import hashlib
 import traceback
 
 import clr
@@ -76,6 +77,7 @@ from Autodesk.Revit.UI import TaskDialog
 from pyrevit import forms, HOST_APP
 
 from walkincooler import camshelving_family
+from walkincooler import doorlight_family
 from walkincooler.viewmodel import CatalogOption, CoolerAppViewModel, HINGE_SIDE_OPTIONS, WalkinCoolerViewModel, compute_light_offsets, format_feet_inches, outlet_count
 
 # The active document, bound by bind() at the start of every call made in Revit's API context: the window is
@@ -737,16 +739,131 @@ class CoolerFrame(object):
         return loop
 
 
-def _tag_element(elem, cooler_id, role):
-    """Embed cooler ID and role into ALL_MODEL_INSTANCE_COMMENTS."""
+def _tag_element(elem, cooler_id, role, sig=None):
+    """Embed cooler ID, role and (optional) build signature into ALL_MODEL_INSTANCE_COMMENTS.
+
+    The signature is a short hash of the inputs that produced the element: on Update, an element whose
+    signature still matches is kept as it is (so its circuits are never touched)."""
     if elem is None:
         return
     try:
         p = elem.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
         if p and not p.IsReadOnly:
-            p.Set("ODI_COOLER_ID={0}|ROLE={1}".format(cooler_id, role))
+            txt = "ODI_COOLER_ID={0}|ROLE={1}".format(cooler_id, role)
+            if sig:
+                txt += "|SIG={0}".format(sig)
+            p.Set(txt)
     except Exception:
         pass
+
+
+def _parse_cooler_sig(elem):
+    """The build signature in an element's cooler tag, or None."""
+    try:
+        p = elem.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+        txt = (p.AsString() or "") if (p is not None and p.HasValue) else ""
+    except Exception:
+        return None
+    for part in txt.split("|"):
+        if part.startswith("SIG="):
+            return part.split("=", 1)[1].strip() or None
+    return None
+
+
+def _sig(*parts):
+    return hashlib.md5(repr(parts).encode("utf-8")).hexdigest()[:10]
+
+
+def _label(opt):
+    return getattr(opt, "Label", None) if opt is not None else None
+
+
+def _rnd(x, step=1.0 / 192.0):
+    """Round a length (ft) to 1/16" so tiny floating differences don't count as a change."""
+    return int(round(float(x) / step))
+
+
+def build_signatures(vm, frame, level, door_n, dims, mullions):
+    """Signatures of the model inputs: 'all' (the whole cooler) and one per kept-on-update subsystem."""
+    o = frame.origin
+    fkey = (_rnd(o.X), _rnd(o.Y), _rnd(o.Z), round(frame.right_vec.X, 4), round(frame.right_vec.Y, 4),
+            round(frame.back_vec.X, 4), round(frame.back_vec.Y, 4), get_id_val(level.Id))
+    dkey = tuple(_rnd(dims[k]) for k in sorted(dims))
+    door_w = vm.SelectedDoorSize.width_ft
+    door_h = vm.SelectedDoorSize.height_ft
+    panel = vm.SelectedPanelThickness.thickness_in
+    ceil_h = vm.SelectedCeilingHeight.height_ft
+    door = _sig("door", fkey, door_n, _rnd(door_w), _rnd(door_h), panel, dkey, tuple(_rnd(m) for m in mullions),
+                vm.AddDoorLights, _label(vm.SelectedDoorLightingFamily))
+    ceiling = _sig("ceiling", fkey, dkey, panel, _rnd(ceil_h))
+    ceil_lights = _sig("ceil_lights", ceiling, vm.AddLights, _label(vm.SelectedLightingFamily),
+                       _label(vm.SelectedLightSpacing))
+    outlets = _sig("outlets", ceiling, door, vm.AddDoorOutlets, _label(vm.SelectedReceptacleFamily),
+                   vm.get_parsed_lights_per_outlet())
+    try:
+        shelf = vm.get_door_shelf_spec()
+    except Exception:
+        shelf = None
+    everything = _sig(
+        "all", door, ceiling, ceil_lights, outlets, _label(vm.SelectedHingeSide), _label(vm.SelectedSideDoor),
+        _label(vm.SelectedSideDoorFamily), _label(vm.SelectedDisplayDoorFamily), vm.AddBackShelving,
+        vm.AddDoorShelving, shelf, vm.CreateCircuit, vm.CreateDoorLightCircuit,
+        repr(sorted((getattr(vm, "keep_door_layout", None) or {}).items())))
+    return {"all": everything, "door": door, "ceiling": ceiling, "ceil_lights": ceil_lights, "outlets": outlets}
+
+
+# Roles kept on Update when their signature still matches, and the signature each one is compared with.
+KEEP_ROLES = {
+    "DOOR_LIGHT": "door",
+    "INSUL_CEILING": "ceiling",
+    "CEIL_LIGHT": "ceil_lights",
+    "OCC_SENSOR": "ceil_lights",
+    "DOOR_OUTLET": "outlets",
+}
+
+
+def plan_keep(members, sigs, cooler_id):
+    """{role: [elements]} of existing cooler members that can stay untouched on Update.
+
+    A role is kept only if every one of its elements carries the current signature. Ceiling-hosted
+    elements (ceiling lights, sensor, outlets) are kept only with their ceiling; outlets only with the door
+    lights. The door-light reference plane is kept with the door lights."""
+    by_role = {}
+    for el in members:
+        _cid, role = _parse_cooler_tag(el)
+        if role in KEEP_ROLES:
+            by_role.setdefault(role, []).append(el)
+    keep = {}
+    for role, els in by_role.items():
+        want = sigs.get(KEEP_ROLES[role])
+        if want and all(_parse_cooler_sig(e) == want for e in els):
+            keep[role] = els
+    if "INSUL_CEILING" not in keep:
+        for role in ("CEIL_LIGHT", "OCC_SENSOR", "DOOR_OUTLET"):
+            keep.pop(role, None)
+    if "DOOR_LIGHT" not in keep:
+        keep.pop("DOOR_OUTLET", None)
+    else:
+        name = door_light_plane_name(cooler_id)
+        planes = [el for el in members if isinstance(el, ReferencePlane) and el.Name == name]
+        if not planes:
+            for rp in FilteredElementCollector(doc).OfClass(ReferencePlane):
+                if rp.Name == name:
+                    planes.append(rp)
+        if planes:
+            keep["PLANE"] = planes[:1]
+        else:
+            keep.pop("DOOR_LIGHT", None)
+            keep.pop("DOOR_OUTLET", None)
+    return keep
+
+
+def stored_signature(existing_ctx):
+    """The whole-cooler signature recorded on an existing cooler's display-door wall, or None."""
+    if existing_ctx is None:
+        return None
+    wall = existing_ctx.get("door_wall")
+    return _parse_cooler_sig(wall) if wall is not None else None
 
 
 def _parse_cooler_tag(elem):
@@ -1554,6 +1671,10 @@ def _prefill_vm_from_context(vm, ctx):
         vm.AddDoorLights = True
         try:
             opt = _option_by_symbol(vm.DoorLightingFamilyOptions, door_lights[0].Symbol.Id)
+            # The built-in light replaces our own ODI family and the old auto-picked WTZ vapor-tight fixture
+            # (a ceiling fixture that lay sideways on the mullion plane).
+            if door_lights[0].Symbol.FamilyName in (doorlight_family.FAMILY_NAME, "WTZ-Linear-Vapor-Tight"):
+                opt = next((o for o in vm.DoorLightingFamilyOptions if getattr(o, "builtin", False)), opt)
             if opt is not None:
                 vm.SelectedDoorLightingFamily = opt
         except Exception:
@@ -1639,6 +1760,68 @@ def _reconcile_circuit(placed_ids, existing_sys, old_ids, enabled, groups=None):
     if groups:
         return _create_grouped_circuits(groups, enabled)
     return _create_chunked_circuits(placed_ids, enabled)
+
+
+def _systems_of(elem):
+    mep = getattr(elem, "MEPModel", None) if elem is not None else None
+    if mep is None:
+        return []
+    try:
+        if hasattr(mep, "GetElectricalSystems"):
+            return list(mep.GetElectricalSystems() or [])
+        return list(mep.ElectricalSystems or [])
+    except Exception:
+        return []
+
+
+def _kept_circuit_status(kept_ids, enabled):
+    """Ceiling lights kept on Update: leave their circuits alone; circuit them only if they have none."""
+    if any(_systems_of(doc.GetElement(i)) for i in kept_ids):
+        return "existing circuit(s) kept unchanged"
+    if enabled and kept_ids:
+        return _create_chunked_circuits(List[ElementId](kept_ids), True)
+    return "kept, not circuited"
+
+
+def _kept_door_circuits(lights_u, kept_outlets, new_groups, enabled):
+    """Door lights kept on Update. Circuits that exist stay as they are; a re-made box-top outlet joins
+    the circuit of its group's lights; groups without any circuit get one when circuits are wanted."""
+    if kept_outlets or not new_groups:
+        ids = [lid for _u, lid in lights_u] + [o.Id for o in kept_outlets]
+        if any(_systems_of(doc.GetElement(i)) for i in ids):
+            return "existing circuit(s) kept unchanged"
+        if not enabled:
+            return "kept, not circuited"
+        lights = [lid for _u, lid in sorted(lights_u, key=lambda x: x[0])]
+        outs = sorted(kept_outlets, key=lambda o: getattr(o.Location, "Point", XYZ.Zero).DotProduct(XYZ.BasisX))
+        if outs:
+            per = int(math.ceil(len(lights) / float(len(outs))))
+            groups = [(lights[i * per:(i + 1) * per], outs[i].Id) for i in range(len(outs))]
+            return _create_grouped_circuits(groups, True)
+        return _create_chunked_circuits(List[ElementId](lights), True)
+    joined = 0
+    made = []
+    for light_ids, outlet_id in new_groups:
+        sys_ = None
+        for lid in light_ids:
+            got = _systems_of(doc.GetElement(lid))
+            if got:
+                sys_ = got[0]
+                break
+        if sys_ is not None and outlet_id is not None:
+            try:
+                es = doc.Application.Create.NewElementSet()
+                es.Insert(doc.GetElement(outlet_id))
+                sys_.AddToCircuit(es)
+                joined += 1
+            except Exception:
+                pass
+        elif sys_ is None and enabled:
+            made.append((light_ids, outlet_id))
+    msg = "existing circuit(s) kept; {0} new outlet(s) added to them".format(joined)
+    if made:
+        msg += "; " + _create_grouped_circuits(made, True)
+    return msg
 
 
 def _create_grouped_circuits(groups, enabled):
@@ -1895,6 +2078,8 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
 
     cooler_id = (existing_ctx.get("cooler_id") if existing_ctx else None) or str(uuid.uuid4())[:8]
     should_group = True if existing_ctx is None else bool(existing_ctx.get("is_grouped", False))
+    sigs = build_signatures(vm, frame, level, door_n, dims, mullions)
+    keep = {}           # role -> existing elements kept untouched (see plan_keep)
 
     created_model_ids = List[ElementId]()
     placed_light_ids = List[ElementId]()
@@ -1919,39 +2104,76 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
     with Transaction(doc, tx_title) as t:
         t.Start()
 
-        # 0. In Update Mode, detect existing circuits & remove non-circuited prior cooler elements
+        # 0. In Update Mode: ungroup, keep the subsystems whose signature still matches (plan_keep), detect
+        # existing circuits, and remove the rest of the prior cooler (circuited fixtures are deferred so
+        # their circuits can be carried over).
         if existing_ctx is not None:
-            candidate_ids = (
-                list(existing_ctx["group"].GetMemberIds())
-                if existing_ctx.get("is_grouped") and existing_ctx.get("group") is not None
-                else list(existing_ctx.get("delete_ids", []))
-            )
-            existing_ceil_sys, existing_door_sys, old_ceil_light_ids, old_door_light_ids = _find_existing_circuits(candidate_ids)
-            deferred_ids = set(get_id_val(i) for i in (old_ceil_light_ids + old_door_light_ids))
-
-            if existing_ctx.get("is_grouped") and existing_ctx.get("group") is not None:
-                grp = existing_ctx["group"]
+            grp = existing_ctx.get("group") if existing_ctx.get("is_grouped") else None
+            if grp is not None:
                 try:
-                    un_ids = grp.UngroupMembers()
-                    del_ids = List[ElementId]()
-                    for uid in un_ids:
-                        if get_id_val(uid) not in deferred_ids and doc.GetElement(uid) is not None:
-                            del_ids.Add(uid)
-                    if del_ids.Count > 0:
-                        doc.Delete(del_ids)
+                    candidate_ids = list(grp.UngroupMembers())   # read members only after ungrouping
                 except Exception:
+                    candidate_ids = []
                     try:
                         doc.Delete(grp.Id)
                     except Exception:
                         pass
             else:
-                del_ids = List[ElementId]()
-                for eid in existing_ctx.get("delete_ids", []):
-                    if get_id_val(eid) not in deferred_ids and doc.GetElement(eid) is not None:
-                        del_ids.Add(eid)
-                if del_ids.Count > 0:
-                    doc.Delete(del_ids)
+                candidate_ids = list(existing_ctx.get("delete_ids", []))
+            members = [m for m in (doc.GetElement(i) for i in candidate_ids) if m is not None]
+            name = door_light_plane_name(cooler_id)
+            if not any(isinstance(m, ReferencePlane) for m in members):
+                members += [rp for rp in FilteredElementCollector(doc).OfClass(ReferencePlane) if rp.Name == name]
+            keep = plan_keep(members, sigs, cooler_id)
+            kept_ids = set(get_id_val(e.Id) for els in keep.values() for e in els)
+            existing_ceil_sys, existing_door_sys, old_ceil_light_ids, old_door_light_ids = _find_existing_circuits(
+                [m.Id for m in members])
+            deferred_ids = set(get_id_val(i) for i in (old_ceil_light_ids + old_door_light_ids)) | kept_ids
+            # Ungrouping also returns a kept element's own parts (a ceiling's Sketch and SketchPlane):
+            # deleting those would take the kept element with them.
+            for els in keep.values():
+                for e in els:
+                    try:
+                        for x in e.GetDependentElements(None):
+                            if _parse_cooler_tag(doc.GetElement(x))[1] is None:   # its parts, not hosted fixtures
+                                deferred_ids.add(get_id_val(x))
+                    except Exception:
+                        pass
+            del_ids = List[ElementId]()
+            for m in members:
+                if get_id_val(m.Id) not in deferred_ids and doc.GetElement(m.Id) is not None:
+                    del_ids.Add(m.Id)
+            if del_ids.Count > 0:
+                doc.Delete(del_ids)
             doc.Regenerate()
+            # A kept element may have gone with something it depended on: then rebuild that subsystem.
+            for role in list(keep):
+                if any(not e.IsValidObject for e in keep[role]):
+                    keep.pop(role)
+            if "INSUL_CEILING" not in keep:
+                for role in ("CEIL_LIGHT", "OCC_SENSOR", "DOOR_OUTLET"):
+                    keep.pop(role, None)
+            if "DOOR_LIGHT" not in keep or "PLANE" not in keep:
+                for role in ("DOOR_LIGHT", "PLANE", "DOOR_OUTLET"):
+                    keep.pop(role, None)
+            # Only now, with the final keep set: circuited old fixtures of rebuilt subsystems are carried
+            # over by _reconcile_circuit; kept ones are left alone.
+            kept_ids = set(get_id_val(e.Id) for els in keep.values() for e in els)
+            old_ceil_light_ids = [i for i in old_ceil_light_ids
+                                  if get_id_val(i) not in kept_ids and doc.GetElement(i) is not None]
+            old_door_light_ids = [i for i in old_door_light_ids
+                                  if get_id_val(i) not in kept_ids and doc.GetElement(i) is not None]
+            if "CEIL_LIGHT" in keep:
+                existing_ceil_sys = None
+            if "DOOR_LIGHT" in keep:
+                existing_door_sys = None
+            for sys_name in ("existing_ceil_sys", "existing_door_sys"):
+                es_ = locals()[sys_name]
+                if es_ is not None and not es_.IsValidObject:
+                    if sys_name == "existing_ceil_sys":
+                        existing_ceil_sys = None
+                    else:
+                        existing_door_sys = None
 
         # 1. Cooler Door Panel Family & Types
         door_panel_symbol_id = None
@@ -2020,7 +2242,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         doc.Regenerate()
         _ensure_curtain_exterior_facing(door_wall, frame.outward_vec)
         doc.Regenerate()
-        _tag_element(door_wall, cooler_id, "DOOR_CW")
+        _tag_element(door_wall, cooler_id, "DOOR_CW", sigs["all"])
         created_model_ids.Add(door_wall.Id)
 
         # 4. Header Insulated Wall above Doors (if ceiling > door height)
@@ -2051,10 +2273,10 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                 host_wall = left_wall if side_door_opt.wall == "Left" else right_wall
                 wall_u = half_t if side_door_opt.wall == "Left" else (ext_w - half_t)
                 side_v = 0.5 * ext_d
-                keep = getattr(vm, "keep_door_layout", None)
-                if keep and keep.get("side_door_v") is not None:
+                keep_layout = getattr(vm, "keep_door_layout", None)
+                if keep_layout and keep_layout.get("side_door_v") is not None:
                     # Keep the user's relocated position, clear of the box corners
-                    side_v = min(max(keep["side_door_v"], panel_t + 1.5), ext_d - panel_t - 1.5)
+                    side_v = min(max(keep_layout["side_door_v"], panel_t + 1.5), ext_d - panel_t - 1.5)
                 side_pt = frame.to_world(wall_u, side_v, z0)
                 try:
                     sd_inst = doc.Create.NewFamilyInstance(side_pt, side_sym, host_wall, level, StructuralType.NonStructural)
@@ -2078,15 +2300,18 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         created_model_ids.Add(tile_floor.Id)
 
         # 7. Insulated Ceiling
-        outer_loop = frame.make_rect_curveloop(0.0, 0.0, ext_w, ext_d, z0)
-        ceil_elem = _create_ceiling(
-            outer_loop,
-            ceiling_type.Id if ceiling_type is not None else None,
-            level,
-            ceil_h,
-            floor_type.Id
-        )
-        _tag_element(ceil_elem, cooler_id, "INSUL_CEILING")
+        if "INSUL_CEILING" in keep:
+            ceil_elem = keep["INSUL_CEILING"][0]
+        else:
+            outer_loop = frame.make_rect_curveloop(0.0, 0.0, ext_w, ext_d, z0)
+            ceil_elem = _create_ceiling(
+                outer_loop,
+                ceiling_type.Id if ceiling_type is not None else None,
+                level,
+                ceil_h,
+                floor_type.Id
+            )
+            _tag_element(ceil_elem, cooler_id, "INSUL_CEILING", sigs["ceiling"])
         created_model_ids.Add(ceil_elem.Id)
 
         # 8. Back Wall Open Wire Shelving Arrangement (BoundingBox-aligned, edge-to-edge, centered between Left & Right walls)
@@ -2152,7 +2377,12 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
 
         # 9. Ceiling Vapor-Tight Light Fixtures (surface-hosted on ceiling underside)
         down = XYZ(0.0, 0.0, -1.0)
-        if vm.AddLights and vm.SelectedLightingFamily and vm.SelectedLightingFamily.symbol_id is not None:
+        kept_ceil_light_ids = [e.Id for e in keep.get("CEIL_LIGHT", [])]
+        for kid in kept_ceil_light_ids:
+            created_model_ids.Add(kid)
+        if "CEIL_LIGHT" in keep:
+            pass
+        elif vm.AddLights and vm.SelectedLightingFamily and vm.SelectedLightingFamily.symbol_id is not None:
             symbol = doc.GetElement(vm.SelectedLightingFamily.symbol_id)
             if symbol is not None:
                 offsets = compute_light_offsets(clear_w, clear_d, light_spacing)
@@ -2164,7 +2394,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                             symbol, ceil_elem, down, l_pt, frame.right_vec, level, ceil_h, frame=frame
                         )
                         if light_inst is not None:
-                            _tag_element(light_inst, cooler_id, "CEIL_LIGHT")
+                            _tag_element(light_inst, cooler_id, "CEIL_LIGHT", sigs["ceil_lights"])
                             created_model_ids.Add(light_inst.Id)
                             placed_light_ids.Add(light_inst.Id)
                     except Exception:
@@ -2173,17 +2403,41 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         # 10. Vertical door strip lights, one per mullion (between doors + ends), hosted on a
         # reference plane against the interior face of the mullions. Mullion faces don't
         # reliably accept face-based hosting, and the old level fallback dropped the lights
-        # flat on the floor.
+        # flat on the floor. The built-in ODI door light (doorlight_family) is made for this
+        # plane: its top end is its origin and it hangs along the mullion from there.
         door_light_plane = None
-        if vm.AddDoorLights and vm.SelectedDoorLightingFamily and vm.SelectedDoorLightingFamily.symbol_id is not None:
-            door_light_sym = doc.GetElement(vm.SelectedDoorLightingFamily.symbol_id)
+        dl_opt = vm.SelectedDoorLightingFamily
+        dl_builtin = bool(getattr(dl_opt, "builtin", False))
+        door_light_status = None
+        if "DOOR_LIGHT" in keep:
+            door_light_plane = keep["PLANE"][0]
+            created_model_ids.Add(door_light_plane.Id)
+            for el in keep["DOOR_LIGHT"]:
+                pt = getattr(el.Location, "Point", None)
+                lu = (pt - frame.origin).DotProduct(frame.right_vec) if pt is not None else 0.0
+                created_model_ids.Add(el.Id)
+                placed_door_lights_u.append((lu, el.Id))
+            door_light_status = None   # reported in "Kept Unchanged"
+        elif vm.AddDoorLights and dl_opt is not None and (dl_builtin or getattr(dl_opt, "symbol_id", None) is not None):
+            door_light_sym = None
+            light_len = None
+            if dl_builtin:
+                dl_fam = doorlight_family.find_loaded_family(doc)
+                if dl_fam is not None:
+                    light_len = doorlight_family.length_for_door(door_h) / 12.0
+                    door_light_sym = doorlight_family.get_or_create_type(doc, dl_fam, light_len * 12.0)
+            else:
+                door_light_sym = doc.GetElement(dl_opt.symbol_id)
             if door_light_sym is not None:
                 if not door_light_sym.IsActive:
                     door_light_sym.Activate()
                 doc.Regenerate()
-                light_len = _read_symbol_dim(door_light_sym, ("Length", "Fixture Length", "Overall Length"), 4.0)
+                if light_len is None:
+                    light_len = _read_symbol_dim(door_light_sym, ("Length", "Fixture Length", "Overall Length"), 4.0)
                 # Top-aligned with door head if the door is taller than the light; otherwise centered
                 center_z = (door_h - 0.5 * light_len) if door_h >= light_len else (0.5 * door_h)
+                # Built-in light: centred on the door height (equal gaps at the head and sill rails)
+                top_z = 0.5 * (door_h + light_len)
                 plane_v = half_t + 0.5 * _door_mullion_depth(door_wall_type)
                 if door_light_sym.Family.FamilyPlacementType == FamilyPlacementType.WorkPlaneBased:
                     try:
@@ -2216,11 +2470,13 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     targets = [(door_start_u + 0.5 * b_l, None)]
                     targets += [(door_start_u + b_l + k * door_w - 0.5 * m_i, None) for k in range(1, door_n)]
                     targets.append((door_end_u - 0.5 * b_r, None))
+                errors = []
                 for lu, mull in targets:
                     try:
                         if door_light_plane is not None:
                             # refDir = +Z: the fixture's length axis runs vertically
-                            dl_pt = frame.to_world(lu, plane_v, z0 + center_z)
+                            z_at = top_z if dl_builtin else center_z
+                            dl_pt = frame.to_world(lu, plane_v, z0 + z_at)
                             dl_inst = doc.Create.NewFamilyInstance(
                                 door_light_plane.GetReference(), dl_pt, XYZ.BasisZ, door_light_sym
                             )
@@ -2230,13 +2486,18 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                                 door_light_sym, mull, frame.back_vec, dl_pt, XYZ.BasisZ, level, center_z, frame=frame
                             )
                         if dl_inst is not None:
-                            _fit_vertical_light(dl_inst, z0 + door_h, z0)
-                            _tag_element(dl_inst, cooler_id, "DOOR_LIGHT")
+                            if not dl_builtin:
+                                _fit_vertical_light(dl_inst, z0 + door_h, z0)
+                            _tag_element(dl_inst, cooler_id, "DOOR_LIGHT", sigs["door"])
                             created_model_ids.Add(dl_inst.Id)
                             placed_door_light_ids.Add(dl_inst.Id)
                             placed_door_lights_u.append((lu, dl_inst.Id))
-                    except Exception:
-                        pass
+                    except Exception as ex:
+                        errors.append(str(ex))
+                if errors:
+                    door_light_status = "; " + errors[0]
+            elif dl_builtin:
+                door_light_status = "; ODI door light family not loaded"
 
         # 10a. Camshelving behind the display doors: one stationary unit per door,
         # centred on its door opening, front set back behind the mullions and the
@@ -2285,7 +2546,12 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         # (centred over its group) so the strip-light cords can be plugged in from the
         # accessible space above the box.
         lights_per_outlet = vm.get_parsed_lights_per_outlet() or 8
-        if vm.AddDoorLights and vm.AddDoorOutlets and placed_door_lights_u:
+        kept_outlets = keep.get("DOOR_OUTLET", [])
+        if kept_outlets:
+            for el in kept_outlets:
+                created_model_ids.Add(el.Id)
+            outlet_status = "{0} kept unchanged".format(len(kept_outlets))
+        elif vm.AddDoorLights and vm.AddDoorOutlets and placed_door_lights_u:
             rec_opt = vm.SelectedReceptacleFamily
             rec_sym = doc.GetElement(rec_opt.symbol_id) if rec_opt is not None and getattr(rec_opt, "symbol_id", None) is not None else None
             lights_sorted = sorted(placed_door_lights_u, key=lambda x: x[0])
@@ -2303,7 +2569,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     try:
                         o_inst = _place_hosted(rec_sym, ceil_elem, up, o_pt, frame.right_vec, level, ceil_h + panel_t, frame=frame)
                         if o_inst is not None:
-                            _tag_element(o_inst, cooler_id, "DOOR_OUTLET")
+                            _tag_element(o_inst, cooler_id, "DOOR_OUTLET", sigs["outlets"])
                             created_model_ids.Add(o_inst.Id)
                             placed_outlet_ids.Add(o_inst.Id)
                             outlet_id = o_inst.Id
@@ -2323,14 +2589,18 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
 
         # 10c. Occupancy Sensor (ceiling, center of box) for the vapor-tight light circuit
         sensor_status = "Not placed"
-        if vm.AddLights:
+        if "OCC_SENSOR" in keep:
+            for el in keep["OCC_SENSOR"]:
+                created_model_ids.Add(el.Id)
+            sensor_status = "kept unchanged"
+        elif vm.AddLights:
             occ_sym = _find_device_symbol(("occupancy", "occ sensor", "motion", "sensor"))
             if occ_sym is not None:
                 try:
                     s_pt = frame.to_world(0.5 * ext_w, 0.5 * ext_d, z0 + ceil_h)
                     occ = _place_hosted(occ_sym, ceil_elem, down, s_pt, frame.right_vec, level, ceil_h, frame=frame)
                     if occ is not None:
-                        _tag_element(occ, cooler_id, "OCC_SENSOR")
+                        _tag_element(occ, cooler_id, "OCC_SENSOR", sigs["ceil_lights"])
                         created_model_ids.Add(occ.Id)
                         sensor_status = getattr(occ_sym, "FamilyName", "Occupancy Sensor")
                 except Exception as ex:
@@ -2378,14 +2648,35 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                 "Skipped (design option '{0}' is active; circuits can't reference option elements)".format(option_name)
             )
         else:
-            circuit_status = _reconcile_circuit(
-                placed_light_ids, existing_ceil_sys, old_ceil_light_ids, vm.AddLights and vm.CreateCircuit
-            )
-            door_circuit_ids = List[ElementId](list(placed_door_light_ids) + list(placed_outlet_ids))
-            door_circuit_status = _reconcile_circuit(
-                door_circuit_ids, existing_door_sys, old_door_light_ids, vm.AddDoorLights and vm.CreateDoorLightCircuit,
-                groups=door_circuit_groups or None
-            )
+            if "CEIL_LIGHT" in keep:
+                circuit_status = _kept_circuit_status(kept_ceil_light_ids, vm.AddLights and vm.CreateCircuit)
+            else:
+                circuit_status = _reconcile_circuit(
+                    placed_light_ids, existing_ceil_sys, old_ceil_light_ids, vm.AddLights and vm.CreateCircuit
+                )
+            if "DOOR_LIGHT" in keep:
+                door_circuit_status = _kept_door_circuits(
+                    placed_door_lights_u, kept_outlets, door_circuit_groups,
+                    vm.AddDoorLights and vm.CreateDoorLightCircuit)
+            else:
+                door_circuit_ids = List[ElementId](list(placed_door_light_ids) + list(placed_outlet_ids))
+                door_circuit_status = _reconcile_circuit(
+                    door_circuit_ids, existing_door_sys, old_door_light_ids, vm.AddDoorLights and vm.CreateDoorLightCircuit,
+                    groups=door_circuit_groups or None
+                )
+            # A kept subsystem skips the reconcile, which is what normally deletes its old circuited
+            # fixtures (e.g. the box-top outlets of kept door lights when the ceiling was rebuilt).
+            leftover = List[ElementId]()
+            for kept_role, old_ids in (("CEIL_LIGHT", old_ceil_light_ids), ("DOOR_LIGHT", old_door_light_ids)):
+                if kept_role in keep:
+                    for oid in old_ids:
+                        if doc.GetElement(oid) is not None:
+                            leftover.Add(oid)
+            if leftover.Count > 0:
+                try:
+                    doc.Delete(leftover)
+                except Exception:
+                    pass
 
         # 12. Group the Walk-In Cooler Assembly (if new or originally grouped)
         group = None
@@ -2429,15 +2720,17 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         "side_door_status": side_door_status,
         "shelving_count": shelving_count,
         "door_shelf_status": door_shelf_status,
-        "light_count": placed_light_ids.Count,
+        "light_count": placed_light_ids.Count + len(kept_ceil_light_ids),
         "circuit_status": circuit_status,
-        "door_light_count": placed_door_light_ids.Count,
+        "door_light_count": placed_door_light_ids.Count + len(keep.get("DOOR_LIGHT", [])),
         "door_circuit_status": door_circuit_status,
         "outlet_status": outlet_status,
         "sensor_status": sensor_status,
         "switch_status": switch_status,
         "is_update": existing_ctx is not None,
         "group_id": group.Id if group else None,
+        "kept": sorted(r for r in keep if r != "PLANE"),
+        "door_light_note": door_light_status or "",
         "created_ids": list(created_model_ids),
     }
 
@@ -2578,11 +2871,19 @@ SUMMARY = (
     "Camshelving Behind Doors: {door_shelf_status}{shelf_family_note}\n"
     "Floor: 1/4\" Quarry Tile (6\"x6\" Pattern)\n"
     "Ceiling Lights: {light_count} ({circuit_status})\n"
-    "Door Mullion Lights: {door_light_count} ({door_circuit_status})\n"
+    "Door Mullion Lights: {door_light_count} ({door_circuit_status}){door_light_note}\n"
     "Box-Top Door Light Outlets: {outlet_status}\n"
     "Occupancy Sensor: {sensor_status}\n"
-    "Door Switch: {switch_status}"
+    "Door Switch: {switch_status}\n"
+    "Kept Unchanged (circuits untouched): {kept_note}"
 )
+
+KEPT_LABELS = {"INSUL_CEILING": "ceiling", "CEIL_LIGHT": "ceiling lights", "OCC_SENSOR": "occupancy sensor",
+               "DOOR_LIGHT": "door lights", "DOOR_OUTLET": "box-top outlets"}
+
+UNCHANGED_SUMMARY = (
+    "Nothing changed: the cooler already matches these settings, so the model was not touched "
+    "(lights, outlets and circuits kept as they are).")
 
 
 def place(vm, existing_ctx=None, relocation_notes=None):
@@ -2642,8 +2943,26 @@ def place(vm, existing_ctx=None, relocation_notes=None):
     if door_n is None:
         return None
 
+    if existing_ctx is not None and not relocation_notes:
+        mull = estimate_door_frame_mullions(vm.SelectedDoorSize.width_ft, vm.SelectedDoorSize.height_ft)
+        sigs = build_signatures(vm, frame, level, door_n, compute_cooler_dims(vm, door_n, mull), mull)
+        if stored_signature(existing_ctx) == sigs["all"]:
+            grp = existing_ctx.get("group")
+            wall = existing_ctx.get("door_wall")
+            return {
+                "unchanged": True, "is_update": True,
+                "group_id": grp.Id if grp is not None else None,
+                "group_name": get_element_name(grp.GroupType) if grp is not None else "Ungrouped",
+                "created_ids": [wall.Id] if wall is not None else [],
+            }, UNCHANGED_SUMMARY
+
     # LoadFamily can't run inside a transaction: load / generate the shelving family first.
     shelf_family_note = ""
+    if vm.AddDoorLights and getattr(vm.SelectedDoorLightingFamily, "builtin", False):
+        try:
+            doorlight_family.ensure_family(doc, HOST_APP.app, _RESOURCES_DIR)
+        except Exception as ex:
+            shelf_family_note += " (door light family could not be built: {0})".format(ex)
     if vm.AddDoorShelving:
         try:
             _fam, how = camshelving_family.ensure_family(doc, HOST_APP.app, _RESOURCES_DIR)
@@ -2654,7 +2973,9 @@ def place(vm, existing_ctx=None, relocation_notes=None):
 
     result = build_walkin_cooler(vm, origin, level, right_vec=right_vec, back_vec=back_vec,
                                  existing_ctx=existing_ctx, door_n=door_n)
-    summary = SUMMARY.format(relocation_status=relocation_status, shelf_family_note=shelf_family_note, **result)
+    kept_note = ", ".join(KEPT_LABELS.get(r, r) for r in result.get("kept") or []) or "nothing (all rebuilt)"
+    summary = SUMMARY.format(relocation_status=relocation_status, shelf_family_note=shelf_family_note,
+                             kept_note=kept_note, **result)
     return result, summary
 
 
