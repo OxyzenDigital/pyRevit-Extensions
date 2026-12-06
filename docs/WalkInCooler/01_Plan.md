@@ -1,0 +1,185 @@
+# Walk-In Cooler — Plan: ADA-style window, refrigeration equipment, loads, roof condenser
+
+Status: plan, nothing built yet. Date: 2026-12-05.
+Tool today: `ODI.tab/01_MODELING.panel/Coolers.pulldown/Cooler Doors.pushbutton` (modal `ui.xaml`, one
+2,750-line `script.py`, `data_model.py`, `camshelving_family.py`).
+
+---
+
+## 1. What we take from the ADA Restroom window
+
+| ADA Restroom (lib/adarestroom) | Walk-In Cooler equivalent |
+|---|---|
+| One **modeless** window (`app.py`), work pushed into Revit's API context | Same. The cooler stays open while you move the roof reference, change doors, look at the model. |
+| What is selected decides the tab: room → **Check room**, nothing → **Create new**, a placed group → edit | Placed cooler group selected → **Check cooler**; nothing → **Create new**; a cooler group → **Edit** (replaces today's "Update Mode" prefill). |
+| Ribbon-style chip strips: *Layout* themes, *Room and accessories* presets | Chips for **Box type** (Cooler 35 °F / Freezer −10 °F), **Presets** (6/8/10/12-door display; 8×8, 8×10, 10×12 back-of-house), **Equipment** (catalog sizes that fit the load). |
+| Live **plan canvas** (`planview.py`): click an item → Properties palette | Plan of the box: panels, display doors + mullions, entry door swing, Camshelving, evaporator with air-throw arrow, lights, 36" aisle, service clearances. Click to select. |
+| Revit-style **Properties palette** with grey Expanders | Expanders: Box · Doors · Shelving · **Refrigeration** · **Electrical** · **Roof / Condenser** · Model settings · Code checks · Load calculation. |
+| **Code checks** headline + red *fix* panel with one-click fixes (`find_fixes`) | Same, driven by the food-storage / energy / NEC rules in §2. E.g. "Evaporator short 1,450 Btu/h → pick next size". |
+| **DirectContext3D overlay** of clearances in Revit views (`overlay.py`) | Condenser service/airflow zones and the 10 ft roof-edge zone on the roof; evaporator service zone in the box. |
+| Settings JSON stored on the group type; read back to edit (`edit.py`) | Same; replaces the parameter-sniffing prefill. |
+| Pure-Python engine, CPython-testable, + `dev_tools/verify_adarestroom.py` | `lib/walkincooler/` engine + `dev_tools/verify_walkincooler.py`. |
+
+**Code layout** (mirrors `lib/adarestroom`):
+
+```
+lib/walkincooler/
+  catalog.py      pure  panels, doors, Camshelving, evaporators, condensing units, refrigerants, NEC tables
+  loadcalc.py     pure  refrigeration box load (Btu/24h → Btu/h), equipment selection
+  electrical.py   pure  per-item loads, MCA/MOCP, breaker, conductor, circuit grouping
+  rules.py        pure  food-storage, energy, mechanical, NEC checks → list of findings + fixes
+  layout.py       pure  box geometry, door bank, shelving, evaporator + light positions (from today's script.py math)
+  families.py     Revit generated families (Camshelving moves here; evaporator, condensing unit, thermometer)
+  builder.py      Revit places/updates the cooler group (today's script.py steps 0–12, split up)
+  roof.py         Revit roof detection, roof reference plane, condenser placement
+  app.py / app.xaml, createtab.py, checktab.py, planview.py, overlay.py   Revit/WPF
+```
+
+The button's `script.py` shrinks to the ADA-style 10-line launcher. Shared widgets (plan canvas, palette
+styles, overlay) are **copied and adapted** first; we extract a common `lib/odiui` only once both tools use
+the same code — not before.
+
+---
+
+## 2. Design rules (food storage + energy + mechanical + electrical)
+
+All are checks in `rules.py`; each has a code reference and, where possible, a fix.
+
+### Food storage (FDA Food Code 2022, as adopted by the local health department)
+| Rule | Ref | Check / effect in the tool |
+|---|---|---|
+| Cold holding ≤ 41 °F; design box 35–38 °F (cooler), ≤ 0 °F, design −10 °F (freezer) | 3-501.16(A)(2), 3-501.11 | Box type sets design temp; load calc fails if equipment can't hold it at design ambient. |
+| Ambient thermometer in each unit, readable, in the warmest part (near the door) | 4-204.112(A), 4-203.12 | Place a thermometer item by the entry door; check present. |
+| Lighting ≥ 10 fc at 30" AFF; shielded / shatter-resistant lamps | 6-303.11(A), 6-202.11 | Lumen-method check from fixture lumens, count, box area; vapor-tight shielded fixtures only. |
+| Food stored ≥ 6" above floor | 3-305.11(A)(3) | Lowest shelf ≥ 6" (Camshelving 8" passes). |
+| Shelving NSF/ANSI 7, vented for airflow | 4-101/4-201 (NSF listing) | Catalog flag on shelving types. |
+| Floors smooth, durable, non-absorbent; floor/wall juncture coved | 6-101.11, 6-201.11, 6-201.13 | Quarry tile (exists) + cove base item. |
+| Condensate / floor drains indirect (air gap) | IPC 802.1.1, IMC 307.2 | Evaporator drain run to an indirect receptor outside the box (note + stub). |
+| Aisle ≥ 36" in front of shelving; entry door ≥ 34" clear | practice / accessibility where required | Already validated for back-wall shelving; extend to all shelving. |
+
+### Energy (10 CFR 431.306 for walk-ins; IECC C403.10 where the federal rule doesn't apply)
+- Walls/ceiling/doors **R-25** cooler, **R-32** freezer; freezer floor **R-28** → panel thickness choice must meet it.
+- Display doors: cooler double-pane w/ heat-reflective treatment, freezer triple-pane; anti-sweat heater **controls**.
+- Entry door: strip curtain or spring-hinged/automatic closer; tight-fitting gaskets.
+- Evaporator fan motors < 1 hp: ECM or 3-phase. Condenser fan: ECM / variable speed.
+- Lights ≥ 40 lm/W, or auto-off within 15 min unoccupied (occupancy sensor already placed).
+
+### Refrigerant (EPA Technology Transitions, 40 CFR 84 subpart B)
+- Walk-ins with a **remote condensing unit**: interim limit **GWP ≤ 1,400** under the May 2026 reconsideration
+  rule; **150 / 300** (≥ / < 200 lb charge) from **1 Jan 2032**. The rule is under D.C. Circuit challenge — the
+  catalog keeps the limit as data, not code, so it is one edit if it changes.
+- Rule: fail > 1,400, warn if > 300 ("not compliant after 2032"). Typical picks: R-448A/R-449A (≈1,300–1,400,
+  interim only), R-454C / R-455A (A2L, < 150).
+- A2L refrigerants: flag charge vs room volume (ASHRAE 15 / UL 60335-2-89) for the box — warning, verify.
+
+### Mechanical (IMC)
+- Roof equipment > 16 ft above grade needs permanent access (IMC 306.5) — check + note.
+- Equipment within 10 ft of a roof edge with > 30" drop needs a guard (IMC 304.11) — overlay zone + check.
+- Condenser ≥ 10 ft from outdoor-air intakes (IMC 401.4) — check against other Mechanical Equipment on the roof.
+- Manufacturer service/airflow clearances (catalog per unit; default 24" sides, 48" air discharge, 36" service side).
+
+### Electrical (NEC 2023)
+- Condensing unit: conductors ≥ **MCA** (440.33), OCPD ≤ **MOCP** (440.22), from nameplate; computed only when
+  no nameplate: MCA = 1.25·RLA_max + ΣFLA, MOCP = 2.25·RLA_max + ΣFLA rounded **down** to a standard size (240.6).
+- Disconnect within sight of the unit (440.14), rated ≥ 115 % RLA (440.12).
+- 125 V 15/20 A **GFCI** service receptacle within 25 ft of roof equipment (210.63, 210.8(B)).
+- Damp/wet-location fixtures in the box (410.10); light and anti-sweat heater circuits per §4.
+
+---
+
+## 3. Refrigeration load calculation (`loadcalc.py`)
+
+Standard box-load method (as in the Heatcraft / KeepRite engineering manuals), Btu per 24 h:
+
+1. **Transmission** — each wall, ceiling and floor: `A × (1/R_total) × ΔT × 24`. ΔT uses that surface's outside
+   temperature: conditioned space (75 °F), kitchen (90 °F), ceiling plenum (90 °F, user-set), slab on grade
+   (55 °F) or the exterior design temp for walls exposed outside. Glass display doors use the door U-factor.
+2. **Infiltration / usage** — air changes per 24 h by box volume (manual table) × heat per ft³ for the
+   outside condition vs box temp; ×2 for heavy use; display doors add customer openings per hour.
+3. **Product** — lb/day × specific heat × (entering − box temp), pull-down over 24 h; produce adds respiration
+   heat. Presets: "Beverage display", "Dairy", "Produce", "Meat", "General".
+4. **Miscellaneous** — lights (W × 3.413 × h), people (≈ 840 Btu/h each at 35 °F × hours),
+   evaporator fan motors (24 h), anti-sweat heaters (from the door catalog).
+5. Total × **1.10** safety factor ÷ **run time**: 16 h (cooler, off-cycle defrost) / 18 h (freezer, electric
+   defrost) → **required Btu/h**.
+
+**Selection**: evaporator at TD 10 °F (8 °F for produce / high humidity) → saturated suction temp =
+box − TD. Condensing unit at that SST and the **roof** design ambient (ASHRAE 0.4 % dry bulb for the project
+location + 10 °F roof gain, user-editable). Both pick the smallest catalog model ≥ required, with the
+balance point shown. A sanity check flags results far outside rule-of-thumb Btu/h per ft³.
+
+Output: a Load calculation expander (every line visible, editable inputs) and an exportable calc sheet
+(text/CSV first; drafting-view table later).
+
+---
+
+## 4. Equipment, placement and electrical loads
+
+### Generated families (built like Camshelving: Generic template, labelled planes, locked extrusions)
+| Family | Category | Host | Key parameters |
+|---|---|---|---|
+| ODI - Unit Cooler (Evaporator) | Mechanical Equipment | ceiling face | W/D/H, Btu/h @ TD, fans, fan W, defrost type/W, CFM, throw, drain size; elec. connector |
+| ODI - Air-Cooled Condensing Unit | Mechanical Equipment | **work plane** (roof reference) | W/D/H, Btu/h @ SST/ambient, refrigerant, GWP, voltage/phase, RLA, FLA, MCA, MOCP, clearances; elec. connector |
+| ODI - Walk-In Thermometer | Specialty Equipment | wall face | — |
+| (existing) lights, outlets, sensor, switch | add electrical connectors / loads where missing | | |
+
+Catalog values ship as **"typ." representative data** (marked so) until we load a real manufacturer table;
+the palette shows which values are nameplate vs typical.
+
+### Evaporator placement (in the box)
+- On the ceiling, blowing **along the long dimension**, not at the display doors or the entry door.
+- Back of unit ≥ catalog clearance from the wall (default 12"); throw ≥ box length or a second unit.
+- No clash with Camshelving tops, door lights, ceiling lights (moved if needed); drain toward the nearest wall.
+
+### Condenser on the roof — the roof reference
+1. **Find a roof**: shoot a `ReferenceIntersector` ray up from the box centre (Roofs, and Floors on upper levels).
+2. **Make the reference** (always, so behaviour is the same with or without a roof): a horizontal reference
+   plane named `ODI Cooler Roof Reference - <cooler>`, at the roof's top-face Z if found; otherwise at the
+   "Roof elevation" field (default: the next level above, else box top + 10 ft). It shows in elevations/sections.
+3. **Host the condensing unit on that plane** (work-plane-based family). Moving the plane later — once the
+   real roof exists — moves the unit with it. The window shows *Roof: found (Roof Type X)* or
+   *Roof: reference only — move it when the roof is modelled*, and the Check tab reports the plane's Z vs any
+   roof now above the cooler.
+4. Position: above the box (short line set), pushed in so it is ≥ 10 ft from known roof edges; clearances drawn
+   by the overlay. Sloped roof > ¼"/ft → note "equipment rails / curb".
+5. Optional (phase 4): suction + liquid line set as ACR copper pipes from evaporator to unit, sized from the
+   catalog by capacity and run length; roof penetration marker; condensate stub to the indirect receptor.
+
+### Electrical loads (`electrical.py`, Electrical expander)
+Table per item: voltage/phase, VA, FLA/RLA, MCA, MOCP, breaker, conductor (310.16, 75 °C), circuit.
+- Condensing unit — dedicated circuit (208-230/1, 208-230/3 or 460/3, user choice), roof disconnect.
+- Evaporator — fans (+ defrost heaters for freezer), usually its own 208/1 or 120 V circuit per catalog.
+- Display-door anti-sweat/frame heaters — per door, with controller, grouped onto 120 V circuits by load.
+- Lights + occupancy sensor, door-light strips, box-top outlets — today's circuits, now with real loads.
+- Roof GFCI service receptacle — new 120 V circuit.
+- Summary: connected VA and amps per voltage, plus the circuits created (today's step 11 now uses these loads,
+  so the Revit panel schedule carries them).
+
+---
+
+## 5. Phases
+
+| Phase | Deliverable | Verified by |
+|---|---|---|
+| 1 | Pure engine: `catalog`, `loadcalc`, `electrical`, `rules` + `verify_walkincooler.py` | CPython tests against hand calcs (one cooler, one freezer) |
+| 2 | Modeless window, Create tab: today's options moved into palette + plan canvas + checks; `builder.py` from `script.py` (same model output) | Rolled-back Revit run: model identical to today's tool |
+| 3 | Evaporator + condensing-unit families, roof reference + placement, electrical connectors/circuits, Load + Electrical expanders | Rolled-back runs: with roof, without roof (reference moves unit) |
+| 4 | Check tab (read placed cooler back, live), overlay, line set / condensate stub | Select a placed cooler, move items, checks update |
+| 5 | Calc sheet export (CSV → drafting-view table on a sheet) | Output compared to engine numbers |
+
+Each phase is its own commit; phase 2 must not change what gets modelled.
+
+## 6. Decisions needed (defaults used until answered)
+
+1. Box types: cooler only, or cooler + freezer now? *(default: both — freezer changes insulation, defrost, doors)*
+2. Condensing-unit voltage: *(default 208-230/3; options 208-230/1, 460/3)*
+3. Design ambient: project location for ASHRAE climate data, or a fixed roof ambient? *(default 105 °F roof)*
+4. Equipment catalog brand to model the tables on (Heatcraft/Bohn, KeepRite, Kysor-Warren…)? *(default: generic "typ." data)*
+5. Refrigerant default: R-448A (interim, cheaper) or R-454C (2032-proof)? *(default R-454C)*
+
+## Sources
+- FDA Food Code 2022 (3-501.16, 3-305.11, 4-204.112, 6-303.11, 6-201.13)
+- 10 CFR 431 subpart R (walk-in coolers/freezers) — https://www.ecfr.gov/current/title-10/chapter-II/subchapter-D/part-431/subpart-R
+- EPA Technology Transitions reconsideration, 91 FR (May 26, 2026) — https://www.federalregister.gov/documents/2026/05/26/2026-10387/phasedown-of-hydrofluorocarbons-reconsideration-of-certain-regulatory-requirements-promulgated-under
+- FEDA summary of the 2026 final rule — https://assets.noviams.com/novi-file-uploads/feda/Advocacy_Docs/FEDA_-_Aim_Act_Final_Ruling.pdf
+- IECC C403.10 (walk-ins), IMC 304.11 / 306.5 / 307.2 / 401.4, IPC 802.1.1, NEC 2023 Art. 440, 210.63, 210.8(B)
