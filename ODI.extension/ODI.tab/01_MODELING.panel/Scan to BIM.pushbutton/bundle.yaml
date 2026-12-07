@@ -1,0 +1,5 @@
+title:
+  en_us: Scan to BIM
+tooltip: Convert linked Point Clouds (.rcp/.rcs) into native Revit Walls, Floors, Ceilings, and Levels.
+author: Oxyzen Digital
+min_revit_version: 2024

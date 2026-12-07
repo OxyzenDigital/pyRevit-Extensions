@@ -1,0 +1,1887 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Scan to BIM"
+        Height="880" Width="1380"
+        MinHeight="680" MinWidth="1050"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="CanResizeWithGrip"
+        WindowStyle="None"
+        AllowsTransparency="True"
+        Background="{DynamicResource WindowBrush}"
+        Foreground="{DynamicResource TextBrush}"
+        BorderBrush="{DynamicResource BorderBrush}"
+        BorderThickness="1">
+
+    <Window.Resources>
+        <!-- ════════════════════════════════════════════════════════════════
+             22 SEMANTIC BRUSHES (Light theme defaults, overridden by apply_theme)
+             ════════════════════════════════════════════════════════════════ -->
+        <!-- Backgrounds -->
+        <SolidColorBrush x:Key="WindowBrush"             Color="#F3F3F3"/>
+        <SolidColorBrush x:Key="ToolbarBrush"            Color="#EBF4FA"/>
+        <SolidColorBrush x:Key="ControlBrush"            Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="FooterBrush"             Color="#EFEFEF"/>
+        <SolidColorBrush x:Key="AltRowBrush"             Color="#FAFAFA"/>
+
+        <!-- Typography -->
+        <SolidColorBrush x:Key="TextBrush"               Color="#333333"/>
+        <SolidColorBrush x:Key="TextLightBrush"          Color="#888888"/>
+
+        <!-- Borders & Controls -->
+        <SolidColorBrush x:Key="BorderBrush"             Color="#CCCCCC"/>
+        <SolidColorBrush x:Key="ButtonBrush"             Color="#DDDDDD"/>
+        <SolidColorBrush x:Key="HoverBrush"              Color="#E5E5E5"/>
+
+        <!-- Accents & Selection -->
+        <SolidColorBrush x:Key="AccentBrush"             Color="#0078D7"/>
+        <SolidColorBrush x:Key="SelectionBrush"          Color="#CCE8FF"/>
+        <SolidColorBrush x:Key="SelectionBorderBrush"    Color="#0078D7"/>
+        <SolidColorBrush x:Key="SelectionTextBrush"      Color="#000000"/>
+        <SolidColorBrush x:Key="InactiveSelectionBrush"  Color="#E0E0E0"/>
+
+        <!-- Card & Dashboard Specifics -->
+        <SolidColorBrush x:Key="CardBrush"               Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="CardBorderBrush"         Color="#DCDCDC"/>
+        <SolidColorBrush x:Key="CardTextBrush"           Color="#000000"/>
+        <SolidColorBrush x:Key="CardSubTextBrush"        Color="#666666"/>
+        <SolidColorBrush x:Key="CardLabelBrush"          Color="#888888"/>
+        <SolidColorBrush x:Key="CardValueBrush"          Color="#000000"/>
+        <SolidColorBrush x:Key="CardAccentBrush"         Color="#0078D7"/>
+
+        <!-- Visualizer Indicators -->
+        <SolidColorBrush x:Key="InlierBrush"             Color="#10B981"/>
+        <SolidColorBrush x:Key="NoiseBrush"              Color="#EF4444"/>
+        <SolidColorBrush x:Key="WallIndicatorBrush"      Color="#F59E0B"/>
+
+        <!-- Standard Button Style -->
+        <Style TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource ButtonBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="10,5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="border"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="3">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              Margin="{TemplateBinding Padding}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="{DynamicResource HoverBrush}"/>
+                                <Setter TargetName="border" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="border" Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Primary Accent Button Style -->
+        <Style x:Key="AccentButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="14,6"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="border"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="3">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              Margin="{TemplateBinding Padding}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Opacity" Value="0.90"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="border" Property="Opacity" Value="0.40"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Small Toolbar / Tree Action Button Style -->
+        <Style x:Key="SmallButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="{DynamicResource ButtonBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,2"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="border"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="2">
+                            <ContentPresenter HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              Margin="{TemplateBinding Padding}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="{DynamicResource HoverBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Window Title Bar Maximize / Restore Button Style -->
+        <Style x:Key="TitleButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextLightBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Width" Value="36"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="border" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="{DynamicResource HoverBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Window Title Bar Close Button Style -->
+        <Style x:Key="CloseButtonStyle" TargetType="Button">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextLightBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Width" Value="36"/>
+            <Setter Property="Height" Value="32"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Name="border" Background="{TemplateBinding Background}">
+                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="border" Property="Background" Value="#E81123"/>
+                                <Setter Property="Foreground" Value="#FFFFFF"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- TreeView Item Horizontal Stretch -->
+        <Style TargetType="TreeViewItem">
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="IsExpanded" Value="{Binding IsExpanded, Mode=TwoWay}"/>
+            <Setter Property="IsSelected" Value="{Binding IsSelected, Mode=TwoWay}"/>
+            <Setter Property="Padding" Value="2,1"/>
+        </Style>
+
+        <!-- ComboBox Toggle Button Template -->
+        <ControlTemplate x:Key="ComboBoxToggleButton" TargetType="ToggleButton">
+            <Border x:Name="border"
+                    Background="{TemplateBinding Background}"
+                    BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}"
+                    CornerRadius="3">
+                <Grid>
+                    <Path Data="M0,0 L4,4 L8,0 z"
+                          Fill="{DynamicResource TextBrush}"
+                          HorizontalAlignment="Right"
+                          VerticalAlignment="Center"
+                          Margin="0,0,8,0"
+                          IsHitTestVisible="False"/>
+                </Grid>
+            </Border>
+            <ControlTemplate.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                    <Setter TargetName="border" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                    <Setter TargetName="border" Property="Background" Value="{DynamicResource HoverBrush}"/>
+                </Trigger>
+            </ControlTemplate.Triggers>
+        </ControlTemplate>
+
+        <!-- Implicit ComboBox Style -->
+        <Style TargetType="ComboBox">
+            <Setter Property="Background" Value="{DynamicResource ControlBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="Padding" Value="6,2"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Auto"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBox">
+                        <Grid>
+                            <ToggleButton x:Name="ToggleButton"
+                                          Template="{StaticResource ComboBoxToggleButton}"
+                                          Grid.Column="2"
+                                          Focusable="False"
+                                          ClickMode="Press"
+                                          IsChecked="{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}"
+                                          Background="{TemplateBinding Background}"
+                                          BorderBrush="{TemplateBinding BorderBrush}"
+                                          BorderThickness="{TemplateBinding BorderThickness}"
+                                          Foreground="{TemplateBinding Foreground}"/>
+                            <ContentPresenter x:Name="ContentSite"
+                                              IsHitTestVisible="False"
+                                              Content="{TemplateBinding SelectionBoxItem}"
+                                              ContentTemplate="{TemplateBinding SelectionBoxItemTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ItemTemplateSelector}"
+                                              Margin="6,2,24,2"
+                                              VerticalAlignment="Center"
+                                              HorizontalAlignment="Left"
+                                              TextElement.Foreground="{DynamicResource TextBrush}"/>
+                            <TextBox x:Name="PART_EditableTextBox"
+                                     Style="{x:Null}"
+                                     Background="Transparent"
+                                     Foreground="{DynamicResource TextBrush}"
+                                     CaretBrush="{DynamicResource TextBrush}"
+                                     BorderThickness="0"
+                                     HorizontalAlignment="Stretch"
+                                     VerticalAlignment="Center"
+                                     Margin="6,2,24,2"
+                                     Focusable="True"
+                                     Visibility="Hidden"
+                                     IsReadOnly="{TemplateBinding IsReadOnly}"/>
+                            <Popup x:Name="Popup"
+                                   Placement="Bottom"
+                                   IsOpen="{TemplateBinding IsDropDownOpen}"
+                                   AllowsTransparency="True"
+                                   Focusable="False"
+                                   PopupAnimation="Slide">
+                                <Border x:Name="DropDownBorder"
+                                        Background="{DynamicResource ControlBrush}"
+                                        BorderBrush="{DynamicResource BorderBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="3"
+                                        MinWidth="{Binding ActualWidth, RelativeSource={RelativeSource TemplatedParent}}"
+                                        MaxHeight="{TemplateBinding MaxDropDownHeight}"
+                                        TextElement.Foreground="{DynamicResource TextBrush}">
+                                    <ScrollViewer Margin="2" SnapsToDevicePixels="True" TextElement.Foreground="{DynamicResource TextBrush}">
+                                        <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Contained"/>
+                                    </ScrollViewer>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEditable" Value="True">
+                                <Setter Property="IsTabStop" Value="False"/>
+                                <Setter TargetName="PART_EditableTextBox" Property="Visibility" Value="Visible"/>
+                                <Setter TargetName="ContentSite" Property="Visibility" Value="Hidden"/>
+                            </Trigger>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter Property="Opacity" Value="0.45"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Implicit ComboBoxItem Style -->
+        <Style TargetType="ComboBoxItem">
+            <Setter Property="Background" Value="{DynamicResource ControlBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="8,5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="ComboBoxItem">
+                        <Border Name="ItemBorder" Background="{TemplateBinding Background}" BorderThickness="0" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter HorizontalAlignment="Left" VerticalAlignment="Center" TextElement.Foreground="{TemplateBinding Foreground}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource HoverBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource SelectionBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource SelectionTextBrush}"/>
+                            </Trigger>
+                            <MultiTrigger>
+                                <MultiTrigger.Conditions>
+                                    <Condition Property="IsSelected" Value="True"/>
+                                    <Condition Property="IsHighlighted" Value="True"/>
+                                </MultiTrigger.Conditions>
+                                <Setter TargetName="ItemBorder" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                <Setter Property="Foreground" Value="{DynamicResource SelectionTextBrush}"/>
+                            </MultiTrigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- Implicit DataGridColumnHeader Style -->
+        <Style TargetType="DataGridColumnHeader">
+            <Setter Property="Background" Value="{DynamicResource ControlBrush}"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="0,0,1,1"/>
+            <Setter Property="Padding" Value="8,6"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+
+        <!-- Implicit DataGridCell Style -->
+        <Style TargetType="DataGridCell">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="4,2"/>
+            <Style.Triggers>
+                <Trigger Property="IsSelected" Value="True">
+                    <Setter Property="Background" Value="{DynamicResource SelectionBrush}"/>
+                    <Setter Property="Foreground" Value="{DynamicResource SelectionTextBrush}"/>
+                </Trigger>
+            </Style.Triggers>
+        </Style>
+
+        <!-- TabItem Style -->
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="8,4"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border Name="tabBorder"
+                                Background="{DynamicResource WindowBrush}"
+                                BorderBrush="{DynamicResource BorderBrush}"
+                                BorderThickness="1,1,1,0"
+                                CornerRadius="3,3,0,0"
+                                Margin="0,0,3,-1"
+                                Padding="{TemplateBinding Padding}">
+                            <ContentPresenter ContentSource="Header"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="tabBorder" Property="Background" Value="{DynamicResource CardBrush}"/>
+                                <Setter TargetName="tabBorder" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="tabBorder" Property="BorderThickness" Value="1,2,1,0"/>
+                                <Setter Property="Foreground" Value="{DynamicResource AccentBrush}"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="tabBorder" Property="Background" Value="{DynamicResource HoverBrush}"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- TabControl Style -->
+        <Style TargetType="TabControl">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
+            <Setter Property="BorderThickness" Value="0,1,0,0"/>
+            <Setter Property="Padding" Value="0,4,0,0"/>
+        </Style>
+    </Window.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <!-- Row 0: Custom Header / Draggable Title Bar -->
+            <RowDefinition Height="38"/>
+            <!-- Row 1: Parameter & Mode Strip -->
+            <RowDefinition Height="Auto"/>
+            <!-- Row 2: Split-Pane Main Workbench -->
+            <RowDefinition Height="*"/>
+            <!-- Row 3: Bottom Status & Action Bar -->
+            <RowDefinition Height="Auto"/>
+        </Grid.RowDefinitions>
+
+        <!-- ════════════════════════════════════════════════════════════════
+             ROW 0: Custom Draggable Title Bar
+             ════════════════════════════════════════════════════════════════ -->
+        <Border Grid.Row="0" Name="HeaderDrag"
+                Background="{DynamicResource ToolbarBrush}"
+                BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="0,0,0,1">
+            <Grid Margin="12,0,0,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Border Width="12" Height="12" CornerRadius="6" Background="{DynamicResource AccentBrush}" Margin="0,0,8,0"/>
+                    <TextBlock Text="Scan to BIM" FontWeight="Bold" FontSize="13" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                    <TextBlock Text="|" Foreground="{DynamicResource TextLightBrush}" Margin="8,0" VerticalAlignment="Center"/>
+                    <TextBlock Text="Point Cloud to Native Revit Elements" Foreground="{DynamicResource TextLightBrush}" FontSize="12" VerticalAlignment="Center"/>
+                </StackPanel>
+
+                <!-- Linked Point Cloud Badge, Active View Badge & Left Pane Sidebar Toggle -->
+                <StackPanel Grid.Column="1" Orientation="Horizontal" HorizontalAlignment="Center" VerticalAlignment="Center">
+                    <Border Background="{DynamicResource ControlBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="10,2">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="Point Cloud: " FontSize="11" Foreground="{DynamicResource TextLightBrush}"/>
+                            <TextBlock Text="{Binding PointCloudName}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
+                        </StackPanel>
+                    </Border>
+                    <Border Background="{DynamicResource ControlBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="1"
+                            CornerRadius="10"
+                            Padding="10,2"
+                            Margin="8,0,0,0">
+                        <StackPanel Orientation="Horizontal">
+                            <TextBlock Text="View: " FontSize="11" Foreground="{DynamicResource TextLightBrush}"/>
+                            <TextBlock Text="{Binding ActiveViewSummary}" FontSize="11" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}"/>
+                        </StackPanel>
+                    </Border>
+                    <Button Name="Btn_RefreshView"
+                            Content="↻ View"
+                            ToolTip="Refresh active view, crop, and view range"
+                            Style="{DynamicResource SmallButtonStyle}"
+                            Margin="6,0,0,0"
+                            Height="22"/>
+                    <Button Name="Btn_ToggleLeftPane"
+                            Content="{Binding ToggleLeftPaneButtonText}"
+                            Style="{DynamicResource SmallButtonStyle}"
+                            Margin="6,0,0,0"
+                            Height="22"
+                            ToolTip="Collapse or expand hierarchy sidebar"/>
+                </StackPanel>
+
+                <!-- Maximize / Restore & Close Window Buttons -->
+                <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Name="Btn_WinMaximize"
+                            Content="▢"
+                            Style="{DynamicResource TitleButtonStyle}"
+                            ToolTip="Maximize / Restore Window"/>
+                    <Button Name="Btn_WinClose"
+                            Content="✕"
+                            Style="{DynamicResource CloseButtonStyle}"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+
+        <!-- ════════════════════════════════════════════════════════════════
+             ROW 1: Parameter Toolbar & Action Strip
+             ════════════════════════════════════════════════════════════════ -->
+        <Border Grid.Row="1"
+                Background="{DynamicResource ToolbarBrush}"
+                BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="0,0,0,1"
+                Padding="12,6">
+            <StackPanel Orientation="Vertical">
+                <WrapPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,0,0,6">
+                    <!-- Crop Mode -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,16,2">
+                        <TextBlock Text="Crop:" Foreground="{DynamicResource TextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox ItemsSource="{Binding CropModes}"
+                                  SelectedIndex="{Binding SelectedCropModeIndex}"
+                                  Width="180"
+                                  Height="26"
+                                  Background="{DynamicResource ControlBrush}"
+                                  Foreground="{DynamicResource TextBrush}"
+                                  BorderBrush="{DynamicResource BorderBrush}"
+                                  VerticalContentAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Voxel Resolution -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                        <TextBlock Text="Voxel (ft):" Foreground="{DynamicResource TextLightBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox Text="{Binding VoxelResolution}"
+                                 Width="46" Height="26"
+                                 Background="{DynamicResource ControlBrush}"
+                                 Foreground="{DynamicResource TextBrush}"
+                                 BorderBrush="{DynamicResource BorderBrush}"
+                                 VerticalContentAlignment="Center" HorizontalContentAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Min Wall Length -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                        <TextBlock Text="Min Len (ft):" Foreground="{DynamicResource TextLightBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox Text="{Binding MinWallLength}"
+                                 Width="42" Height="26"
+                                 Background="{DynamicResource ControlBrush}"
+                                 Foreground="{DynamicResource TextBrush}"
+                                 BorderBrush="{DynamicResource BorderBrush}"
+                                 VerticalContentAlignment="Center" HorizontalContentAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Max Wall Thickness -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                        <TextBlock Text="Max Thick (ft):" Foreground="{DynamicResource TextLightBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox Text="{Binding MaxWallThickness}"
+                                 Width="42" Height="26"
+                                 Background="{DynamicResource ControlBrush}"
+                                 Foreground="{DynamicResource TextBrush}"
+                                 BorderBrush="{DynamicResource BorderBrush}"
+                                 VerticalContentAlignment="Center" HorizontalContentAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Min Confidence -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                        <TextBlock Text="Min Conf (%):" Foreground="{DynamicResource TextLightBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox Text="{Binding MinConfidence}"
+                                 Width="40" Height="26"
+                                 Background="{DynamicResource ControlBrush}"
+                                 Foreground="{DynamicResource TextBrush}"
+                                 BorderBrush="{DynamicResource BorderBrush}"
+                                 VerticalContentAlignment="Center" HorizontalContentAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- User-Defined Slice Elevations -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,16,2">
+                        <TextBlock Text="Slices (ft):" Foreground="{DynamicResource TextLightBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                        <TextBox Text="{Binding SliceElevationsText, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                 Width="95" Height="26"
+                                 ToolTip="Comma-separated slice heights above floor (e.g. 2, 4, 6, 8) to avoid sloping roof noise"
+                                 Background="{DynamicResource ControlBrush}"
+                                 Foreground="{DynamicResource TextBrush}"
+                                 BorderBrush="{DynamicResource BorderBrush}"
+                                 VerticalContentAlignment="Center" HorizontalContentAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Vision Advisor Mode -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,12,2">
+                        <TextBlock Text="AI Vision:" Foreground="{DynamicResource TextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <ComboBox ItemsSource="{Binding VisionModes}"
+                                  SelectedIndex="{Binding SelectedVisionModeIndex}"
+                                  Width="140" Height="26"
+                                  Background="{DynamicResource ControlBrush}"
+                                  Foreground="{DynamicResource TextBrush}"
+                                  BorderBrush="{DynamicResource BorderBrush}"
+                                  VerticalContentAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Vision Model Name -->
+                    <StackPanel Orientation="Horizontal" Margin="0,2,16,2">
+                        <TextBox Text="{Binding VisionModelName}"
+                                 Width="110" Height="26"
+                                 Background="{DynamicResource ControlBrush}"
+                                 Foreground="{DynamicResource TextBrush}"
+                                 BorderBrush="{DynamicResource BorderBrush}"
+                                 VerticalContentAlignment="Center" HorizontalContentAlignment="Center"/>
+                    </StackPanel>
+
+                    <!-- Primary Scan Button -->
+                    <Button Name="Btn_Scan"
+                            Content="Scan Active View"
+                            Style="{DynamicResource AccentButtonStyle}"
+                            Height="28" Margin="4,2,6,2"/>
+
+                    <!-- Interactive Pick Wall (Collapsed legacy clutter) -->
+                    <Button Name="Btn_PickWall"
+                            Content="+ Pick Wall"
+                            ToolTip="Pick a box over one wall in the active view to fit it interactively"
+                            Style="{DynamicResource SmallButtonStyle}"
+                            Visibility="Collapsed"
+                            Height="28" Padding="8,4" Margin="0,2,6,2"/>
+
+                    <!-- Interactive Pick Slab (Collapsed legacy clutter) -->
+                    <Button Name="Btn_PickSlab"
+                            Content="+ Pick Slab"
+                            ToolTip="Pick a box over a floor or ceiling slab in the active view"
+                            Style="{DynamicResource SmallButtonStyle}"
+                            Visibility="Collapsed"
+                            Height="28" Padding="8,4" Margin="0,2,10,2"/>
+
+                    <!-- Auto Options -->
+                    <CheckBox IsChecked="{Binding AutoPreviewAfterScan, Mode=TwoWay}"
+                              Content="Auto-Preview"
+                              Foreground="{DynamicResource TextBrush}"
+                              VerticalAlignment="Center" Margin="0,2,10,2"/>
+
+                    <CheckBox IsChecked="{Binding AutoZoomOnSelect, Mode=TwoWay}"
+                              Content="Auto-Zoom"
+                              Foreground="{DynamicResource TextBrush}"
+                              VerticalAlignment="Center" Margin="0,2,4,2"/>
+                </WrapPanel>
+
+                <!-- Macro-Zone & Layer Stepper Strip (Collapsed legacy clutter) -->
+                <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="0,6,0,0" Visibility="Collapsed">
+                    <WrapPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <!-- Macro-Zone Selector -->
+                        <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                            <TextBlock Text="Zone:" Foreground="{DynamicResource TextBrush}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                            <ComboBox ItemsSource="{Binding ScanZones}"
+                                      SelectedItem="{Binding SelectedScanZone, Mode=TwoWay}"
+                                      DisplayMemberPath="DisplayText"
+                                      Width="220" Height="26"
+                                      Background="{DynamicResource ControlBrush}"
+                                      Foreground="{DynamicResource TextBrush}"
+                                      BorderBrush="{DynamicResource BorderBrush}"
+                                      VerticalContentAlignment="Center"/>
+                        </StackPanel>
+
+                        <!-- Focus Zone -->
+                        <Button Name="Btn_FocusZone"
+                                Content="Focus Zone"
+                                ToolTip="Apply selected zone to working 3D section view"
+                                Style="{DynamicResource SmallButtonStyle}"
+                                Visibility="Collapsed"
+                                Height="26" Padding="8,3" Margin="0,2,14,2"/>
+
+                        <!-- Layer Stepper Controls -->
+                        <StackPanel Orientation="Horizontal" Margin="0,2,14,2">
+                            <Button Name="Btn_SliceDown"
+                                    Content="▼ Layer-"
+                                    ToolTip="Step down Z-slice range"
+                                    Style="{DynamicResource SmallButtonStyle}"
+                                    Height="26" Padding="6,3" Margin="0,0,4,0"/>
+                            <Button Name="Btn_SliceUp"
+                                    Content="▲ Layer+"
+                                    ToolTip="Step up Z-slice range"
+                                    Style="{DynamicResource SmallButtonStyle}"
+                                    Height="26" Padding="6,3" Margin="0,0,6,0"/>
+                            <TextBlock Text="Step (ft):" Foreground="{DynamicResource TextLightBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                            <TextBox Text="{Binding SliceStepFt}"
+                                     Width="38" Height="26"
+                                     Background="{DynamicResource ControlBrush}"
+                                     Foreground="{DynamicResource TextBrush}"
+                                     BorderBrush="{DynamicResource BorderBrush}"
+                                     VerticalContentAlignment="Center" HorizontalContentAlignment="Center"
+                                     Margin="0,0,8,0"/>
+                            <Border Background="{DynamicResource ControlBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="3"
+                                    Padding="8,3">
+                                <TextBlock Text="{Binding CurrentSliceText}"
+                                           FontSize="11" FontWeight="SemiBold"
+                                           Foreground="{DynamicResource TextBrush}"
+                                           VerticalAlignment="Center"/>
+                            </Border>
+                        </StackPanel>
+
+                        <!-- Save Zone Views -->
+                        <Button Name="Btn_SaveZoneViews"
+                                Content="Save Zone Views"
+                                ToolTip="Create/update up to 8 macro-zone 3D views in Project Browser"
+                                Style="{DynamicResource SmallButtonStyle}"
+                                Visibility="Collapsed"
+                                Height="26" Padding="8,3" Margin="0,2,0,2"/>
+                    </WrapPanel>
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <!-- ════════════════════════════════════════════════════════════════
+             ROW 2: Main Split-Pane Workbench (TreeView + 3D Studio / Elements Grid)
+             ════════════════════════════════════════════════════════════════ -->
+        <Grid Grid.Row="2">
+            <Grid.ColumnDefinitions>
+                <!-- Left Pane: TreeView Navigation -->
+                <ColumnDefinition x:Name="LeftPaneColumn" Width="310" MinWidth="0" MaxWidth="500"/>
+                <!-- Splitter -->
+                <ColumnDefinition Width="5"/>
+                <!-- Right Pane: Detail Workspaces Container -->
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <!-- ── LEFT PANE: Hierarchical Tree Navigation ── -->
+            <Border Grid.Column="0"
+                    Background="{DynamicResource ControlBrush}"
+                    BorderBrush="{DynamicResource BorderBrush}"
+                    BorderThickness="0,0,1,0">
+                <Grid>
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="*"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+
+                    <TextBlock Grid.Row="0"
+                               Text="DISCOVERED ELEMENT HIERARCHY"
+                               FontSize="11" FontWeight="SemiBold"
+                               Foreground="{DynamicResource TextLightBrush}"
+                               Margin="12,10,12,6"/>
+
+                    <TreeView Grid.Row="1"
+                              Name="candidateTree"
+                              ItemsSource="{Binding TreeCategories}"
+                              Background="Transparent"
+                              BorderThickness="0"
+                              HorizontalContentAlignment="Stretch"
+                              Margin="6,0,6,6">
+                        <TreeView.ItemTemplate>
+                            <HierarchicalDataTemplate ItemsSource="{Binding Children}">
+                                <!-- Category Level Node -->
+                                <Grid Margin="2,3">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <CheckBox Grid.Column="0"
+                                              IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                              VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <Ellipse Grid.Column="1"
+                                             Width="10" Height="10"
+                                             Fill="{Binding AssignedColorBrush}"
+                                             VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                    <TextBlock Grid.Column="2"
+                                               Text="{Binding Name}"
+                                               FontWeight="{Binding FontWeight}"
+                                               Foreground="{DynamicResource TextBrush}"
+                                               VerticalAlignment="Center"/>
+                                    <TextBlock Grid.Column="3"
+                                               Text="{Binding DisplaySummary}"
+                                               Foreground="{DynamicResource TextLightBrush}"
+                                               FontSize="11"
+                                               VerticalAlignment="Center" Margin="4,0,0,0"/>
+                                </Grid>
+
+                                <HierarchicalDataTemplate.ItemTemplate>
+                                    <HierarchicalDataTemplate ItemsSource="{Binding GridRows}">
+                                        <!-- FamilyType Level Node -->
+                                        <Grid Margin="2,2">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <CheckBox Grid.Column="0"
+                                                      IsChecked="{Binding IsChecked, Mode=TwoWay}"
+                                                      VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <Ellipse Grid.Column="1"
+                                                     Width="8" Height="8"
+                                                     Fill="{Binding AssignedColorBrush}"
+                                                     VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                            <TextBlock Grid.Column="2"
+                                                       Text="{Binding Name}"
+                                                       Foreground="{DynamicResource TextBrush}"
+                                                       VerticalAlignment="Center"/>
+                                            <TextBlock Grid.Column="3"
+                                                       Text="{Binding DisplaySummary}"
+                                                       Foreground="{DynamicResource TextLightBrush}"
+                                                       FontSize="10"
+                                                       VerticalAlignment="Center" Margin="4,0,0,0"/>
+                                        </Grid>
+                                    </HierarchicalDataTemplate>
+                                </HierarchicalDataTemplate.ItemTemplate>
+                            </HierarchicalDataTemplate>
+                        </TreeView.ItemTemplate>
+                    </TreeView>
+
+                    <!-- Left Pane Tree Footer Toolbar -->
+                    <Border Grid.Row="2"
+                            Background="{DynamicResource ControlBrush}"
+                            BorderBrush="{DynamicResource BorderBrush}"
+                            BorderThickness="0,1,0,0"
+                            Padding="8,6">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Button Name="Btn_SelectAll" Content="Check All" Style="{DynamicResource SmallButtonStyle}" Margin="0,0,6,0"/>
+                            <Button Name="Btn_ExpandAll" Content="Expand" Style="{DynamicResource SmallButtonStyle}" Margin="0,0,6,0"/>
+                            <Button Name="Btn_CollapseAll" Content="Collapse" Style="{DynamicResource SmallButtonStyle}"/>
+                        </StackPanel>
+                    </Border>
+                </Grid>
+            </Border>
+
+            <!-- ── SPLITTER ── -->
+            <GridSplitter Grid.Column="1"
+                          Width="5"
+                          HorizontalAlignment="Center"
+                          VerticalAlignment="Stretch"
+                          Background="Transparent"
+                          Cursor="SizeWE"/>
+
+            <!-- ── RIGHT PANE: Detail Workspaces Container ── -->
+            <Grid Grid.Column="2" Background="{DynamicResource WindowBrush}">
+                <Grid.RowDefinitions>
+                    <!-- Row 0: Compact Metrics Strip + Prominent Workspace Switcher -->
+                    <RowDefinition Height="Auto"/>
+                    <!-- Row 1: Full-Height Overlapping Workspace Containers -->
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- Row 0: Compact Metrics + Workspace Switcher Strip -->
+                <Grid Grid.Row="0" Margin="10,8,10,6">
+                    <Grid.ColumnDefinitions>
+                        <!-- Left: Compact Metrics Grid -->
+                        <ColumnDefinition Width="*"/>
+                        <!-- Right: Workspace Switcher & WebGL Strip -->
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Left: 4 Compact Metric Cards -->
+                    <UniformGrid Grid.Column="0" Columns="4">
+                        <!-- Card 1: Walls -->
+                        <Border Background="{DynamicResource CardBrush}"
+                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                BorderThickness="1" CornerRadius="4" Margin="0,0,4,0" Padding="10,5">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Width="3" Height="12" HorizontalAlignment="Left" Background="{DynamicResource CardAccentBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Grid.Row="0" Margin="8,0,0,4" Text="WALLS DETECTED" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource CardLabelBrush}"/>
+                                <TextBlock Grid.Row="1" Text="{Binding WallCountText}" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource CardValueBrush}"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Card 2: Slabs & Ceilings -->
+                        <Border Background="{DynamicResource CardBrush}"
+                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                BorderThickness="1" CornerRadius="4" Margin="4,0,4,0" Padding="10,5">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Width="3" Height="12" HorizontalAlignment="Left" Background="{DynamicResource CardAccentBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Grid.Row="0" Margin="8,0,0,4" Text="SLABS &amp; CEILINGS" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource CardLabelBrush}"/>
+                                <TextBlock Grid.Row="1" Text="{Binding SlabCountText}" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource CardValueBrush}"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Card 3: Levels -->
+                        <Border Background="{DynamicResource CardBrush}"
+                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                BorderThickness="1" CornerRadius="4" Margin="4,0,4,0" Padding="10,5">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Width="3" Height="12" HorizontalAlignment="Left" Background="{DynamicResource CardAccentBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Grid.Row="0" Margin="8,0,0,4" Text="LEVELS" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource CardLabelBrush}"/>
+                                <TextBlock Grid.Row="1" Text="{Binding LevelCountText}" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource CardValueBrush}"/>
+                            </Grid>
+                        </Border>
+
+                        <!-- Card 4: Ready to Bake -->
+                        <Border Background="{DynamicResource CardBrush}"
+                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                BorderThickness="1" CornerRadius="4" Margin="4,0,0,0" Padding="10,5">
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="Auto"/>
+                                    <RowDefinition Height="Auto"/>
+                                </Grid.RowDefinitions>
+                                <Border Grid.Row="0" Width="3" Height="12" HorizontalAlignment="Left" Background="{DynamicResource CardAccentBrush}" Margin="0,0,0,4"/>
+                                <TextBlock Grid.Row="0" Margin="8,0,0,4" Text="READY TO BAKE" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource CardLabelBrush}"/>
+                                <TextBlock Grid.Row="1" Text="{Binding CheckedSummaryText}" FontSize="16" FontWeight="Bold" Foreground="{DynamicResource CardValueBrush}"/>
+                            </Grid>
+                        </Border>
+                    </UniformGrid>
+
+                    <!-- Right: Workspace Switcher Tabs -->
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="10,0,0,0">
+                        <Button Name="Btn_Tab3DStudio"
+                                Content="{Binding StudioTabButtonText}"
+                                Style="{DynamicResource AccentButtonStyle}"
+                                Visibility="Collapsed"
+                                Padding="10,6"
+                                Margin="0,0,6,0"/>
+                        <Button Name="Btn_TabElementsGrid"
+                                Content="{Binding ElementsTabButtonText}"
+                                Padding="10,6"
+                                Margin="0,0,6,0"/>
+                        <Button Name="Btn_SyncSliceToRevit"
+                                Content="Sync Slice to Revit View"
+                                Style="{DynamicResource AccentButtonStyle}"
+                                Padding="10,6"
+                                ToolTip="Crop Revit working 3D view section box to the selected slice"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Row 1: Full-Height Overlapping Workspace Containers -->
+                <Grid Grid.Row="1" Margin="10,0,10,8">
+                    <!-- ════════════════════════════════════════════════════════════════
+                         WORKSPACE 1: 2D MRI Slice Viewer & Median Cut Preview
+                         ════════════════════════════════════════════════════════════════ -->
+                    <Grid Name="Studio3DPane" Visibility="Visible">
+                        <Grid.RowDefinitions>
+                            <!-- Row 0: Prominent 2D MRI Slice Viewer Control Bar -->
+                            <RowDefinition Height="Auto"/>
+                            <!-- Row 1: Full-Height Split Viewport + Median Lines & Cage Panel -->
+                            <RowDefinition Height="*"/>
+                        </Grid.RowDefinitions>
+
+                        <!-- 2D MRI Slice Viewer Control Bar (Row 0) -->
+                        <Border Grid.Row="0"
+                                Background="{DynamicResource CardBrush}"
+                                BorderBrush="{DynamicResource CardBorderBrush}"
+                                BorderThickness="1"
+                                CornerRadius="4"
+                                Padding="10,6"
+                                Margin="0,0,0,6">
+                            <StackPanel Orientation="Vertical">
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Prominent v7.1 MRI 1-Inch Z / X / Y Slice Viewer Controls -->
+                                    <WrapPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                        <TextBlock Text="MRI Axis:" Foreground="{DynamicResource TextBrush}" FontSize="12" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <ComboBox Name="Cmb_MriAxis"
+                                                  IsEditable="True"
+                                                  Width="52" Height="26"
+                                                  Text="{Binding MriAxis, Mode=TwoWay}"
+                                                  Background="{DynamicResource ControlBrush}"
+                                                  Foreground="{DynamicResource TextBrush}"
+                                                  BorderBrush="{DynamicResource BorderBrush}"
+                                                  VerticalContentAlignment="Center"
+                                                  Margin="0,1,8,1">
+                                            <ComboBoxItem Content="Z"/>
+                                            <ComboBoxItem Content="X"/>
+                                            <ComboBoxItem Content="Y"/>
+                                        </ComboBox>
+
+                                        <Button Name="Btn_PrevPlanSlice" Content="◀ Prev" Style="{DynamicResource SmallButtonStyle}" Height="26" Padding="8,2" Margin="0,1,6,1"/>
+                                        <Slider Name="Slider_MriSlice"
+                                                Minimum="0"
+                                                Maximum="{Binding MriSliceMaxIndex}"
+                                                Value="{Binding MriSliceIndex, Mode=TwoWay}"
+                                                Width="200"
+                                                SmallChange="1"
+                                                LargeChange="5"
+                                                IsSnapToTickEnabled="True"
+                                                TickFrequency="1"
+                                                VerticalAlignment="Center"
+                                                Margin="0,1,6,1"/>
+                                        <Button Name="Btn_NextPlanSlice" Content="Next ▶" Style="{DynamicResource SmallButtonStyle}" Height="26" Padding="8,2" Margin="0,1,10,1"/>
+
+                                        <Border Background="{DynamicResource WindowBrush}"
+                                                BorderBrush="{DynamicResource BorderBrush}"
+                                                BorderThickness="1"
+                                                CornerRadius="3"
+                                                Padding="8,3"
+                                                Margin="0,1,12,1">
+                                            <TextBlock Text="{Binding MriSliceLabelText}"
+                                                       Foreground="{DynamicResource TextBrush}"
+                                                       FontSize="11"
+                                                       FontWeight="SemiBold"
+                                                       VerticalAlignment="Center"/>
+                                        </Border>
+
+                                        <CheckBox Content="MRI"
+                                                  IsChecked="{Binding ShowMriImage, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextBrush}"
+                                                  FontWeight="SemiBold"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,1,10,1"/>
+                                        <CheckBox Content="Slice Lines"
+                                                  IsChecked="{Binding ShowSliceLines, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextBrush}"
+                                                  FontWeight="SemiBold"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,1,10,1"/>
+                                        <CheckBox Content="4' Avg"
+                                                  IsChecked="{Binding ShowAveragedVectors, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextBrush}"
+                                                  FontWeight="SemiBold"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,1,10,1"/>
+
+                                        <!-- v7.3 Interactive Mask Brush & Z-Persistence Filter -->
+                                        <CheckBox Name="Chk_MaskPaintMode"
+                                                  Content="Mask Clutter"
+                                                  IsChecked="{Binding IsMaskPaintMode, Mode=TwoWay}"
+                                                  Foreground="{DynamicResource TextBrush}"
+                                                  FontWeight="SemiBold"
+                                                  VerticalAlignment="Center"
+                                                  Margin="0,1,8,1"
+                                                  ToolTip="Drag on the 2D MRI canvas to color out cars, bollards, or clutter"/>
+                                        <Button Name="Btn_RescanMasked"
+                                                Content="Re-Solve Masked"
+                                                Style="{DynamicResource SmallButtonStyle}"
+                                                Height="24"
+                                                Padding="7,2"
+                                                Margin="0,1,4,1"
+                                                ToolTip="Re-run 2D slice averaging excluding painted clutter masks"/>
+                                        <Button Name="Btn_ClearMasks"
+                                                Content="Clear Masks"
+                                                Style="{DynamicResource SmallButtonStyle}"
+                                                Height="24"
+                                                Padding="7,2"
+                                                Margin="0,1,6,1"
+                                                ToolTip="Clear all painted clutter mask zones"/>
+                                        <TextBlock Text="{Binding MaskCountText}"
+                                                   Foreground="{DynamicResource TextLightBrush}"
+                                                   FontSize="10"
+                                                   VerticalAlignment="Center"
+                                                   Margin="0,1,10,1"/>
+
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,6,1">
+                                            <TextBlock Text="Min Z-Persist %:"
+                                                       Foreground="{DynamicResource TextLightBrush}"
+                                                       FontSize="10"
+                                                       VerticalAlignment="Center"
+                                                       Margin="0,0,4,0"/>
+                                            <Slider Name="Slider_MinPersistence"
+                                                    Minimum="0"
+                                                    Maximum="90"
+                                                    SmallChange="5"
+                                                    LargeChange="15"
+                                                    IsSnapToTickEnabled="True"
+                                                    TickFrequency="5"
+                                                    Value="{Binding MinPersistencePct, Mode=TwoWay}"
+                                                    Width="80"
+                                                    VerticalAlignment="Center"
+                                                    ToolTip="Hide low-persistence clutter (e.g. vehicles, furniture) below this Z-persistence %"/>
+                                            <TextBlock Text="{Binding MinPersistencePct, StringFormat={}{0:F0}%}"
+                                                       Foreground="{DynamicResource TextBrush}"
+                                                       FontSize="10"
+                                                       FontWeight="SemiBold"
+                                                       VerticalAlignment="Center"
+                                                       Margin="4,0,0,0"/>
+                                        </StackPanel>
+                                    </WrapPanel>
+
+                                    <!-- Right: Mode Toggle + Native Revit 3D View + Collapsed Legacy Toggles -->
+                                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center" Margin="8,0,0,0">
+                                        <Button Name="Btn_TogglePlanSliceView"
+                                                Content="{Binding PlanViewToggleText}"
+                                                Style="{DynamicResource SmallButtonStyle}"
+                                                Height="26" Padding="8,2"
+                                                Margin="0,0,6,0"
+                                                ToolTip="Toggle between 2D MRI Slice Viewer and 3D Orbit View"/>
+                                        <Button Name="Btn_ToggleRevitPreviewControl"
+                                                Content="{Binding RevitPreviewButtonText}"
+                                                Style="{DynamicResource SmallButtonStyle}"
+                                                Height="26" Padding="8,2"
+                                                ToolTip="Embed native Revit 3D View (with ViewCube gizmo &amp; visibility) inside this WPF window"/>
+
+                                        <!-- Legacy Clutter Controls (Collapsed, bindings preserved) -->
+                                        <StackPanel Orientation="Horizontal" Visibility="Collapsed">
+                                            <TextBox Text="{Binding SliceHeightFt, Mode=TwoWay}" Width="38" Height="24"/>
+                                            <CheckBox IsChecked="{Binding UseSliceIntentMode, Mode=TwoWay}" Content="Merge Across Slices"/>
+                                            <Button Name="Btn_ToggleViewerMode"
+                                                    Content="{Binding ViewerModeButtonText}"
+                                                    Visibility="Collapsed"/>
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- 3D Orbit Controls (Only visible when switched to 3D Orbit mode) -->
+                                <WrapPanel Name="Orbit3DControlsPanel" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Collapsed" Margin="0,6,0,0">
+                                    <!-- Tool / Interaction Mode ComboBox -->
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,8,1">
+                                        <TextBlock Text="Mode:" Foreground="{DynamicResource TextLightBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <ComboBox Name="Cmb_InteractionMode"
+                                                  ItemsSource="{Binding InteractionModes}"
+                                                  SelectedItem="{Binding SelectedInteractionMode, Mode=TwoWay}"
+                                                  Width="165" Height="24"
+                                                  Background="{DynamicResource ControlBrush}"
+                                                  Foreground="{DynamicResource TextBrush}"
+                                                  BorderBrush="{DynamicResource BorderBrush}"
+                                                  VerticalContentAlignment="Center"/>
+                                    </StackPanel>
+
+                                    <!-- Color Mode ComboBox -->
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,8,1">
+                                        <TextBlock Text="Color:" Foreground="{DynamicResource TextLightBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <ComboBox Name="Cmb_ColorMode"
+                                                  ItemsSource="{Binding ColorModes}"
+                                                  SelectedItem="{Binding SelectedColorMode, Mode=TwoWay}"
+                                                  Width="145" Height="24"
+                                                  Background="{DynamicResource ControlBrush}"
+                                                  Foreground="{DynamicResource TextBrush}"
+                                                  BorderBrush="{DynamicResource BorderBrush}"
+                                                  VerticalContentAlignment="Center"/>
+                                    </StackPanel>
+
+                                    <!-- Point Size Slider -->
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,8,1">
+                                        <TextBlock Text="Pt Size:" Foreground="{DynamicResource TextLightBrush}" FontSize="11" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <Slider Name="Slider_PointSize"
+                                                Minimum="1.5" Maximum="6.0"
+                                                Value="{Binding PointSizePx, Mode=TwoWay}"
+                                                Width="65" VerticalAlignment="Center"/>
+                                    </StackPanel>
+
+                                    <!-- Live Z-Clip Sliders -->
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,8,1">
+                                        <TextBlock Text="{Binding ZClipSummaryText}" Foreground="{DynamicResource TextBrush}" FontSize="11" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <Slider Name="Slider_ZMin"
+                                                Minimum="{Binding ScanZMinFt}" Maximum="{Binding ScanZMaxFt}"
+                                                Value="{Binding ZMinClipFt, Mode=TwoWay}"
+                                                Width="75" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                        <Slider Name="Slider_ZMax"
+                                                Minimum="{Binding ScanZMinFt}" Maximum="{Binding ScanZMaxFt}"
+                                                Value="{Binding ZMaxClipFt, Mode=TwoWay}"
+                                                Width="75" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                        <Button Name="Btn_ResetZClip"
+                                                Content="Reset Z"
+                                                ToolTip="Reset Z-Clip Range to Full Scan Elevation Bounds"
+                                                Style="{DynamicResource SmallButtonStyle}"
+                                                Height="24"/>
+                                    </StackPanel>
+
+                                    <!-- Camera Presets -->
+                                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="0,1,0,1">
+                                        <Button Name="Btn_CamIso" Content="Iso" ToolTip="Reset to Isometric 3D View" Style="{DynamicResource SmallButtonStyle}" Width="30" Height="24" Margin="0,0,4,0"/>
+                                        <Button Name="Btn_CamTop" Content="Top" ToolTip="Camera Top View" Style="{DynamicResource SmallButtonStyle}" Width="32" Height="24" Margin="0,0,4,0"/>
+                                        <Button Name="Btn_CamFront" Content="Front" ToolTip="Camera Front View" Style="{DynamicResource SmallButtonStyle}" Width="38" Height="24" Margin="0,0,4,0"/>
+                                        <Button Name="Btn_CamReset" Content="Reset" ToolTip="Reset Camera Zoom and Pan" Style="{DynamicResource SmallButtonStyle}" Width="42" Height="24"/>
+                                    </StackPanel>
+                                </WrapPanel>
+                            </StackPanel>
+                        </Border>
+
+                        <!-- Body (Row 1): Split Viewport + Region Inspector -->
+                        <Grid Grid.Row="1">
+                            <Grid.ColumnDefinitions>
+                                <!-- Column 0: Full-Height Interactive 3D / 2D Viewport -->
+                                <ColumnDefinition Width="*"/>
+                                <!-- Column 1: GridSplitter Divider -->
+                                <ColumnDefinition Width="6"/>
+                                <!-- Column 2: Region Inspector & Spatial Filtering Pane -->
+                                <ColumnDefinition Width="480" MinWidth="260"/>
+                            </Grid.ColumnDefinitions>
+
+                            <!-- Column 0: Viewport Container with Border -->
+                            <Border Grid.Column="0"
+                                    Background="{DynamicResource ControlBrush}"
+                                    BorderBrush="{DynamicResource BorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="3"
+                                    ClipToBounds="True">
+                                <Grid ClipToBounds="True">
+                                    <!-- 2D Plan-Cut Slice Inspector Canvas (Visible by default) -->
+                                    <Canvas Name="planSliceCanvas"
+                                            ClipToBounds="True"
+                                            Background="{DynamicResource ControlBrush}"
+                                            HorizontalAlignment="Stretch"
+                                            VerticalAlignment="Stretch"
+                                            Visibility="Visible"/>
+
+                                    <!-- Interactive 3D Canvas (Explicit Background for hit-testing per instructions) -->
+                                    <Canvas Name="pc3DCanvas"
+                                            ClipToBounds="True"
+                                            Background="{DynamicResource ControlBrush}"
+                                            HorizontalAlignment="Stretch"
+                                            VerticalAlignment="Stretch"
+                                            Visibility="Collapsed"/>
+
+                                    <!-- Revit Native 3D Preview Host Container -->
+                                    <Border Name="revitPreviewHost"
+                                            Background="{DynamicResource ControlBrush}"
+                                            Visibility="Collapsed"/>
+
+                                    <!-- 2D Slice Preview Image (Toggled by ViewerMode) -->
+                                    <Image Name="sliceImageControl"
+                                           Source="{Binding SlicePreviewImage}"
+                                           Stretch="Uniform"
+                                           Visibility="Collapsed"/>
+
+                                    <!-- Top-Left HUD Overlay (Collapsed when in 2D MRI mode to keep viewport clean) -->
+                                    <Border Background="{DynamicResource ControlBrush}"
+                                            Opacity="0.90"
+                                            BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="3"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Top"
+                                            Margin="8"
+                                            Padding="8,4"
+                                            Visibility="Collapsed"
+                                            IsHitTestVisible="False">
+                                        <TextBlock Text="{Binding HoverStatusText}"
+                                                   FontSize="11"
+                                                   FontWeight="SemiBold"
+                                                   Foreground="{DynamicResource TextBrush}"/>
+                                    </Border>
+
+                                    <!-- Bottom-Left Summary HUD Overlay -->
+                                    <Border Background="{DynamicResource ControlBrush}"
+                                            Opacity="0.90"
+                                            BorderBrush="{DynamicResource BorderBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="3"
+                                            HorizontalAlignment="Left"
+                                            VerticalAlignment="Bottom"
+                                            Margin="8"
+                                            Padding="8,4"
+                                            IsHitTestVisible="False">
+                                        <StackPanel Orientation="Vertical">
+                                            <TextBlock Text="{Binding NoiseSummaryText}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" Margin="0,0,0,2"/>
+                                            <TextBlock Text="2D MRI Slice: Wheel Zoom | Right-Drag Pan | Scrub Slider to Inspect Z / X / Y Slices"
+                                                       FontSize="9"
+                                                       Foreground="{DynamicResource TextLightBrush}"/>
+                                            <StackPanel Orientation="Horizontal" Visibility="Collapsed">
+                                                <TextBlock Text="{Binding SliceInspectorSummary}"/>
+                                                <TextBlock Text="{Binding RegionSummaryText}"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </Border>
+                                </Grid>
+                            </Border>
+
+                            <!-- Column 1: GridSplitter Divider -->
+                            <GridSplitter Grid.Column="1"
+                                          Width="6"
+                                          HorizontalAlignment="Center"
+                                          VerticalAlignment="Stretch"
+                                          Background="Transparent"
+                                          Cursor="SizeWE"/>
+
+                            <!-- Column 2: Region Inspector & Spatial Filtering Pane -->
+                            <Border Grid.Column="2"
+                                    Background="{DynamicResource CardBrush}"
+                                    BorderBrush="{DynamicResource CardBorderBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="4"
+                                    Padding="6">
+                                <TabControl Background="Transparent" BorderThickness="0" Margin="0" Padding="0">
+                                    <!-- Tab 1: 2D Slice & Cut-Plane Preview (v7) -->
+                                    <TabItem Header="2D Cut Preview (v7)" IsSelected="True">
+                                        <Grid Margin="0,4,0,0">
+                                            <Grid.RowDefinitions>
+                                                <!-- Row 0: Datum Summary & Low Conf Header -->
+                                                <RowDefinition Height="Auto"/>
+                                                <!-- Row 1: Reference Cut Slider & Stepper Controls -->
+                                                <RowDefinition Height="Auto"/>
+                                                <!-- Row 2: Status & SAM3D Indicator -->
+                                                <RowDefinition Height="Auto"/>
+                                                <!-- Row 3: Approval DataGrid (fills remaining space) -->
+                                                <RowDefinition Height="*"/>
+                                                <!-- Row 4: Action Buttons Strip -->
+                                                <RowDefinition Height="Auto"/>
+                                            </Grid.RowDefinitions>
+
+                                            <!-- Row 0: Datum Summary & Low Conf Indicator -->
+                                            <Border Grid.Row="0"
+                                                    Background="{DynamicResource WindowBrush}"
+                                                    BorderBrush="{DynamicResource BorderBrush}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="3"
+                                                    Padding="6,4"
+                                                    Margin="0,0,0,6">
+                                                <Grid>
+                                                    <Grid.ColumnDefinitions>
+                                                        <ColumnDefinition Width="*"/>
+                                                        <ColumnDefinition Width="Auto"/>
+                                                    </Grid.ColumnDefinitions>
+                                                    <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                        <Border Width="3" Height="12" Background="{DynamicResource CardAccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                        <TextBlock Text="{Binding DatumSummaryText}"
+                                                                   FontSize="10"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource TextBrush}"
+                                                                   VerticalAlignment="Center"/>
+                                                    </StackPanel>
+                                                    <TextBlock Grid.Column="1"
+                                                               Text="{Binding LowConfidenceCountText}"
+                                                               FontSize="10"
+                                                               FontWeight="SemiBold"
+                                                               Foreground="{DynamicResource AccentBrush}"
+                                                               VerticalAlignment="Center"/>
+                                                </Grid>
+                                            </Border>
+
+                                            <!-- Row 1: Reference Cut Elevation Controls -->
+                                            <Border Grid.Row="1"
+                                                    Background="{DynamicResource WindowBrush}"
+                                                    BorderBrush="{DynamicResource BorderBrush}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="3"
+                                                    Padding="6,4"
+                                                    Margin="0,0,0,6">
+                                                <Grid>
+                                                    <Grid.RowDefinitions>
+                                                        <RowDefinition Height="Auto"/>
+                                                        <RowDefinition Height="Auto"/>
+                                                    </Grid.RowDefinitions>
+                                                    <Grid Grid.Row="0" Margin="0,0,0,4">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Grid.Column="0"
+                                                                   Text="{Binding ReferenceCutText}"
+                                                                   FontSize="11"
+                                                                   FontWeight="SemiBold"
+                                                                   Foreground="{DynamicResource TextBrush}"
+                                                                   VerticalAlignment="Center"/>
+                                                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <TextBlock Text="Z (ft):" FontSize="10" Foreground="{DynamicResource TextLightBrush}" VerticalAlignment="Center" Margin="0,0,4,0"/>
+                                                            <TextBox Text="{Binding ReferenceCutFt, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                     Width="44" Height="22"
+                                                                     Background="{DynamicResource ControlBrush}"
+                                                                     Foreground="{DynamicResource TextBrush}"
+                                                                     BorderBrush="{DynamicResource BorderBrush}"
+                                                                     VerticalContentAlignment="Center"
+                                                                     HorizontalContentAlignment="Center"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                    <Slider Grid.Row="1"
+                                                            Minimum="-1" Maximum="20"
+                                                            SmallChange="0.25" LargeChange="1.0"
+                                                            Value="{Binding ReferenceCutFt, Mode=TwoWay}"
+                                                            VerticalAlignment="Center"
+                                                            Margin="0,2,0,2"/>
+                                                </Grid>
+                                            </Border>
+
+                                            <!-- Row 2: Status / SAM3D Indicator -->
+                                            <Border Grid.Row="2"
+                                                    Background="{DynamicResource ControlBrush}"
+                                                    BorderBrush="{DynamicResource BorderBrush}"
+                                                    BorderThickness="1"
+                                                    CornerRadius="3"
+                                                    Padding="6,3"
+                                                    Margin="0,0,0,6">
+                                                <TextBlock Text="{Binding Sam3dStatusText}"
+                                                           FontSize="10"
+                                                           Foreground="{DynamicResource TextLightBrush}"
+                                                           TextTrimming="CharacterEllipsis"
+                                                           VerticalAlignment="Center"/>
+                                            </Border>
+
+                                            <!-- Row 3: Approval DataGrid -->
+                                            <DataGrid Grid.Row="3"
+                                                      Name="previewLinesGrid"
+                                                      ItemsSource="{Binding PreviewLines}"
+                                                      AutoGenerateColumns="False"
+                                                      CanUserAddRows="False"
+                                                      CanUserDeleteRows="False"
+                                                      SelectionMode="Single"
+                                                      SelectionUnit="FullRow"
+                                                      HorizontalContentAlignment="Stretch"
+                                                      Background="{DynamicResource WindowBrush}"
+                                                      RowBackground="{DynamicResource WindowBrush}"
+                                                      AlternatingRowBackground="{DynamicResource AltRowBrush}"
+                                                      BorderBrush="{DynamicResource BorderBrush}"
+                                                      BorderThickness="1"
+                                                      GridLinesVisibility="Horizontal"
+                                                      HorizontalGridLinesBrush="{DynamicResource BorderBrush}"
+                                                      HeadersVisibility="Column"
+                                                      RowHeaderWidth="0">
+                                                <DataGrid.Columns>
+                                                    <!-- Use CheckBox Column -->
+                                                    <DataGridCheckBoxColumn Header="Use"
+                                                                            Binding="{Binding IsApproved, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                            Width="38"/>
+
+                                                    <!-- Layer -->
+                                                    <DataGridTextColumn Header="Layer"
+                                                                        Binding="{Binding LayerCategory}"
+                                                                        Width="95"
+                                                                        IsReadOnly="True"/>
+
+                                                    <!-- Element -->
+                                                    <DataGridTextColumn Header="Element"
+                                                                        Binding="{Binding Name}"
+                                                                        Width="*"
+                                                                        IsReadOnly="True"/>
+
+                                                    <!-- Width -->
+                                                    <DataGridTextColumn Header="Width"
+                                                                        Binding="{Binding ThicknessText}"
+                                                                        Width="52"
+                                                                        IsReadOnly="True"/>
+
+                                                    <!-- Z-Persist -->
+                                                    <DataGridTextColumn Header="Z-Persist"
+                                                                        Binding="{Binding ConfidenceText}"
+                                                                        Width="65"
+                                                                        IsReadOnly="True"/>
+
+                                                    <!-- Opening -->
+                                                    <DataGridTextColumn Header="Opening"
+                                                                        Binding="{Binding OpeningClass}"
+                                                                        Width="60"
+                                                                        IsReadOnly="True"/>
+
+                                                    <!-- Wall Type -->
+                                                    <DataGridTemplateColumn Header="Wall Type" Width="130">
+                                                        <DataGridTemplateColumn.CellTemplate>
+                                                            <DataTemplate>
+                                                                <ComboBox ItemsSource="{Binding WallTypeNames}"
+                                                                          Text="{Binding SelectedWallTypeName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                          IsEditable="True"
+                                                                          Background="{DynamicResource ControlBrush}"
+                                                                          Foreground="{DynamicResource TextBrush}"
+                                                                          BorderBrush="{DynamicResource BorderBrush}"
+                                                                          Height="22"
+                                                                          Margin="1"/>
+                                                            </DataTemplate>
+                                                        </DataGridTemplateColumn.CellTemplate>
+                                                    </DataGridTemplateColumn>
+
+                                                    <!-- Side -->
+                                                    <DataGridTemplateColumn Header="Side" Width="125">
+                                                        <DataGridTemplateColumn.CellTemplate>
+                                                            <DataTemplate>
+                                                                <ComboBox ItemsSource="{Binding DataContext.WallSideOptions, RelativeSource={RelativeSource AncestorType=Window}}"
+                                                                          Text="{Binding WallSideMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                          IsEditable="True"
+                                                                          Background="{DynamicResource ControlBrush}"
+                                                                          Foreground="{DynamicResource TextBrush}"
+                                                                          BorderBrush="{DynamicResource BorderBrush}"
+                                                                          Height="22"
+                                                                          Margin="1"/>
+                                                            </DataTemplate>
+                                                        </DataGridTemplateColumn.CellTemplate>
+                                                    </DataGridTemplateColumn>
+                                                </DataGrid.Columns>
+                                            </DataGrid>
+
+                                            <!-- Row 4: Action Buttons -->
+                                            <StackPanel Grid.Row="4" Orientation="Vertical" Margin="0,6,0,0">
+                                                <Button Name="Btn_PreviewModelLines"
+                                                        Content="Preview Enclosure Cage"
+                                                        Style="{DynamicResource AccentButtonStyle}"
+                                                        Height="28" Padding="10,3" Margin="0,0,0,4"
+                                                        ToolTip="Generate 3D Model Line enclosure cage (base, 4' cut, top, corner posts) in Revit"/>
+                                                <Button Name="Btn_VerifySam3d"
+                                                        Content="Verify &amp; Detail Selected Regions with SAM3D"
+                                                        Style="{DynamicResource SmallButtonStyle}"
+                                                        Height="24" Padding="6,2"
+                                                        ToolTip="Run SAM3D / 3D PCA to verify low-confidence lines and discover secondary architectural/MEP details"/>
+                                            </StackPanel>
+                                        </Grid>
+                                    </TabItem>
+
+                                    <!-- Tab 2: Slices & Regions (Collapsed legacy clutter) -->
+                                    <TabItem Header="Slices &amp; Regions" Visibility="Collapsed">
+                                        <Grid Margin="0,4,0,0">
+                                            <Grid.RowDefinitions>
+                                                <!-- Section 1: 2 ft Plan-Cut Slices -->
+                                                <RowDefinition Height="0.30*"/>
+                                                <!-- Section 2: Closed Loops & Coordinates -->
+                                                <RowDefinition Height="0.26*"/>
+                                                <!-- Section 3: Bounded Regions -->
+                                                <RowDefinition Height="0.44*"/>
+                                            </Grid.RowDefinitions>
+
+                                    <!-- Section 1: 2 ft Plan-Cut Slices -->
+                                    <Grid Grid.Row="0" Margin="0,0,0,6">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                        </Grid.RowDefinitions>
+                                        <Grid Grid.Row="0" Margin="0,0,0,4">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Width="3" Height="12" HorizontalAlignment="Left" Background="{DynamicResource CardAccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="2 FT PLAN-CUT SLICES" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource CardLabelBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding SliceInspectorSummary}" FontSize="9" FontWeight="SemiBold" Foreground="{DynamicResource TextLightBrush}" VerticalAlignment="Center"/>
+                                        </Grid>
+                                        <DataGrid Grid.Row="1"
+                                                  Name="planSliceGrid"
+                                                  Visibility="Collapsed"
+                                                  ItemsSource="{Binding PlanSlices}"
+                                                  SelectedItem="{Binding SelectedPlanSlice, Mode=TwoWay}"
+                                                  AutoGenerateColumns="False"
+                                                  CanUserAddRows="False"
+                                                  CanUserDeleteRows="False"
+                                                  SelectionMode="Single"
+                                                  SelectionUnit="FullRow"
+                                                  HorizontalContentAlignment="Stretch"
+                                                  Background="{DynamicResource WindowBrush}"
+                                                  RowBackground="{DynamicResource WindowBrush}"
+                                                  AlternatingRowBackground="{DynamicResource AltRowBrush}"
+                                                  BorderBrush="{DynamicResource BorderBrush}"
+                                                  BorderThickness="1"
+                                                  GridLinesVisibility="Horizontal"
+                                                  HorizontalGridLinesBrush="{DynamicResource BorderBrush}"
+                                                  HeadersVisibility="Column"
+                                                  RowHeaderWidth="0">
+                                            <DataGrid.Columns>
+                                                <DataGridTextColumn Header="Slice" Binding="{Binding Name}" Width="*" IsReadOnly="True"/>
+                                                <DataGridTextColumn Header="Walls" Binding="{Binding WallLineCount}" Width="45" IsReadOnly="True"/>
+                                                <DataGridTextColumn Header="Loops" Binding="{Binding LoopCount}" Width="45" IsReadOnly="True"/>
+                                                <DataGridTextColumn Header="Pts" Binding="{Binding PointCount}" Width="52" IsReadOnly="True"/>
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+                                    </Grid>
+
+                                    <!-- Section 2: Closed Loops & Coordinates -->
+                                    <Grid Grid.Row="1" Margin="0,0,0,6">
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto"/>
+                                            <RowDefinition Height="*"/>
+                                        </Grid.RowDefinitions>
+                                        <Grid Grid.Row="0" Margin="0,0,0,4">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Width="3" Height="12" HorizontalAlignment="Left" Background="{DynamicResource CardAccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="CLOSED LOOPS &amp; COORDINATES" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource CardLabelBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </Grid>
+                                        <DataGrid Grid.Row="1"
+                                                  Name="closedLoopGrid"
+                                                  Visibility="Collapsed"
+                                                  ItemsSource="{Binding ClosedLoops}"
+                                                  SelectedItem="{Binding SelectedClosedLoop, Mode=TwoWay}"
+                                                  AutoGenerateColumns="False"
+                                                  CanUserAddRows="False"
+                                                  CanUserDeleteRows="False"
+                                                  SelectionMode="Single"
+                                                  SelectionUnit="FullRow"
+                                                  HorizontalContentAlignment="Stretch"
+                                                  Background="{DynamicResource WindowBrush}"
+                                                  RowBackground="{DynamicResource WindowBrush}"
+                                                  AlternatingRowBackground="{DynamicResource AltRowBrush}"
+                                                  BorderBrush="{DynamicResource BorderBrush}"
+                                                  BorderThickness="1"
+                                                  GridLinesVisibility="Horizontal"
+                                                  HorizontalGridLinesBrush="{DynamicResource BorderBrush}"
+                                                  HeadersVisibility="Column"
+                                                  RowHeaderWidth="0">
+                                            <DataGrid.Columns>
+                                                <DataGridTextColumn Header="Loop" Binding="{Binding Name}" Width="*" IsReadOnly="True"/>
+                                                <DataGridTextColumn Header="Center (XY)" Binding="{Binding CenterText}" Width="88" IsReadOnly="True"/>
+                                                <DataGridTextColumn Header="Bounds" Binding="{Binding BoundsText}" Width="105" IsReadOnly="True"/>
+                                                <DataGridTextColumn Header="Eq" Binding="{Binding EquipmentCount}" Width="34" IsReadOnly="True"/>
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+                                    </Grid>
+
+                                    <!-- Section 3: Bounded Regions -->
+                                    <Grid Grid.Row="2">
+                                        <Grid.RowDefinitions>
+                                            <!-- Header -->
+                                            <RowDefinition Height="Auto"/>
+                                            <!-- Regions DataGrid -->
+                                            <RowDefinition Height="*"/>
+                                            <!-- Region Actions Strip -->
+                                            <RowDefinition Height="Auto"/>
+                                        </Grid.RowDefinitions>
+
+                                        <!-- Header Row -->
+                                        <Grid Grid.Row="0" Margin="0,0,0,6">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="*"/>
+                                                <ColumnDefinition Width="Auto"/>
+                                            </Grid.ColumnDefinitions>
+                                            <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
+                                                <Border Width="3" Height="12" HorizontalAlignment="Left" Background="{DynamicResource CardAccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
+                                                <TextBlock Text="BOUNDED REGIONS &amp; CLUSTERS" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource CardLabelBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding RegionSummaryText}" FontSize="10" FontWeight="SemiBold" Foreground="{DynamicResource TextLightBrush}" VerticalAlignment="Center"/>
+                                        </Grid>
+
+                                        <!-- Regions DataGrid -->
+                                        <DataGrid Grid.Row="1"
+                                                  Name="regionGrid"
+                                                  Visibility="Collapsed"
+                                                  ItemsSource="{Binding ClusterRegions}"
+                                                  SelectedItem="{Binding SelectedRegion, Mode=TwoWay}"
+                                                  AutoGenerateColumns="False"
+                                                  CanUserAddRows="False"
+                                                  CanUserDeleteRows="False"
+                                                  SelectionMode="Single"
+                                                  SelectionUnit="FullRow"
+                                                  HorizontalContentAlignment="Stretch"
+                                                  Background="{DynamicResource WindowBrush}"
+                                                  RowBackground="{DynamicResource WindowBrush}"
+                                                  AlternatingRowBackground="{DynamicResource AltRowBrush}"
+                                                  BorderBrush="{DynamicResource BorderBrush}"
+                                                  BorderThickness="1"
+                                                  GridLinesVisibility="Horizontal"
+                                                  HorizontalGridLinesBrush="{DynamicResource BorderBrush}"
+                                                  HeadersVisibility="Column"
+                                                  RowHeaderWidth="0">
+                                            <DataGrid.Columns>
+                                                <!-- Include CheckBox -->
+                                                <DataGridCheckBoxColumn Header="Inc"
+                                                                        Binding="{Binding IsIncluded, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                        Width="36"/>
+
+                                                <!-- Color Dot + Region Name -->
+                                                <DataGridTemplateColumn Header="Region" Width="*">
+                                                    <DataGridTemplateColumn.CellTemplate>
+                                                        <DataTemplate>
+                                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0">
+                                                                <Ellipse Width="8" Height="8" Fill="{Binding AssignedColorBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+                                                            </StackPanel>
+                                                        </DataTemplate>
+                                                    </DataGridTemplateColumn.CellTemplate>
+                                                </DataGridTemplateColumn>
+
+                                                <!-- Dimensions -->
+                                                <DataGridTextColumn Header="Dim"
+                                                                    Binding="{Binding DimensionsText}"
+                                                                    Width="85"
+                                                                    IsReadOnly="True"/>
+
+                                                <!-- Action ComboBox Column -->
+                                                <DataGridTemplateColumn Header="Action" Width="100">
+                                                    <DataGridTemplateColumn.CellTemplate>
+                                                        <DataTemplate>
+                                                            <ComboBox Text="{Binding ActionMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                                      IsEditable="True"
+                                                                      Background="{DynamicResource ControlBrush}"
+                                                                      Foreground="{DynamicResource TextBrush}"
+                                                                      BorderBrush="{DynamicResource BorderBrush}"
+                                                                      Height="22"
+                                                                      Margin="2">
+                                                                <ComboBoxItem Content="Include"/>
+                                                                <ComboBoxItem Content="Exclude"/>
+                                                                <ComboBoxItem Content="EquipmentBox"/>
+                                                            </ComboBox>
+                                                        </DataTemplate>
+                                                    </DataGridTemplateColumn.CellTemplate>
+                                                </DataGridTemplateColumn>
+                                            </DataGrid.Columns>
+                                        </DataGrid>
+
+                                        <!-- Region Action Bar -->
+                                        <WrapPanel Grid.Row="2" Orientation="Horizontal" Margin="0,6,0,0">
+                                            <Button Name="Btn_BulkIncludeAll"
+                                                    Content="Include All"
+                                                    ToolTip="Mark all bounded regions as Included"
+                                                    Style="{DynamicResource SmallButtonStyle}"
+                                                    Margin="0,0,4,4"/>
+                                            <Button Name="Btn_BulkExcludeNoise"
+                                                    Content="Exclude Clutter"
+                                                    ToolTip="Mark clutter and equipment regions as Excluded"
+                                                    Style="{DynamicResource SmallButtonStyle}"
+                                                    Margin="0,0,4,4"/>
+                                            <Button Name="Btn_AddExcludeBox"
+                                                    Content="+ Exclude Box"
+                                                    ToolTip="Pick a bounding box in Revit to exclude from detection"
+                                                    Style="{DynamicResource SmallButtonStyle}"
+                                                    Margin="0,0,4,4"/>
+                                            <Button Name="Btn_ShowRevitRegions"
+                                                    Content="{Binding RevitRegionsButtonText}"
+                                                    ToolTip="Display 3D wireframe bounding cages of all regions in the Revit view"
+                                                    Style="{DynamicResource SmallButtonStyle}"
+                                                    Margin="0,0,4,4"/>
+                                            <Button Name="Btn_PickRevitRegions"
+                                                    Content="Pick in Revit"
+                                                    ToolTip="Interactively pick regions in Revit to toggle Include/Exclude"
+                                                    Style="{DynamicResource SmallButtonStyle}"
+                                                    Margin="0,0,4,4"/>
+                                            <Button Name="Btn_RefitRegions"
+                                                    Content="Re-Fit Regions"
+                                                    ToolTip="Re-run plane fitting excluding marked exclusion zones"
+                                                    Style="{DynamicResource AccentButtonStyle}"
+                                                    Padding="8,2" FontSize="11" Margin="0,0,0,4"/>
+                                        </WrapPanel>
+                                    </Grid>
+                                </Grid>
+                            </TabItem>
+                        </TabControl>
+                    </Border>
+                        </Grid>
+                    </Grid>
+
+                    <!-- ════════════════════════════════════════════════════════════════
+                         WORKSPACE 2: Full-Height Elements DataGrid Workspace
+                         ════════════════════════════════════════════════════════════════ -->
+                    <Grid Name="ElementsGridPane" Visibility="Collapsed">
+                        <DataGrid Name="candidateGrid"
+                                  ItemsSource="{Binding ActiveGridRows}"
+                                  SelectedItem="{Binding SelectedGridItem, Mode=TwoWay}"
+                                  AutoGenerateColumns="False"
+                                  CanUserAddRows="False"
+                                  CanUserDeleteRows="False"
+                                  SelectionMode="Single"
+                                  SelectionUnit="FullRow"
+                                  HorizontalContentAlignment="Stretch"
+                                  Background="{DynamicResource WindowBrush}"
+                                  RowBackground="{DynamicResource WindowBrush}"
+                                  AlternatingRowBackground="{DynamicResource AltRowBrush}"
+                                  BorderBrush="{DynamicResource BorderBrush}"
+                                  BorderThickness="1"
+                                  GridLinesVisibility="Horizontal"
+                                  HorizontalGridLinesBrush="{DynamicResource BorderBrush}"
+                                  HeadersVisibility="Column"
+                                  RowHeaderWidth="0">
+                            <DataGrid.Columns>
+                                <!-- Bake CheckBox Column -->
+                                <DataGridCheckBoxColumn Header="Bake"
+                                                        Binding="{Binding IsChecked, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                        Width="50"/>
+
+                                <!-- Detected Element Name Column with Color dot -->
+                                <DataGridTemplateColumn Header="Detected Element" Width="170">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <StackPanel Orientation="Horizontal" VerticalAlignment="Center" Margin="4,0">
+                                                <Ellipse Width="10" Height="10" Fill="{Binding AssignedColorBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                                                <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                                            </StackPanel>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+
+                                <!-- Detection Mode -->
+                                <DataGridTextColumn Header="Detection Mode"
+                                                    Binding="{Binding DetectionMode}"
+                                                    Width="120"
+                                                    IsReadOnly="True"/>
+
+                                <!-- Sub-Category -->
+                                <DataGridTextColumn Header="Sub-Category"
+                                                    Binding="{Binding SubCategoryName}"
+                                                    Width="150"
+                                                    IsReadOnly="True"/>
+
+                                <!-- Dimensions -->
+                                <DataGridTextColumn Header="Dimensions"
+                                                    Binding="{Binding DimensionsText}"
+                                                    Width="215"
+                                                    IsReadOnly="True"/>
+
+                                <!-- Confidence -->
+                                <DataGridTextColumn Header="Confidence"
+                                                    Binding="{Binding ConfidencePct}"
+                                                    Width="85"
+                                                    IsReadOnly="True"/>
+
+                                <!-- Target Revit Type -->
+                                <DataGridTemplateColumn Header="Target Revit Type" Width="180">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <ComboBox ItemsSource="{Binding AvailableTypes}"
+                                                      SelectedItem="{Binding SelectedRevitType, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                      DisplayMemberPath="DisplayText"
+                                                      Background="{DynamicResource ControlBrush}"
+                                                      Foreground="{DynamicResource TextBrush}"
+                                                      BorderBrush="{DynamicResource BorderBrush}"
+                                                      Margin="2"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+
+                                <!-- Base Level -->
+                                <DataGridTemplateColumn Header="Base Level" Width="140">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <ComboBox ItemsSource="{Binding AvailableLevels}"
+                                                      SelectedItem="{Binding SelectedBaseLevel, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                      DisplayMemberPath="DisplayText"
+                                                      Background="{DynamicResource ControlBrush}"
+                                                      Foreground="{DynamicResource TextBrush}"
+                                                      BorderBrush="{DynamicResource BorderBrush}"
+                                                      Margin="2"/>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+
+                                <!-- Location Line -->
+                                <DataGridTemplateColumn Header="Location Line" Width="140">
+                                    <DataGridTemplateColumn.CellTemplate>
+                                        <DataTemplate>
+                                            <ComboBox Text="{Binding LocationLineMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
+                                                      IsEditable="True"
+                                                      Background="{DynamicResource ControlBrush}"
+                                                      Foreground="{DynamicResource TextBrush}"
+                                                      BorderBrush="{DynamicResource BorderBrush}"
+                                                      Margin="2">
+                                                <ComboBoxItem Content="WallCenterline"/>
+                                                <ComboBoxItem Content="FinishFaceInterior"/>
+                                                <ComboBoxItem Content="FinishFaceExterior"/>
+                                            </ComboBox>
+                                        </DataTemplate>
+                                    </DataGridTemplateColumn.CellTemplate>
+                                </DataGridTemplateColumn>
+                            </DataGrid.Columns>
+                        </DataGrid>
+                    </Grid>
+                </Grid>
+            </Grid>
+        </Grid>
+
+        <!-- ════════════════════════════════════════════════════════════════
+             ROW 3: Bottom Action & Status Bar
+             ════════════════════════════════════════════════════════════════ -->
+        <Border Grid.Row="3"
+                Background="{DynamicResource FooterBrush}"
+                BorderBrush="{DynamicResource BorderBrush}"
+                BorderThickness="0,1,0,0"
+                Padding="14,10">
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <!-- Status Label -->
+                    <ColumnDefinition Width="*"/>
+                    <!-- Action Buttons -->
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+
+                <TextBlock Grid.Column="0"
+                           Name="statusLabel"
+                           Text="{Binding StatusMessage}"
+                           Foreground="{DynamicResource TextLightBrush}"
+                           VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis"/>
+
+                <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                    <Button Name="Btn_ToggleNoise"
+                            Content="{Binding NoiseButtonText}"
+                            Margin="0,0,8,0"
+                            Padding="12,6"/>
+
+                    <Button Name="Btn_Preview"
+                            Content="{Binding IsolateButtonText}"
+                            Margin="0,0,8,0"
+                            Padding="12,6"/>
+
+                    <Button Name="Btn_ClearPreview"
+                            Content="Clear Preview"
+                            Margin="0,0,10,0"
+                            Padding="12,6"/>
+
+                    <Button Name="Btn_Bake"
+                            Content="Bake Checked Elements"
+                            IsEnabled="{Binding CanBake}"
+                            Style="{DynamicResource AccentButtonStyle}"
+                            Padding="16,6"/>
+                </StackPanel>
+            </Grid>
+        </Border>
+    </Grid>
+</Window>
