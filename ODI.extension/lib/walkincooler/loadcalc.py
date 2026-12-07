@@ -205,7 +205,7 @@ def box_load(d, motor_hp=None):
     u_floor = u_panel if d.floor_insulated else 1.0 / d.uninsulated_floor_r
     t_floor = d.outside_f(d.floor)
     r.lines.append(Line("transmission", u"Floor", d.floor_area * u_floor * (t_floor - t_box) * 24.0,
-                        u"{0:.0f} °F below{1}".format(t_floor, u"" if d.floor_insulated else u", not insulated")))
+                        u"{0:.0f} ft², {1:.0f} °F below{2}".format(d.floor_area, t_floor, u"" if d.floor_insulated else u", not insulated")))
 
     # 2. infiltration
     usage_label, mult = C.USAGE[d.usage]

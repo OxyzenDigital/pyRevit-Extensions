@@ -4,7 +4,8 @@
 Opens the Walk-In Cooler window (modeless). Nothing selected: a new cooler, placed with one pick (front-left exterior
 corner). A placed cooler selected (its group, door wall or any tagged part): edit it and update it in place.
 The window sizes the refrigeration (load, unit cooler, roof condensing unit), the electrical loads and checks the
-food-storage, energy, refrigerant and NEC rules as you change it."""
+food-storage, energy, refrigerant and NEC rules as you change it. Check reads the placed cooler back from the model
+and follows your changes."""
 
 __title__ = "Walkin\nCooler"
 __author__ = "Oxyzen Digital Inc"

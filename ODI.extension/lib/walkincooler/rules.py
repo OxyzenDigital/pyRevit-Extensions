@@ -249,7 +249,10 @@ def check(d, sel, elec, facts=None):
             if elec.circuit_for("roof_receptacle") is None:
                 add(Finding("service_rcpt", FAIL, u"No roof service receptacle", u"", "nec_service_rcpt",
                             (u"Add the GFCI receptacle", {"roof_receptacle": True})))
-            elif facts.service_receptacle_ft is not None and facts.service_receptacle_ft > 25.0:
+            elif facts.service_receptacle_ft is None:
+                add(Finding("service_rcpt", INFO, u"Provide a GFCI service receptacle within 25 ft of the condensing unit",
+                            u"Its circuit is in the electrical loads.", "nec_service_rcpt"))
+            elif facts.service_receptacle_ft > 25.0:
                 add(Finding("service_rcpt", FAIL, _f(u"Service receptacle {0:.0f} ft from the unit (> 25 ft)",
                                                      facts.service_receptacle_ft), u"", "nec_service_rcpt"))
             else:

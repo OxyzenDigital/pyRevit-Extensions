@@ -13,6 +13,7 @@
 Revit work (picks, transactions, reading the selection) runs in Revit's API context (execute_in_revit_context).
 The design settings are stored with the placed cooler and read back when it is edited. (Revit / IronPython.)"""
 
+import io
 import json
 import os
 import traceback
@@ -44,6 +45,8 @@ except Exception:
     EXEC_PARAMS = None
 
 from walkincooler import builder as B
+from walkincooler import calcsheet as CS
+from walkincooler import calcview as CV
 from walkincooler import catalog as C
 from walkincooler import electrical as E
 from walkincooler import layout as LY
@@ -147,6 +150,8 @@ class CoolerWindow(forms.WPFWindow):
         self.btnPlace.Click += self._place_clicked
         self.btnNew.Click += self._new_clicked
         self.btnSync.Click += self._sync_clicked
+        self.btnCsv.Click += lambda s, e: self._calc_clicked(self._save_csv)
+        self.btnCalc.Click += lambda s, e: self._calc_clicked(self._draw_calc)
         self.rbDesign.Checked += lambda s, e: self.set_mode(False)
         self.rbCheck.Checked += lambda s, e: self.set_mode(True)
         self.Closed += self._on_closed
@@ -195,6 +200,7 @@ class CoolerWindow(forms.WPFWindow):
 
     # -- rendering ------------------------------------------------------------------------------------
     def render(self):
+        self.btnCsv.IsEnabled = self.btnCalc.IsEnabled = self._calc_source() is not None
         if self.checking:
             self.render_check()
             return
@@ -601,6 +607,66 @@ class CoolerWindow(forms.WPFWindow):
             self.request_refresh()
         if not self.run_in_revit(go):
             self.btnSync.IsEnabled = True
+
+    # -- calculation sheet ----------------------------------------------------------------------------
+    def _calc_source(self):
+        """(design, selection, electrical, findings, vm, pipe nets, basis) of what the window shows, or None."""
+        if self.checking:
+            r = self.reading
+            b = r.built if r is not None else None
+            if b is None or not b.plan.ok or b.sel is None:
+                return None
+            return b.design, b.sel, b.elec, b.findings, r.vm, b.nets, u"Basis: the cooler as it stands in the model"
+        if self.sel is None or self.elec is None:
+            return None
+        return (self.design, self.sel, self.elec, self.findings, self.vm, (),
+                u"Basis: the design settings in the Walk-In Cooler window")
+
+    def _calc_clicked(self, then):
+        if not self.checking:
+            self.timer.Stop()
+            self.recompute()                # a change typed just now counts
+        src = self._calc_source()
+        if src is None:
+            return
+        d, sel, elec, findings, vm, nets, basis = src
+        ids = self.check_ids if self.checking else self.edit_ids
+
+        def go():
+            doc = B.bind(self.resources_dir)
+            if not self.checking and self._doc_key(doc) != self.doc_key:
+                self._say(u"The active model changed: reopening for it.")
+                self.route()
+                return
+            ctx = RD.find(ids) if ids else None
+            info = doc.ProjectInformation
+            project = u"  ".join(x for x in (info.Number, info.Name) if x)
+            tabs = CS.tables(d, sel, elec, findings, vm.SelectedRefrigerant.key, nets)
+            head = CS.heading(project, basis, System.DateTime.Now.ToString("yyyy-MM-dd"))
+            label = u"{0} door {1}".format(d.display_doors, d.box_type)
+            then(doc, ctx.get("cooler_id") if ctx is not None else None, label, tabs, head)
+        self.run_in_revit(go)
+
+    def _say(self, text):
+        self.dispatch(lambda: setattr(self.vm, "StatusText", text))
+
+    def _save_csv(self, doc, cooler_id, label, tabs, head):
+        path = forms.save_file(file_ext="csv", default_name=u"Walk-In Cooler Calculations - " + label)
+        if not path:
+            return
+        try:
+            with io.open(path, "w", encoding="utf-8-sig", newline="") as f:       # the mark makes Excel read ft² and °F
+                f.write(CS.to_csv(tabs, head))
+        except (IOError, OSError) as ex:
+            forms.alert(u"The file could not be saved. If it is open in Excel, close it and try again.\n\n{0}".format(ex))
+            return
+        self._say(u"Calculations saved: {0}".format(path))
+
+    def _draw_calc(self, doc, cooler_id, label, tabs, head):
+        view, redrawn = CV.draw(doc, cooler_id, label, tabs, head)
+        self._say(u"{0}: {1}. Put it on a sheet like any drafting view.".format(
+            u"Calculation view updated" if redrawn else u"Calculation view made", B.get_element_name(view)))
+        HOST_APP.uidoc.RequestViewChange(view)
 
     # -- Revit side -----------------------------------------------------------------------------------
     def run_in_revit(self, fn):

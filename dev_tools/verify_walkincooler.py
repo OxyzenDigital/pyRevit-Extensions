@@ -15,6 +15,7 @@ LIB_DIR = os.path.join(REPO_ROOT, "ODI.extension", "lib")
 if LIB_DIR not in sys.path:
     sys.path.insert(0, LIB_DIR)
 
+from walkincooler import calcsheet as CS  # noqa: E402
 from walkincooler import catalog as C  # noqa: E402
 from walkincooler import electrical as E  # noqa: E402
 from walkincooler import loadcalc as LC  # noqa: E402
@@ -281,7 +282,7 @@ def test_layout():
 def test_sources():
     for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
                 "builder.py", "app.py", "planview.py", "refrigerant.py", "asbuilt.py", "reader.py", "camshelving_family.py", "doorlight_family.py",
-                "equipment_family.py"):
+                "equipment_family.py", "calcsheet.py", "calcview.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
         src = io.open(path, encoding="utf-8").read()
         ast.parse(src)
@@ -489,6 +490,51 @@ def test_asbuilt():
     check(s["AddLines"] and s["AddClearances"], "pipe and clearance settings are stored")
 
 
+def calc_example(doors="11", depth="10", box="cooler"):
+    vm = VM.CoolerAppViewModel()
+    vm.DoorCount, vm.ClearDepthFt = doors, depth
+    vm.select_key("BoxType", box)
+    d = LY.box_design(vm, LY.plan_from(vm))
+    sel = LC.design(d)
+    plan = LY.plan_from(vm, sel)
+    el = E.electrical(sel, d, vm.SelectedVoltage.key, **LY.counts(vm, plan))
+    fs = R.check(d, sel, el, LY.facts(vm, plan))
+    return d, sel, el, fs, CS.tables(d, sel, el, fs, vm.SelectedRefrigerant.key)
+
+
+def test_calcsheet():
+    import csv
+    for doors, depth, box in (("11", "10", "cooler"), ("3", "8", "freezer")):
+        d, sel, el, fs, tabs = calc_example(doors, depth, box)
+        head = CS.heading(u'Job "A", 1', u"Basis", u"2026-12-06")
+        rows = list(csv.reader(io.StringIO(CS.to_csv(tabs, head), newline="")))
+        check(rows[1] == [u'Job "A", 1'], box + " csv: quotes and commas survive")
+
+        def num(title, item, col):
+            i = rows.index([title])
+            return float(next(r for r in rows[i + 2:] if r and r[0] == item)[col])
+        load = sel.load
+        for title, item, col, want in (
+                ("REFRIGERATION LOAD", "All loads", 2, load.subtotal), ("REFRIGERATION LOAD", "Total per day", 2, load.total_day),
+                ("REQUIRED CAPACITY", "Required", 2, load.required_btuh), ("EQUIPMENT", "Unit cooler", 4, sel.evap_btuh),
+                ("EQUIPMENT", "Condensing unit", 4, sel.cu_btuh), ("ELECTRICAL CIRCUITS", "Connected load", 4, el.total_va())):
+            check(abs(num(title, item, col) - want) < 0.01, u"{0} csv: {1} = {2:,.0f}".format(box, item, want))
+        i, j = rows.index(["REFRIGERATION LOAD"]), rows.index(["REQUIRED CAPACITY"])
+        body = [r for r in rows[i + 2:j] if r and r[1] != "Subtotal"]
+        body = body[:[r[0] for r in body].index("All loads")]
+        check(len(body) == len(load.lines) and abs(sum(float(r[2]) for r in body) - load.subtotal) < 0.2,
+              box + " csv: the load lines add up to the total")
+        cir = next(t for t in tabs if t.title == "ELECTRICAL CIRCUITS")
+        check(len(cir.rows) == len(el.circuits) + 1 and len(tabs[-1].rows) == len(fs), box + ": every circuit and check listed")
+        check(all(abs(sum(c.width_in for c in t.cols) - CS.HALF_W) < 1e-6 and all(len(r) == len(t.cols) for r in t.rows)
+                  for t in tabs), box + ": columns fill the half sheet")
+        texts, lines, h = CS.layout(tabs, head)
+        check(all(0 <= t.x <= 2 * CS.HALF_W + CS.GAP and 0 <= t.y < h for t in texts) and h < 22.0,
+              u"{0}: layout fits a 24 x 36 sheet ({1:.1f} in high)".format(box, h))
+    check(" ".join(CS.wrap(u"one two three " * 20, 1.5)) == (u"one two three " * 20).strip() and
+          all(len(s) <= 1.5 / (CS.CHAR_W * CS.TEXT_IN) for s in CS.wrap(u"x" * 99 + u" abc", 1.5)), "wrap keeps all text")
+
+
 if __name__ == "__main__":
     test_tables()
     test_psychrometrics()
@@ -504,6 +550,7 @@ if __name__ == "__main__":
     test_equipment()
     test_lines()
     test_asbuilt()
+    test_calcsheet()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

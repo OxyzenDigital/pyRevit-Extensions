@@ -1,6 +1,6 @@
 # Walk-In Cooler — Plan: ADA-style window, refrigeration equipment, loads, roof condenser
 
-Status: phases 1 to 4 built (phase 4 on 2026-12-06), phase 5 not started. Plan date: 2026-12-05.
+Status: phases 1 to 5 built (phases 4 and 5 on 2026-12-06). Plan date: 2026-12-05.
 
 Phase 4 as built:
 - **Check** in the window header reads the placed cooler back (`reader.py`, `asbuilt.py`), follows the selection, and
@@ -9,6 +9,13 @@ Phase 4 as built:
   unit cooler, service and airflow around the condensing unit. The Clearances button hides or shows them.
 - Suction, liquid and condensate pipes (`refrigerant.py`) use typical line sizes. They, and the zones, stay outside the
   group and are redrawn by Place, Update and the Check button only when the cooler changed.
+
+Phase 5 as built:
+- **Export CSV** and **Calculation view** in the window header write what the window shows: the design settings, or in
+  Check the cooler as it stands. Both come from the same tables (`calcsheet.py`).
+- The view (`calcview.py`) is a full-size drafting view, about 21.5" wide, that the user puts on a sheet. One per cooler;
+  drawing it again replaces only what the tool drew, so its sheet, its name and added notes stay.
+
 Tool today: `ODI.tab/01_MODELING.panel/Coolers.pulldown/Cooler Doors.pushbutton` (modal `ui.xaml`, one
 2,750-line `script.py`, `data_model.py`, `camshelving_family.py`).
 

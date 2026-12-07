@@ -172,6 +172,10 @@
                              ToolTip="Design a new cooler, or edit the selected one"/>
                 <RadioButton x:Name="rbCheck" Content="Check" VerticalAlignment="Center"
                              ToolTip="The placed cooler as it stands in the model, checked again after every change"/>
+                <Button x:Name="btnCsv" Content="Export CSV…" Margin="6,0,6,0" IsEnabled="False"
+                        ToolTip="Saves the calculations shown (load, equipment, circuits, code checks) as a spreadsheet file"/>
+                <Button x:Name="btnCalc" Content="Calculation view" Margin="0,0,6,0" IsEnabled="False"
+                        ToolTip="Draws the calculations shown in a drafting view you can put on a sheet. Drawing them again updates the same view."/>
                 <Button x:Name="btnNew" Content="New cooler" Margin="0,0,6,0" Visibility="Collapsed"
                         ToolTip="Stop editing the selected cooler and design a new one"/>
                 <Button x:Name="btnPlace" Content="Place…" MinWidth="120" Style="{StaticResource Primary}"/>
