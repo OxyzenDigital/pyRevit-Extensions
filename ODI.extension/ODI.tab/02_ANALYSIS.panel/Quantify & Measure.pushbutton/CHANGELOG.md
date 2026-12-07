@@ -1,5 +1,17 @@
 # Changelog - Quantity & Measures
 
+## [v2.0.0] - 2026-12-02
+### Added & Changed
+- **Modeless Architecture & Revit Event Sync:**
+  - Converted to a modeless WPF window hosted in `ODI.extension/lib/quantifymeasure/` with single-instance guard (`activate_open_window`) and `ExternalEvent` API marshaling (`execute_in_revit_context`).
+  - Added live selection tracking (Revit 2023+) with Selection Lock toggle and automatic `view-activated` / `doc-closed` context synchronization.
+- **Theming & Dark Mode:**
+  - Added full Light & Dark theme support implementing the `AGENTS.md` Semantic Brush Dictionary, `SystemColors` injection for DataGrid selection states, live Revit `ThemeChanged` sync, and a manual `Auto / Light / Dark` theme toggle.
+- **UI & Workflow Enhancements:**
+  - Reorganized UI with 5 KPI summary cards (`Elements`, `Length`, `Area`, `Volume`, `Estimate`), `By Measurement` / `By Category` grouping selector, and real-time search filter.
+  - Enhanced DataGrid with `Level` and `Calculated Qty` columns plus multi-row subtotals.
+  - Added category-aware Material Preset selector, Auto-Color Types, and clipboard `Copy Value` / `Copy Summary` actions.
+
 ## [v1.0.1] - 2025-02-04
 ### Changed
 - **Refactoring:**

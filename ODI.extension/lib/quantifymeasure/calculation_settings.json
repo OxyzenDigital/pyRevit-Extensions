@@ -1,0 +1,355 @@
+{
+  "categories": [
+    {
+      "categoryId": "OST_Walls",
+      "name": "Walls",
+      "groups": [
+        {
+          "name": "Masonry",
+          "types": [
+            {
+              "materialId": "cmu_standard",
+              "name": "CMU - Standard (8x8x16)",
+              "units": "Block",
+              "calculationItems": [
+                {
+                  "itemId": "units_per_sf",
+                  "label": "Blocks per SF",
+                  "type": "input",
+                  "value": 1.125
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 10
+                }
+              ]
+            },
+            {
+              "materialId": "brick_modular",
+              "name": "Brick - Modular",
+              "units": "Brick",
+              "calculationItems": [
+                {
+                  "itemId": "units_per_sf",
+                  "label": "Bricks per SF",
+                  "type": "input",
+                  "value": 6.75
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 5
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Finishes",
+          "types": [
+            {
+              "materialId": "paint_acrylic",
+              "name": "Paint - Acrylic Latex",
+              "units": "Gal",
+              "calculationItems": [
+                {
+                  "itemId": "coverage_per_gal",
+                  "label": "Coverage (SF/Gal)",
+                  "type": "input",
+                  "value": 350
+                },
+                {
+                  "itemId": "coats",
+                  "label": "Coats",
+                  "type": "input",
+                  "value": 2
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 10
+                }
+              ]
+            },
+            {
+              "materialId": "drywall_58",
+              "name": "Drywall - 5/8\" Fire Rated",
+              "units": "Sheet",
+              "calculationItems": [
+                {
+                  "itemId": "sheet_area",
+                  "label": "Sheet Area (SF)",
+                  "type": "input",
+                  "value": 32
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 10
+                },
+                {
+                  "itemId": "screws_per_sheet",
+                  "label": "Screws per Sheet",
+                  "type": "input",
+                  "value": 32
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Framing",
+          "types": [
+            {
+              "materialId": "metal_studs_16oc",
+              "name": "Metal Studs 16in OC",
+              "units": "Stud",
+              "calculationItems": [
+                {
+                  "itemId": "spacing",
+                  "label": "Stud Spacing (in)",
+                  "type": "input",
+                  "value": 16.0
+                },
+                {
+                  "itemId": "tracks",
+                  "label": "Track Count",
+                  "type": "input",
+                  "value": 2.0
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 10
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "categoryId": "OST_Roofs",
+      "name": "Roofs",
+      "groups": [
+        {
+          "name": "Roofing",
+          "types": [
+            {
+              "materialId": "shingles_asphalt",
+              "name": "Asphalt Shingles",
+              "units": "Bundle",
+              "calculationItems": [
+                {
+                  "itemId": "bundles_per_sq",
+                  "label": "Bundles per Square (100 SF)",
+                  "type": "input",
+                  "value": 3
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 10
+                }
+              ]
+            },
+            {
+              "materialId": "membrane_epdm",
+              "name": "EPDM Membrane",
+              "units": "Roll",
+              "calculationItems": [
+                {
+                  "itemId": "roll_area",
+                  "label": "Roll Coverage (SF)",
+                  "type": "input",
+                  "value": 1000
+                },
+                {
+                  "itemId": "overlap_factor",
+                  "label": "Overlap Factor (1.x)",
+                  "type": "input",
+                  "value": 1.1
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "categoryId": "OST_Floors",
+      "name": "Floors",
+      "groups": [
+        {
+          "name": "Tiling",
+          "types": [
+            {
+              "materialId": "tile_ceramic_12x12",
+              "name": "Ceramic Tile 12x12",
+              "units": "Tile",
+              "calculationItems": [
+                {
+                  "itemId": "tiles_per_sf",
+                  "label": "Tiles per SF",
+                  "type": "input",
+                  "value": 1.0
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 10
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "name": "Carpet",
+          "types": [
+            {
+              "materialId": "carpet_broadloom",
+              "name": "Broadloom Carpet",
+              "units": "SY",
+              "calculationItems": [
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 15
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "categoryId": "OST_Ceilings",
+      "name": "Ceilings",
+      "groups": [
+        {
+          "name": "ACT",
+          "types": [
+            {
+              "materialId": "act_2x2",
+              "name": "ACT 2x2 Tiles",
+              "units": "Ctn",
+              "calculationItems": [
+                {
+                  "itemId": "tiles_per_ctn",
+                  "label": "Tiles per Carton",
+                  "type": "input",
+                  "value": 16
+                },
+                {
+                  "itemId": "tile_area",
+                  "label": "Area per Tile (SF)",
+                  "type": "input",
+                  "value": 4
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 5
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "categoryId": "OST_Rooms",
+      "name": "Rooms",
+      "groups": [
+        {
+          "name": "Trim",
+          "types": [
+            {
+              "materialId": "baseboard_rubber",
+              "name": "Rubber Base",
+              "units": "Roll",
+              "calculationItems": [
+                {
+                  "itemId": "roll_len",
+                  "label": "Roll Length (LF)",
+                  "type": "input",
+                  "value": 120
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 5
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "categoryId": "OST_PipeCurves",
+      "name": "Pipes",
+      "groups": [
+        {
+          "name": "Insulation",
+          "types": [
+            {
+              "materialId": "pipe_insul_fiberglass",
+              "name": "Fiberglass Insulation",
+              "units": "LF",
+              "calculationItems": [
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 5
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "categoryId": "OST_DuctCurves",
+      "name": "Ducts",
+      "groups": [
+        {
+          "name": "Insulation",
+          "types": [
+            {
+              "materialId": "duct_wrap",
+              "name": "Duct Wrap",
+              "units": "Roll",
+              "calculationItems": [
+                {
+                  "itemId": "roll_sf",
+                  "label": "Roll Area (SF)",
+                  "type": "input",
+                  "value": 100
+                },
+                {
+                  "itemId": "waste_factor",
+                  "label": "Waste Factor (%)",
+                  "type": "input",
+                  "value": 10
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
