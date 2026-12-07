@@ -31,3 +31,14 @@ temp_target.txt
 config.json
 manage_views_config.json
 tracked_files.txt
+
+
+# Revit families: only the generic ODI ones the tools build. Manufacturer families stay on your computer;
+# Prepare Family makes them fit (its results are in _Resources/Standards).
+*.rfa
+!ODI*.rfa
+*.[0-9][0-9][0-9][0-9].rfa
+*.ies
+**/_Resources/Standards/
+**/Coolers.pulldown/_Resources/Strip Light for Doors/
+**/Coolers.pulldown/_Resources/WTZ-Linear-Vapor-Tight-Revit/
