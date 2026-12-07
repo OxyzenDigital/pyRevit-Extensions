@@ -1,0 +1,4 @@
+title: "Show / Hide\nClearances"
+tooltip: "Hide the ODI clearance zones and their tags in the active view, or show them again. Shift+Click does the same in every plan and 3D view. Nothing is deleted; schedules still list them."
+author: Oxyzen Digital Inc
+context: doc-project

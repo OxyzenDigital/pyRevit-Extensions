@@ -9,6 +9,9 @@ Identification (project parameters, bound to the model categories in ITEM_CATEGO
     ODI Item Offset  where it sat from that parent when placed ("dx, dy, dz, turn" in the parent's axes), so a
                      check can bring it back beside a parent that was moved.
 
+ODI Restroom ID      which restroom an element belongs to (ADA Restroom): one ID per placed room, on everything
+                     the tool placed there - bound to walls, floors, ceilings, pipes and Rooms too.
+
 Clearance zone parameters (in the 'ODI - Clearance Zone' family, see clearance.py): CLEARANCE_PARAMS.
 
 The definition file is ODI_SharedParameters.txt next to this module; it is (re)written from DEFS when a
@@ -24,6 +27,8 @@ ITEM_KEY = "ODI Item Key"
 ITEM_SOURCE = "ODI Item Source"
 ITEM_PARENT = "ODI Item Parent"
 ITEM_OFFSET = "ODI Item Offset"
+RESTROOM_ID = "ODI Restroom ID"
+FAMILY_ITEM = "ODI Family Item"          # type parameter in a family prepared as the ODI standard: what it is
 
 CL_NAME = "ODI Clearance Name"
 CL_KIND = "ODI Clearance Kind"
@@ -50,6 +55,10 @@ DEFS = {
                   "Element Id of the item this one belongs with (suppression cabinet -> hood)."),
     ITEM_OFFSET: ("text", "6b94abf1-cd32-43bf-a99e-6aac04b189ed",
                   "Where it sat from its parent when placed: dx, dy, dz (in), turn (deg) in the parent's axes."),
+    RESTROOM_ID: ("text", "5f0e6c1b-94d7-4c2a-8a3e-7d1b2c90e4f6",
+                  "The restroom the element belongs to (one ID per room placed by ADA Restroom)."),
+    FAMILY_ITEM: ("text", "c7a1d9e2-3b58-4f60-9d17-52e8b04f6ac3",
+                  "What this family is for the ODI tools (wc, lav, soap...): set by Prepare Family."),
     CL_NAME: ("text", "eaadf05d-8188-40db-8e48-446808173496", "Clearance name, e.g. Work aisle 42 in."),
     CL_KIND: ("text", "008cb056-050c-4890-a668-28b44662257f",
               "Work aisle, keep clear, door swing, turning space, information..."),
@@ -136,14 +145,14 @@ def with_definitions(app, names, fn):
             pass
 
 
-def item_categories(doc):
+def item_categories(doc, extra=()):
     """Model categories the identification parameters are bound to (those this Revit has)."""
     from Autodesk.Revit.DB import BuiltInCategory, Category
     names = ["OST_SpecialityEquipment", "OST_PlumbingFixtures", "OST_PlumbingEquipment", "OST_MechanicalEquipment",
              "OST_FireAlarmDevices", "OST_DuctTerminal", "OST_GenericModel", "OST_ElectricalFixtures",
              "OST_ElectricalEquipment", "OST_LightingFixtures", "OST_LightingDevices", "OST_Furniture",
              "OST_Casework", "OST_PipeAccessory", "OST_FoodServiceEquipment", "OST_FireProtection",
-             "OST_Sprinklers", "OST_Doors", "OST_SpecialityEquipment", "OST_MedicalEquipment"]
+             "OST_Sprinklers", "OST_Doors", "OST_SpecialityEquipment", "OST_MedicalEquipment"] + list(extra)
     out, seen = [], set()
     for n in names:
         bic = getattr(BuiltInCategory, n, None)
@@ -160,16 +169,20 @@ def item_categories(doc):
 
 
 def ensure_item_params(doc, app):
-    """Bind the ODI Item parameters as instance project parameters (own transaction unless one
-    is open). Returns the names newly bound or extended."""
+    """Bind the ODI Item parameters (see bind_params)."""
+    return bind_params(doc, app, ITEM_PARAMS, item_categories(doc))
+
+
+def bind_params(doc, app, names, cats):
+    """Bind ODI parameters as instance project parameters to the categories (own transaction unless one is
+    open). Categories a parameter already has stay. Returns the names newly bound or extended."""
     from Autodesk.Revit.DB import GroupTypeId, Transaction
-    cats = item_categories(doc)
     have = {}
     it = doc.ParameterBindings.ForwardIterator()
     while it.MoveNext():
         have[it.Key.Name] = it.Current
     todo = []
-    for n in ITEM_PARAMS:
+    for n in names:
         b = have.get(n)
         if b is None or any(not b.Categories.Contains(c) for c in cats):
             todo.append(n)
@@ -177,12 +190,15 @@ def ensure_item_params(doc, app):
         return []
 
     def bind(defs):
-        cs = app.Create.NewCategorySet()
-        for c in cats:
-            cs.Insert(c)
-        binding = app.Create.NewInstanceBinding(cs)
         done = []
         for n in todo:
+            cs = app.Create.NewCategorySet()
+            for c in cats:
+                cs.Insert(c)
+            if have.get(n) is not None:
+                for c in have[n].Categories:            # taking a category away would delete its values
+                    cs.Insert(c)
+            binding = app.Create.NewInstanceBinding(cs)
             ok = doc.ParameterBindings.Insert(defs[n], binding, GroupTypeId.IdentityData)
             if not ok:
                 ok = doc.ParameterBindings.ReInsert(defs[n], binding, GroupTypeId.IdentityData)

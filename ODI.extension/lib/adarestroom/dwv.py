@@ -1,0 +1,1024 @@
+# -*- coding: utf-8 -*-
+"""Build the drain-waste-vent (DWV) network of a row of restrooms as connected Revit pipes and fittings.
+
+Works from what is in the model, not from the dialog: the row's restrooms (single, in a row,
+mirrored, edited) are read back, and every fixture's sanitary connector gives its outlet and direction.
+dwvmath.plan() lays the network out and checks it (IPC); this module
+
+  1. sets up the system settings: a DWV pipe type (routing preferences: bends, sanitary tee, reducer,
+     plug, and a cross for back-to-back fixtures), the drain slopes in Pipe Settings, the Sanitary and
+     Vent piping system types;
+  2. places the network (tagged dwv_*, with the first room's ID): ODI wyes on the main (placed and turned by hand - Revit's
+     routing preferences cannot use a wye as a junction), main segments between them, 1/8 bends and
+     sanitary tees from the pipe type, risers, trap arms connected to the fixtures, the vent header and
+     its riser, cleanouts with plugs, and the open end for the building sewer;
+  3. gives every pipe its system type (Sanitary / Vent) and tags everything ROLE=dwv_* with the rid of
+     the row's first room, so the network can be removed and rebuilt when the row is edited.
+
+Row coordinates (inches): a along the wet wall (U of the first-built room), p = V (into the rooms),
+z from the level. p = 0 is the base-wall face of the wet wall.
+"""
+
+import math
+
+from Autodesk.Revit.DB import (
+    BuiltInCategory,
+    BuiltInParameter,
+    ElementId,
+    ElementTransformUtils,
+    FamilyInstance,
+    FilteredElementCollector,
+    Line,
+    MEPSystem,
+    Wall,
+    XYZ,
+)
+from Autodesk.Revit.DB.Structure import StructuralType
+
+from adarestroom import builder as B
+from adarestroom import catalog as C
+from adarestroom import dwvmath as D
+from adarestroom import fittings as FT
+
+IN = B.IN
+DWV_TYPE_NAME = "ODI - DWV"
+
+# role -> (DFU, drain, vent, flood-level rim AFF); IPC 709.1 values as in catalog.FIXTURES
+FIXTURE_DEFAULTS = {
+    "wc": (4, 3.0, 2.0, 17.0),
+    "lav": (1, 1.5, 1.25, 34.0),
+    "urinal": (4, 2.0, 1.5, 17.0),
+    "floor_drain": (2, 2.0, 1.5, 0.0),
+}
+SHORT = {"wc": "WC", "lav": "LAV", "urinal": "UR", "floor_drain": "FD"}
+
+
+def _name(e):
+    return B.elem_name(e)
+
+
+# ---------------------------------------------------------------------------
+# System settings
+# ---------------------------------------------------------------------------
+def _rules(doc, pt, group):
+    rpm = pt.RoutingPreferenceManager
+    out = []
+    for i in range(rpm.GetNumberOfRules(group)):
+        e = doc.GetElement(rpm.GetRule(group, i).MEPPartId)
+        if e is not None:
+            out.append(e)
+    return out
+
+
+def _sym_label(e):
+    try:
+        return u"{0}: {1}".format(e.FamilyName, _name(e))
+    except Exception:
+        return _name(e)
+
+
+def _dwv_score(doc, pt):
+    from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
+    n = _name(pt).upper()
+    s = 0
+    if n == DWV_TYPE_NAME.upper():
+        s += 100
+    for k in ("DWV", "SANIT", "CAST IRON", "PVC", "ABS", "WASTE", "SOIL"):
+        if k in n:
+            s += 10
+    for e in _rules(doc, pt, G.Junctions):
+        if "SANIT" in _sym_label(e).upper():
+            s += 20
+    for g in (G.Elbows, G.Junctions, G.Caps):
+        if _rules(doc, pt, g):
+            s += 5
+    return s
+
+
+def pick_pipe_type(doc, name=None):
+    from Autodesk.Revit.DB.Plumbing import PipeType
+    types = list(FilteredElementCollector(doc).OfClass(PipeType))
+    if name:
+        for pt in types:
+            if _name(pt) == name:
+                return pt
+    if not types:
+        return None
+    return max(types, key=lambda pt: _dwv_score(doc, pt))
+
+
+def pipe_type_names(doc):
+    from Autodesk.Revit.DB.Plumbing import PipeType
+    types = sorted(FilteredElementCollector(doc).OfClass(PipeType), key=lambda pt: -_dwv_score(doc, pt))
+    return [_name(pt) for pt in types]
+
+
+def _find_cross(doc):
+    from Autodesk.Revit.DB import BuiltInCategory, FamilySymbol, PartType
+    best = None
+    for s in FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeFitting):
+        try:
+            p = s.Family.get_Parameter(BuiltInParameter.FAMILY_CONTENT_PART_TYPE)
+            if p is None or p.AsInteger() != int(PartType.Cross):
+                continue
+        except Exception:
+            continue
+        lab = _sym_label(s).upper()
+        score = (3 if "SANIT" in lab or "DWV" in lab else 0) + (1 if "WELD" not in lab else 0)
+        if best is None or score > best[0]:
+            best = (score, s)
+    return best[1] if best else None
+
+
+def setup_system(doc, opt, notes, checks):
+    """Inside a transaction. Returns dict(ptype, san, vent) or None when the project cannot carry pipes."""
+    from Autodesk.Revit.DB import MEPSystemClassification as MSC
+    from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
+    from Autodesk.Revit.DB import RoutingPreferenceRule
+    from Autodesk.Revit.DB.Plumbing import PipeSettings, PipingSystemType
+
+    ptype = pick_pipe_type(doc, opt.get("pipe_type"))
+    if ptype is None:
+        notes.append(u"DWV network skipped: no Pipe Type in the project (load a plumbing template).")
+        return None
+    # A cross is needed where two back-to-back fixtures drain into one riser (double sanitary tee).
+    # The project's DWV type may have none: use a copy, "ODI - DWV", that adds one - the type you
+    # picked stays unchanged.
+    if opt.get("need_cross") and not _rules(doc, ptype, G.Crosses):
+        cross = _find_cross(doc)
+        if cross is not None:
+            mine = pick_pipe_type(doc, DWV_TYPE_NAME)
+            if mine is None or _name(mine) != DWV_TYPE_NAME:
+                mine = ptype.Duplicate(DWV_TYPE_NAME)
+            if not _rules(doc, mine, G.Crosses):
+                mine.RoutingPreferenceManager.AddRule(G.Crosses, RoutingPreferenceRule(cross.Id, "ODI DWV"))
+            notes.append(u'Pipe type "{0}": copy of "{1}" with a cross ({2}) for back-to-back fixtures on one '
+                         u'riser - swap in a double sanitary tee / double fixture fitting.'.format(
+                             DWV_TYPE_NAME, _name(ptype), _sym_label(cross)))
+            ptype = mine
+        else:
+            notes.append(u'Pipe type "{0}" has no cross and none is loaded: back-to-back fixtures on one riser '
+                         u'are left unconnected at their tee.'.format(_name(ptype)))
+    got = dict((g, _rules(doc, ptype, g)) for g in (G.Elbows, G.Junctions, G.Transitions, G.Caps))
+    miss = [lab for g, lab in ((G.Elbows, "bends"), (G.Junctions, "sanitary tee"), (G.Transitions, "reducer"),
+                               (G.Caps, "cleanout plug")) if not got[g]]
+    tee = got[G.Junctions][0] if got[G.Junctions] else None
+    tee_ok = tee is not None and "SANIT" in _sym_label(tee).upper()
+    checks.append(D.Check(not miss, "Pipe type",
+                          u'"{0}" routing preferences: {1}'.format(
+                              _name(ptype), u"bends, junction, reducer, plug present" if not miss else
+                              u"missing " + u", ".join(miss) + u" - fittings there are left open"), "warn"))
+    checks.append(D.Check(tee_ok, "IPC 706.3",
+                          u"Junction fitting {0}{1}".format(
+                              _sym_label(tee) if tee else u"(none)",
+                              u"" if tee_ok else u" - use a sanitary tee for horizontal-to-vertical drains"), "warn"))
+    # Slopes in Pipe Settings (Revit keeps them in percent): 1/8" and 1/4" per ft.
+    ps = PipeSettings.GetPipeSettings(doc)
+    have = list(ps.GetPipeSlopes())
+    for ipf in sorted(set([opt.get("slope", 0.25), 0.125, 0.25])):
+        pct = ipf / 12.0 * 100.0
+        if not any(abs(h - pct) < 1e-3 or abs(h - ipf / 12.0) < 1e-6 for h in have):
+            try:
+                ps.AddPipeSlope(pct)
+                notes.append(u'Pipe Settings: slope {0:g}"/ft added.'.format(ipf))
+            except Exception:
+                pass
+    sysid = {}
+    for st in FilteredElementCollector(doc).OfClass(PipingSystemType):
+        try:
+            cls = st.SystemClassification
+        except Exception:
+            continue
+        for key, val in (("san", MSC.Sanitary), ("vent", MSC.Vent)):
+            if cls == val and key not in sysid:
+                sysid[key] = st.Id
+    for key, val, nm in (("san", MSC.Sanitary, "Sanitary"), ("vent", MSC.Vent, "Vent")):
+        if key not in sysid:
+            try:
+                sysid[key] = PipingSystemType.Create(doc, val, nm).Id
+                notes.append(u"Piping system type {0} created.".format(nm))
+            except Exception as ex:
+                notes.append(u"Piping system type {0} missing and not created: {1}".format(nm, ex))
+                return None
+    sizes = set()
+    try:
+        from Autodesk.Revit.DB.Plumbing import PipeSegment
+        seg = doc.GetElement(_rules_ids(ptype, G.Segments)[0])
+        if isinstance(seg, PipeSegment):
+            sizes = set(round(s.NominalDiameter * 12.0, 3) for s in seg.GetSizes())
+    except Exception:
+        pass
+    return {"ptype": ptype, "san": sysid["san"], "vent": sysid["vent"], "sizes": sizes,
+            "has_cross": bool(_rules(doc, ptype, G.Crosses))}
+
+
+def _rules_ids(pt, group):
+    rpm = pt.RoutingPreferenceManager
+    return [rpm.GetRule(group, i).MEPPartId for i in range(rpm.GetNumberOfRules(group))]
+
+
+# ---------------------------------------------------------------------------
+# Row frame and fixtures read from the model
+# ---------------------------------------------------------------------------
+class RowFrame(object):
+    def __init__(self, origin, A, P, level):
+        self.o = XYZ(origin.X, origin.Y, 0.0)
+        self.A = XYZ(A.X, A.Y, 0.0).Normalize()
+        self.P = XYZ(P.X, P.Y, 0.0).Normalize()
+        self.level = level
+        self.z0 = level.Elevation
+
+    def xyz(self, q):
+        a, p, z = q
+        return XYZ(self.o.X + (self.A.X * a + self.P.X * p) * IN,
+                   self.o.Y + (self.A.Y * a + self.P.Y * p) * IN,
+                   self.z0 + z * IN)
+
+    def vec(self, d):
+        return XYZ(self.A.X * d[0] + self.P.X * d[1], self.A.Y * d[0] + self.P.Y * d[1], d[2]).Normalize()
+
+    def apz(self, pt):
+        d = XYZ(pt.X - self.o.X, pt.Y - self.o.Y, 0.0)
+        return (d.DotProduct(self.A) / IN, d.DotProduct(self.P) / IN, (pt.Z - self.z0) / IN)
+
+    def dir(self, v):
+        return (v.X * self.A.X + v.Y * self.A.Y, v.X * self.P.X + v.Y * self.P.Y, v.Z)
+
+
+def _walls_near(doc, pt, along, max_in=24.0):
+    """Base walls (not finish walls) whose line runs along `along` (XYZ) nearest pt: [(dist_ft, wall, curve)]."""
+    out = []
+    for w in FilteredElementCollector(doc).OfClass(Wall):
+        if w.GroupId != ElementId.InvalidElementId or (B.parse_tag(w)[1] or "").startswith("finish_wall"):
+            continue
+        crv = getattr(w.Location, "Curve", None)
+        if not isinstance(crv, Line):
+            continue
+        dv = crv.Direction
+        if abs(dv.X * along.X + dv.Y * along.Y) < 0.99:
+            continue
+        z = crv.GetEndPoint(0).Z
+        q = XYZ(pt.X, pt.Y, z)
+        res = crv.Project(q)
+        if res is None:
+            continue
+        dist = res.XYZPoint.DistanceTo(q)
+        if dist <= max_in * IN:
+            out.append((dist, w, crv))
+    out.sort(key=lambda x: x[0])
+    return out
+
+
+def _wall_center_offset(doc, pt, d_world, start_in, fallback_in):
+    """Distance (in) from pt along d_world to the centre line of the wall pt stands against."""
+    probe = pt.Add(d_world.Multiply(start_in * IN))
+    near = _walls_near(doc, probe, XYZ(-d_world.Y, d_world.X, 0.0), 24.0)
+    for _dist, _w, crv in near:
+        q = crv.Project(XYZ(pt.X, pt.Y, crv.GetEndPoint(0).Z)).XYZPoint
+        s = XYZ(q.X - pt.X, q.Y - pt.Y, 0.0).DotProduct(d_world) / IN
+        if s > 0.0:
+            return s, True
+    return fallback_in, False
+
+
+def _sanitary_connector(inst):
+    from Autodesk.Revit.DB.Plumbing import PipeSystemType
+    try:
+        cm = inst.MEPModel.ConnectorManager
+    except Exception:
+        return None
+    if cm is None:
+        return None
+    for c in cm.Connectors:
+        try:
+            if c.PipeSystemType == PipeSystemType.Sanitary:
+                return c
+        except Exception:
+            pass
+    return None
+
+
+def _size_up(d):
+    for s in D.PIPE_SIZES:
+        if s >= d - 0.05:
+            return s
+    return d
+
+
+def row_infos(doc, infos, seed_ids):
+    """Rooms of the row(s) containing the seed rooms: neighbours chained along each wet wall."""
+    from adarestroom import edit as E
+    byid = dict((B.eid_val(i.gid), i) for i in infos if i.ok)
+    todo = [byid[s] for s in seed_ids if s in byid]
+    seen = set()
+    rows = []
+    while todo:
+        first = todo.pop(0)
+        if B.eid_val(first.gid) in seen:
+            continue
+        row, stack = [], [first]
+        while stack:
+            inf = stack.pop()
+            k = B.eid_val(inf.gid)
+            if k in seen:
+                continue
+            seen.add(k)
+            row.append(inf)
+            stack.extend(E._neighbours(doc, inf, list(byid.values())))
+        rows.append(row)
+    return rows
+
+
+def gather(doc, row, ceiling_h=96.0):
+    """(RowFrame, fixtures, Options kwargs, notes) for one row of restroom Infos."""
+    notes = []
+    ref = min(row, key=lambda i: B.eid_val(i.gid))
+    o, U, V = ref.frame
+    rf = RowFrame(o, U, V, ref.level)
+    # row extent and the wet wall
+    a_lo, a_hi = None, None
+    for inf in row:
+        o2, U2, _V2 = inf.frame
+        b = rf.apz(o2)[0]
+        bu, _bv = inf.box()
+        lo, hi = (b - bu, b) if U2.DotProduct(rf.A) < 0 else (b, b + bu)
+        a_lo = lo if a_lo is None else min(a_lo, lo)
+        a_hi = hi if a_hi is None else max(a_hi, hi)
+    mid = rf.xyz(((a_lo + a_hi) / 2.0, 0.0, 0.0))
+    s, found = _wall_center_offset(doc, mid, rf.P.Negate(), 0.5, B.DEFAULT_CHASE_IN / 2.0)
+    p_main = -s
+    if not found:
+        notes.append(u'No wall behind the wet wall: the drain main and risers are set {0:g}" behind the '
+                     u'finish (a {1:g}" chase).'.format(s, B.DEFAULT_CHASE_IN))
+    fixtures = []
+    count = {}
+    for inf in row:
+        t = inf.t or 0.0
+        for mid_ in inf.member_ids:
+            e = doc.GetElement(mid_)
+            if not isinstance(e, FamilyInstance):
+                continue
+            _rid, role = B.parse_tag(e)
+            if role not in FIXTURE_DEFAULTS:
+                continue
+            con = _sanitary_connector(e)
+            if con is None:
+                notes.append(u"{0} ({1}) has no sanitary connector: not drained.".format(_name(e.Symbol), role))
+                continue
+            dfu, drain0, vent0, rim = FIXTURE_DEFAULTS[role]
+            drain = max(drain0, _size_up(con.Radius * 24.0))
+            out = rf.apz(con.Origin)
+            dz = con.CoordinateSystem.BasisZ
+            da, dp, dzz = rf.dir(dz)
+            if dzz < -0.7:
+                kind = "fd" if role == "floor_drain" else "floor"
+                stack = (out[0], p_main)
+            else:
+                kind = "wall"
+                if dp < -0.7:
+                    stack = (out[0], p_main)
+                else:
+                    dw = XYZ(dz.X, dz.Y, 0.0).Normalize()
+                    s2, found2 = _wall_center_offset(doc, con.Origin, dw, t + 0.5, t + B.DEFAULT_CHASE_IN / 2.0)
+                    st = rf.apz(con.Origin.Add(dw.Multiply(s2 * IN)))
+                    stack = (st[0], st[1])
+                    if not found2:
+                        notes.append(u"{0}: no base wall behind it; its riser is set {1:g}\" into the wall.".format(
+                            SHORT[role], s2))
+            count[role] = count.get(role, 0) + 1
+            key = "{0}{1}".format(SHORT[role].lower(), count[role])
+            fixtures.append({
+                "key": key, "room": B.eid_val(inf.gid), "kind": kind, "side": abs(stack[1] - p_main) > 3.0,
+                "out": out, "stack": stack, "drain": drain, "vent": max(vent0, D.half_size(drain)),
+                "dfu": dfu, "rim": rim, "wc": role == "wc", "connector": con, "elem": e.Id,
+            })
+    kw = {"p_main": p_main, "a_lo": a_lo, "a_hi": a_hi, "ceiling_h": ceiling_h}
+    return rf, fixtures, kw, notes, ref
+
+
+# ---------------------------------------------------------------------------
+# Placing
+# ---------------------------------------------------------------------------
+def _orient(doc, inst, origin, x, y):
+    """Rotate inst about origin so its X / Y axes point along x / y (XYZ, orthonormal)."""
+    z = x.CrossProduct(y)
+    for _ in range(3):
+        tr = inst.GetTransform()
+        cb = (tr.BasisX, tr.BasisY, tr.BasisZ)
+        db = (x, y, z)
+        M = [[sum(_c(db[k], i) * _c(cb[k], j) for k in range(3)) for j in range(3)] for i in range(3)]
+        tr_ = M[0][0] + M[1][1] + M[2][2]
+        ang = math.acos(max(-1.0, min(1.0, (tr_ - 1.0) / 2.0)))
+        if ang < 1e-7:
+            return
+        if abs(ang - math.pi) < 1e-4:
+            ax = [math.sqrt(max(0.0, (M[i][i] + 1.0) / 2.0)) for i in range(3)]
+            k = ax.index(max(ax))
+            for i in range(3):
+                if i != k:
+                    ax[i] = math.copysign(ax[i], M[k][i] + M[i][k])
+        else:
+            s = 2.0 * math.sin(ang)
+            ax = [(M[2][1] - M[1][2]) / s, (M[0][2] - M[2][0]) / s, (M[1][0] - M[0][1]) / s]
+        axis = XYZ(ax[0], ax[1], ax[2]).Normalize()
+        ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(origin, origin.Add(axis)), ang)
+        doc.Regenerate()
+
+
+def _c(v, i):
+    return (v.X, v.Y, v.Z)[i]
+
+
+def _connectors(elem):
+    try:
+        cm = elem.MEPModel.ConnectorManager
+    except Exception:
+        cm = getattr(elem, "ConnectorManager", None)
+    return list(cm.Connectors) if cm is not None else []
+
+
+def _near(elem, pt):
+    best, bd = None, 1e9
+    for c in _connectors(elem):
+        d = c.Origin.DistanceTo(pt)
+        if d < bd:
+            best, bd = c, d
+    return best
+
+
+class Net(object):
+    """Accumulates the network's elements, problems and the things it leaves open."""
+
+    def __init__(self, doc, rf, ss, rid, notes):
+        self.doc = doc
+        self.rf = rf
+        self.ss = ss
+        self.rid = rid
+        self.notes = notes
+        self.ids = []
+        self.failed = []
+        self.log = []
+        self.boundaries = []
+
+    def keep(self, e, role, extra=None):
+        B.tag(e, self.rid, role)
+        if extra:
+            try:
+                p = e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+                was = p.AsString() or ""
+                p.Set(was + "|" + extra if was else extra)
+            except Exception:
+                pass
+        self.ids.append(e.Id)
+        self.log.append((B.eid_val(e.Id), role))
+        return e
+
+    def settle_systems(self):
+        """Once the network is connected, give every pipe a system type. Revit keeps one connected network in
+        system, and a system cannot hold a loop (riser - main - riser - header): pipes in one are left with an
+        "undefined" system type. So the drains form one Sanitary tree and the vents one Vent tree; they meet at
+        the top hub of every sanitary tee, where the vent pipe starts on the hub without being connected to it
+        (the system boundary, see split_vent)."""
+        from Autodesk.Revit.DB.Plumbing import Pipe
+        self.doc.Regenerate()
+        for o in _auto_fittings(self.doc, self.ids):
+            self.keep(o, "dwv_reducer")
+        for i in self.ids:
+            e = self.doc.GetElement(i)
+            if not isinstance(e, Pipe):
+                continue
+            vent = (B.parse_tag(e)[1] or "").startswith("dwv_vent")
+            try:
+                e.SetSystemType(self.ss["vent"] if vent else self.ss["san"])
+            except Exception:
+                pass
+
+    def drop(self, elem):
+        if elem is None:
+            return
+        try:
+            self.ids = [i for i in self.ids if i != elem.Id]
+            self.doc.Delete(elem.Id)
+        except Exception:
+            pass
+
+    def split_vent(self, pipe, at):
+        """Leave the vent pipe on the tee's top hub but not connected to it: the Sanitary / Vent boundary."""
+        if pipe is None:
+            return
+        try:
+            c = _near(pipe, self.rf.xyz(at))
+            for r in list(c.AllRefs):
+                if r.Owner is not None and r.Owner.Id != pipe.Id:
+                    c.DisconnectFrom(r)
+            self.boundaries.append(c.Origin)
+        except Exception as ex:
+            self.failed.append(u"vent / drain boundary at {0}: {1}".format(_fmt(at), ex))
+
+    def transition(self, p1, p2, at, role):
+        pt = self.rf.xyz(at)
+        try:
+            return self.keep(self.doc.Create.NewTransitionFitting(_near(p1, pt), _near(p2, pt)), role)
+        except Exception as ex:
+            self.failed.append(u"{0} reducer at {1}: {2}".format(role, _fmt(at), ex))
+            return None
+
+    def vent_up(self, T, top, rs, vs):
+        """Vent from a tee at T straight up to `top`: the riser's size for a short stub, then a reducer to the
+        vent size. Returns (pipe at the tee, pipe arriving at the top)."""
+        if vs >= rs - 1e-6:
+            p = self.pipe("vent", T, top, vs, "dwv_vent")
+            return p, p
+        k = (T[0], T[1], T[2] + rs + 6.0)
+        lo = self.pipe("vent", T, k, rs, "dwv_vent")
+        hi = self.pipe("vent", k, top, vs, "dwv_vent")
+        self.transition(lo, hi, k, "dwv_vent")
+        return lo, hi
+
+    def pitch(self, pipe, start, T):
+        """Give a level trap arm its slope: keep its end on the tee, raise its far end to `start` (row point)."""
+        try:
+            pt = self.rf.xyz(T)
+            c = _near(pipe, pt)
+            far = [x for x in _connectors(pipe) if x.Id != c.Id][0]
+            near_pt = c.Origin
+            s = self.rf.xyz(start)
+            if far.Origin.DistanceTo(s) < 1e-6:
+                return
+            pipe.Location.Curve = Line.CreateBound(s, near_pt)
+            self.doc.Regenerate()
+        except Exception as ex:
+            self.failed.append(u"trap arm slope at {0}: {1}".format(_fmt(T), ex))
+
+    def attach(self, pipe, at, fixture_conn, key):
+        """Connect a pipe end to a fixture connector when they meet."""
+        try:
+            c = _near(pipe, self.rf.xyz(at))
+            if not c.IsConnected and c.Origin.DistanceTo(fixture_conn.Origin) < 0.01:
+                c.ConnectTo(fixture_conn)
+        except Exception as ex:
+            self.failed.append(u"{0}: trap arm not connected to the fixture ({1})".format(key, ex))
+
+    def _finish(self, p, key, dia, role, extra=None):
+        try:
+            p.SetSystemType(self.ss[key])
+        except Exception:
+            pass
+        dp = p.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM)
+        if dp is not None and not dp.IsReadOnly:
+            dp.Set(dia * IN)
+        return self.keep(p, role, extra)
+
+    def pipe(self, key, a, b, dia, role, extra=None):
+        """a, b: row points or Connectors. Returns the Pipe (None if too short / failed)."""
+        from Autodesk.Revit.DB.Plumbing import Pipe
+        from Autodesk.Revit.DB import Connector
+        doc, tid, lid = self.doc, self.ss["ptype"].Id, self.rf.level.Id
+        pa = a.Origin if isinstance(a, Connector) else self.rf.xyz(a)
+        pb = b.Origin if isinstance(b, Connector) else self.rf.xyz(b)
+        if pa.DistanceTo(pb) < 0.02:
+            return None
+        try:
+            if isinstance(a, Connector) and isinstance(b, Connector):
+                p = Pipe.Create(doc, tid, lid, a, b)
+            elif isinstance(a, Connector):
+                p = Pipe.Create(doc, tid, lid, a, pb)
+            elif isinstance(b, Connector):
+                p = Pipe.Create(doc, tid, lid, b, pa)
+            else:
+                p = Pipe.Create(doc, self.ss[key], tid, lid, pa, pb)
+        except Exception as ex:
+            if isinstance(a, Connector) or isinstance(b, Connector):
+                # e.g. a connector inside a group that will not take a pipe: draw it loose
+                self.failed.append(u"{0}: not connected ({1})".format(role, ex))
+                p = Pipe.Create(doc, self.ss[key], tid, lid, pa, pb)
+            else:
+                raise
+        return self._finish(p, key, dia, role, extra)
+
+    def elbow(self, p1, p2, at, role):
+        if p1 is None or p2 is None:
+            return None
+        pt = self.rf.xyz(at)
+        try:
+            f = self.doc.Create.NewElbowFitting(_near(p1, pt), _near(p2, pt))
+            return self.keep(f, role)
+        except Exception as ex:
+            self.failed.append(u"{0} bend at {1}: {2}".format(role, _fmt(at), ex))
+            return None
+
+    def tee(self, run1, run2, branch, at, role):
+        pt = self.rf.xyz(at)
+        if None in (run1, run2, branch):
+            return None
+        try:
+            f = self.doc.Create.NewTeeFitting(_near(run1, pt), _near(run2, pt), _near(branch, pt))
+            return self.keep(f, role)
+        except Exception as ex:
+            self.failed.append(u"{0} tee at {1}: {2}".format(role, _fmt(at), ex))
+            return None
+
+    def cross(self, run1, run2, b1, b2, at, role):
+        pt = self.rf.xyz(at)
+        if None in (run1, run2, b1, b2):
+            return None
+        try:
+            f = self.doc.Create.NewCrossFitting(_near(run1, pt), _near(run2, pt), _near(b1, pt), _near(b2, pt))
+            return self.keep(f, role)
+        except Exception as ex:
+            self.failed.append(u"{0} cross at {1}: {2}".format(role, _fmt(at), ex))
+            return None
+
+    def cap(self, pipe, role):
+        from Autodesk.Revit.DB.Plumbing import PlumbingUtils
+        if pipe is None:
+            return
+        before = set(B.eid_val(i) for i in self.ids)
+        try:
+            PlumbingUtils.PlaceCapOnOpenEnds(self.doc, pipe.Id, self.ss["ptype"].Id)
+        except Exception as ex:
+            self.failed.append(u"{0} plug: {1}".format(role, ex))
+            return
+        for c in _connectors(pipe):
+            if c.IsConnected:
+                for r in c.AllRefs:
+                    o = r.Owner
+                    if o is not None and o.Id != pipe.Id and B.eid_val(o.Id) not in before \
+                            and isinstance(o, FamilyInstance):
+                        self.keep(o, role)
+
+    def wye(self, sym, at, x, y, run_dia, branch_dia, role):
+        doc = self.doc
+        pt = self.rf.xyz(at)
+        inst = doc.Create.NewFamilyInstance(pt, sym, StructuralType.NonStructural)
+        for nm, v in (("Nominal Radius", run_dia / 2.0), ("Branch Diameter", branch_dia)):
+            p = inst.LookupParameter(nm)
+            if p is not None and not p.IsReadOnly:
+                p.Set(v * IN)
+        doc.Regenerate()
+        _orient(doc, inst, pt, self.rf.vec(x), self.rf.vec(y))
+        return self.keep(inst, role)
+
+
+def _fmt(q):
+    return u"({0:.0f}, {1:.0f}, {2:.0f})".format(*q)
+
+
+def wye_ends(net, inst, W, r, d, m, nd):
+    """(inlet C1, outlet C2, branch C3) connectors of a placed wye."""
+    rf = net.rf
+    c1 = _near(inst, rf.xyz(D._add(W, D._mul(r, -D.wye_l1(m)))))
+    c2 = _near(inst, rf.xyz(D._add(W, D._mul(r, D.wye_l2(m)))))
+    c3 = _near(inst, rf.xyz(D._add(W, D._mul(d, D.wye_l3(m)))))
+    return c1, c2, c3
+
+
+def reconnect(doc, fixtures):
+    """Join the open pipe connectors of these fixtures to the open pipe ends in line with them (within 12 inches: the
+    pipe is made longer or shorter). Inside a transaction. Returns (how many joined, [(fixture, system) left open])."""
+    from Autodesk.Revit.DB.Plumbing import Pipe
+    doc.Regenerate()
+    ends, left, n = [], [], 0
+    for p in FilteredElementCollector(doc).OfClass(Pipe):
+        ends += [(p, c) for c in _connectors(p) if not c.IsConnected]
+    for e in fixtures:
+        for c in _connectors(e):
+            try:
+                kind, o, z = c.PipeSystemType, c.Origin, c.CoordinateSystem.BasisZ
+                if c.IsConnected:
+                    continue
+            except Exception:
+                continue                                        # not a pipe connector
+            best = None
+            for p, x in ends:
+                d = x.Origin.Subtract(o)
+                if not p.IsValidObject or x.PipeSystemType != kind or d.GetLength() > 12.0 * IN or \
+                        x.CoordinateSystem.BasisZ.DotProduct(z) > -0.99:
+                    continue
+                off = d.Subtract(z.Multiply(d.DotProduct(z))).GetLength()
+                if off < 0.1 * IN and (best is None or d.GetLength() < best[0]):
+                    best = (d.GetLength(), p, x.Origin)
+            if best is not None and _join(doc, best[1], best[2], c):
+                n += 1
+                ends = [q for q in ends if q[0].Id != best[1].Id or q[1].Origin.DistanceTo(o) > 1e-3]
+            else:
+                left.append((e, str(kind)))
+    return n, left
+
+
+def _join(doc, pipe, end, con):
+    """Bring the pipe's open end to the connector and connect them. False: Revit did not take it (the pipe is as it was)."""
+    crv = pipe.Location.Curve
+    a, b = crv.GetEndPoint(0), crv.GetEndPoint(1)
+    at_b = b.DistanceTo(end) < a.DistanceTo(end)
+    far = a if at_b else b
+    moved = end.DistanceTo(con.Origin) > 1e-6
+    if con.Origin.Subtract(far).DotProduct(end.Subtract(far)) <= 0.0 or con.Origin.DistanceTo(far) < 0.5 * IN:
+        return False                                            # the fixture is past the pipe's other end
+    try:
+        if moved:
+            pipe.Location.Curve = Line.CreateBound(a, con.Origin) if at_b else Line.CreateBound(con.Origin, b)
+            doc.Regenerate()
+        _near(pipe, con.Origin).ConnectTo(con)
+        return True
+    except Exception:
+        if moved:
+            pipe.Location.Curve = crv
+        return False
+
+
+def fixtures_of(doc, info):
+    """The plumbing fixtures of a restroom."""
+    els = [doc.GetElement(i) for i in info.member_ids]
+    return [e for e in els if isinstance(e, FamilyInstance) and B.parse_tag(e)[1] in FIXTURE_DEFAULTS]
+
+
+def options_of(doc, info, infos):
+    """build() options for the drains a restroom has now: as it was placed, the outlet on the side it is on. None when
+    it has none."""
+    row = row_infos(doc, infos, [B.eid_val(info.gid)])[0]
+    rids = set(i.rid for i in row)
+    outlet = [e for e in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_PipeCurves)
+              .WhereElementIsNotElementType() if B.parse_tag(e)[1] == "dwv_outlet" and B.parse_tag(e)[0] in rids]
+    if not outlet:
+        return None
+    st = info.settings or {}
+
+    def num(k, default):
+        try:
+            return float(st.get(k) or default)          # IronPython: float(None) is a SystemError
+        except ValueError:
+            return default
+    cw = dict((o.Key, o) for o in C.CEILING_HEIGHTS)
+    rf, _fx, kw, _n, _ref = gather(doc, row)
+    a = rf.apz(outlet[0].Location.Curve.Evaluate(0.5, True))[0]
+    return {"outlet": "hi" if a > (kw["a_lo"] + kw["a_hi"]) / 2.0 else "lo", "invert": num("tbInvert", 0.0) or None,
+            "slope": dict((o.Key, o.slope) for o in C.DWV_SLOPES).get(st.get("dwv_slope"), 0.25),
+            "vent_run_ft": num("tbVentRun", 25.0), "pipe_type": st.get("dwv_pipe_type") or None,
+            "ceiling_h": cw[st["ceiling_h"]].inches if st.get("ceiling_h") in cw else 96.0}
+
+
+def _auto_fittings(doc, ids):
+    """Fittings without a tag that join only these elements: the reducers Revit adds itself at a tee or elbow."""
+    mine, out = set(B.eid_val(i) for i in ids), {}
+    for i in ids:
+        e = doc.GetElement(i)
+        for c in (_connectors(e) if e is not None else ()):
+            for r in c.AllRefs:
+                o = r.Owner
+                if isinstance(o, FamilyInstance) and B.eid_val(o.Id) not in mine and B.parse_tag(o)[0] is None                         and B.eid_val(o.Category.Id) == int(BuiltInCategory.OST_PipeFitting):
+                    out[B.eid_val(o.Id)] = o
+    return [o for o in out.values() if all(
+        isinstance(r.Owner, MEPSystem) or r.Owner.Id == o.Id or B.eid_val(r.Owner.Id) in mine
+        for c in _connectors(o) for r in c.AllRefs)]
+
+
+def remove_network(doc, rids):
+    """Delete the DWV elements tagged with one of rids. Returns the count."""
+    from System.Collections.Generic import List
+    rids = set(r for r in rids if r)
+    ids = []
+    from Autodesk.Revit.DB import ElementMulticategoryFilter
+    cats = List[BuiltInCategory]([BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_PipeFitting])
+    for e in FilteredElementCollector(doc).WherePasses(ElementMulticategoryFilter(cats)).WhereElementIsNotElementType():
+        rid, role = B.parse_tag(e)
+        if role and role.startswith("dwv_") and rid in rids:
+            ids.append(e.Id)
+    if ids:
+        ids += [o.Id for o in _auto_fittings(doc, ids)]         # networks of earlier versions: not tagged
+        doc.Delete(List[ElementId](ids))
+    return len(ids)
+
+
+def _main_dia_ok(ss, d, notes, what):
+    if ss.get("sizes") and round(d, 3) not in ss["sizes"]:
+        notes.append(u'{0} {1:g}" is not a size of the pipe type\'s segment; Revit rounds it.'.format(what, d))
+
+
+def build_row(doc, row, wye_sym, opt, rid=None):
+    """Plan and build one row's network. Inside a transaction. Returns dict(res, ids, notes, failed, log)."""
+    notes = []
+    rf, fixtures, kw, gnotes, ref = gather(doc, row, opt.get("ceiling_h", 96.0))
+    notes += gnotes
+    kw.update(dict((k, opt[k]) for k in ("outlet", "invert", "slope", "vent_run_ft", "cover") if opt.get(k) is not None))
+    res = D.plan(fixtures, D.Options(**kw))
+    out = {"res": res, "ids": [], "notes": notes, "failed": [], "rf": rf, "log": []}
+    if "main" not in res:
+        return out
+    need_cross = any(it["shared"] for it in res["fixtures"])
+    ss = setup_system(doc, dict(opt, need_cross=need_cross), notes, res["checks"])
+    if ss is None:
+        return out
+    net = Net(doc, rf, ss, rid or ref.rid, notes)
+    m, r = res["main"], res["r"]
+    _main_dia_ok(ss, m, notes, "Drain main")
+    if wye_sym is not None and not wye_sym.IsActive:
+        wye_sym.Activate()
+        doc.Regenerate()
+    co_h = opt.get("co_height", 0.0)
+    risers = {}                                     # id(item) -> (riser pipe ending at T, its size)
+
+    # --- main: wyes in flow order, segments between them ----------------------------------------
+    placed = []
+    for w in res["main_wyes"]:
+        y = res["side"] if w["kind"] == "line" else res["yv"]
+        inst = net.wye(wye_sym, w["W"], r, y, m, w["nd"], "dwv_wye")
+        placed.append((w, inst) + wye_ends(net, inst, w["W"], r, w["d"], m, w["nd"]))
+    co = net.wye(wye_sym, res["co_W"], r, res["yv"], m, m, "dwv_wye_co")
+    co_c = wye_ends(net, co, res["co_W"], r, res["co_d"], m, m)
+    up = net.pipe("san", placed[0][2] if placed else co_c[0], res["up_end"], m, "dwv_main")
+    for k in range(1, len(placed)):
+        net.pipe("san", placed[k - 1][3], placed[k][2], m, "dwv_main")
+    if placed:
+        net.pipe("san", placed[-1][3], co_c[0], m, "dwv_main")
+    net.pipe("san", co_c[1], res["out_end"], m, "dwv_outlet",
+             u'Connect to building sewer: {0:g}" at invert {1:g}" below floor'.format(m, res["invert"]))
+    # upper-end cleanout: bend up to the floor, plug
+    rz = net.pipe("san", res["up_end"], (res["up_end"][0], res["up_end"][1], co_h), m, "dwv_cleanout")
+    net.elbow(up, rz, res["up_end"], "dwv_cleanout")
+    net.cap(rz, "dwv_cleanout")
+    # cleanout near the building sewer: wye branch, 1/8 bend up, plug
+    cb = net.pipe("san", co_c[2], res["co_B"], m, "dwv_cleanout")
+    cz = net.pipe("san", res["co_B"], (res["co_B"][0], res["co_B"][1], co_h), m, "dwv_cleanout")
+    net.elbow(cb, cz, res["co_B"], "dwv_cleanout")
+    net.cap(cz, "dwv_cleanout")
+
+    # --- risers over the main; lines in side walls ------------------------------------------------
+    for w, inst, c1, c2, c3 in placed:
+        if w["kind"] == "riser":
+            it = w["ref"]
+            nd = it["nd"]
+            br = net.pipe("san", c3, w["B"], nd, "dwv_branch")
+            rp = net.pipe("san", w["B"], it["T"], nd, "dwv_riser")
+            net.elbow(br, rp, w["B"], "dwv_riser")
+            risers[id(it)] = (rp, nd)
+            continue
+        ln = w["ref"]
+        mL = ln["m"]
+        br = net.pipe("san", c3, ln["B0"], mL, "dwv_line")
+        cur = ln["B0"]
+        first = True
+        for it in ln["members"]:
+            nd = it["nd"]
+            if it["join"] == "line":
+                lw = net.wye(wye_sym, it["LW"], ln["rL"], ln["yvL"], mL, nd, "dwv_wye")
+                lc1, lc2, lc3 = wye_ends(net, lw, it["LW"], ln["rL"], it["d"], mL, nd)
+                seg = net.pipe("san", cur, lc2, mL, "dwv_line")
+                b2 = net.pipe("san", lc3, it["B"], nd, "dwv_branch")
+                rp = net.pipe("san", it["B"], it["T"], nd, "dwv_riser")
+                net.elbow(b2, rp, it["B"], "dwv_riser")
+                risers[id(it)] = (rp, nd)
+                nxt = lc1
+            else:
+                seg = net.pipe("san", cur, it["R"], mL, "dwv_line")
+                rs = max(nd, mL)                 # the riser keeps the line's size up to its tee
+                rp = net.pipe("san", it["R"], it["T"], rs, "dwv_riser")
+                net.elbow(seg, rp, it["R"], "dwv_riser")
+                risers[id(it)] = (rp, rs)
+                nxt = None
+            if first:
+                net.elbow(br, seg, ln["B0"], "dwv_line")
+                first = False
+            cur = nxt
+
+    # --- tees at the fixtures: level arm first (the tee takes 90 deg only), then pitched -----------
+    tops = {}                                       # id(item) -> pipe leaving the tee upward
+    for it in res["fixtures"]:
+        rp, rs = risers.get(id(it), (None, it["nd"]))
+        T = it["T"]
+        top = it["Q"] if it["side"] else it["H"]
+        lo, hi = net.vent_up(T, top, rs, it["vent"])
+        tops[id(it)] = hi
+        levels = []
+        for arm in it["arms"]:
+            st = arm["K"] if arm["K"] is not None else arm["fx"]["out"]
+            if arm["hl"] < D.tee_reach(rs) + 0.75:
+                # Revit cannot keep a pipe shorter than the tee hub leaves: leave this fixture unconnected
+                net.failed.append(u'{0}: trap arm {1:.1f}" is shorter than the tee hub - not modelled, fixture '
+                                  u'left open'.format(arm["fx"]["key"], arm["hl"]))
+                levels.append(None)
+                continue
+            levels.append(net.pipe("san", (st[0], st[1], T[2]), T, arm["fx"]["drain"], "dwv_arm"))
+        if len([x for x in levels if x is not None]) == 2 and not ss["has_cross"]:
+            k = 1
+            net.failed.append(u"{0}: second trap arm not modelled (no cross in the pipe type)".format(
+                it["arms"][k]["fx"]["key"]))
+            net.drop(levels[k])
+            levels[k] = None
+        live = [x for x in levels if x is not None]
+        if len(live) == 2:
+            net.cross(rp, lo, live[0], live[1], T, "dwv_tee")
+        elif live:
+            net.tee(rp, lo, live[0], T, "dwv_tee")
+        else:
+            net.boundaries.append(net.rf.xyz(T))      # riser and vent meet open: no fixture to take
+        for arm, ap in zip(it["arms"], levels):
+            fx = arm["fx"]
+            if ap is None:
+                continue
+            if arm["K"] is not None:
+                net.pitch(ap, arm["K"], T)
+                drop = net.pipe("san", fx["connector"], arm["K"], fx["drain"], "dwv_arm")
+                net.elbow(drop, ap, arm["K"], "dwv_arm")
+            else:
+                net.pitch(ap, fx["out"], T)
+                net.attach(ap, fx["out"], fx["connector"], fx["key"])
+        net.split_vent(lo, T)
+
+    # --- vent lines of the side walls, header, riser ---------------------------------------------
+    for ln in res["lines"]:
+        mem = ln["members"]
+        vs = ln["vent"]
+        prev, cur = None, ln["H"]
+        segs = []
+        for it in mem:
+            seg = net.pipe("vent", cur, it["Q"], vs, "dwv_vent")
+            segs.append(seg)
+            cur = it["Q"]
+        ln["_into_header"] = segs[0] if segs else None
+        for k, it in enumerate(mem):
+            if k < len(mem) - 1:
+                net.tee(segs[k], segs[k + 1], tops[id(it)], it["Q"], "dwv_vent")
+            else:
+                net.elbow(segs[k], tops[id(it)], it["Q"], "dwv_vent")
+    vh = res["vent_header"]
+    vr = res["vent_riser"]
+    hdr = sorted(res["headers"], key=lambda h: -abs(vr[0] - h["H"][0]))     # farthest from the riser first
+    prev_pipe = None
+    for k, h in enumerate(hdr):
+        H = h["H"]
+        into = tops[id(h["ref"])] if h["kind"] == "riser" else h["ref"].get("_into_header")
+        nxt = hdr[k + 1]["H"] if k + 1 < len(hdr) else vr
+        seg = net.pipe("vent", H, nxt, vh, "dwv_vent_header")
+        if prev_pipe is None:
+            net.elbow(into, seg, H, "dwv_vent")
+        else:
+            net.tee(prev_pipe, seg, into, H, "dwv_vent")
+        prev_pipe = seg
+    vrise = net.pipe("vent", vr, (vr[0], vr[1], vr[2] + 24.0), vh, "dwv_vent_riser",
+                     u'Vent {0:g}" to the building vent / VTR'.format(vh))
+    net.elbow(prev_pipe, vrise, vr, "dwv_vent_riser")
+
+    net.settle_systems()
+    out.update({"ids": net.ids, "failed": net.failed, "log": net.log, "boundaries": net.boundaries})
+    if net.failed:
+        res["checks"].append(D.Check(False, "Model", u"{0} connection(s) not made: {1}".format(
+            len(net.failed), u"; ".join(net.failed[:4])), "warn"))
+    return out
+
+
+def _infos(doc, level=None):
+    from Autodesk.Revit.DB import Level
+    from adarestroom import edit as E
+    if level is None:
+        levels = sorted(FilteredElementCollector(doc).OfClass(Level), key=lambda l: l.Elevation)
+        level = levels[0] if levels else None
+    return E.all_infos(doc, level)
+
+
+def row_rids(doc, info, level=None):
+    """rids of every room in the rows holding a room built alike with info: an update may give rooms new rids, so the
+    network tagged with the old ones is found and replaced."""
+    try:
+        infos = _infos(doc, level)
+        seeds = [B.eid_val(i.gid) for i in infos if i.design == info.design]
+        return set(i.rid for row in row_infos(doc, infos, seeds) for i in row if i.rid)
+    except Exception:
+        return set()
+
+
+def report(r):
+    """Summary lines for one row's build result."""
+    res = r["res"]
+    lines = [u"  " + x for x in D.summary(res)]
+    bad = [c for c in res["checks"] if not c.ok]
+    if bad:
+        lines += [u"  {0} {1}: {2}".format(u"FAIL" if c.severity == "fail" else u"check", c.ref, c.text) for c in bad]
+    else:
+        lines.append(u"  All {0} DWV checks pass.".format(len(res["checks"])))
+    lines.append(u"  {0} pipes / fittings placed (ODI Item Key dwv_*).".format(len(r["ids"])))
+    lines += [u"  - " + n for n in r["notes"]]
+    return lines
+
+
+def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
+    """Own transaction. Builds (or rebuilds) the network of every row containing one of the restrooms (edit.Info.gid).
+    opt: outlet ('hi' / 'lo'), invert (in or None), slope, vent_run_ft, pipe_type (name), ceiling_h."""
+    from Autodesk.Revit.DB import Transaction, TransactionStatus
+    fam, how = FT.ensure_wye(doc, app, resources_dir)          # outside the transaction (loads a family)
+    sym = doc.GetElement(list(fam.GetFamilySymbolIds())[0])
+    infos = _infos(doc)
+    rows = row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
+    results = []
+    t = Transaction(doc, "ODI DWV network")
+    t.Start()
+    try:
+        for row in rows:
+            remove_network(doc, [i.rid for i in row] + list(extra_rids or []))
+            results.append(build_row(doc, row, sym, opt))
+        t.Commit()
+    except Exception:
+        if t.GetStatus() == TransactionStatus.Started:
+            t.RollBack()
+        raise
+    return results, how

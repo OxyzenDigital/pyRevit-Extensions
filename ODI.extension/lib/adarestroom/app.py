@@ -1,0 +1,771 @@
+# -*- coding: utf-8 -*-
+"""ADA Restroom: one modeless window with two tabs.
+
+  Check room  the room you select, read straight from the model: its items recognized as sprites, their
+              clearances, the ADA checks; follows every change you make in Revit. Select an item (here or in
+              Revit) to see it and its clearances highlighted, its checks, and swap its family / type.
+  Create new  the layout engine for a new single-user restroom (or a placed one, to edit), placed in Revit.
+
+Both ribbon buttons (ADA Restroom, Restroom Check) open this window; what is selected decides the tab: a room
+(or anything in one) opens Check room, a placed restroom with no room opens it for editing, nothing
+opens Create new. The model is the only state of the Check tab: Revit events mark the room dirty and it is read
+again in Revit's API context (execute_in_revit_context). (Revit / IronPython.)"""
+
+import os
+import traceback
+
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
+
+import System
+from System.Collections.Generic import List
+from System.Windows import FontWeights, TextWrapping, Visibility
+from System.Windows.Controls import TextBlock
+from System.Windows.Media import SolidColorBrush
+from System.Windows.Media import Color as WColor
+
+from Autodesk.Revit.DB import ElementId, FamilyInstance, FamilySymbol, FilteredElementCollector, Transaction, \
+    TransactionStatus
+
+from pyrevit import forms, script, HOST_APP
+from pyrevit.revit import events
+try:
+    from pyrevit import EXEC_PARAMS
+except Exception:
+    EXEC_PARAMS = None
+
+from adarestroom import builder as B
+from adarestroom import catalog as C
+from adarestroom import createtab as CT
+from adarestroom import dwv as DWV
+from adarestroom import edit as E
+from adarestroom import overlay as OV
+from adarestroom import planview as PV
+from adarestroom import prepare as PF
+from adarestroom import roommodel as RM
+from adarestroom import roomscene as RS
+from adarestroom import sprites as SP
+from adarestroom import standards as ST
+
+ENVVAR_KEY = "ODI_ADA_RESTROOM_WINDOW"
+NAMES = {"wc": u"Water closet", "lav": u"Lavatory", "urinal": u"Urinal", "floor_drain": u"Floor drain"}
+KINDS = {SP.FIXTURE: u"Plumbing fixture", SP.ACCESSORY: u"Accessory", SP.BAR: u"Grab bar",
+         SP.EXTERIOR: u"Outside the room", SP.CEILING: u"Ceiling device", SP.FLOOR: u"Floor"}
+DOOR_REFS = ("ADA 404", "ADA 603.2.3", "IBC 1020", "IBC 1005")
+CHECK_WALL_T = 6.0          # inches of wall drawn around a room read from the model
+
+
+def brush(r, g, b, a=255):
+    return SolidColorBrush(WColor.FromArgb(a, r, g, b))
+
+
+def _eid(i):
+    try:
+        return ElementId(System.Int64(i))
+    except Exception:
+        return ElementId(int(i))
+
+
+def role_name(key):
+    if key in NAMES:
+        return NAMES[key]
+    a = C.ACC.get(key)
+    return a.Label.split(u" (")[0].split(u",")[0].strip() if a is not None else key.replace("_", " ")
+
+
+def _sym_name(s):
+    return u"{0} : {1}".format(s.FamilyName, B.elem_name(s))
+
+
+def _placement(s):
+    try:
+        return s.Family.FamilyPlacementType
+    except Exception:
+        return None
+
+
+class _Opt(object):
+    def __init__(self, key, label, symbol=None):
+        self.Key, self.Label, self.symbol = key, label, symbol
+
+
+class RestroomApp(forms.WPFWindow):
+    def __init__(self, resources_dir):
+        forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"),
+                                 handle_esc=False, set_owner=True)
+        self._closing = False
+        self._pending = False
+        self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
+        self.rr = None
+        self.room_id = None
+        self.restroom = None          # an element of the restroom the tool placed in the checked room (its id)
+        self.doc_key = self._doc_key(HOST_APP.doc)
+        self.selected = set()         # element ids (int) selected in Revit / clicked here
+        self.focus = None             # the one element the selection panel shows
+        self.overlay = OV.Overlay(HOST_APP.uidoc)
+        self._filling = False
+
+        self.plan = PV.PlanCanvas(self.cvCheck, self._plan_clicked)
+        self.btnRefresh.Click += lambda s, e: self.request_refresh()
+        self.btnCkFit.Click += lambda s, e: self.plan.zoom_fit()
+        self.btnCkZoomIn.Click += lambda s, e: self.plan.zoom_by(1.25)
+        self.btnCkZoomOut.Click += lambda s, e: self.plan.zoom_by(1.0 / 1.25)
+        self.btnEditLayout.Click += self._edit_layout
+        self.btnSelectWhole.Click += self._select_whole
+        self.btnReconnect.Click += self._reconnect
+        self.chkInView.Checked += self._in_view_changed
+        self.chkInView.Unchecked += self._in_view_changed
+        self.tbCorridor.LostFocus += self._corridor_tidy
+        self.tbCorridor.KeyUp += self._corridor_key
+        self.lbCkItems.SelectionChanged += self._list_picked
+        self.lbUnknown.SelectionChanged += self._list_picked
+        self.lbChanged.SelectionChanged += self._list_picked
+        self.cbCkSwap.SelectionChanged += self._swap_picked
+        self.tabs.SelectionChanged += self._tab_changed
+        self.Closed += self._on_closed
+
+        self.create = CT.CreateTab(self, HOST_APP.doc, resources_dir)
+
+    # -- routing ---------------------------------------------------------------------------------
+    def route(self, first=False):
+        """Open the tab that fits what is selected in Revit (call in Revit API context).
+
+        A selected room opens Check room, a selected placed restroom opens it for editing. With nothing
+        relevant selected the window stays as you left it: the tab you were on, with its work (`first`:
+        the tab used last time)."""
+        doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+        ids = list(uidoc.Selection.GetElementIds())
+        room = RS.selected_room(doc, uidoc) if ids else None
+        if first:
+            self.create.start_new()
+        if room is not None:
+            self.selected = set(B.eid_val(i) for i in ids)
+            self.tabs.SelectedItem = self.tabCheck
+            self.load(room)
+            return
+        mine = E.belongs(doc, ids) if ids else None
+        if mine is not None and self.create.start_edit(mine):
+            self.tabs.SelectedItem = self.tabCreate
+            return
+        if first:
+            self.tabs.SelectedItem = self.tabCheck if self._last_tab() == "check" else self.tabCreate
+
+    def _last_tab(self):
+        try:
+            return getattr(script.get_config("ada_restroom"), "last_tab", "create") or "create"
+        except Exception:
+            return "create"
+
+    def _remember_tab(self):
+        try:
+            cfg = script.get_config("ada_restroom")
+            cfg.last_tab = "check" if self.tabs.SelectedItem is self.tabCheck else "create"
+            script.save_config()
+        except Exception:
+            pass
+
+    def run_in_revit(self, fn):
+        """Run fn in Revit's API context (picks, transactions). False when it could not be queued."""
+        def safe():
+            try:
+                fn()
+            except Exception:
+                forms.alert(u"ADA Restroom:\n\n" + traceback.format_exc())
+        return bool(events.execute_in_revit_context(safe))
+
+    def after_build(self, res):
+        """After Place / Update (API context): show the new room in the Check tab when there is one."""
+        doc = HOST_APP.doc
+        rooms = [doc.GetElement(i) for i in (res.get("rooms") or [])]
+        rooms = [r for r in rooms if r is not None]
+        if not rooms:
+            return
+        self.selected = set()
+        self.load(rooms[0])                 # ready in Check room; the window stays on this tab
+
+    # -- Revit side ------------------------------------------------------------------------------
+    def cfg_kw(self):
+        t = self.tbCorridor.Text.strip()
+        cw = self.create.parse_length(t) if t else None
+        return {"corridor_w": cw}
+
+    @staticmethod
+    def _doc_key(doc):
+        return (doc.Title, doc.PathName) if doc is not None else None
+
+    def load(self, room):
+        """Read the room (call in Revit API context) and redraw."""
+        doc = HOST_APP.doc
+        try:
+            self.rr = RS.read_room(doc, room, self.cfg_kw())
+        except Exception:
+            self.rr = None
+            err = traceback.format_exc()
+            self._dispatch(lambda: self._set_status(u"Could not read the room:\n" + err))
+            return
+        self.room_id = self.rr.room_id
+        self.doc_key = self._doc_key(doc)
+        self.restroom = E.belongs(doc, [_eid(f.elem_id) for f in self.rr.found if f.source == "tag"])
+        self._show_in_view()
+        self._dispatch(self.render)
+
+    def request_refresh(self):
+        """Coalesce change notifications into one read when Revit is idle."""
+        if self._closing or self._pending or self.room_id is None:
+            return
+        self._pending = True
+        if not events.execute_in_revit_context(self._refresh_now):
+            self._pending = False
+
+    def _refresh_now(self):
+        self._pending = False
+        if self._closing:
+            return
+        doc = HOST_APP.doc
+        if doc is None or self._doc_key(doc) != self.doc_key:
+            return
+        room = doc.GetElement(_eid(self.room_id))
+        if room is None or not room.IsValidObject:
+            self.rr, self.room_id = None, None
+            self.overlay.clear()
+            self._dispatch(lambda: self._set_status(u"The room was deleted. Select another room."))
+            return
+        self.load(room)
+
+    def _show_in_view(self):
+        try:
+            on_check = self.tabs.SelectedItem is self.tabCheck
+            if self.chkInView.IsChecked and on_check and self.rr is not None:
+                self.overlay.show(self.rr, self.sel_key())
+            else:
+                self.overlay.clear()
+        except Exception:
+            pass
+
+    # -- Revit events (raised in API context) ----------------------------------------------------
+    def on_doc_changed(self, sender, args):
+        if self._closing or self.rr is None:
+            return
+        try:
+            if self._doc_key(args.GetDocument()) != self.doc_key:
+                return
+            ids = set()
+            for coll in (args.GetModifiedElementIds(), args.GetDeletedElementIds()):
+                for i in coll:
+                    ids.add(B.eid_val(i))
+            added = args.GetAddedElementIds().Count
+            if added or (ids & self.rr.watch):
+                self.request_refresh()
+        except Exception:
+            pass
+
+    def on_selection_changed(self, sender, args):
+        if self._closing:
+            return
+        try:
+            doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+            if doc is None or uidoc is None:
+                return
+            ids = list(uidoc.Selection.GetElementIds())
+            self.selected = set(B.eid_val(i) for i in ids)
+            if self.focus not in self.selected:
+                self.focus = B.eid_val(ids[0]) if ids else None
+            on_check = self.tabs.SelectedItem is self.tabCheck
+            room = RS.selected_room(doc, uidoc) if (self.chkFollow.IsChecked and on_check and ids) else None
+            if room is not None and (B.eid_val(room.Id) != self.room_id or self._doc_key(doc) != self.doc_key):
+                self.load(room)
+            else:
+                self._show_in_view()
+                self._dispatch(self.show_selected)
+        except Exception:
+            pass
+
+    def on_context_changed(self, sender, args):
+        """View activated / document closed: follow the active document."""
+        if self._closing:
+            return
+        try:
+            doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+            if doc is None:
+                self.rr, self.room_id = None, None
+                self._dispatch(lambda: self._set_status(u"No active document."))
+                return
+            if self._doc_key(doc) != self.doc_key:
+                try:
+                    self.overlay.close()
+                except Exception:
+                    pass
+                self.overlay = OV.Overlay(uidoc)
+                self.rr, self.room_id, self.doc_key = None, None, self._doc_key(doc)
+                room = RS.selected_room(doc, uidoc)
+                if room is not None:
+                    self.load(room)
+                else:
+                    self._dispatch(lambda: self._set_status(u"Select a room, or anything standing in it."))
+        except Exception:
+            pass
+
+    # -- UI events -----------------------------------------------------------------------------
+    def _dispatch(self, fn):
+        if self._closing:
+            return
+        try:
+            if self.Dispatcher.CheckAccess():
+                fn()
+            else:
+                self.Dispatcher.BeginInvoke(System.Action(fn))
+        except Exception:
+            pass
+
+    def _tab_changed(self, sender, args):
+        if args.OriginalSource is not self.tabs:
+            return
+        self._remember_tab()
+        events.execute_in_revit_context(self._show_in_view)
+
+    def _corridor_key(self, sender, args):
+        if str(args.Key) == "Return":
+            self._corridor_tidy(sender, None)
+
+    def _corridor_tidy(self, sender, args):
+        t = self.tbCorridor.Text.strip()
+        if t:
+            v = self.create.parse_length(t)
+            if v is not None and v > 0:
+                txt = self.create.format_length(v)
+                if txt != self.tbCorridor.Text:
+                    self.tbCorridor.Text = txt
+        self.request_refresh()
+
+    def _in_view_changed(self, sender, args):
+        events.execute_in_revit_context(self._show_in_view)
+
+    def _select_in_revit(self, ids):
+        ids = [i for i in ids if i is not None]
+        self.selected = set(ids)
+        self.focus = ids[0] if ids else None
+        self.show_selected()
+
+        def go():
+            try:
+                HOST_APP.uidoc.Selection.SetElementIds(List[ElementId]([_eid(i) for i in ids]))
+            except Exception:
+                pass
+        events.execute_in_revit_context(go)
+
+    def _list_picked(self, sender, args):
+        if self._filling:
+            return
+        ids = [it.Tag for it in sender.SelectedItems if it.Tag is not None] if hasattr(sender, "SelectedItems") \
+            else ([sender.SelectedItem.Tag] if sender.SelectedItem is not None else [])
+        if ids:
+            self._select_in_revit(ids)
+
+    def _plan_clicked(self, sel_id):
+        rr = self.rr
+        if rr is None:
+            return
+        eid = rr.door_id if sel_id == "door" else sel_id
+        if eid is None or isinstance(eid, (str, type(u""))):
+            return
+        self._select_in_revit([eid])
+
+    def _edit_layout(self, sender, args):
+        mine = self.restroom
+        if mine is None:
+            return
+
+        def go():
+            if self.create.start_edit(mine):
+                self._dispatch(lambda: setattr(self.tabs, "SelectedItem", self.tabCreate))
+        self.run_in_revit(go)
+
+    def _select_whole(self, sender, args):
+        """Select everything of the restroom in Revit: to move, copy or delete it as one."""
+        mine = self.restroom
+        if mine is None:
+            return
+
+        def go():
+            doc = HOST_APP.doc
+            infos = E.all_infos(doc, self.create.level)
+            info = E.find(doc, mine, infos)
+            if info is None:
+                return
+            ids, notes = E.whole(doc, info, infos)
+            HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](ids))
+            txt = u"{0} elements selected. ".format(len(ids)) + u" ".join(notes)
+            self._dispatch(lambda: setattr(self.txtStatus, "Text", txt))
+        self.run_in_revit(go)
+
+    def _reconnect(self, sender, args):
+        """Join the fixtures to the pipes that meet them; offer to rebuild the drains for those that do not."""
+        mine = self.restroom
+        if mine is None:
+            return
+
+        def go():
+            doc = HOST_APP.doc
+            infos = E.all_infos(doc, self.create.level)
+            info = E.find(doc, mine, infos)
+            if info is None:
+                return
+            t = Transaction(doc, u"ODI Restroom - reconnect pipes")
+            t.Start()
+            n, left = DWV.reconnect(doc, DWV.fixtures_of(doc, info))
+            t.Commit() if n else t.RollBack()
+            txt = u"{0} pipe connection(s) made.".format(n)
+            drains = sorted(set(role_name(B.parse_tag(e)[1]) for e, k in left if k == "Sanitary"))
+            water = [1 for e, k in left if k != "Sanitary" and B.parse_tag(e)[1] != "floor_drain"]     # its primer line ends below it
+            opt = DWV.options_of(doc, info, infos) if drains else None
+            if opt is not None and forms.alert(
+                    u"The drain pipe no longer lines up with: {0}.\n\nRebuild the drains and vents of this restroom (and "
+                    u"those in the same row) to meet the fixtures? Pipes you joined to them yourself, like the building "
+                    u"sewer, have to be joined again.".format(u", ".join(drains)), yes=True, no=True, title="Reconnect pipes"):
+                res, _how = DWV.build(doc, HOST_APP.app, [info.gid], opt, self.create.resources_dir)
+                txt = u"Drains and vents rebuilt."
+                bad = [x for r in res for x in r["failed"]]
+                if bad:
+                    txt += u" Not connected: " + u"; ".join(bad)
+            elif drains:
+                txt += u" No drain pipe meets: {0}.".format(u", ".join(drains))
+            if water:
+                txt += u" {0} water connection(s) have no pipe in line: Edit layout > Update draws them again.".format(len(water))
+            forms.alert(txt, title="Reconnect pipes", warn_icon=False)
+        self.run_in_revit(go)
+
+    def _on_closed(self, sender, args):
+        self._closing = True
+        ov = self.overlay
+
+        def cleanup():
+            try:
+                ov.close()
+            except Exception:
+                pass
+        events.execute_in_revit_context(cleanup)
+        try:
+            self.create.timer.Stop()
+        except Exception:
+            pass
+        try:
+            if self._exec_id is not None and hasattr(events, "delayed_unregister_exec_handlers"):
+                events.delayed_unregister_exec_handlers(self._exec_id)
+            else:
+                events.stop_events()
+        except Exception:
+            pass
+        try:
+            script.set_envvar(ENVVAR_KEY, None)
+        except Exception:
+            pass
+
+    # -- selection -------------------------------------------------------------------------------
+    def sel_key(self):
+        """'door', the item key of the focused element, or None."""
+        rr = self.rr
+        if rr is None or self.focus is None or not rr.ok:
+            return None
+        if self.focus == rr.door_id:
+            return "door"
+        for i in rr.scene.insts:
+            if i.elem_id == self.focus and not i.other:
+                return i.key
+        return None
+
+    def _plan_ids(self):
+        rr = self.rr
+        out = set(self.selected)
+        if rr is not None and rr.door_id in out:
+            out.add("door")
+        return out
+
+    def show_selected(self):
+        rr = self.rr
+        self.plan.select(self._plan_ids())
+        self.lbCkSel.Items.Clear()
+        self.pnlCkSwap.Visibility = Visibility.Collapsed
+        if rr is None or not rr.ok or self.focus is None:
+            self.pnlCkSel.Visibility = Visibility.Collapsed
+            return
+        key = self.sel_key()
+        unk = [f for f in rr.unknown if f.elem_id == self.focus]
+        if key is None and not unk:
+            self.pnlCkSel.Visibility = Visibility.Collapsed
+            return
+        self.pnlCkSel.Visibility = Visibility.Visible
+        green, red, amber = brush(22, 163, 74), brush(220, 38, 38), brush(217, 119, 6)
+        more = len(self.selected) - 1
+        sc = rr.scene
+        if unk:
+            f = unk[0]
+            self.txtCkName.Text = u"Not recognized"
+            self.txtCkKind.Text = u"{0}: {1}".format(f.category, f.label)
+            b = f.box
+            self.txtCkDims.Text = u'{0:g}" x {1:g}" in plan, {2:g}"-{3:g}" AFF'.format(
+                round(b[2] - b[0], 1), round(b[3] - b[1], 1), round(b[4], 1), round(b[5], 1))
+            self.txtCkZones.Text = (u"Rename the family or type (e.g. with 'lavatory', 'grab bar', 'soap') to have "
+                                    u"it checked, or swap it for a family that is. Until then it counts as an obstacle.")
+            mine = [c for c in rr.checks if f.name in (c.keys or ())]
+        elif key == "door":
+            d = sc.door
+            self.txtCkName.Text = u"Door"
+            self.txtCkKind.Text = u"In the {0} wall, swings {1}".format(d["wall"], d["swing"])
+            self.txtCkDims.Text = u'Leaf {0}, clear {1:g}"'.format(C.fmt_ft_in(d["leaf"]), round(d["clear"], 1))
+            self.txtCkZones.Text = u'Clearance: maneuvering, {0} side, {1:g}" deep, {2:g}" beyond the latch'.format(
+                u"pull" if d["swing"] == "in" else u"push", C.PULL_DEPTH if d["swing"] == "in" else C.PUSH_DEPTH,
+                C.PULL_LATCH if d["swing"] == "in" else C.PUSH_LATCH)
+            mine = [c for c in rr.checks if c.ref.startswith(DOOR_REFS) or "door" in (c.keys or ()) or c.zone == "door"]
+        else:
+            inst = [i for i in sc.insts if i.key == key][0]
+            f = getattr(inst, "found", None)
+            self.txtCkName.Text = role_name(key) + (u"   (+{0} more selected)".format(more) if more > 0 else u"")
+            self.txtCkKind.Text = KINDS.get(inst.kind, inst.kind) + (
+                u"" if f is None or f.source == "tag" else u"  ·  recognized by its name")
+            self.txtCkDims.Text = u'{0:g}" wide x {1:g}" deep, {2:g}"-{3:g}" AFF, on the {4} wall'.format(
+                round(inst.w, 1), round(inst.d, 1), round(inst.z0, 1), round(inst.z1, 1), inst.wall)
+            zones = [z.label for z in inst.spr.zones]
+            self.txtCkZones.Text = (u"Clearance: " + u"; ".join(zones)) if zones else u"No clearance of its own."
+            mine = [c for c in rr.checks if key in (c.keys or ()) or c.zone == key]
+        for c in sorted(mine, key=lambda x: {"fail": 0, "warn": 1, "ok": 2}[x.severity]):
+            col = green if c.ok else (amber if c.severity == "warn" else red)
+            self.lbCkSel.Items.Add(self._line(c.Display, col))
+        if not mine and not unk:
+            self.lbCkSel.Items.Add(self._line(u"No rule for this item.", brush(107, 114, 128)))
+        self._fill_swap()
+
+    # -- swap the selected element's family / type -------------------------------------------------
+    def _fill_swap(self):
+        doc = HOST_APP.doc
+        e = doc.GetElement(_eid(self.focus)) if (doc is not None and self.focus is not None) else None
+        if not isinstance(e, FamilyInstance) or e.Category is None:
+            return
+        cat_id = e.Category.Id
+        cur = e.Symbol
+        ptype = _placement(cur)
+        syms = [s for s in FilteredElementCollector(doc).OfClass(FamilySymbol) if s.Category is not None
+                and s.Category.Id == cat_id and _placement(s) == ptype]   # same host kind, or Revit refuses
+        std = self._standard_for(doc, e)                # yours may attach another way: the tool replaces the element
+        if std is not None and all(s.Id != std.Id for s in syms):
+            syms.append(std)
+        if len(syms) < 2:
+            return
+        syms.sort(key=lambda s: (s.FamilyName != cur.FamilyName, _sym_name(s).lower()))
+        opts = [_Opt(B.eid_val(s.Id), _sym_name(s), s) for s in syms]
+        self._filling = True
+        try:
+            self.cbCkSwap.ItemsSource = opts
+            for i, o in enumerate(opts):
+                if o.Key == B.eid_val(cur.Id):
+                    self.cbCkSwap.SelectedIndex = i
+            self.cbCkSwap.Tag = self.focus
+        finally:
+            self._filling = False
+        in_group = e.GroupId != ElementId.InvalidElementId
+        self.txtCkSwapHint.Text = (u"Picking one swaps this element's type in the model" +
+                                   (u" (it is in a group: the group's other copies change too)." if in_group else u"."))
+        self.pnlCkSwap.Visibility = Visibility.Visible
+
+    def _standard_for(self, doc, e):
+        """The type of your standard for a placed item (None: no standard, or not in the project)."""
+        try:
+            ST.sync(self.create.resources_dir)
+            role = B.parse_tag(e)[1]
+            if not any(role in ST.BY_NAME[n].item_keys or ST.BY_NAME[n].key == "light" for n in ST.current()):
+                return None                             # nothing to read the restrooms for
+            for _slot, rec, _mine, _all in PF.swappable(doc, [e.Id]):
+                return PF.find_type(doc, rec["family"], rec["type"])
+        except Exception:
+            pass
+        return None
+
+    def _swap_picked(self, sender, args):
+        if self._filling:
+            return
+        o = self.cbCkSwap.SelectedItem
+        target = self.cbCkSwap.Tag
+        if o is None or target is None:
+            return
+
+        def go():
+            doc = HOST_APP.doc
+            e = doc.GetElement(_eid(target))
+            if e is None or e.Symbol.Id == o.symbol.Id:
+                return
+            if _placement(o.symbol) != _placement(e.Symbol):
+                notes = []
+                for slot, rec, mine, _all in PF.swappable(doc, [e.Id]):
+                    PF.swap_placed(doc, slot, o.symbol, rec, mine, notes)
+                if notes:
+                    forms.alert(u"\n".join(notes))
+                return
+            t = Transaction(doc, u"ODI Restroom - swap {0}".format(o.Label))
+            t.Start()
+            try:
+                if not o.symbol.IsActive:
+                    o.symbol.Activate()
+                e.ChangeTypeId(o.symbol.Id)
+                if t.Commit() != TransactionStatus.Committed:
+                    forms.alert(u"Revit refused the swap to {0}.".format(o.Label))
+            except Exception:
+                t.RollBack()
+                forms.alert(u"Could not swap to {0}:\n\n{1}".format(o.Label, traceback.format_exc()))
+        self.run_in_revit(go)
+
+    # -- display ---------------------------------------------------------------------------------
+    def _set_status(self, text):
+        self.txtRoom.Text = u"No room"
+        self.txtStatus.Text = text
+        self.lbCkChecks.Items.Clear()
+        self.lbCkItems.Items.Clear()
+        self.lbUnknown.Items.Clear()
+        self.lbChanged.Items.Clear()
+        self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnReconnect.Visibility = Visibility.Collapsed
+        self.plan.show(None)
+
+    def _line(self, text, color=None, tag=None, bold=False):
+        tb = TextBlock()
+        tb.Text = text
+        tb.TextWrapping = TextWrapping.Wrap
+        tb.MaxWidth = 296
+        tb.Foreground = color if color is not None else self.FindResource("TextBrush")
+        tb.Tag = tag
+        if bold:
+            tb.FontWeight = FontWeights.SemiBold
+        return tb
+
+    @staticmethod
+    def _size_change(rr):
+        st = rr.settings or {}
+        if not st.get("W") or (abs(st["W"] - rr.W) < 0.25 and abs(st["D"] - rr.D) < 0.25):
+            return None
+        return u"Walls: now {0} x {1}, placed {2} x {3}".format(
+            C.fmt_ft_in(rr.W), C.fmt_ft_in(rr.D), C.fmt_ft_in(st["W"]), C.fmt_ft_in(st["D"]))
+
+    def plan_data(self):
+        rr = self.rr
+        fr, sc = rr.frame, rr.scene
+        f = PV.rotation_view(lambda u, v: RM.from_frame(fr, u, v), sc)
+        co = rr.corridor
+        corridor = None
+        if co is not None:
+            by_a = {}
+            for a, z, hit, t_out in co["rays"]:
+                cur = by_a.get(a, "none")
+                if cur == "none" or (hit is not None and (cur is None or hit < cur)):
+                    by_a[a] = hit
+            typed = self.tbCorridor.Text.strip()
+            if typed:
+                label = u"CORRIDOR {0} (entered)".format(typed)
+            elif co["depth"] is None:
+                label = u"CORRIDOR open (nothing within {0})".format(C.fmt_ft_in(RS.RAY_RANGE))
+            else:
+                label = u"CORRIDOR {0} (measured)".format(C.fmt_ft_in(co["depth"]))
+            corridor = {"depth": co["depth"], "label": label,
+                        "rays": [(a, h, co["need"]) for a, h in sorted(by_a.items())]}
+        ids = dict((id(i), i.elem_id) for i in sc.insts if i.elem_id is not None)
+        ceiling = []
+        for x in getattr(sc, "ceiling", None) or ():
+            try:
+                ceiling.append((x.u, x.v, x.key))
+            except Exception:
+                pass
+        unknown = [((f_.box[0], f_.box[1], f_.box[2], f_.box[3]), f_.elem_id) for f_ in rr.unknown]
+        return PV.PlanData(sc, f, boundary=rr.boundary, wall_t=CHECK_WALL_T, corridor=corridor, checks=rr.checks,
+                           ceiling=ceiling, ids=ids, unknown=unknown)
+
+    def render(self):
+        rr = self.rr
+        if rr is None:
+            return
+        green, red, amber = brush(22, 163, 74), brush(220, 38, 38), brush(217, 119, 6)
+        if not rr.ok:
+            self._set_status(rr.message)
+            self.txtRoom.Text = rr.name or u"Room"
+            return
+        dw = rr.scene.door["wall"] if rr.scene.door is not None else "front"
+        along, deep = (rr.W, rr.D) if dw in ("front", "back") else (rr.D, rr.W)
+        self.txtRoom.Text = u"{0}   ·   {1} along the corridor x {2} deep   ·   {3:.1f} sf".format(
+            rr.name, C.fmt_ft_in(along), C.fmt_ft_in(deep), rr.W * rr.D / 144.0)
+        fails = [c for c in rr.checks if not c.ok and c.severity == "fail"]
+        warns = [c for c in rr.checks if not c.ok and c.severity == "warn"]
+        if fails:
+            st = u"✗ {0} check(s) fail: {1}".format(len(fails), fails[0].text)
+        else:
+            st = u"✓ {0} checks pass{1}".format(len([c for c in rr.checks if c.ok]),
+                                               u", {0} warning(s)".format(len(warns)) if warns else u"")
+        if rr.message:
+            st += u"\n" + rr.message
+        if rr.scene.door is None:
+            st += u"\nNo door found in the room's walls."
+        co = rr.corridor
+        if self.tbCorridor.Text.strip():
+            self.txtCorridorHow.Text = u"entered"
+        elif co is not None:
+            self.txtCorridorHow.Text = (u"measured: open" if co["depth"] is None else
+                                        u"measured {0}".format(C.fmt_ft_in(co["depth"])))
+        else:
+            self.txtCorridorHow.Text = u"blank = measure"
+        self.txtStatus.Text = st
+        self.txtStatus.Foreground = red if fails else green
+        self.txtCkChecks.Text = u"Checks  ({0} fail, {1} warning)".format(len(fails), len(warns))
+        show = Visibility.Visible if self.restroom is not None else Visibility.Collapsed
+        self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnReconnect.Visibility = show
+        self.expChanged.Visibility = show
+
+        self._filling = True
+        try:
+            self.lbCkChecks.Items.Clear()
+            for ch in sorted(rr.checks, key=lambda x: {"fail": 0, "warn": 1, "ok": 2}[x.severity]):
+                col = green if ch.ok else (amber if ch.severity == "warn" else red)
+                self.lbCkChecks.Items.Add(self._line(ch.Display, col))
+            self.lbCkItems.Items.Clear()
+            bad = PV.failing(rr.checks)[0]
+            for inst in sorted([i for i in rr.scene.insts if not i.other], key=lambda i: (i.kind != SP.FIXTURE, i.key)):
+                f = getattr(inst, "found", None)
+                how = u"" if f is None or f.source == "tag" else u"  (by name)"
+                self.lbCkItems.Items.Add(self._line(u"{0}{1}  -  {2}{3}".format(
+                    u"✗ " if inst.key in bad else u"", role_name(inst.key), f.label if f is not None else u"", how),
+                    red if inst.key in bad else None, inst.elem_id))
+            self.lbChanged.Items.Clear()
+            for key, what, eid in rr.changes:
+                self.lbChanged.Items.Add(self._line(u"{0}: {1}".format(role_name(key), what) if key else what,
+                                                    None, eid))
+            size = self._size_change(rr)
+            if size:
+                self.lbChanged.Items.Add(self._line(size))
+            n = self.lbChanged.Items.Count
+            self.txtChanged.Text = u"{0} since it was placed".format(n) if n else (
+                u"Nothing since it was placed." if rr.settings else
+                u"Placed by an earlier version: nothing was noted to compare with. Update it once to start.")
+            self.lbUnknown.Items.Clear()
+            for f in rr.unknown:
+                self.lbUnknown.Items.Add(self._line(u"{0}: {1}".format(f.category, f.label), amber, f.elem_id))
+            self.txtUnknown.Text = u"Not recognized ({0})".format(len(rr.unknown)) if rr.unknown else u"None."
+        finally:
+            self._filling = False
+        self.plan.show(self.plan_data(), self._plan_ids())
+        self.show_selected()
+
+
+def launch(resources_dir):
+    """Ribbon button entry: open the window (or bring it up) on the tab that fits the selection."""
+    if forms.activate_open_window(ENVVAR_KEY):
+        win = script.get_envvar(ENVVAR_KEY)
+        if win is not None:
+            try:
+                win.route()
+            except Exception:
+                pass
+        return win
+    win = RestroomApp(resources_dir)
+    script.set_envvar(ENVVAR_KEY, win)
+    events.handle("doc-changed")(win.on_doc_changed)
+    events.handle("view-activated", "doc-closed")(win.on_context_changed)
+    if not HOST_APP.is_older_than(2023):
+        events.handle("selection-changed")(win.on_selection_changed)
+    win.route(first=True)
+    win.show(modal=False)
+    return win

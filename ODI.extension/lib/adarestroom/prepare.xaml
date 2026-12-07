@@ -1,0 +1,72 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Prepare Family" Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="12" Background="#F0F0F0">
+    <Window.Resources>
+        <Style x:Key="Lbl" TargetType="TextBlock">
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="Width" Value="130"/>
+        </Style>
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="#6B6B6B"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style TargetType="DockPanel">
+            <Setter Property="Margin" Value="0,3"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Padding" Value="3,2"/>
+        </Style>
+    </Window.Resources>
+    <StackPanel Margin="14">
+        <TextBlock x:Name="txtFamily" FontSize="14" FontWeight="SemiBold" TextWrapping="Wrap"/>
+        <TextBlock Style="{StaticResource Hint}" Margin="0,2,0,8"
+                   Text="Makes this the family the ODI restroom tools place, with its real size, in every project."/>
+        <DockPanel>
+            <TextBlock Text="Use it as" Style="{StaticResource Lbl}"/>
+            <ComboBox x:Name="cbSlot" DisplayMemberPath="Label"/>
+        </DockPanel>
+        <TextBlock x:Name="txtNow" Style="{StaticResource Hint}" Margin="130,0,0,4"/>
+        <DockPanel>
+            <TextBlock Text="Sits on" Style="{StaticResource Lbl}"/>
+            <ComboBox x:Name="cbMount" DisplayMemberPath="Label"/>
+        </DockPanel>
+        <StackPanel x:Name="rowTurn">
+            <DockPanel>
+                <TextBlock Text="Turn it" Style="{StaticResource Lbl}"/>
+                <ComboBox x:Name="cbTurn" DisplayMemberPath="Label"/>
+            </DockPanel>
+            <TextBlock x:Name="txtTurn" Style="{StaticResource Hint}" Margin="130,0,0,4"/>
+        </StackPanel>
+        <DockPanel>
+            <TextBlock Text="Width along wall" Style="{StaticResource Lbl}"/>
+            <TextBox x:Name="tbW"/>
+        </DockPanel>
+        <DockPanel>
+            <TextBlock Text="Out from the wall" Style="{StaticResource Lbl}"/>
+            <TextBox x:Name="tbD"/>
+        </DockPanel>
+        <DockPanel>
+            <TextBlock Text="Height of the unit" Style="{StaticResource Lbl}"/>
+            <TextBox x:Name="tbH"/>
+        </DockPanel>
+        <DockPanel>
+            <TextBlock x:Name="lblFace" Text="Rim height" Style="{StaticResource Lbl}"/>
+            <TextBox x:Name="tbFace"/>
+        </DockPanel>
+        <Border Background="#FFFFFF" BorderBrush="#D0D0D0" BorderThickness="1" Padding="8,6" Margin="0,8">
+            <TextBlock x:Name="txtNotes" TextWrapping="Wrap"/>
+        </Border>
+        <CheckBox x:Name="chkConn" IsChecked="True" Margin="0,0,0,6"
+                  ToolTip="The drain and water connectors of the vendor family are replaced by connectors at the points the ODI family has them, with its pipe sizes. Pipes drawn for one then fit the other.">
+            <TextBlock TextWrapping="Wrap" Text="Put the pipe connectors where the ODI family has them, so pipes stay connected when you swap"/>
+        </CheckBox>
+        <CheckBox x:Name="chkSwap" Content="Also swap it in the restrooms already placed"/>
+        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button x:Name="btnReset" Content="Use the ODI family again" Padding="10,4" Margin="0,0,8,0"/>
+            <Button Content="Cancel" IsCancel="True" Padding="14,4" Margin="0,0,8,0"/>
+            <Button x:Name="btnPrepare" Content="Prepare" Padding="18,4"/>
+        </StackPanel>
+    </StackPanel>
+</Window>

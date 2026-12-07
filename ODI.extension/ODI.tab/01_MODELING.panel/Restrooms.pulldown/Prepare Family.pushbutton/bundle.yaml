@@ -1,0 +1,6 @@
+title: "Prepare\nFamily"
+tooltip: "Make a vendor family the ODI standard. Select a placed family (or its type in the Project Browser): the tool measures it, adds the ODI parameters, saves it to _Resources/Standards and uses it, with its real size, for every restroom from then on. Select items of a placed restroom instead to swap them for your standard, also when Revit's Type Selector refuses (different host type). Can also go back to the ODI family."
+author: Oxyzen Digital Inc
+highlight: new
+engine:
+  clean: false

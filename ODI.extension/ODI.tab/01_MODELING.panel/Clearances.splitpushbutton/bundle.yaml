@@ -1,0 +1,5 @@
+title: "Clearances"
+tooltip: "Show, hide and update the ODI clearance zones of every tool (restrooms, kitchens...)."
+layout:
+  - Show Hide Clearances
+  - Update Clearances

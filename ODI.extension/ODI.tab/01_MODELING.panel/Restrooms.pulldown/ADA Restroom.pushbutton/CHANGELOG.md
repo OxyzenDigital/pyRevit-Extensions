@@ -1,0 +1,346 @@
+# ADA Restroom — Changelog
+
+## 1.4.0 — 2026-12-07
+
+### Added
+- **Place in an existing room.** Placement in the model > In an existing room: pick the Room, then its wall along the
+  corridor. The layout is made for the real size between the walls, with the door that stands there and around
+  anything already in the room, and goes in aligned to those walls. Place without picking first does it in one go
+  when the layout passes; when it does not, the failing checks and fixes are shown before anything is placed.
+  - No base walls and no Room are made; a door is added only when there is none.
+  - The room must be a closed rectangle with its door, if any, in the corridor wall.
+- **Prepare Family** button. Select a vendor family: the tool measures it, adds the parameters the ODI families have,
+  saves it in `_Resources/Standards` and makes it the standard for that item, in every project. Layouts are planned
+  for its real size and mounting height. Optionally swaps it in the restrooms already placed. **Use the ODI family
+  again** goes back.
+  - A floor-standing family that is work-plane-based is made level-based like the ODI families, so Revit's Type
+    Selector can swap them. Face-based families cannot be changed: Revit refuses that swap (different host type).
+  - **Swap placed items, whatever the host type**: select them and click Prepare Family, or pick your standard in
+    the Family : type list of Check room.
+  - **Pipes stay connected when you swap.** The family gets its drain and water connectors at the points and sizes the
+    ODI family has them, with the vendor's fixture units and flow settings (can be switched off).
+  - Says when a product cannot meet ADA in any room (seat height, rim height, projection) or lacks connectors.
+
+- **Reconnect pipes** (Check room): joins the fixtures to their pipes again after a swap or a move. When a drain no
+  longer lines up it offers to rebuild the drains and vents of the row.
+
+### Fixed
+- **Cold and hot water pipes are connected to the fixtures**; before, they ended at the wall, for the WC and urinal
+  beside the connector. Restrooms already placed get this when updated.
+- **Phases.** Demolished elements, and Rooms of another phase, are no longer read as part of the restroom.
+- **Drain piping left reducers behind.** Reducers Revit adds at the vent tees were not removed when the piping was
+  rebuilt, so every update doubled them. Those left by earlier updates stay: Revit warns about identical
+  instances; delete them from that warning.
+- **A door more than 3'-0" from the corner** is no longer moved when the restroom is edited and updated.
+
+### Changed
+- **A restroom is no longer a group.** Its elements are ordinary elements: move, swap, delete or add anything
+  without opening a group, and the tool judges what really stands there.
+  - Every element placed carries **ODI Restroom ID** (one per room) and **ODI Item Key** (`wc`, `lav`,
+    `finish_wall_back`...), real parameters you can schedule and filter by. Comments is yours again.
+  - Each element also remembers where it was placed, which way it faced and its family. Check room lists what
+    changed under **Changed since placed**: moved (how far), turned, swapped, removed, added, walls moved.
+  - **Edit layout starts from the room as it stands**: size measured between the real walls, the real door,
+    accessories you removed left out. Items you changed stay when they pass. Your own elements are never deleted:
+    your lavatory is used as the lavatory, anything else is something the layout works around.
+  - **Objects the tool does not recognize count as obstacles** for the turning circle, the clear floor spaces and
+    the door, in Check room and in Edit layout, and are named in the result.
+  - **Select whole restroom** (Check room) selects everything that belongs together, to move or copy it. A copied
+    restroom gets an ID of its own when it is updated.
+  - **Update all restrooms built alike** replaces group copies: a row, or copies of one, can be updated together.
+  - Finish walls that are already right are not rebuilt, so dimensions to them survive an update.
+  - Restrooms placed as groups by earlier versions still open, and become separate elements when updated.
+- **Clearances are 3D zones**, the same `ODI - Clearance Zone` family the kitchen tools use, instead of the two
+  restroom-only 2D detail items. They are transparent in 3D and dashed in plan, numbered, and listed in `ODI Clearances`.
+  - Zones are linked to their fixture, door or room. After moving items, run
+    **Clearances > Update Clearances**. **Show / Hide Clearances** turns them off in the active view.
+  - Updating a restroom replaces its old 2D clearance items with zones.
+- **Placement steps, in the order things are placed.** A row across the top of Create new sets them, seen
+  from the corridor: 1 Door (left or right end of the corridor wall), 2 Water closet (facing the door, on a
+  side wall, on the door wall), 3 Lavatory (beside the WC or a wall), 4 Urinal (none, or a wall). Each is Auto
+  or set; changing one re-arranges everything after it, and the room is the smallest that passes with your
+  steps. Under each step it says what Auto chose. The layout chips now list only layouts that keep your steps,
+  and clicking one sets all four steps to it.
+- **Fixed Properties palette.** Room settings always stay in the top part (Identity Data, Dimensions, Door and
+  corridor, Placement in the model, Accessories, Model settings, checks, notes). The clicked item, door or wall
+  shows in the Selection part below (resizable), always with the same rows - Include, Family : type, Host wall,
+  Offset, If no room; rows that don't apply are greyed, not hidden.
+- **Tabs stay where you put them.** Place and Update no longer switch to Check room (the new room is loaded
+  there for when you want it). Running the button again with nothing relevant selected keeps the tab and its
+  work; a selected room or placed restroom still opens it. The window opens on the tab you used last.
+- **Lavatory centred** in the wall left free between the clearance lines (packed toward the WC only when the
+  urinal still needs the same wall); the urinal is centred in what is left.
+- **Light switch** sits 6" from the latch edge of the door opening, latch side, top 47" AFF; never more than
+  18" away (otherwise it is reported as not placed).
+- **Floor drain** goes in the least-travelled spot: never in the door swing or maneuvering space or against a
+  fixture, out of the fixtures' clear floor where the room allows, away from the door, near the WC / urinal.
+- **Corridor scan lines** in Check room are drawn only where they reach an obstacle.
+- **Hinge side offset** (Door and corridor): side wall to the hinge jamb, 2" to 3'-0", 4" by default. A bare
+  number is inches.
+- **Baby station behind the door.** With an in-swing door and an offset of 8" or more, the station goes on the
+  side wall behind the open leaf first: folded (4") it is outside the door maneuvering clearance, with 4" left
+  for the handle; it is opened with the door closed. Check room warns when a station there is closer to the leaf.
+- **Smallest passing room** button at the end of the Placement order row: every step back to Auto, no size
+  held, hand-placed items let go, in one click. Shows the smallest room that passes every check out of all
+  door, WC, lavatory and urinal arrangements. With a baby station it also tries an 8" hinge side offset and
+  keeps it when the room comes out smaller (the status line says so).
+- **Held size capped at 30'.** A held size typed without units (120 reads as 120 feet) no longer freezes the
+  window for minutes; the floor drain search also coarsens in very large rooms.
+- **Turning circle checked more strictly.** It may run under a lavatory only as far as real knee and toe
+  space reaches (17" in from the front edge, ADA 306.2.3); the strip against the wall behind the trap no
+  longer counts. In Check room a room that is not rectangular is tested against its real outline, so the
+  circle can no longer sit in a notch or past a chase. Out-swing unisex: 87"×70" → 88"×70".
+- **Size search about 4× faster again.** A trial size is dropped at the first thing that cannot work instead of
+  being furnished, checked and described in full. Same rooms. In Revit with the baby station: unisex about 6.5 s
+  → 1.7 s, men's with urinal about 17 s → 4.5 s. With an out-swing door in a corridor too narrow for it, more
+  alternative layouts are offered (the old search skipped their turning circle check and then lost them).
+- **Smallest-room search about 3–5× faster.** Depth is found by halving instead of stepping, widths are scanned
+  coarse then refined, layout options are searched in parallel, and the lavatory wall scan is coarse-to-fine.
+  The rooms found are the same as before. In Revit: unisex about 12 s → 4 s, men's room with urinal about
+  31 s → 6 s; with placement steps set about 1 s; repeat settings come from the cache instantly.
+
+## 1.3.0 — 2026-12-05
+
+### Changed
+- **One window, two tabs: Check room and Create new.** ADA Restroom and Restroom Check open the same
+  modeless window; what you have selected picks the tab. A Room (or anything in one) opens **Check room**; a
+  generated restroom group opens **Create new** in edit mode; nothing selected opens **Create new**. Running
+  either button while the window is open re-routes it instead of opening a second one. After Place or Update
+  the window switches to Check room on the new room.
+  - Both tabs draw the plan with the same renderer: corridor at the bottom, items labelled, overall dimensions,
+    the selected item's centerline offset, and its clearance highlighted. Anything that fails a check is red.
+  - Click an item in the plan (or in the list, or select it in Revit) to see its size, clearances and checks.
+    On Check room a **Family : type** picker lists the model's types of the same category and host kind;
+    picking one swaps that element's type. On Create new it picks the family to place for that item.
+- **Revit-style window.** Both tabs use a Properties palette: a type selector at the top (what is selected,
+  and its Family : type), then the same category bars every time - Identity Data, Constraints, Fixtures,
+  Dimensions, Placement, Accessories, Model settings, Code checks, Analysis for the room; Constraints,
+  Dimensions, Code checks for an item; Dimensions and Hosted on this wall for a wall. Layout and preset chips
+  sit in ribbon-style panels; Place is the blue primary button; a status bar runs along the bottom.
+- **Zoom and pan the plan.** Mouse wheel zooms about the cursor, right- or middle-drag pans, double-click empty
+  space (or Zoom to fit) fits; + / - buttons in the view control bar under each plan.
+- **How to pass.** While a check fails, the palette shows the failures and a list of fixes, each one tried on
+  the rules first: let the layout place an item you moved, leave out what is in the way, swing the door the
+  other way, use another arrangement at this size, or resize to the smallest room where your choices pass.
+  Click one to apply it.
+- **The size follows your choices.** When the size is not held, items you place are part of the search: the
+  room is the smallest where the chosen arrangement and your placements pass (e.g. a dispenser moved to the
+  back wall grows the room just enough). Placements hold their distance from the corner you measured from
+  when the room is resized.
+- **Create new works like Check room: one large plan, options for what you click.** The decisions column is
+  gone; the plan is as big as on Check room, and the panel on the right shows what the selection needs:
+  - **Nothing selected - Room settings:** room type, corridor and door, WC side, lavatory, urinal, size,
+    placement, all items, model settings, and why the size is what it is.
+  - **An item:** include it or leave it out, its Family : type, its **host wall and centerline offset** (ft-in)
+    for the lavatory, urinal, mirror, baby station and wall accessories, "If no room", Reset to optimal, and
+    its checks. The WC, its grab bars and the toilet paper stay in the ADA corner (pick a layout to turn them).
+  - **A wall:** type the room's length or depth and press Enter: that wall moves, the size is held and the
+    layout re-flows inside it with the same arrangement. Lists what is on the wall.
+  - **Left-out items are drawn grey and dashed** where they would go; click one and tick Include to add it.
+  - **Layout chips** above the plan switch the whole arrangement at once (WC orientation, lavatory / urinal
+    wall, door swing) with the area each one costs; **preset chips** set the room type and the accessory set
+    (Basic accessories, Full commercial kit).
+  - Anything you place that breaks a rule turns red in the plan and in the item's checks.
+- **Place against a wall with offsets.** Besides picking 3 points, pick the corridor wall, then a point on the
+  room side near the end to measure from; the room starts the "along" offset from that end of the wall's
+  location line and the "off the wall" offset from its room-side face.
+- **Lengths in feet and inches.** Corridor clear width, size along the corridor and depth take Revit length
+  input (`7'-4"`, `7' 4`, `88"`, `7.5'`) and show in the project's units. Saved settings from older versions
+  (plain inches) are converted.
+- **New dialog, in decision order.** Plain step-by-step panel instead of the ODI card layout:
+  1. Corridor and door: corridor clear width, door leaf, swing (Auto / In / Out), rooms in a row.
+  2. WC left or right of the door (as you stand in the corridor).
+  3. Lavatory beside the WC, or wherever is smallest.
+  4. Urinal (men's room).
+  5. Accessories: each wall item says what to do when it has no room - **Grow room** or **Drop**.
+  - Model options (products, finishes, ceiling, base walls, pipes, DWV, your own families) sit in one fold-out.
+  - The plan preview is drawn as seen from the corridor (corridor at the bottom). The result panel gives the
+    size along the corridor x depth, **why each dimension is what it is** (the rule that fails 1" smaller), the
+    alternatives with their extra area (click one to use it), and the checks.
+- **Staged layout engine.** Door first, then WC, grab bars and dispensers, the switch at the door latch, the
+  lavatory, the urinal (where it costs least area), then accessories. The engine picks the WC orientation from
+  the corridor wall: facing the door, side-on in the far corner, or on the door wall.
+  - **Door swing**: in-swing whenever it complies; out-swing only when it is smaller and the corridor allows
+    it. The note under the swing choice says why, and flags a corridor violation when you force out-swing.
+- **Rules, not hard-coded steps.** Every item is a sprite (footprint, heights, clear zones, where it may sit);
+  the ADA / IBC / IPC checks are a list of rules run on the placed sprites. The same rules check a plan and a
+  room read back from the model.
+- **Door matches the planned leaf.** The door family you pick is placed at the leaf width the layout planned
+  (36" by default): the build and edit use a type of that family with that width (same height preferred), or
+  make one (e.g. `42" x 84"`); families with an instance width get it set. Before, the first type of the family
+  was placed as-is (often 30"), so the clearances assumed a door wider than the one in the model.
+- **Clearances are 2D detail items**: dashed outline, no fill (`ODI - ADA Clearance Detail`,
+  `ODI - ADA Turning Space 60 Detail`), placed in the floor plan of the room's level and kept out of the
+  group (detail items cannot be grouped). Row copies get their own; editing a restroom replaces them.
+  The old generic-model pads are no longer placed.
+- **Placing**: pick the start corner on the corridor wall, a point along that wall (the way the room or row
+  runs), and a point inside the room.
+
+### Added
+- **Target area**: enter the area you want; the tool says whether everything fits and, if not, which single
+  change gets there (leave out the urinal, lavatory on any wall, out-swing, drop an accessory), or all of
+  them together.
+- **Fit a given space** (along the corridor x depth): checks the layout in a space you already have.
+- **Edit keeps your changes.** On edit the placed room is read from the model (real footprints of the ODI
+  families and your own). Items you moved or swapped for your own family that still pass the rules are kept
+  where they are, and the update plans around them; items that break a rule are put back, with the reason.
+  "Keep the built size" (on by default) replaces the old Fixed size mode; untick it to re-optimize.
+- Baby changing station: the open table must stay out of the WC clearance and the other clear floor spaces;
+  the folded table is what counts for the door maneuvering clearance and the turning circle.
+
+## 1.2.0 — 2026-12-05
+
+### Added
+- **Edit a placed restroom.** Select a restroom group (or anything inside it) and click the button: the dialog
+  opens with that room's settings, the size fixed to the built size, and **Update** rebuilds it in place.
+  - Change fixtures, arrangement, door, accessories (tick / untick to add / remove), finishes, picked families,
+    pipes - or the size (type it, or switch to Optimum).
+  - **Walls move with the size**: walls standing past the room (side partition, end wall, front wall when the
+    depth changes) are moved; rooms after it in the row shift along (mirrored ones included), with their doors
+    and Room elements. A front wall shared with rooms that are not being updated is left alone (note).
+    Untick "Move the walls around it" to keep walls where they are.
+  - The room's door (tool-built or yours, in its front / side wall) slides to the new door position, or is
+    re-hosted when the door moves to another wall.
+  - **Update every copy** of the group (default; keeps each copy's place, rotation and mirroring) or only the
+    selected one (it gets its own group type).
+  - **Check before editing**: items missing from the group (deleted / excluded) and items moved by hand since
+    placing are listed; Update puts them back.
+  - Elements you added to the group yourself are kept in the new group.
+  - Restrooms placed before this version have no saved settings: size, room type, fixtures and accessories are
+    read from the model; the rest comes from the last-used dialog values.
+  - A row always grows away from the end where its first room was placed, whichever room (mirrored or not)
+    is edited; the replaced group type is removed once no copy uses it.
+  - A door shared by two rooms of the row (side-wall door in a partition) is adjusted once, with a note.
+- Each new group stores its settings (on the group type) and two frame-marker reference planes ("RR xxx -
+  frame U / V"); both copy with the group.
+- **Corridor** (Arrangement card): which walls face the corridor (front only, or front + the side wall opposite
+  the WC) and its clear width (default 60"). New checks:
+  - **Door opens onto the corridor** (IBC 1020). Rooms in a row share both side walls, so their door is always
+    in the front wall; a side-wall door in a row fails ("opens into the next room"). The preview shows the
+    corridor and, for a row, the shared side walls.
+  - **Corridor-side maneuvering clearance** (ADA 404.2.4): 48" deep push side for an in-swing door, 60" pull
+    side for an out-swing one, drawn in the corridor on the preview.
+  - **Out-swing door into the corridor** (IBC 1005.7.1): fully open it may take 7" max from the 44" required
+    width (a 36" leaf needs a 73" corridor or an alcove); mid-swing it must leave half.
+  - Replaces the old "verify corridor" warning.
+- Editing a restroom whose door stands in a side wall shared with the next room flags it before the dialog;
+  Update moves it to the front wall and gives each room its own door (same door type).
+- **DWV network** (Plumbing card, on by default): after placing or updating, the drains and vents of the whole
+  row are built as connected Revit pipes and fittings, outside the groups, ready to tie into the building sewer.
+  - Read from the model, not the dialog: every fixture's sanitary connector in the row's groups (single rooms,
+    rows, mirrored rooms, edited rooms) gives the outlet and direction.
+  - **Drain main** under the slab below the wet wall, sized for the row's DFU (IPC 710.1(2); 3" with a WC,
+    4" past two), never reduced downstream (704.2), sloped 1/4" or 1/8" per ft toward the chosen end
+    (704.1, 1/8" only for 3" and up). The open end is marked "Connect to building sewer" with its size and
+    invert; type the invert you have, or leave it blank to get the shallowest one that works.
+  - **Joins** (Table 706.3): risers over the main drop in through a wye and 1/8 bend; risers in a side wall
+    share one under-slab line that leaves the main through a wye in plan, each riser joining it by its own wye;
+    fixture drains enter their riser through a sanitary tee (horizontal to vertical only).
+  - **Trap arms** (909.1 / 909.2) checked for length and fall; a riser too close to the fixture for the tee is
+    set deeper into the wall, with a note to check the wall cavity. Back-to-back fixtures share one riser
+    through a double fitting (common vent, 908.2; never two WCs); a partition too thin for it fails with the
+    depth it needs.
+  - **Vents**: each riser continues up as the fixture's vent to a header 6" min above the highest flood rim
+    (905.4), graded to drip back (905.2), and one vent riser to the building vent / VTR sized by Table 906.1
+    (the developed length to the VTR is an input).
+  - **Cleanouts** (708.1): at the upper end of the main and near the building-sewer connection, with plugs.
+  - **System settings**: picks the project's DWV pipe type (or the one you choose), checks its routing
+    preferences (bends, sanitary tee, reducer, plug), adds the 1/8" and 1/4" per ft slopes to Pipe Settings
+    when missing, and makes the Sanitary / Vent system types if the project lacks them. When back-to-back
+    fixtures need a cross the type does not have, a copy "ODI - DWV" adds one (your type stays unchanged).
+  - **Systems**: drains form one Sanitary system and vents one Vent system. Revit cannot keep a loop
+    (riser - main - riser - header) in one system, so the vent pipe starts on the top hub of each sanitary tee
+    without being connected to it. Everything is tagged `ROLE=dwv_*` in Comments.
+  - Wyes are a generated parametric family, **ODI - Wye - DWV** (45 deg, reducing branch), placed and turned by
+    the tool - Revit's routing preferences cannot use a wye as a junction.
+  - Updating a room rebuilds its row's network. The rough-in option keeps the CW / HW stubs; sanitary and vent
+    stubs are only drawn when the DWV network is off.
+  - Supply rough-in pipes now use a water pipe type (copper / PEX / domestic) rather than the first type found.
+
+### Fixed
+- Rooms placed in a row (with or without mirroring) could get a side-wall door in the shared partition,
+  opening from one restroom into the other, and still pass every check.
+
+## 1.1.0 — 2026-12-05
+
+### Added
+- **Supply air grille** option (ceiling, Air Terminals category, 8" duct connector). Sized at 80 % of the
+  exhaust so the room stays negative (IMC 403.2.1); placed near the door, away from the exhaust fan and lights.
+- **Fire alarm visual strobe** option (Fire Alarm Devices, lens 80"-96" AFF per NFPA 72 18.5.5).
+- **Room element** per restroom (named RESTROOM, upper limit at the ceiling), outside the groups.
+- **Ceiling occupancy sensor** option (dual technology; sees past an in-swing door).
+- **Emergency light** option: battery unit over the door; IBC 1008.3.3 check (required over 300 sf).
+- **Baby changing station rule**: the wall above it stays clear (nothing mounted over the table) and the hand
+  dryer stays 18" min to the side; new check "ADA 308 / mfr". The old allocator only checked heights, so a
+  dryer could land directly above the station.
+- **Floor drain rough-in**: 2" waste below the floor to the wet wall, vent stub, and a 1/2" trap primer line
+  from the lavatory cold water; the drain family has a trap-primer inlet connector.
+- **Power connectors** on the hand dryer, GFCI, switch, ceiling sensor, emergency light, troffer and exhaust fan.
+- Notes: receptacle and dryer circuits, lighting control, exhaust interlock, floor slope 1:48 max at the drain.
+- **Mirror privacy rule** (on by default, checkbox under Accessories): the mirror may not sit on the wall
+  opposite the door within 12" of the door opening. The optimizer plans around it (default unisex room goes
+  from 7'-7" x 5'-6" to 5'-10" x 7'-4", +1.1 sf, lavatory and mirror on the side wall).
+- **Family reuse**: a family already in the project is used without reloading; `_Resources` is read only when
+  the project lacks it; generation happens only when neither has it (or after a version bump). Families whose
+  Manufacturer is not `ODI Generic` (manufacturer content, or an ODI family you edited and re-marked) are
+  always used as-is and never overwritten, in the project or in `_Resources`.
+- **Family picker** ("FAMILIES - use your own"): for every family the current layout uses, choose any loaded
+  family type (same category, Specialty Equipment or Generic Models) instead of the ODI one. Choices are saved
+  by family and type name, so they carry to other projects that have the same families.
+  - Level-based families are rotated to face the room; wall-hosted ones go on the finish wall (flipped to face
+    in); face-based ones on the finish-wall face, or on a reference plane at the wall face when there is no
+    finish wall.
+  - Each is then fitted from its real geometry: centred on the planned spot, back on the wall face, bottom at
+    the planned mounting height (fixtures keep their own heights; ceiling items are centred).
+  - Notes when a pick is wider or deeper than planned, projects over 4" (ADA 307.2), sits recessed in the wall,
+    or needs a host that isn't there.
+  - Picked families are not generated or loaded from `_Resources`; the run summary lists them.
+- Revit's `.0001.rfa` backup copies are removed after a generated family is saved to `_Resources`.
+- Notes: exhaust not recirculated, make-up air, in-wall blocking (ADA 609.8), cleanouts (IPC 708),
+  pipe insulation (ADA 606.5), tempered water (IPC 416.5).
+
+### Changed
+- Generated families are now **parametric**:
+  - wall-mounted accessories (dispensers, mirror, dryer, hook, baby station, switch, GFCI, sign, strobe):
+    `Width`, `Projection`, `Height` (type) and `Mounting Height` (instance, bottom AFF);
+  - ceiling devices (troffer, exhaust fan, supply grille): `Width`, `Length`, `Height` (type);
+  - grab bar `Length` and clear-floor-space `Width` / `Depth` as before.
+  Fixture bodies (WC, lavatories, urinal, floor drain) stay fixed placeholders - swap in manufacturer families.
+- Families carry `ODI Family Version` (= 3). Older loaded or `_Resources` families are rebuilt and reloaded
+  over the old ones on the next run (placed instances stay; type values reset to the new defaults).
+- Exhaust fan has a 6" exhaust-air duct connector.
+
+## 1.0.0 — 2026-12-05
+
+First release, in the new **Restrooms** pulldown (01_MODELING panel, next to Walk-In Coolers).
+
+### What it does
+- Single-user restroom: **unisex / family**, **men** (optional urinal), **women** (napkin disposal).
+- **Optimum** mode finds the smallest-area layout that passes every check, across lavatory positions
+  (wet wall / facing the WC), door positions (front far / front WC side / side wall) and swings (in / out).
+  **Fixed** mode checks a given clear size and picks the best arrangement.
+- Live dialog: plan preview (fixtures, WC clearance, lavatory/urinal clear floor, door swing +
+  maneuvering clearance, 60" turning circle), ADA check list with section numbers, plumbing and MEP notes.
+- Builds one Group per room: thin **finish walls** set inside the picked base-wall faces (finish + base
+  walls form the finished room), floor finish, ceiling, fixtures with pipe connectors, grab bars, accessories,
+  ADA clearance pads (subcategory `ADA Clearance`), 60" turning circle, named reference planes, lights,
+  exhaust fan, plumbing rough-in (sanitary, vent, CW, HW) sized from the IPC calculation.
+- **Rooms in a row**: copies the group (same group type) along the wet wall at finish + partition pitch,
+  optionally mirroring every other room. Optional base walls + doors for fresh models are built once for the
+  row, outside the groups.
+- Families: 24 basic ODI families are generated from the Generic Model template on first use and saved to
+  `Restrooms.pulldown/_Resources`; later runs and other projects load them from there.
+
+### Rules engine
+- `lib/adarestroom` (pure Python, CPython-testable): `catalog.py` (ADA/IPC/IMC values),
+  `layout.py` (templates, checks, optimizer), `plumbing.py` (DFU, WSFU, pipe sizes, pressure).
+- Tests: `python dev_tools/verify_adarestroom.py`.
+
+### Known limits
+- Single-user rooms only; multi-stall rooms (60"x59" accessible stall + ambulatory stalls) are not built yet.
+- Rough-in pipes are separate segments (no fittings); connect them with Revit's routing tools. (1.2.0: drains
+  and vents are a connected network; supplies are still stubs.)
+- Out-swing doors: the corridor-side maneuvering clearance is flagged as a warning, not checked.
+- Pick order: 1) wet-wall / grab-bar-wall corner at the base-wall faces, 2) a point along the wet wall,
+  3) a point on the room side.
+- Verify all values against the adopted local code and manufacturer cut sheets before issuing drawings.

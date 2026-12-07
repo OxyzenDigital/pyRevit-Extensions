@@ -1,0 +1,2526 @@
+# -*- coding: utf-8 -*-
+"""The "Create new" tab of the ADA Restroom window: a staged, rules-based layout for a new single-user
+restroom (or a placed one being edited), drawn with the same plan as the Check tab, and placed / updated in
+the model from Revit's API context. (Revit / IronPython.)"""
+
+import traceback
+
+import clr
+clr.AddReference("System")
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
+
+from System import Action, TimeSpan
+from System.Threading import Thread, ThreadStart
+from System.Windows import Thickness
+from System.Windows import FontWeights, GridLength, TextWrapping, VerticalAlignment, Visibility
+from System.Windows.Controls import Button, CheckBox, ColumnDefinition, ComboBox, Grid, TextBlock
+from System.Windows.Media import SolidColorBrush
+from System.Windows.Media import Color as WColor
+from System.Windows.Threading import DispatcherTimer
+
+from Autodesk.Revit.DB import (
+    BuiltInCategory,
+    FamilySymbol,
+    FilteredElementCollector,
+    Level,
+    Wall,
+    WallKind,
+    WallType,
+    XYZ,
+)
+from Autodesk.Revit.DB.Architecture import Room, RoomTag
+from Autodesk.Revit.Exceptions import OperationCanceledException
+from Autodesk.Revit.UI import TaskDialog
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+
+from pyrevit import forms, script, HOST_APP
+
+from adarestroom import catalog as C
+from adarestroom import layout as L
+from adarestroom import plumbing as P
+from adarestroom import builder as B
+from adarestroom import families as F
+from adarestroom import edit as E
+from adarestroom import editmath as EM
+from adarestroom import dwv as DWV
+from adarestroom import modelscene as MS
+from adarestroom import planview as PV
+from adarestroom import roomscene as RS
+from adarestroom import rules as R
+from adarestroom import prepare as PF
+from adarestroom import sprites as SP
+from adarestroom import standards as ST
+
+import copy
+
+import System
+
+NL = "\n"
+ACC_CHOICES = [
+    ("grab_vert", "Vertical grab bar (A117.1)", False),
+    ("napkin", "Sanitary napkin disposal", None),
+    ("seat_cover", "Seat cover dispenser", False),
+    ("mirror", "Mirror", True),
+    ("soap", "Soap dispenser", True),
+    ("towel", "Paper towel dispenser", True),
+    ("dryer", "Hand dryer", False),
+    ("hook", "Coat hook", True),
+    ("baby", "Baby changing station", False),
+    ("switch", "Occupancy sensor wall switch", True),
+    ("occ_ceiling", "Ceiling occupancy sensor", False),
+    ("gfci", "GFCI receptacle", True),
+    ("sign", "ADA room sign (exterior)", True),
+    ("strobe", "Fire alarm visual strobe", False),
+    ("emergency", "Emergency light (battery unit)", False),
+    ("supply", "Supply air grille (ceiling)", False),
+]
+WC_CL_OPTS = [C.Option("18", u'18" (max transfer space)', value=18.0),
+              C.Option("17", u'17"', value=17.0),
+              C.Option("16", u'16"', value=16.0)]
+
+
+def get_level(doc):
+    v = doc.ActiveView
+    if v is not None and getattr(v, "GenLevel", None) is not None:
+        return v.GenLevel
+    levels = sorted(FilteredElementCollector(doc).OfClass(Level), key=lambda l: l.Elevation)
+    return levels[0] if levels else None
+
+
+def symbol_options(doc, bic, prefer=()):
+    opts = []
+    for s in FilteredElementCollector(doc).OfCategory(bic).OfClass(FamilySymbol):
+        opts.append(C.Option(str(B.eid_val(s.Id)), u"{0} : {1}".format(s.FamilyName, B.elem_name(s)), symbol=s))
+    opts.sort(key=lambda o: o.Label)
+    for kw in prefer:
+        for i, o in enumerate(opts):
+            if kw in o.Label.lower():
+                opts.insert(0, opts.pop(i))
+                return opts
+    return opts
+
+
+def wall_type_options(doc):
+    opts = []
+    for wt in FilteredElementCollector(doc).OfClass(WallType):
+        if wt.Kind == WallKind.Basic and not B.elem_name(wt).startswith("ODI - RR Finish"):
+            opts.append(C.Option(str(B.eid_val(wt.Id)), u"{0} ({1})".format(B.elem_name(wt), C.fmt_ft_in(wt.Width * 12.0)),
+                                 wall_type=wt))
+    opts.sort(key=lambda o: o.Label)
+    for i, o in enumerate(opts):
+        if "interior" in o.Label.lower() and ("4 7/8" in o.Label or "partition" in o.Label.lower()):
+            opts.insert(0, opts.pop(i))
+            break
+    return opts
+
+
+def _f(text, default):
+    try:
+        return float(str(text).strip())
+    except Exception:
+        return default
+
+
+def brush(r, g, b, a=255):
+    return SolidColorBrush(WColor.FromArgb(a, r, g, b))
+
+
+# ---------------------------------------------------------------------------
+# Window
+# ---------------------------------------------------------------------------
+WALL_ACC = ("napkin", "seat_cover", "mirror", "soap", "towel", "dryer", "hook", "baby", "switch", "gfci", "strobe",
+            "emergency")             # wall items that can be set to "drop if no room"
+DROP_OPTS = [C.Option("grow", u"Grow room"), C.Option("drop", u"Drop")]
+PV_KINDS = {SP.FIXTURE: u"Plumbing fixture", SP.ACCESSORY: u"Accessory", SP.BAR: u"Grab bar",
+            SP.EXTERIOR: u"Outside the room", SP.CEILING: u"Ceiling device", SP.FLOOR: u"Floor"}
+
+
+LENGTH_KEYS = ("tbCorridorW", "tbHingeOff", "tbAlong", "tbDeep", "tbOffAlong", "tbOffDepth")   # feet-inches (Revit's input)
+LENGTH_MAX = {"tbAlong": 360.0, "tbDeep": 360.0, "tbHingeOff": C.HINGE_OFF_MAX}   # a held size past 30' is a typo (120 = 120 ft)
+LENGTH_MIN = {"tbHingeOff": C.HINGE_OFF_MIN}
+BARE_INCHES = ("tbHingeOff",)        # a bare number typed here is inches, not feet
+LENGTH_DEFAULTS = {"tbCorridorW": 60.0, "tbHingeOff": C.HINGE_RETURN, "tbAlong": 84.0, "tbDeep": 78.0, "tbOffAlong": 0.0, "tbOffDepth": 0.0}
+
+# Items the user can move to another wall / offset (the engine places them from a pin). The WC, its grab
+# bars and the toilet paper are fixed by ADA 604 to the WC corner; the sign sits outside by the latch.
+PINNABLE = ("lav", "urinal", "mirror", "baby", "napkin", "seat_cover", "switch", "soap", "towel", "dryer", "gfci",
+            "hook", "emergency", "strobe")
+CEILING_ACC = ("occ_ceiling", "supply")
+VWALL_LABELS = [("back", u"Back wall (facing the door)"), ("left", u"Left wall"), ("right", u"Right wall"),
+                ("door", u"Door wall (inside face)")]
+VWALL_NAME = dict(VWALL_LABELS)
+# Placement steps, in the order things are placed (seen from the corridor). "auto" = the smallest room.
+STEP_DOOR = [("auto", u"Auto"), ("left", u"Left end of the wall"), ("right", u"Right end of the wall")]
+STEP_WC = [("auto", u"Auto"), ("facing", u"Facing the door"), ("side", u"On a side wall"),
+           ("door", u"On the door wall")]
+_STEP_WALLS = [("back", u"Facing the door"), ("left", u"Left wall"), ("right", u"Right wall"), ("door", u"Door wall")]
+STEP_LAV = [("auto", u"Auto"), ("beside", u"Beside the WC")] + _STEP_WALLS
+STEP_URINAL = [("none", u"None"), ("auto", u"Auto")] + _STEP_WALLS
+STEP_COMBOS = (("cbStepDoor", STEP_DOOR, "door"), ("cbStepWc", STEP_WC, "wc"), ("cbStepLav", STEP_LAV, "lav"),
+               ("cbStepUrinal", STEP_URINAL, "urinal"))
+BASIC_ACC = ("mirror", "soap", "towel", "switch", "sign", "gfci", "hook")
+CHIP_ON = (219, 234, 254)
+CHIP_ON_EDGE = (59, 130, 246)
+
+
+class CreateTab(object):
+    """Drives the Create new tab of the ADA Restroom window (`app`, a RestroomApp). The controls live in the
+    app's XAML; this class fills them, recomputes the layout off the UI thread, draws it and places it."""
+
+    def __init__(self, app, doc, resources_dir):
+        self.app = app
+        self.w = app
+        self.doc = doc
+        self.resources_dir = resources_dir
+        self.cfg_store = script.get_config("ada_restroom")
+        try:
+            self.store = dict(getattr(self.cfg_store, "last", {}) or {})
+        except Exception:
+            self.store = {}
+        self.edit = None                    # E.Info when editing a placed restroom
+        self.edit_in_row = False            # editing: the room has a neighbour sharing a side wall
+        self.edit_alike = 1                 # editing: how many restrooms were built alike
+        self.edit_problems = []
+        self.reading = None                 # modelscene.read(): what stands in the placed room (edit)
+        self.review = None                  # modelscene.review() of it
+        self.level = get_level(doc)
+        self.layout = None
+        self.best = None
+        self.calc = None
+        self.res = None
+        self.alts = []
+        self._try_off = ()                  # hinge side offsets 'Smallest passing room' also tries
+        self.pick = None
+        self.sel_key = None                 # item key / "door" / "wall:<canonical wall>" selected in the plan
+        self.user_pins = {}                 # key -> {vwall, off, w, d, z0, z1}: items the user placed
+        self.ghosts = []                    # sprite insts of the items left out (drawn grey)
+        self._gen = 0
+        self._computing = False
+        self._busy = False
+        self._filling = True
+        try:
+            self.units = doc.GetUnits()
+        except Exception:
+            self.units = None
+
+        f = app.FindName
+        self.c = dict((n, f(n)) for n in (
+            "rbUnisex", "rbMen", "rbWomen", "tbCorridorW", "tbHingeOff", "txtHingeNote", "cbDoorLeaf", "tbCount", "chkMirror",
+            "rbSwingAuto", "rbSwingIn", "rbSwingOut", "txtSwingNote", "rbWcLeft", "rbWcRight",
+            "rbLavBeside", "rbLavAuto", "chkUrinal", "txtUrinalHint", "accPanel",
+            "chkTarget", "tbTarget", "chkFitSpace", "tbAlong", "tbDeep", "expModel",
+            "cbWC", "cbWcCl", "cbLav", "cbUrinal", "chkFloorDrain", "chkMirrorPrivacy",
+            "cbWallFinish", "cbFloorFinish", "cbCeiling", "cbCeilingH", "cbLight",
+            "chkBaseWalls", "cbBaseWall", "cbDoorFamily", "tbPartition", "chkClearances", "chkRefPlanes", "chkRoom",
+            "chkShowFams", "txtFamHint", "famPanel",
+            "chkPipes", "tbPsi", "tbElev", "tbLoss", "chkDwv", "gridDwv", "cbDwvOutlet", "tbInvert", "cbDwvSlope",
+            "tbVentRun", "cbDwvPipeType",
+            "txtHeadline", "txtSub", "cvPlan", "lbWhy", "pnlTarget", "lbTarget", "txtChecks", "expChecks",
+            "lbChecks", "lbPlumbing", "lbNotes", "statusLabel", "btnCancel", "btnPlace",
+            "editPanel", "txtEditInfo", "chkSizeLock", "chkKeepMine", "chkAllCopies", "chkMoveWalls", "btnNewInstead",
+            "pnlSel", "txtSelName", "txtSelKind", "txtSelDims", "txtSelZones", "pnlSelFam", "cbSelFam",
+            "lbSelChecks", "pnlThemes", "pnlPresets", "btnRoomSettings", "pnlRoom", "chkSelInclude",
+            "pnlSelPlace", "cbSelWall", "txtSelOffFrom", "tbSelOff", "btnSelReset", "pnlSelDrop", "cbSelDrop",
+            "txtSelHint", "pnlWall", "txtWallInfo", "pnlFix", "txtFixHead", "spFixes",
+            "btnFit", "btnZoomIn", "btnZoomOut", "txtWallDim", "tbWallDim",
+            "btnWallFree", "lbWallItems", "rbPlacePick", "rbPlaceWall", "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom",
+            "txtPickRoom", "gridPlaceWall", "tbOffAlong", "tbOffDepth",
+            "expItems", "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtStepDoor", "txtStepWc",
+            "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest"))
+        c = self.c
+        c["cbWC"].ItemsSource = C.WATER_CLOSETS
+        c["cbWcCl"].ItemsSource = WC_CL_OPTS
+        c["cbLav"].ItemsSource = C.LAVATORIES
+        c["cbUrinal"].ItemsSource = C.URINALS
+        c["cbDoorLeaf"].ItemsSource = C.DOOR_WIDTHS
+        for name, opts, _k in STEP_COMBOS:
+            c[name].ItemsSource = [C.Option(k, v) for k, v in opts]
+            c[name].SelectedIndex = 0
+        c["cbWallFinish"].ItemsSource = C.WALL_FINISHES
+        c["cbFloorFinish"].ItemsSource = C.FLOOR_FINISHES
+        c["cbCeiling"].ItemsSource = C.CEILINGS
+        c["cbCeilingH"].ItemsSource = C.CEILING_HEIGHTS
+        c["cbLight"].ItemsSource = [C.Option("odi", u"ODI - LED Troffer 2x2 (generated)", symbol=None)] + symbol_options(
+            doc, BuiltInCategory.OST_LightingFixtures, prefer=("troffer", "2x2", "led"))
+        c["cbBaseWall"].ItemsSource = wall_type_options(doc)
+        doors = symbol_options(doc, BuiltInCategory.OST_Doors, prefer=("single-flush", "single flush", "single"))
+        c["cbDoorFamily"].ItemsSource = doors or [C.Option("none", u"No door families loaded", symbol=None)]
+        c["cbDwvOutlet"].ItemsSource = C.DWV_OUTLETS
+        c["cbDwvSlope"].ItemsSource = C.DWV_SLOPES
+        try:
+            ptypes = [C.Option(n, n) for n in DWV.pipe_type_names(doc)]
+        except Exception:
+            ptypes = []
+        c["cbDwvPipeType"].ItemsSource = ptypes or [C.Option("", u"No pipe types in the project")]
+
+        self.acc_boxes, self.acc_drop = {}, {}
+        for key, label, default in ACC_CHOICES:
+            g = Grid()
+            c0, c1 = ColumnDefinition(), ColumnDefinition()
+            c1.Width = GridLength(96.0)
+            g.ColumnDefinitions.Add(c0)
+            g.ColumnDefinitions.Add(c1)
+            cb = CheckBox()
+            cb.Content = label
+            g.Children.Add(cb)
+            self.acc_boxes[key] = cb
+            if key in WALL_ACC:
+                dd = ComboBox()
+                dd.DisplayMemberPath = "Label"
+                dd.ItemsSource = DROP_OPTS
+                dd.SelectedIndex = 0
+                dd.Margin = Thickness(0, 1, 0, 1)
+                Grid.SetColumn(dd, 1)
+                g.Children.Add(dd)
+                self.acc_drop[key] = dd
+            c["accPanel"].Children.Add(g)
+
+        # "Use your own" family choices: ODI family name -> "Family : Type" (kept across projects by name)
+        self.specs = F.SPECS
+        self._sym_cache = {}
+        self.fam_sel = {}
+        self.space = None             # an existing room to place in (roomscene.read_space)
+        self._fam_rows_key = None
+        self.fam_combos = {}
+
+        self.plan = PV.PlanCanvas(c["cvPlan"], self._plan_clicked)
+        self._wire(None)
+        for k in LENGTH_KEYS:
+            c[k].LostFocus += self._length_tidy
+        c["btnCancel"].Click += self._cancel
+        c["btnPlace"].Click += self._place
+        c["btnNewInstead"].Click += lambda s, e: self.start_new()
+        c["cbSelFam"].SelectionChanged += self._sel_fam_picked
+        # context panel (item / wall / room)
+        c["cbSelWall"].ItemsSource = [C.Option(k, v) for k, v in VWALL_LABELS]
+        c["cbSelDrop"].ItemsSource = DROP_OPTS
+        c["btnRoomSettings"].Click += lambda s, e: self.select(None)
+        c["btnFit"].Click += lambda s, e: self.plan.zoom_fit()
+        c["btnZoomIn"].Click += lambda s, e: self.plan.zoom_by(1.25)
+        c["btnZoomOut"].Click += lambda s, e: self.plan.zoom_by(1.0 / 1.25)
+        c["chkSelInclude"].Checked += self._sel_include
+        c["chkSelInclude"].Unchecked += self._sel_include
+        c["cbSelWall"].SelectionChanged += self._sel_wall_picked
+        c["tbSelOff"].KeyUp += self._sel_off_key
+        c["tbSelOff"].LostFocus += lambda s, e: self._sel_off_apply()
+        c["btnSelReset"].Click += self._sel_reset
+        c["cbSelDrop"].SelectionChanged += self._sel_drop_picked
+        c["tbWallDim"].KeyUp += self._wall_dim_key
+        c["btnWallFree"].Click += self._wall_free
+        c["btnSmallest"].Click += self._smallest
+        c["lbWallItems"].SelectionChanged += self._wall_item_picked
+        for k in ("rbPlacePick", "rbPlaceWall", "rbPlaceRoom"):
+            c[k].Checked += self._place_mode
+        c["btnPickRoom"].Click += self._pick_room
+        for name, _o, _k in STEP_COMBOS:
+            c[name].SelectionChanged += self._step_changed
+        self._build_presets()
+
+        self.timer = DispatcherTimer()
+        self.timer.Interval = TimeSpan.FromMilliseconds(300)
+        self.timer.Tick += self._tick
+        self.load_store(self.store)
+        self._filling = False
+
+    # -- settings ----------------------------------------------------------------
+    def load_store(self, st):
+        """Put saved settings (last use, or a placed restroom's) into the controls."""
+        self._filling = True
+        try:
+            c = self.c
+            self.store = dict(st)
+            for key in COMBO_KEYS:
+                items = list(c[key].ItemsSource or [])
+                idx = 0
+                saved = st.get(STORE_KEYS[key])
+                for i, o in enumerate(items):
+                    if saved is not None and o.Key == saved:
+                        idx = i
+                c[key].SelectedIndex = idx if items else -1
+            rt = st.get("room_type", "unisex")
+            c["rbMen" if rt == "men" else ("rbWomen" if rt == "women" else "rbUnisex")].IsChecked = True
+            sw = st.get("swing", "auto")
+            c["rbSwingIn" if sw == "in" else ("rbSwingOut" if sw == "out" else "rbSwingAuto")].IsChecked = True
+            c["rbWcLeft" if st.get("hand") == "left" else "rbWcRight"].IsChecked = True
+            c["rbLavAuto" if st.get("lav_mode") == "auto" else "rbLavBeside"].IsChecked = True
+            legacy = {"lav": "beside" if st.get("lav_mode") == "beside" else "auto",
+                      "urinal": "auto" if st.get("chkUrinal") else "none"}
+            for name, opts, k in STEP_COMBOS:
+                want = st.get("step_" + k) or legacy.get(k, "auto")
+                keys = [o[0] for o in opts]
+                c[name].SelectedIndex = keys.index(want) if want in keys else 0
+            old_inches = not st.get("len_ftin")
+            for key in TEXT_KEYS:
+                v = st.get(key)
+                if key in LENGTH_KEYS:
+                    inches = None
+                    if v:
+                        inches = (C.parse_ft_in(v, bare="in") if old_inches else self.field_length(key, v))
+                    c[key].Text = self.format_length(inches if inches else LENGTH_DEFAULTS[key])
+                elif v:
+                    c[key].Text = v
+            for key in CHECK_KEYS:
+                v = st.get(key)
+                if v is not None:
+                    c[key].IsChecked = bool(v)
+            saved_acc = st.get("acc")
+            saved_drop = set(st.get("acc_drop") or ())
+            for key, label, default in ACC_CHOICES:
+                self.acc_boxes[key].IsChecked = ((key in saved_acc) if saved_acc is not None else
+                                                 (True if default is None else default))
+                if key in self.acc_drop:
+                    self.acc_drop[key].SelectedIndex = 1 if key in saved_drop else 0
+            self.fam_sel = dict(st.get("fam_subs") or {})
+            self._fam_rows_key = None
+            self.user_pins = dict(st.get("user_pins") or {})
+            c[{"wall": "rbPlaceWall", "pick": "rbPlacePick"}.get(st.get("place_mode"), "rbPlaceRoom")].IsChecked = True
+        finally:
+            self._filling = False
+
+    def start_new(self):
+        """Create mode: a new restroom with the last-used settings."""
+        self.edit, self.reading, self.review, self.edit_in_row = None, None, None, False
+        self.space = None
+        try:
+            last = dict(getattr(self.cfg_store, "last", {}) or {})
+        except Exception:
+            last = {}
+        self.pick = None
+        self.sel_key = None
+        self.load_store(last)
+        c = self.c
+        self.select(None)
+        c["editPanel"].Visibility = Visibility.Collapsed
+        c["btnPlace"].Content = u"Place…"
+        self.app.tabCreate.Header = u"  Create new  "
+        for k in EDIT_LOCKED:
+            c[k].IsEnabled = True
+        self._sync_enabled()
+        self.recompute()
+
+    def start_edit(self, eid):
+        """Edit mode for the placed restroom element `eid` belongs to (call in Revit API context: reads the
+        model). It starts from what stands there now: the real walls, door and items, whoever placed them."""
+        doc, level = HOST_APP.doc or self.doc, self.level
+        infos = E.all_infos(doc, level)
+        info = E.find(doc, eid, infos)
+        if info is None:
+            forms.alert(u"The position of this restroom can't be read back: its frame markers and its back / side "
+                        u"finish walls are gone. Check room still checks it.")
+            return False
+        shared = E.shared_wall_doors(doc, info, infos)
+        try:
+            last = dict(getattr(self.cfg_store, "last", {}) or {})
+        except Exception:
+            last = {}
+        st = dict(info.settings) if info.settings else E.legacy_settings(info, last)
+        st["tbCount"] = "1"
+        st.setdefault("len_ftin", (info.settings or {}).get("len_ftin", False))
+        rd = MS.read(doc, info)
+        self.edit_problems = []
+        self._as_built(st, info, rd)
+        self.edit, self.space = info, None
+        self.edit_alike = len(E.alike(info, infos))
+        self.edit_in_row = E.in_row(doc, info, infos)
+        self.pick = tuple(st.get("tpl") or ()) or None
+        self.sel_key = None
+        self.reading = rd
+        self.load_store(st)
+        self.user_pins = {}                 # the model's own changes come in as review pins
+        try:
+            cfg = self.config(pins=False)
+            self.review = MS.review(rd, info, cfg, _plan_of(cfg, info, st.get("tpl")).door)
+        except Exception:
+            self.review = None
+            self.edit_problems.append(u"Your changes could not be reviewed:\n" + traceback.format_exc())
+        if shared:
+            self.edit_problems.append(
+                u"Door {0} opens into the next room (side wall shared with the neighbouring restroom): Update "
+                u"moves it to the corridor wall and gives each room its own door.".format(
+                    u", ".join(str(B.eid_val(d.Id)) for d in shared)))
+        self._dispatch(self._setup_edit)
+        return True
+
+    def _as_built(self, st, info, rd):
+        """Bring saved settings up to what stands in the room: the door as it is, accessories you removed left
+        out, accessories of your own ticked."""
+        say = self.edit_problems.append
+        self._door_at = None                # (offset shown, real one): a door further from the corner than one can type
+        bw, bd = info.built
+        if abs(info.W - bw) > 0.25 or abs(info.D - bd) > 0.25:
+            say(u"Walls moved: now {0} x {1}, placed {2} x {3}.".format(
+                C.fmt_ft_in(info.W), C.fmt_ft_in(info.D), C.fmt_ft_in(bw), C.fmt_ft_in(bd)))
+        if rd.door is not None:
+            pos, swing, leaf, off = MS.door_choice(rd.door, info.W, info.D)
+            tpl = list(st.get("tpl") or ())
+            was = st.get("door") or {}
+            if len(tpl) == 4 and not (tpl[1] == pos and tpl[2] == swing and abs(
+                    off - (was.get("off") or C.HINGE_RETURN)) < 0.25 and abs(leaf - (was.get("leaf") or leaf)) < 0.25):
+                say(u'Door as it stands is used: {0} wall, swings {1}, hinge side {2:g}" from the corner.'.format(
+                    rd.door["wall"], swing, round(off, 1)))
+            if len(tpl) == 4:
+                tpl[1], tpl[2] = pos, swing
+                st["tpl"] = tpl
+            else:
+                st["door_pos"] = pos
+            st["swing"] = swing
+            held = min(max(off, C.HINGE_OFF_MIN), C.HINGE_OFF_MAX)
+            if abs(held - off) > 0.25:
+                self._door_at = (held, off)
+                say(u'The door stays {0:g}" from the corner, unless you type another hinge side offset ({1:g}" to '
+                    u'{2:g}").'.format(round(off, 1), C.HINGE_OFF_MIN, C.HINGE_OFF_MAX))
+            st["tbHingeOff"] = self.format_length(held)
+            if not st.get("len_ftin"):
+                st["tbHingeOff"] = u"{0:g}".format(held)
+            keys = [o.Key for o in C.DOOR_WIDTHS if abs(o.leaf - leaf) < 0.5]
+            if keys:
+                st["door_leaf"] = keys[0]
+            else:
+                say(u'The door\'s {0:g}" leaf is not one the tool plans with: pick the nearest size.'.format(round(leaf, 1)))
+        acc = set(st.get("acc") or ())
+        gone = [k for k in rd.missing if k in EM.ROLE_TO_ACC]
+        acc -= set(EM.ROLE_TO_ACC[k] for k in gone)
+        acc |= set(EM.ROLE_TO_ACC[k] for k in rd.mine if k in EM.ROLE_TO_ACC)
+        if st.get("acc") is not None:
+            st["acc"] = sorted(acc)
+        if gone:
+            say(u"You removed (left out; tick to put back): " + u", ".join(_role_label(k) for k in gone))
+        back = [k for k in rd.missing if k not in gone and k != "urinal"]
+        if "urinal" in rd.missing:
+            st["chkUrinal"], st["step_urinal"] = False, "none"
+            say(u"You removed the urinal: left out (Placement, step 4, puts it back).")
+        if "floor_drain" in back:
+            back.remove("floor_drain")
+            st["chkFloorDrain"] = False
+            say(u"You removed the floor drain: left out (tick to put back).")
+        if back:
+            say(u"Missing, put back by the update: " + u", ".join(_role_label(k) for k in back))
+
+    def _dispatch(self, fn):
+        try:
+            if self.app.Dispatcher.CheckAccess():
+                fn()
+            else:
+                self.app.Dispatcher.BeginInvoke(Action(fn))
+        except Exception:
+            pass
+
+    # -- lengths (feet-inches, as Revit's length inputs) ---------------------------------------
+    def parse_length(self, text):
+        """Inches from what was typed, read with Revit's own length parser (project units); a bare number
+        follows the project's length unit (feet in a feet-inch project)."""
+        t = (text or u"").strip()
+        if not t:
+            return None
+        if self.units is not None:
+            try:
+                from Autodesk.Revit.DB import SpecTypeId, UnitFormatUtils
+                import clr as _clr
+                out = _clr.Reference[float]()
+                if UnitFormatUtils.TryParse(self.units, SpecTypeId.Length, t, out):
+                    return float(out.Value) * 12.0
+            except Exception:
+                pass
+        return C.parse_ft_in(t)
+
+    def format_length(self, inches):
+        if inches is None:
+            return u""
+        if self.units is not None:
+            try:
+                from Autodesk.Revit.DB import SpecTypeId, UnitFormatUtils
+                return UnitFormatUtils.Format(self.units, SpecTypeId.Length, inches / 12.0, False)
+            except Exception:
+                pass
+        return C.fmt_ft_in(inches)
+
+    def field_length(self, key, text):
+        """Inches typed in field `key`, held to the field's range; None when it is not a length."""
+        v = None
+        if key in BARE_INCHES:
+            try:
+                v = float((text or u"").strip())
+            except ValueError:
+                pass
+        if v is None:
+            v = self.parse_length(text)
+        if v is None or v <= 0:
+            return None
+        return max(min(v, LENGTH_MAX.get(key, v)), LENGTH_MIN.get(key, v))
+
+    def length_in(self, key):
+        v = self.field_length(key, self.c[key].Text)
+        return LENGTH_DEFAULTS[key] if v is None else v
+
+    def _length_tidy(self, sender, args):
+        """Show what was understood, formatted the way Revit shows lengths (7' 4 -> 7'-4")."""
+        v = self.field_length(sender.Name, sender.Text)
+        if v is not None:
+            txt = self.format_length(v)
+            if txt != sender.Text:
+                sender.Text = txt
+
+    def _wire(self, root):
+        """Every input in the decisions panel recomputes the layout (debounced)."""
+        for name, ctl in self.c.items():
+            if ctl is None or name in CONTEXT_CONTROLS:
+                continue
+            tn = ctl.GetType().Name
+            if tn == "ComboBox":
+                ctl.SelectionChanged += self._changed
+            elif tn in ("CheckBox", "RadioButton"):
+                ctl.Checked += self._changed
+                ctl.Unchecked += self._changed
+            elif tn == "TextBox":
+                ctl.TextChanged += self._changed
+        for cb in self.acc_boxes.values():
+            cb.Checked += self._changed
+            cb.Unchecked += self._changed
+        for dd in self.acc_drop.values():
+            dd.SelectionChanged += self._changed
+
+    def _setup_edit(self):
+        c, inf = self.c, self.edit
+        c["editPanel"].Visibility = Visibility.Visible
+        c["btnPlace"].Content = u"Update"
+        self.app.tabCreate.Header = u"  Edit restroom  "
+        n = self.edit_alike
+        c["chkAllCopies"].Content = u"Update all {0} restrooms built alike".format(n) if n > 1 else \
+            u"Update the restrooms built alike (this is the only one)"
+        c["chkAllCopies"].IsEnabled = n > 1
+        # Row / base walls / Room creation and the hand belong to the first placement.
+        for k in EDIT_LOCKED:
+            c[k].IsEnabled = False
+        c["tbCount"].Text = "1"
+        self._filling = True
+        c["chkFitSpace"].IsChecked = False      # the built size holds (Keep the built size) until a wall is moved
+        self._filling = False
+        self.select(None)
+        self.set_edit_text()
+        self._sync_enabled()
+        self.recompute()
+
+    def set_edit_text(self):
+        inf = self.edit
+        lines = [u"{0} - {1} x {2} clear, measured between its walls.".format(
+            inf.name, C.fmt_ft_in(inf.W), C.fmt_ft_in(inf.D))]
+        rv = self.review
+        if rv is not None:
+            if rv["keep"]:
+                lines.append(u"You changed (kept): " + u", ".join(
+                    u"{0} ({1})".format(_role_label(k), rv["changed"][k]) for k in sorted(rv["keep"])))
+            if rv["redo"]:
+                lines.append(u"Put back by the update: " + u"; ".join(
+                    u"{0}: {1}".format(_role_label(k), rv["redo"][k][0]) for k in sorted(rv["redo"])))
+        if self.reading is not None and self.reading.extra:
+            lines.append(u"Also in the room (stays; the layout works around it): " + u", ".join(
+                sorted(f.name for f in self.reading.extra)))
+        if inf.away:
+            lines.append(u"{0} item(s) you moved out of the room are left alone.".format(len(inf.away)))
+        if inf.grp is not None:
+            lines.append(u"Placed as a group by an earlier version: Update turns it into separate elements.")
+        if inf.legacy:
+            lines.append(u"Older restroom: settings were read from the model - check fixtures and finishes.")
+        lines += getattr(self, "edit_problems", None) or []
+        self.c["txtEditInfo"].Text = u"\n".join(lines)
+
+    # -- helpers -----------------------------------------------------------
+    def sel(self, name):
+        return self.c[name].SelectedItem
+
+    def chk(self, name):
+        return bool(self.c[name].IsChecked)
+
+    def _changed(self, sender, args):
+        if self._filling:
+            return
+        self._try_off = ()
+        self._sync_enabled()
+        self.timer.Stop()
+        self.timer.Start()
+
+    def _tick(self, sender, args):
+        self.timer.Stop()
+        self.recompute()
+
+    def room_type(self):
+        key = "men" if self.chk("rbMen") else ("women" if self.chk("rbWomen") else "unisex")
+        return C.by_key(C.ROOM_TYPES, key)
+
+    def hand(self):
+        return "left" if self.chk("rbWcLeft") else "right"
+
+    def set_hand(self, hand):
+        """The WC side the computed layout is shown with (the steps decide it)."""
+        if hand in ("left", "right") and hand != self.hand():
+            self._filling = True
+            try:
+                self.c["rbWcLeft" if hand == "left" else "rbWcRight"].IsChecked = True
+            finally:
+                self._filling = False
+
+    def swing(self):
+        return "in" if self.chk("rbSwingIn") else ("out" if self.chk("rbSwingOut") else "auto")
+
+    def _sync_enabled(self):
+        c = self.c
+        men = self.room_type().urinal
+        c["cbStepUrinal"].IsEnabled = men
+        c["cbStepUrinal"].ToolTip = None if men else u"Men's rooms only (Room type in Identity Data)."
+        c["cbUrinal"].IsEnabled = men and self.step_key("urinal") != "none"
+        nap = self.acc_boxes.get("napkin")
+        if nap is not None:
+            nap.IsEnabled = self.room_type().napkin
+        show = Visibility.Visible if self.chk("chkShowFams") else Visibility.Collapsed
+        c["famPanel"].Visibility = show
+        c["txtFamHint"].Visibility = show
+        if self.edit is None:
+            for k in EDIT_LOCKED:
+                c[k].IsEnabled = True
+        c["cbBaseWall"].IsEnabled = self.chk("chkBaseWalls") and self.edit is None
+        c["btnSmallest"].IsEnabled = self.edit is None
+        c["cbDoorFamily"].IsEnabled = self.chk("chkBaseWalls") or self.edit is not None
+        c["gridDwv"].IsEnabled = self.chk("chkDwv")
+        c["tbTarget"].IsEnabled = self.chk("chkTarget")
+        fit = self.chk("chkFitSpace") and self.space is None
+        c["tbAlong"].IsEnabled = fit
+        c["tbDeep"].IsEnabled = fit
+        by_wall = self.chk("rbPlaceWall") and self.edit is None
+        c["gridPlaceWall"].IsEnabled = by_wall
+        for k in ("rbPlacePick", "rbPlaceWall", "rbPlaceRoom"):
+            c[k].IsEnabled = self.edit is None
+        c["pnlPlaceRoom"].Visibility = Visibility.Visible if self.chk("rbPlaceRoom") and self.edit is None else \
+            Visibility.Collapsed
+        c["gridPlaceWall"].Visibility = Visibility.Visible if by_wall else Visibility.Collapsed
+        sp = self.space                             # the room that is there sets the size, its door the door
+        c["chkFitSpace"].IsEnabled = sp is None
+        if self.edit is None:
+            c["tbCount"].IsEnabled = c["btnSmallest"].IsEnabled = sp is None
+            for k in ("cbStepDoor", "cbDoorLeaf", "tbHingeOff", "rbSwingAuto", "rbSwingIn", "rbSwingOut"):
+                c[k].IsEnabled = sp is None or sp["door"] is None
+            if sp is not None:
+                c["cbDoorFamily"].IsEnabled = sp["door"] is None
+        c["txtPickRoom"].Text = u"No room picked yet: Place asks for it, and places at once when the layout passes." \
+            if sp is None else space_text(sp)
+        if self.edit is not None:
+            c["chkKeepMine"].IsEnabled = bool(self.review and self.review["keep"])
+            c["chkSizeLock"].IsEnabled = not fit
+
+    # -- model -------------------------------------------------------------
+    def in_row(self):
+        """Rooms side by side share their side walls: the door goes in a wall parallel to the row."""
+        if self.edit is not None:
+            return self.edit_in_row
+        return self.space is None and int(_f(self.c["tbCount"].Text, 1)) > 1
+
+    def edit_door_pos(self):
+        st = self.store
+        if st.get("tpl"):
+            return st["tpl"][1]
+        return L.LEGACY_DOOR.get(st.get("door_pos"), "front_hi") if st.get("door_pos") not in (None, "auto") \
+            else "front_hi"
+
+    def config(self, pins=True):
+        if ST.sync(self.resources_dir):             # Prepare Family was used while this window is open
+            self._new_standards()
+        rt = self.room_type()
+        acc = set(k for k, cb in self.acc_boxes.items() if cb.IsChecked)
+        if not rt.napkin:
+            acc.discard("napkin")
+        drop = set(k for k, dd in self.acc_drop.items() if k in acc and dd.SelectedIndex == 1)
+        urinal = self.sel("cbUrinal") if (rt.urinal and self.step_key("urinal") != "none") else None
+        kw = dict(
+            room_type=rt.Key, wc=self.sel("cbWC"), wc_cl=self.sel("cbWcCl").value, lav=self.sel("cbLav"),
+            urinal=urinal, door_leaf=self.sel("cbDoorLeaf").leaf,
+            hinge_off=self.length_in("tbHingeOff"),
+            lav_pos="auto",                   # the lavatory step filters the templates (cfg.only)
+            swing=self.swing(), hand=self.hand(), acc=acc, acc_drop=drop,
+            grab_vert="grab_vert" in acc, floor_drain=self.chk("chkFloorDrain"),
+            mirror_privacy=self.chk("chkMirrorPrivacy"), ceiling_h=self.sel("cbCeilingH").inches,
+            row=self.in_row(), corridor_w=self.parse_length(self.c["tbCorridorW"].Text) or None)
+        if self.space is not None and self.space["door"] is not None:
+            d = self.clear_space()["door"]
+            kw.update(door_leaf=d["leaf"], swing=d["swing"], door_at=d["off"])
+        if self.edit is not None:
+            dp = self.edit_door_pos()
+            kw["door_pos"] = dp
+            if self._door_at is not None and abs(kw["hinge_off"] - self._door_at[0]) < 0.01:
+                kw["door_at"] = self._door_at[1]
+            kw["door_walls"] = (L.parse_door(dp)[0],)
+            keep = pins and self.review is not None and self.chk("chkKeepMine")
+            if keep:
+                kw["pins"] = self.review["pins"]
+            if self.reading is not None:
+                kw["obstacles"] = self.reading.obstacles(with_mine=pins and not keep)
+        return L.Config(**kw)
+
+    # -- an existing room -------------------------------------------------------------------------------
+    def clear_space(self):
+        """self.space between the finish faces (the finish walls stand inside the room's walls)."""
+        sp, t = self.space, self.sel("cbWallFinish").thickness
+        along, deep = sp["along"] - 2.0 * t, sp["deep"] - 2.0 * t
+        d = sp["door"]
+        if d is not None:
+            d = dict(d, hinge=d["hinge"] - t)
+            d["off"] = d["hinge"] if d["left"] else along - d["hinge"]
+        return dict(along=along, deep=deep, door=d, obstacles=tuple(
+            (n, (b[0] - t, b[1] - t, b[2] - t, b[3] - t, b[4], b[5]), i) for n, b, i in sp["obstacles"]))
+
+    def _place_mode(self, sender, args):
+        if not self._filling and not self.chk("rbPlaceRoom") and self.space is not None:
+            self.space = None
+            self.pick = None
+            self.recompute()
+        self._sync_enabled()
+
+    def _pick_room(self, sender, args):
+        if self._busy:
+            return
+        self._busy = True
+        self.c["statusLabel"].Text = u"Pick the room in Revit…"
+        if not self.app.run_in_revit(self._pick_room_in_revit):
+            self._done(u"Revit is busy - try again.")
+
+    def _pick_room_in_revit(self):
+        try:
+            ok = self._read_space(*(pick_room(HOST_APP.doc, HOST_APP.uidoc) or (None, None)))
+        except OperationCanceledException:
+            ok = False
+        except Exception:
+            ok = False
+            forms.alert(u"Could not pick the room. Use a floor plan.\n\n" + traceback.format_exc())
+        self._done(u"Check the layout, then Place." if ok else u"No room picked.")
+        if ok:
+            self.recompute()
+
+    def _read_space(self, room, wall):
+        """Take the room as it is now (Revit API context). False: it cannot be used (the user has been told)."""
+        if room is None or wall is None:
+            return False
+        try:
+            sp = RS.read_space(HOST_APP.doc, room, wall)
+        except ValueError as ex:
+            forms.alert(u"{0}".format(ex))
+            return False
+        if self.space is None or self.space["room"] != sp["room"]:
+            self.pick, self.user_pins = None, {}
+        self.space = sp
+        self._sync_enabled()
+        return True
+
+    def _plan_now(self):
+        """Lay out and show at once (placing directly after the picks)."""
+        self._gen += 1
+        self._computing = False
+        self._take(self.compute(self._inputs()))
+
+    # -- placement steps --------------------------------------------------------------------------------
+    def step_key(self, k):
+        name = {"door": "cbStepDoor", "wc": "cbStepWc", "lav": "cbStepLav", "urinal": "cbStepUrinal"}[k]
+        o = self.c[name].SelectedItem
+        return o.Key if o is not None else ("none" if k == "urinal" else "auto")
+
+    def steps(self):
+        """The steps that are set (not Auto), as the engine takes them (L.step_templates)."""
+        out = {}
+        for _n, _o, k in STEP_COMBOS:
+            v = self.step_key(k)
+            if v not in ("auto", "none") and not (self.edit is not None and k in ("door", "wc")):
+                out[k] = v
+        return out
+
+    def set_steps(self, vals):
+        """Put step values into the combos without recomputing."""
+        self._filling = True
+        try:
+            for name, opts, k in STEP_COMBOS:
+                v = vals.get(k)
+                keys = [o[0] for o in opts]
+                if v in keys and self.c[name].IsEnabled:
+                    self.c[name].SelectedIndex = keys.index(v)
+        finally:
+            self._filling = False
+
+    def _step_changed(self, sender, args):
+        if self._filling:
+            return
+        self.pick = None                    # a step changed: the layouts after it re-arrange
+        self.user_pins = dict((k, v) for k, v in self.user_pins.items() if k not in ("lav", "urinal"))
+        self._changed(sender, args)
+
+    def _inputs(self):
+        mode = "optimum"
+        if self.space is not None:
+            mode = "room"
+        elif self.chk("chkFitSpace"):
+            mode = "space"
+        elif self.edit is not None and self.chk("chkSizeLock"):
+            mode = "lock"
+        rt = self.room_type()
+        ghost_acc = [k for k, _l, _d in ACC_CHOICES if k not in CEILING_ACC and (rt.napkin or k != "napkin")]
+        cfg = self.config()
+        steps = self.steps()
+        if self.space is not None and self.space["door"] is not None:
+            steps.pop("door", None)
+        hands = (self.hand(),) if self.edit is not None else ("right", "left")
+        allow = L.step_templates(cfg, steps, hands)
+        no_match = bool(steps) and not allow
+        if no_match:
+            allow = L.step_templates(cfg, {}, hands)
+        if (steps or self.edit is not None) and allow:
+            cfg.only = frozenset(allow)
+        return {
+            "cfg": cfg, "mode": mode, "pick": self.pick, "allow": allow, "no_match": no_match,
+            "try_off": self._try_off, "space": self.clear_space() if self.space is not None else None,
+            "W": self.edit.W if self.edit is not None else None, "D": self.edit.D if self.edit is not None else None,
+            "along": self.length_in("tbAlong"), "deep": self.length_in("tbDeep"),
+            "target": _f(self.c["tbTarget"].Text, 0.0) if self.chk("chkTarget") else None,
+            "psi": _f(self.c["tbPsi"].Text, 60.0), "elev": _f(self.c["tbElev"].Text, 4.0),
+            "loss": _f(self.c["tbLoss"].Text, 8.0),
+            "hand": self.hand(), "user_pins": dict(self.user_pins), "ghost_acc": ghost_acc,
+        }
+
+    @staticmethod
+    def compute(inp):
+        cfg = inp["cfg"]
+        per, best, alts, space = [], None, None, None
+        new_off = None                      # (hinge side offset, sf saved) when another offset gave a smaller room
+        if inp["mode"] == "lock":
+            best = L.evaluate(cfg, inp["W"], inp["D"], tuple(inp["pick"])) if inp["pick"] else None
+            if best is None or not best.passed:
+                alt = L.fit_fixed(cfg, inp["W"], inp["D"])
+                if best is None or alt.passed:
+                    best = alt
+        elif inp["mode"] == "room":
+            space = L.room_layouts(cfg, inp["space"], inp["allow"])
+            if not space:
+                return {"error": u"No arrangement goes with this door and the placement steps you set."}
+            best, alts = space[0], distinct(space, 5)
+        elif inp["mode"] == "space":
+            space = space_layouts(cfg, max(inp["along"], 30.0), max(inp["deep"], 30.0))
+            best = space[0] if space else None
+            alts = distinct(space, 5)
+        else:
+            best, per = L.optimize(cfg)
+            for off in inp.get("try_off") or ():
+                cfg2 = L._relaxed(cfg, hinge_off=off)
+                b2, per2 = L.optimize(cfg2)
+                if b2 is not None and (best is None or L.rank(cfg2, b2) < L.rank(cfg, best)):
+                    new_off = (off, best.area_sf - b2.area_sf if best is not None else None)
+                    cfg, best, per = cfg2, b2, per2
+            if best is None:
+                best = L.fit_fixed(cfg, cfg.max_size, cfg.max_size)
+        lay = best
+        pick = tuple(inp["pick"]) if inp["pick"] else None
+        if pick:
+            for l in (per or space or ()):
+                if tuple(l.tpl) == pick:
+                    lay = l
+                    break
+            if lay is best and best is not None and tuple(best.tpl) != pick:
+                # a layout from a fix (e.g. the other door swing) that the search did not keep
+                if inp["mode"] == "optimum":
+                    lay = L._template_best(cfg, pick) or L.evaluate(cfg, best.W, best.D, pick)
+                else:
+                    lay = L.evaluate(cfg, best.W, best.D, pick)
+        if inp["mode"] == "room":           # what stands in the room, as this layout's frame has it
+            cfg = lay.cfg
+        if alts is None:
+            alts = [best] + L.alternatives(cfg, best, per, 4) if per else [best]
+        if pick and all(tuple(a.tpl) != pick for a in alts if a is not None):
+            alts.append(lay)
+        if lay is not None:
+            inp = dict(inp, hand=cfg.hand if inp["mode"] == "room" else hand_for(inp["allow"], lay.tpl, inp["hand"]))
+        if inp["user_pins"] and lay is not None:
+            cfg_p = with_user_pins(cfg, lay, inp["hand"], inp["user_pins"])
+            sized = L._template_best(cfg_p, lay.tpl) if inp["mode"] == "optimum" else None
+            # your choices set the size: the smallest room where they pass (else this size, failing)
+            lay = sized if sized is not None else L.evaluate(cfg_p, lay.W, lay.D, lay.tpl)
+        try:
+            fixes = find_fixes(lay, inp) if (lay is not None and not lay.passed) else []
+        except Exception:
+            fixes = [dict(label=u"Could not work out fixes", detail=traceback.format_exc(), action=None,
+                          payload=None, left=-1)]
+        try:
+            ghosts = ghost_insts(lay, inp["ghost_acc"])
+        except Exception:
+            ghosts = []
+        why = L.explain(cfg, lay) if (lay.passed and inp["mode"] == "optimum") else []
+        target = L.target_report(cfg, inp["target"], best) if (inp["target"] and inp["mode"] == "optimum") else None
+        calc = P.calculate(L.plumbing_loads(lay), inp["psi"], inp["elev"], inp["loss"])
+        return {"lay": lay, "best": best, "alts": alts, "why": why, "target": target, "calc": calc,
+                "ghosts": ghosts, "mode": inp["mode"], "fixes": fixes, "hand": inp["hand"], "allow": inp["allow"],
+                "no_match": inp.get("no_match"), "new_off": new_off}
+
+    def recompute(self):
+        """Run the layout engine off the UI thread; the newest request wins."""
+        try:
+            inp = self._inputs()
+        except Exception:
+            return
+        self._gen += 1
+        gen = self._gen
+        self._computing = True
+        self.c["btnPlace"].IsEnabled = False
+        self.c["statusLabel"].Text = u"Computing layout…"
+
+        def work():
+            try:
+                res, err = self.compute(inp), None
+            except Exception:
+                res, err = None, traceback.format_exc()
+
+            def apply():
+                if gen != self._gen:
+                    return
+                self._computing = False
+                if err is not None:
+                    self.c["txtHeadline"].Text = u"Layout error"
+                    self.c["txtSub"].Text = err
+                    return
+                self._take(res)
+                self.c["btnPlace"].IsEnabled = not self._busy and (self.layout is not None or self.chk("rbPlaceRoom"))
+            self.w.Dispatcher.BeginInvoke(Action(apply))
+        th = Thread(ThreadStart(work))
+        th.IsBackground = True
+        th.Start()
+
+    def _take(self, res):
+        """Show a computed layout."""
+        if res.get("error"):
+            self.layout = None
+            self.c["txtHeadline"].Text, self.c["txtSub"].Text = u"No layout", res["error"]
+            return
+        self.layout, self.best, self.calc = res["lay"], res["best"], res["calc"]
+        self.ghosts = res.get("ghosts") or []
+        self.res = res
+        self.set_hand(res.get("hand"))
+        self.take_offset(res)
+        try:
+            self._refresh_fam_rows()
+        except Exception:
+            pass
+        try:
+            self._show()
+        except Exception:
+            self.c["txtHeadline"].Text = u"Display error"
+            self.c["txtSub"].Text = traceback.format_exc()
+
+    def _new_standards(self):
+        """Show the new product names in the lists (the options are the same objects)."""
+        filling, self._filling = self._filling, True
+        try:
+            for k in ("cbWC", "cbLav", "cbUrinal"):
+                i = self.c[k].SelectedIndex
+                self.c[k].Items.Refresh()
+                self.c[k].SelectedIndex = -1
+                self.c[k].SelectedIndex = i
+            self._sym_cache.clear()
+            self._fam_rows_key = None
+        finally:
+            self._filling = filling
+
+    # -- family substitutes -------------------------------------------------
+    def _symbols(self, bic):
+        if bic not in self._sym_cache:
+            self._sym_cache[bic] = list(FilteredElementCollector(self.doc).OfCategory(bic).OfClass(FamilySymbol))
+        return self._sym_cache[bic]
+
+    def _candidates(self, odi_name):
+        sp = self.specs.get(odi_name)
+        cats = [F.BIC[sp.cat]] if sp is not None else []
+        for bic in (BuiltInCategory.OST_SpecialityEquipment, BuiltInCategory.OST_GenericModel):
+            if bic not in cats:
+                cats.append(bic)
+        std = ST.current().get(odi_name)
+        out, seen = [C.Option("odi", u"Your standard: {0}".format(ST.title(std)) if std else u"ODI generated (default)",
+                              symbol=None)], set()
+        for bic in cats:
+            rows = []
+            for s in self._symbols(bic):
+                if s.FamilyName in self.specs:
+                    continue                      # other generated ODI families
+                key = u"{0} : {1}".format(s.FamilyName, B.elem_name(s))
+                if key in seen:
+                    continue
+                seen.add(key)
+                cat = s.Category.Name if s.Category is not None else u""
+                rows.append(C.Option(key, u"{0}   [{1}]".format(key, cat), symbol=s))
+            rows.sort(key=lambda o: o.Label.lower())
+            out.extend(rows)
+        return out
+
+    def _refresh_fam_rows(self):
+        lay = self.layout
+        if lay is None:
+            return
+        names = sorted(set(it.family for it in lay.items if it.family))
+        key = tuple(names)
+        if key == self._fam_rows_key:
+            return
+        self._fam_rows_key = key
+        panel = self.c["famPanel"]
+        panel.Children.Clear()
+        self.fam_combos = {}
+        for n in names:
+            g = Grid()
+            g.Margin = Thickness(0, 0, 0, 4)
+            c0, c1 = ColumnDefinition(), ColumnDefinition()
+            c0.Width = GridLength(150.0)
+            g.ColumnDefinitions.Add(c0)
+            g.ColumnDefinitions.Add(c1)
+            tb = TextBlock()
+            tb.Text = n.replace("ODI - ", "")
+            tb.TextWrapping = TextWrapping.Wrap
+            tb.VerticalAlignment = VerticalAlignment.Center
+            cb = ComboBox()
+            cb.DisplayMemberPath = "Label"
+            opts = self._candidates(n)
+            cb.ItemsSource = opts
+            idx = 0
+            want = self.fam_sel.get(n)
+            for i, o in enumerate(opts):
+                if o.Key == want:
+                    idx = i
+            cb.SelectedIndex = idx
+            cb.Tag = n
+            cb.SelectionChanged += self._fam_picked
+            Grid.SetColumn(cb, 1)
+            g.Children.Add(tb)
+            g.Children.Add(cb)
+            panel.Children.Add(g)
+            self.fam_combos[n] = cb
+
+    def _fam_picked(self, sender, args):
+        o = sender.SelectedItem
+        if o is None:
+            return
+        if o.Key == "odi":
+            self.fam_sel.pop(sender.Tag, None)
+        else:
+            self.fam_sel[sender.Tag] = o.Key
+
+    def substitutes(self):
+        """{ODI family name: FamilySymbol} for the items set to a project family (when enabled)."""
+        if not self.chk("chkShowFams"):
+            return {}
+        out = {}
+        for n, cb in self.fam_combos.items():
+            o = cb.SelectedItem
+            if o is not None and getattr(o, "symbol", None) is not None:
+                out[n] = o.symbol
+        return out
+
+    # -- results -------------------------------------------------------------
+    def _line(self, text, color=None, bold=False):
+        tb = TextBlock()
+        tb.Text = text
+        tb.TextWrapping = TextWrapping.Wrap
+        tb.MaxWidth = 296
+        tb.Foreground = color if color is not None else self.w.FindResource("TextBrush")
+        if bold:
+            tb.FontWeight = FontWeights.SemiBold
+        return tb
+
+    def _show(self):
+        lay, c, res = self.layout, self.c, self.res
+        green, red, amber, grey = brush(22, 163, 74), brush(220, 38, 38), brush(217, 119, 6), brush(107, 114, 128)
+        along, deep = L.user_dims(lay)
+        c["txtHeadline"].Text = u"{0}{1} along the corridor x {2} deep  ·  {3:.1f} sf".format(
+            u"Edit: " if self.edit is not None else u"", C.fmt_ft_in(along), C.fmt_ft_in(deep), lay.area_sf)
+        t = self.sel("cbWallFinish").thickness
+        c["txtSub"].Text = u"{0}.  Clear inside the finishes; with {1:g}\" finish walls the base-wall box is {2} x {3}.".format(
+            lay.short()[:1].upper() + lay.short()[1:], t, C.fmt_ft_in(along + 2 * t), C.fmt_ft_in(deep + 2 * t))
+        if self.user_pins:
+            c["txtSub"].Text += u"  Placed by you: " + u", ".join(_role_label(k) for k in sorted(self.user_pins)) + u"."
+
+        rt = {"men": u"Men", "women": u"Women"}.get(self.room_type().Key, u"Unisex / family")
+        c["txtRoomName"].Text = u"Restroom: {0}, single-user".format(rt)
+        c["txtRoomHead"].Text = u"{0} x {1} clear  ·  {2:.1f} sf  ·  {3}{4}".format(
+            C.fmt_ft_in(along), C.fmt_ft_in(deep), lay.area_sf,
+            {"optimum": u"smallest that passes", "space": u"size held", "room": u"the room you picked", "lock": u"built size"}.get(res.get("mode"), u""),
+            u"  ·  your steps" if self.steps() else u"")
+        self._show_steps()
+
+        c["lbWhy"].Items.Clear()
+        for s in res["why"] or [u"Size given (built size or the space you entered)." if lay.passed else
+                                u"Not compliant at this size - see the checks."]:
+            c["lbWhy"].Items.Add(self._line(u"• " + s, grey))
+
+        rep = res["target"]
+        c["pnlTarget"].Visibility = Visibility.Visible if rep else Visibility.Collapsed
+        c["lbTarget"].Items.Clear()
+        if rep:
+            for i, s in enumerate(rep["lines"]):
+                c["lbTarget"].Items.Add(self._line(s, (green if rep["fits"] else amber) if i == 0 else None, i == 0))
+
+        self._show_themes()
+        self._mark_presets()
+        self._show_fixes()
+        if not self.chk("chkFitSpace"):              # show the size it is: ticking Hold holds this one
+            self._filling = True
+            try:
+                c["tbAlong"].Text = self.format_length(along)
+                c["tbDeep"].Text = self.format_length(deep)
+            finally:
+                self._filling = False
+
+        fails, warns = lay.failures, lay.warnings
+        if not fails:
+            c["txtChecks"].Text = u"✓ {0} checks pass{1}".format(
+                len([x for x in lay.checks if x.ok]), u", {0} warning(s)".format(len(warns)) if warns else u"")
+            c["txtChecks"].Foreground = green
+        else:
+            c["txtChecks"].Text = u"✗ {0} check(s) fail: {1}".format(len(fails), fails[0].text)
+            c["txtChecks"].Foreground = red
+        c["expChecks"].IsExpanded = bool(fails or warns)
+        c["lbChecks"].Items.Clear()
+        for ch in sorted(lay.checks, key=lambda x: {"fail": 0, "warn": 1, "ok": 2}[x.severity]):
+            col = green if ch.ok else (amber if ch.severity == "warn" else red)
+            c["lbChecks"].Items.Add(self._line(ch.Display, col))
+
+        # Door swing note (step 1): why the door swings the way it does
+        blocks = L.corridor_blocks(lay.cfg, "out")
+        if lay.swing == "in" and self.swing() == "auto":
+            note = u"Swings in (complies, ADA 603.2.3)."
+            if not blocks:
+                outs = [a for a in res["alts"] if a is not None and a.swing == "out" and a.passed]
+                if outs:
+                    note += u" Out-swing would save {0:.1f} sf.".format(lay.area_sf - min(o.area_sf for o in outs))
+            else:
+                note += u" Out-swing is not possible here: " + blocks[0].text
+        elif lay.swing == "out":
+            note = u"Swings out." + (u" Corridor violation: " + blocks[0].text if blocks else u" Corridor checks pass.")
+        else:
+            note = u"Swings in."
+        c["txtSwingNote"].Text = note
+        c["txtHingeNote"].Text = hinge_note(lay)
+        c["txtSwingNote"].Foreground = red if (lay.swing == "out" and blocks) else grey
+
+        c["lbPlumbing"].Items.Clear()
+        for s in P.summary_lines(self.calc):
+            c["lbPlumbing"].Items.Add(self._line(s))
+        for s in self.calc["notes"]:
+            c["lbPlumbing"].Items.Add(self._line(u"• " + s, grey))
+        c["lbNotes"].Items.Clear()
+        for s in finish_notes(lay, self):
+            c["lbNotes"].Items.Add(self._line(s))
+        if self.edit is not None and self.edit.W is not None:
+            dw, dd = lay.W - self.edit.W, lay.D - self.edit.D
+            if abs(dw) > 0.01 or abs(dd) > 0.01:
+                c["lbWhy"].Items.Insert(0, self._line(
+                    u"Size change from the placed room: {0:+.1f}\" x {1:+.1f}\". {2}".format(
+                        dw, dd, u"Walls past the room move to suit." if self.chk("chkMoveWalls") else
+                        u"Walls stay where they are - check the room still fits."), amber))
+        c["statusLabel"].Text = (u"Ready. Set the placement steps above, then click any item or wall to adjust it."
+                                 if lay.passed else
+                                 u"{0} check(s) fail (red in the plan) - see How to pass, or place it for study.".format(len(fails)))
+        if res.get("new_off"):
+            off, saved = res["new_off"]
+            c["statusLabel"].Text = u"Hinge side offset set to {0} so the baby station folds behind the door{1}.".format(
+                C.fmt_ft_in(off), u": {0:.1f} sf smaller".format(saved) if saved and saved > 0.05 else u"")
+        if res.get("no_match"):
+            c["statusLabel"].Text = (u"No layout keeps all four steps - showing the best without them. Set a step "
+                                     u"back to Auto.")
+        self._draw()
+
+    def _show_steps(self):
+        """Under each step: what the layout has there now (what Auto chose, or that your choice holds)."""
+        c, lay = self.c, self.layout
+        now = layout_steps(lay, self.hand())
+        for name, opts, k in STEP_COMBOS:
+            label = dict(opts).get(now.get(k), u"")
+            tb = c[{"door": "txtStepDoor", "wc": "txtStepWc", "lav": "txtStepLav", "urinal": "txtStepUrinal"}[k]]
+            chosen = self.step_key(k)
+            if k == "urinal" and chosen == "none":
+                tb.Text = u"No urinal" if self.room_type().urinal else u"Men's rooms only"
+            elif self.edit is not None and k in ("door", "wc"):
+                tb.Text = u"As built: " + label.lower()
+            elif chosen in ("auto",):
+                tb.Text = u"Auto: " + label.lower() if label else u" "
+            else:
+                tb.Text = u"Set" if now.get(k) == chosen else u"Now: " + label.lower()
+
+    # -- theme chips (layouts) and presets (whole sets of choices at once) --------------------------
+    def _chip(self, panel, text, tip, on, handler, tag=None):
+        b = Button()
+        b.Content = text
+        b.ToolTip = tip
+        b.Tag = tag
+        b.Style = self.w.FindResource("Chip")
+        if on:
+            b.Background = brush(*CHIP_ON)
+            b.BorderBrush = brush(*CHIP_ON_EDGE)
+            b.FontWeight = FontWeights.SemiBold
+        b.Click += handler
+        panel.Children.Add(b)
+        return b
+
+    def _show_themes(self):
+        panel = self.c["pnlThemes"]
+        panel.Children.Clear()
+        res, lay = self.res, self.layout
+        best = res["best"]
+        seen = set()
+        for a in res["alts"]:
+            if a is None or tuple(a.tpl) in seen:
+                continue
+            seen.add(tuple(a.tpl))
+            d = a.area_sf - best.area_sf if best is not None else 0.0
+            if a is best:
+                txt = chip_label(a) + (u"  ·  smallest" if self.res.get("mode") == "optimum" else u"  ·  best fit")
+            else:
+                txt = chip_label(a) + (u"  ·  {0:+.1f} sf".format(d) if abs(d) >= 0.05 else u"")
+            if not a.passed:
+                txt += u"  ✗"
+            tip = u"{0}\n{1}".format(a.describe(), u"passes every check" if a.passed else
+                                     u"fails: " + u"; ".join(x.text for x in a.failures[:3]))
+            self._chip(panel, txt, tip, tuple(a.tpl) == tuple(lay.tpl), self._theme_clicked, tuple(a.tpl))
+
+    # -- how to pass ------------------------------------------------------------------------------------
+    def _show_fixes(self):
+        c, lay = self.c, self.layout
+        sp = c["spFixes"]
+        sp.Children.Clear()
+        if lay is None or lay.passed:
+            c["pnlFix"].Visibility = Visibility.Collapsed
+            return
+        c["pnlFix"].Visibility = Visibility.Visible
+        n = len(lay.failures)
+        fixes = self.res.get("fixes") or []
+        c["txtFixHead"].Text = u"How to pass  ({0} check{1} fail{2})".format(n, u"" if n == 1 else u"s",
+                                                                          u"s" if n == 1 else u"")
+        for x in lay.failures[:3]:
+            sp.Children.Add(self._line(u"\u2717 " + x.text, brush(185, 28, 28)))
+        if not fixes:
+            sp.Children.Add(self._line(u"No single change makes it pass here: free the size (Dimensions), pick "
+                                       u"another layout above, or leave something out.", brush(107, 114, 128)))
+            return
+        sp.Children.Add(self._line(u"Tested fixes (click to apply):", brush(55, 65, 81), True))
+        for f in fixes:
+            b = Button()
+            b.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Stretch
+            b.Margin = Thickness(0, 2, 0, 0)
+            b.Padding = Thickness(6, 3, 6, 3)
+            b.Background = brush(255, 255, 255)
+            tb = TextBlock()
+            tb.TextWrapping = TextWrapping.Wrap
+            tb.Text = f["label"]
+            tb.FontWeight = FontWeights.SemiBold
+            sub = TextBlock()
+            sub.TextWrapping = TextWrapping.Wrap
+            sub.Text = f["detail"]
+            sub.FontSize = 11
+            sub.Foreground = brush(22, 163, 74) if f["left"] == 0 else brush(180, 83, 9)
+            st = System.Windows.Controls.StackPanel()
+            st.Children.Add(tb)
+            st.Children.Add(sub)
+            b.Content = st
+            b.Tag = f
+            b.Click += self._fix_clicked
+            sp.Children.Add(b)
+
+    def _fix_clicked(self, sender, args):
+        f = sender.Tag
+        act, val = f["action"], f["payload"]
+        c = self.c
+        if act == "size":
+            self._filling = True
+            try:
+                c["tbAlong"].Text = self.format_length(val[0])
+                c["tbDeep"].Text = self.format_length(val[1])
+                c["chkFitSpace"].IsChecked = True
+            finally:
+                self._filling = False
+            self.pick = tuple(self.layout.tpl)
+            self._sync_enabled()
+        elif act == "unpin":
+            self.user_pins.pop(val, None)
+        elif act == "drop":
+            box = self.acc_boxes.get(val)
+            if box is not None:
+                self._filling = True
+                box.IsChecked = False
+                self._filling = False
+        elif act == "tpl":
+            self.pick = tuple(val)
+        else:
+            return
+        self.c["statusLabel"].Text = u"Applied: " + f["label"]
+        self.recompute()
+
+    def _theme_clicked(self, sender, args):
+        """A layout chip sets all four steps to that layout (and picks it exactly)."""
+        tpl = tuple(sender.Tag)
+        hand = hand_for((self.res or {}).get("allow") or {}, tpl, self.hand())
+        lay = None
+        for a in (self.res or {}).get("alts") or ():
+            if a is not None and tuple(a.tpl) == tpl:
+                lay = a
+        if lay is not None:
+            st = layout_steps(lay, hand)
+            if self.room_type().urinal and self.step_key("urinal") == "none":
+                st.pop("urinal", None)
+            self.set_steps(st)
+        self.pick = tpl
+        self.recompute()
+
+    def _build_presets(self):
+        panel = self.c["pnlPresets"]
+        panel.Children.Clear()
+        self.preset_btns = {}
+        for key, text, tip in (("unisex", u"Unisex / family", u"Single-user room for anyone"),
+                               ("men", u"Men", u"Single-user men's room; a urinal can be added"),
+                               ("women", u"Women", u"Single-user women's room, with napkin disposal"),
+                               ("basic", u"Basic accessories", u"Mirror, soap, paper towels, hook, switch, GFCI, sign"),
+                               ("full", u"Full commercial kit", u"Every accessory: dryer, baby station, seat covers, "
+                                                               u"vertical bar, strobe, emergency light…")):
+            self.preset_btns[key] = self._chip(panel, text, tip, False, self._preset_clicked, key)
+
+    def _mark_presets(self):
+        on = {self.room_type().Key}
+        acc = set(k for k, cb in self.acc_boxes.items() if cb.IsChecked)
+        if acc and acc <= set(BASIC_ACC) | {"napkin"}:
+            on.add("basic")
+        if all(cb.IsChecked or not cb.IsEnabled for k, cb in self.acc_boxes.items()):
+            on.add("full")
+        for k, b in self.preset_btns.items():
+            b.Background = brush(*CHIP_ON) if k in on else brush(255, 255, 255)
+            b.BorderBrush = brush(*CHIP_ON_EDGE) if k in on else brush(203, 213, 225)
+            b.FontWeight = FontWeights.SemiBold if k in on else FontWeights.Normal
+
+    def _preset_clicked(self, sender, args):
+        k = sender.Tag
+        c = self.c
+        self._filling = True
+        try:
+            if k in ("unisex", "men", "women"):
+                c[{"unisex": "rbUnisex", "men": "rbMen", "women": "rbWomen"}[k]].IsChecked = True
+            elif k == "basic":
+                for key, cb in self.acc_boxes.items():
+                    cb.IsChecked = key in BASIC_ACC or key == "napkin"
+            elif k == "full":
+                for cb in self.acc_boxes.values():
+                    cb.IsChecked = True
+        finally:
+            self._filling = False
+        self.pick = None
+        self._changed(None, None)
+
+    # -- plan (seen from the corridor: corridor at the bottom), same drawing as the Check tab ---------
+    def plan_data(self):
+        lay = self.layout
+        if lay is None:
+            return None
+        f, Wx, Dy = L.view(lay, self.hand())
+        sc = L.scene_of(lay)
+        sc.turning = lay.turning
+        cfg = lay.cfg
+        ft = self.sel("cbWallFinish").thickness if self.sel("cbWallFinish") is not None else 0.0
+        bw = self.sel("cbBaseWall")
+        base_t = (bw.wall_type.Width * 12.0 if (bw is not None and getattr(bw, "wall_type", None) is not None)
+                  else _f(self.c["tbPartition"].Text, B.DEFAULT_PARTITION_IN))
+        corridor = {"depth": cfg.corridor_w, "rays": (),
+                    "label": u"CORRIDOR " + (C.fmt_ft_in(cfg.corridor_w) if cfg.corridor_w else u"(width?)")}
+        ceiling = [(it.u, it.v, it.key) for it in lay.items if it.plane == "ceiling"]
+        note = u"Side walls shared with the next rooms" if cfg.row else None
+        return PV.PlanData(sc, f, wall_t=ft + base_t, corridor=corridor, checks=lay.checks, ceiling=ceiling,
+                           note=note, ghosts=self.ghosts, walls=True,
+                           unknown=[(i.body, None) for i in sc.insts if i.other])
+
+    def _draw(self):
+        data = self.plan_data()
+        if data is None:
+            return
+        keys = set(i.key for i in data.scene.insts) | set(g.key for g in data.ghosts)
+        k = self.sel_key
+        if k is not None and k not in keys and k != "door" and not k.startswith("wall:"):
+            self.sel_key = None
+        self.plan.show(data, [self.sel_key] if self.sel_key else [])
+        self.show_selected(data)
+
+    def select(self, key):
+        """Select an item key / "door" / "wall:<w>" (None: the room) and show its context panel."""
+        self.sel_key = key
+        self.plan.select([key] if key else [])
+        self.show_selected(self.plan.data)
+
+    def _plan_clicked(self, sel_id):
+        self.select(None if sel_id == self.sel_key else sel_id)
+
+    def show_selected(self, data):
+        c = self.c
+        key = self.sel_key
+        lay = self.layout
+        c["lbSelChecks"].Items.Clear()
+        if key is None or lay is None or data is None:
+            self._panel(None)
+            return
+        if key.startswith("wall:"):
+            self._panel("wall")
+            self.show_wall(key[5:])
+            return
+        self._panel("item")
+        self._filling = True
+        try:
+            self._item_controls(key)
+        finally:
+            self._filling = False
+        green, red, amber = brush(22, 163, 74), brush(220, 38, 38), brush(217, 119, 6)
+        ghost = None
+        if key == "door":
+            d = lay.door
+            c["txtSelName"].Text = u"Door"
+            c["txtSelKind"].Text = u"In the {0} wall, swings {1}".format(d["wall"], d["swing"])
+            c["txtSelDims"].Text = u'Leaf {0}, clear {1:g}"'.format(C.fmt_ft_in(d["leaf"]), round(d["clear"], 1))
+            c["txtSelZones"].Text = u"Clearance: maneuvering, {0} side".format(u"pull" if d["swing"] == "in" else u"push")
+            mine = [x for x in lay.checks if x.zone == "door" or "door" in (x.keys or ())]
+            fam = None
+        else:
+            inst = [i for i in data.scene.insts if i.key == key]
+            if not inst:
+                inst = [g for g in data.ghosts if g.key == key]
+                ghost = inst[0] if inst else None
+            if not inst:
+                self._panel(None)
+                return
+            inst = inst[0]
+            it = lay.item(key)
+            c["txtSelName"].Text = _role_label(key)
+            c["txtSelKind"].Text = PV_KINDS.get(inst.kind, inst.kind) + (u"  -  left out" if ghost else u"")
+            vw = view_walls(lay, self.hand()).get("canon", {}).get(inst.wall)
+            c["txtSelDims"].Text = u'{0:g}" wide x {1:g}" deep, {2:g}"-{3:g}" AFF, on the {4}'.format(
+                round(inst.w, 1), round(inst.d, 1), round(inst.z0, 1), round(inst.z1, 1),
+                VWALL_NAME.get(vw, inst.wall).lower())
+            zones = [z.label for z in inst.spr.zones]
+            c["txtSelZones"].Text = (u"Clearance: " + u"; ".join(zones)) if zones else u"No clearance of its own."
+            mine = [] if ghost else [x for x in lay.checks if key in (x.keys or ()) or x.zone == key]
+            fam = getattr(it, "family", None) if it is not None else None
+            if ghost is not None:
+                sp = C.ACC.get(key)
+                fam = getattr(sp, "family", None)
+        # family to place for this item (same choice as Model settings > Families)
+        if fam:
+            self._filling = True
+            try:
+                opts = self._candidates(fam)
+                c["cbSelFam"].ItemsSource = opts
+                c["cbSelFam"].Tag = fam
+                want = self.fam_sel.get(fam) if self.chk("chkShowFams") else None
+                idx = 0
+                for i, o in enumerate(opts):
+                    if o.Key == want:
+                        idx = i
+                c["cbSelFam"].SelectedIndex = idx
+            finally:
+                self._filling = False
+            c["pnlSelFam"].IsEnabled = True
+        else:
+            c["cbSelFam"].ItemsSource = [C.Option("n/a", u"Placed with its host (no family choice)")]
+            c["cbSelFam"].SelectedIndex = 0
+            c["pnlSelFam"].IsEnabled = False
+        for x in sorted(mine, key=lambda y: {"fail": 0, "warn": 1, "ok": 2}[y.severity]):
+            col = green if x.ok else (amber if x.severity == "warn" else red)
+            c["lbSelChecks"].Items.Add(self._line(x.Display, col))
+        if not mine and ghost is None:
+            c["lbSelChecks"].Items.Add(self._line(u"No rule for this item.", brush(107, 114, 128)))
+
+    # -- context panel: which one shows ------------------------------------------------------------
+    def _panel(self, which):
+        """Selection part of the palette: item (also the door), wall, or nothing. The Room part above never
+        changes."""
+        c = self.c
+        c["pnlSel"].Visibility = Visibility.Visible if which == "item" else Visibility.Collapsed
+        c["pnlWall"].Visibility = Visibility.Visible if which == "wall" else Visibility.Collapsed
+        c["btnRoomSettings"].IsEnabled = which is not None
+        if which is None:
+            c["txtSelName"].Text = u"Nothing selected"
+            c["txtSelKind"].Text = (u"Click an item or a wall in the plan. Grey dashed items are left out: click one "
+                                    u"to add it.")
+
+    def _include_box(self, key):
+        return self.acc_boxes.get(key)
+
+    def _item_controls(self, key):
+        """Include / host wall + offset / if-no-room / hint for the selected item."""
+        c, lay = self.c, self.layout
+        box = self._include_box(key)
+        if key == "urinal":
+            c["chkSelInclude"].IsEnabled = self.room_type().urinal
+            c["chkSelInclude"].IsChecked = self.step_key("urinal") != "none"
+        else:
+            c["chkSelInclude"].IsEnabled = box is not None and box.IsEnabled
+            c["chkSelInclude"].IsChecked = bool(box.IsChecked) if box is not None else True
+        it = lay.item(key)
+        placed = it is not None and it.wall is not None and it.plane == "wall"
+        if key in PINNABLE and placed:
+            vm = view_walls(lay, self.hand())
+            vw = vm["canon"].get(it.wall)
+            for i, o in enumerate(c["cbSelWall"].ItemsSource):
+                if o.Key == vw:
+                    c["cbSelWall"].SelectedIndex = i
+            c["txtSelOffFrom"].Text = u"From left corner" if vw in ("door", "back") else u"From door corner"
+            c["tbSelOff"].Text = self.format_length(view_offset(vm, it.wall, it.along))
+            c["btnSelReset"].IsEnabled = key in self.user_pins
+            c["pnlSelPlace"].IsEnabled = True
+        else:
+            c["cbSelWall"].SelectedIndex = -1
+            c["tbSelOff"].Text = u""
+            c["txtSelOffFrom"].Text = u"Offset"
+            c["pnlSelPlace"].IsEnabled = False
+        if key in self.acc_drop and (box is None or box.IsChecked):
+            c["cbSelDrop"].SelectedIndex = self.acc_drop[key].SelectedIndex
+            c["pnlSelDrop"].IsEnabled = True
+        else:
+            c["cbSelDrop"].SelectedIndex = -1
+            c["pnlSelDrop"].IsEnabled = False
+        if key == "wc":
+            hint = u"The WC sits in its ADA corner with its grab bars: step 2 (top) sets its wall."
+        elif key == "lav" and key not in self.user_pins:
+            hint = (u"Step 3 (top) sets its wall; it is centred in the wall left free. Type an offset to fix it "
+                    u"yourself.")
+        elif key == "urinal" and key not in self.user_pins:
+            hint = u"Step 4 (top) sets its wall; placed after the lavatory."
+        elif key in ("grab_side", "grab_rear", "grab_vert", "tp"):
+            hint = u"Placed by ADA 604 with the WC (the WC moves it)."
+        elif box is not None and not box.IsChecked:
+            hint = u"Left out: shown grey where it would go. Tick Include to add it."
+        elif key in self.user_pins:
+            hint = u"Placed where you put it. Reset to optimal lets the layout place it again."
+        elif key in PINNABLE:
+            hint = u"Placed by the layout. Pick another wall or type an offset to move it."
+        elif key == "door":
+            hint = u"Step 1 (top) sets its end of the wall; leaf, swing and hinge side offset are under Room > Door and corridor."
+        else:
+            hint = u""
+        c["txtSelHint"].Text = hint
+        c["txtSelHint"].Visibility = Visibility.Visible if hint else Visibility.Collapsed
+
+    # -- item actions ---------------------------------------------------------------------------------
+    def _sel_include(self, sender, args):
+        if self._filling or self.sel_key is None:
+            return
+        if self.sel_key == "urinal":
+            self.set_steps({"urinal": "auto" if self.c["chkSelInclude"].IsChecked else "none"})
+            self.pick = None
+            self._changed(None, None)
+            return
+        box = self._include_box(self.sel_key)
+        if box is not None:
+            box.IsChecked = bool(self.c["chkSelInclude"].IsChecked)      # recomputes (debounced)
+
+    def _sel_drop_picked(self, sender, args):
+        if self._filling or self.sel_key not in self.acc_drop:
+            return
+        self.acc_drop[self.sel_key].SelectedIndex = self.c["cbSelDrop"].SelectedIndex
+
+    def _sel_wall_picked(self, sender, args):
+        if self._filling:
+            return
+        self._sel_off_apply(new_wall=True)
+
+    def _sel_off_key(self, sender, args):
+        if str(args.Key) == "Return":
+            self._sel_off_apply()
+
+    def _sel_off_apply(self, new_wall=False):
+        if self._filling:
+            return
+        key, lay = self.sel_key, self.layout
+        o = self.c["cbSelWall"].SelectedItem
+        it = lay.item(key) if (lay is not None and key) else None
+        if it is None or o is None or key not in PINNABLE:
+            return
+        vm = view_walls(lay, self.hand())
+        if o.Key not in vm:
+            return
+        canon, _s, _g, Lw = vm[o.Key]
+        if new_wall:
+            off = Lw / 2.0
+        else:
+            off = self.parse_length(self.c["tbSelOff"].Text)
+            if off is None:
+                return
+        half = it.width / 2.0
+        off = min(max(off, half + 1.0), Lw - half - 1.0)
+        cur = self.user_pins.get(key)
+        if (not new_wall and cur is None and it.wall == canon and
+                abs(view_offset(vm, it.wall, it.along) - off) < 0.05):
+            return                                     # nothing changed (focus left the box)
+        self.user_pins[key] = dict(vwall=o.Key, off=round(off, 2), w=it.width, d=it.proj, z0=it.z0, z1=it.z1)
+        self.recompute()
+
+    def _sel_reset(self, sender, args):
+        if self.user_pins.pop(self.sel_key, None) is not None:
+            self.recompute()
+
+    # -- wall panel -----------------------------------------------------------------------------------
+    def show_wall(self, canon):
+        c, lay = self.c, self.layout
+        vm = view_walls(lay, self.hand())
+        vw = vm["canon"].get(canon)
+        along, deep = L.user_dims(lay)
+        Lw = L.wall_length(canon, lay.W, lay.D)
+        c["txtSelName"].Text = u"Wall: " + VWALL_NAME.get(vw, canon).replace(u" (inside face)", u"")
+        c["txtSelKind"].Text = u"Restroom boundary - type a size to move it"
+        if vw in ("left", "right"):
+            c["txtWallDim"].Text = u"Length along the corridor"
+            c["tbWallDim"].Text = self.format_length(along)
+        else:
+            c["txtWallDim"].Text = u"Depth from the corridor"
+            c["tbWallDim"].Text = self.format_length(deep)
+        info = u"{0} long inside the finishes.".format(C.fmt_ft_in(Lw))
+        if vw == "door":
+            info += u" The door and the corridor are on this wall."
+        c["txtWallInfo"].Text = info
+        c["btnWallFree"].IsEnabled = self.chk("chkFitSpace")
+        self._filling = True
+        try:
+            lb = c["lbWallItems"]
+            lb.Items.Clear()
+            for it in sorted([i for i in lay.items if i.wall == canon and i.plane in ("wall", "exterior")],
+                             key=lambda i: view_offset(vm, canon, i.along)):
+                tb = self._line(u"{0}  -  {1} from the corner{2}".format(
+                    _role_label(it.key), C.fmt_ft_in(view_offset(vm, canon, it.along)),
+                    u"  (placed by you)" if it.key in self.user_pins else u""))
+                tb.Tag = it.key
+                lb.Items.Add(tb)
+            if lb.Items.Count == 0:
+                lb.Items.Add(self._line(u"Nothing on this wall.", brush(107, 114, 128)))
+        finally:
+            self._filling = False
+
+    def _wall_dim_key(self, sender, args):
+        if str(args.Key) != "Return" or self.layout is None or not (self.sel_key or u"").startswith("wall:"):
+            return
+        v = self.parse_length(self.c["tbWallDim"].Text)
+        if v is None or v < 30.0:
+            self.c["statusLabel"].Text = u"Type a size of 2'-6\" or more."
+            return
+        lay = self.layout
+        vw = view_walls(lay, self.hand())["canon"].get(self.sel_key[5:])
+        along, deep = L.user_dims(lay)
+        if vw in ("left", "right"):
+            along = v
+        else:
+            deep = v
+        c = self.c
+        self._filling = True
+        try:
+            c["tbAlong"].Text = self.format_length(along)
+            c["tbDeep"].Text = self.format_length(deep)
+            c["chkFitSpace"].IsChecked = True
+        finally:
+            self._filling = False
+        self.pick = tuple(lay.tpl)                  # keep this arrangement; it re-flows in the new size
+        self._sync_enabled()
+        self.recompute()
+
+    def take_offset(self, res):
+        """Show the hinge side offset the search settled on (see _smallest) in its field."""
+        self._try_off = ()
+        if not res.get("new_off"):
+            return
+        self._filling = True
+        try:
+            self.c["tbHingeOff"].Text = self.format_length(res["new_off"][0])
+        finally:
+            self._filling = False
+
+    def _smallest(self, sender, args):
+        """One click to the smallest room that passes: steps to Auto (a urinal stays wanted, on any wall),
+        no size held, hand-placed items and a picked layout let go. With a baby station the hinge side offset
+        that lets it fold behind the door is tried too, and kept when the room comes out smaller."""
+        if self.edit is not None:
+            return
+        urinal = self.step_key("urinal")
+        self.set_steps({"door": "auto", "wc": "auto", "lav": "auto",
+                        "urinal": "none" if urinal in (None, "none") else "auto"})
+        self.pick = None
+        self.user_pins = {}
+        self._filling = True
+        try:
+            self.c["chkFitSpace"].IsChecked = False
+        finally:
+            self._filling = False
+        self.c["statusLabel"].Text = u"Finding the smallest room that passes…"
+        self._changed(sender, args)             # clears _try_off: set it after
+        off = C.ACC["baby"].proj + C.LEAF_HANDLE_GAP
+        if self.acc_boxes["baby"].IsChecked and self.swing() != "out" and \
+                abs(self.length_in("tbHingeOff") - off) > 0.01:
+            self._try_off = (off,)
+
+    def _wall_free(self, sender, args):
+        self.c["chkFitSpace"].IsChecked = False      # recomputes (debounced)
+
+    def _wall_item_picked(self, sender, args):
+        if self._filling:
+            return
+        it = self.c["lbWallItems"].SelectedItem
+        if it is not None and it.Tag:
+            self.select(it.Tag)
+
+    def _sel_fam_picked(self, sender, args):
+        if self._filling:
+            return
+        o = sender.SelectedItem
+        fam = sender.Tag
+        if o is None or not fam:
+            return
+        if o.Key == "odi":
+            self.fam_sel.pop(fam, None)
+        else:
+            self.fam_sel[fam] = o.Key
+            if not self.chk("chkShowFams"):
+                self.c["chkShowFams"].IsChecked = True
+        cb = self.fam_combos.get(fam)
+        if cb is not None:
+            for i, x in enumerate(list(cb.ItemsSource or [])):
+                if x.Key == o.Key:
+                    cb.SelectedIndex = i
+
+    # -- buttons -------------------------------------------------------------
+    def _cancel(self, sender, args):
+        self.app.Close()
+
+    def _place(self, sender, args):
+        by_room = self.edit is None and self.chk("rbPlaceRoom")
+        if self._busy or ((self.layout is None or self._computing) and not by_room):
+            return
+        self._busy = True
+        self.c["btnPlace"].IsEnabled = False
+        self.c["statusLabel"].Text = u"Working in Revit…"
+        if self.edit is not None:
+            ok = self.app.run_in_revit(self._update_in_revit)
+        else:
+            ok = self.app.run_in_revit(self._place_in_room if by_room else self._place_in_revit)
+        if not ok:
+            self._done(u"Revit is busy - try again.")
+
+    def _done(self, status=None):
+        def go():
+            self._busy = False
+            self.c["btnPlace"].IsEnabled = self.layout is not None or (self.edit is None and self.chk("rbPlaceRoom"))
+            if status:
+                self.c["statusLabel"].Text = status
+        self._dispatch(go)
+
+    def _save_last(self):
+        try:
+            self.cfg_store.last = self.save_store()
+            script.save_config()
+        except Exception:
+            pass
+
+    def _place_in_revit(self):
+        """Place: picks, families, build (Revit API context)."""
+        try:
+            doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+            lay = self.layout
+            self._save_last()
+            if not _confirm_failures(lay, "Place"):
+                return self._done(u"Not placed.")
+            level = get_level(doc)
+            if level is None:
+                forms.alert(u"No Level found in the project.")
+                return self._done(u"Not placed.")
+            count = max(1, int(_f(self.c["tbCount"].Text, 1)))
+            opts = _options(self, count)
+            t_in = opts.wall_finish.thickness
+            base_t = opts.base_wall_type.Width / B.IN if (opts.base_walls and opts.base_wall_type) else opts.partition_in
+            pitch = lay.W + 2.0 * t_in + base_t
+            try:
+                if self.chk("rbPlaceWall"):
+                    frame = pick_frame_wall(doc, uidoc, lay, self.hand(), t_in, count, pitch,
+                                            self.parse_length(self.c["tbOffAlong"].Text) or 0.0,
+                                            self.parse_length(self.c["tbOffDepth"].Text) or 0.0)
+                else:
+                    frame = pick_frame(uidoc, lay, self.hand(), t_in, count, pitch)
+            except OperationCanceledException:
+                return self._done(u"Placing cancelled.")
+            except Exception:
+                forms.alert(u"Could not pick points in this view. Use a floor plan.\n\n" + traceback.format_exc())
+                return self._done(u"Not placed.")
+            if frame is None:
+                return self._done(u"Not placed.")
+            fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
+            try:
+                res = B.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams, self.calc,
+                              settings=self.save_store())
+            except Exception:
+                forms.alert(u"Failed to build the restroom:\n\n" + traceback.format_exc())
+                return self._done(u"Not placed.")
+            dwv_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir)
+            _summary(self, lay, opts, fam_notes, res, [
+                u"Placed {0} restroom(s): ODI Restroom ID {1}".format(count, u", ".join(res["rids"]))], dwv_lines)
+            self._done(u"Placed {0}. It is open in the Check room tab when you want to review it.".format(
+                res["name"]))
+            self.app.after_build(res)
+        except Exception:
+            forms.alert(u"Place failed:\n\n" + traceback.format_exc())
+            self._done(u"Not placed.")
+
+    def _place_in_room(self):
+        """Place in an existing room: pick it (or read it again), lay it out, build (Revit API context)."""
+        doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+        try:
+            picked = self.space is None
+            if picked:
+                try:
+                    room, wall = pick_room(doc, uidoc) or (None, None)
+                except OperationCanceledException:
+                    return self._done(u"Placing cancelled.")
+                was = None
+            else:
+                was = dict(self.space)
+                room, wall = doc.GetElement(was["room"]), doc.GetElement(was["wall"])
+            if room is None or wall is None or not self._read_space(room, wall):
+                self.space = None
+                self._dispatch(self._sync_enabled)
+                return self._done(u"Not placed: pick the room again.")
+            sp = self.space
+            if picked or self._computing or self.layout is None or not same_space(was, sp):
+                self._plan_now()
+            lay = self.layout
+            if lay is None or (picked and not lay.passed):
+                return self._done(u"Not placed yet: this room fails {0} check(s). See the fixes, or Place anyway.".format(
+                    len(lay.failures)) if lay is not None else u"Not placed: no layout fits this room.")
+            self._save_last()
+            if not _confirm_failures(lay, "Place"):
+                return self._done(u"Not placed.")
+            opts = _options(self, 1)
+            opts.base_walls, opts.rooms, opts.wall_t = False, False, sp["wall_t"]
+            a = sp["a"]
+            frame = frame_from(a, a + sp["R"], a + sp["Y"], lay, self.hand(), opts.wall_finish.thickness)
+            fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
+            res = build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), sp)
+            dwv_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir)
+            _summary(self, lay, opts, fam_notes, res, [
+                u"Placed in {0}: ODI Restroom ID {1}".format(sp["name"], res["rid"])], dwv_lines)
+            self.space = None
+            self._dispatch(self._sync_enabled)
+            self._done(u"Placed in {0}. It is open in the Check room tab when you want to review it.".format(sp["name"]))
+            self.app.after_build(res)
+        except Exception:
+            forms.alert(u"Place failed:\n\n" + traceback.format_exc())
+            self._done(u"Not placed.")
+
+    def _update_in_revit(self):
+        """Update the edited restroom (Revit API context)."""
+        try:
+            doc = HOST_APP.doc
+            lay, info, rv = self.layout, self.edit, self.review
+            if not _confirm_failures(lay, "Update"):
+                return self._done(u"Not updated.")
+            opts = _options(self)
+            fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
+            settings = self.save_store()
+            old_rids = DWV.row_rids(doc, info, self.level)
+            keep = rv["keep"] if (rv and self.chk("chkKeepMine")) else None
+            try:
+                res = E.update(doc, info, lay, opts, fams, self.calc, settings, all_copies=self.chk("chkAllCopies"),
+                               move_walls=self.chk("chkMoveWalls"), level_fallback=self.level,
+                               door_symbol=opts.door_symbol if (info.settings or {}).get("chkBaseWalls") else None,
+                               keep=keep, own=self.reading.mine if self.reading is not None else ())
+            except Exception:
+                forms.alert(u"Failed to update the restroom:\n\n" + traceback.format_exc())
+                return self._done(u"Not updated.")
+            dwv_lines = _run_dwv(doc, self, res["restrooms"], old_rids, resources_dir=self.resources_dir)
+            _summary(self, lay, opts, fam_notes, res, [
+                u"Updated: {0}  ({1} restroom(s))".format(res["name"], len(res["restrooms"]))], dwv_lines)
+            self._done(u"Updated {0}. It is open in the Check room tab when you want to review it.".format(
+                res["name"]))
+            self.app.after_build(res)
+            self.start_edit(res["restrooms"][0])          # keep editing what stands there now
+        except Exception:
+            forms.alert(u"Update failed:\n\n" + traceback.format_exc())
+            self._done(u"Not updated.")
+
+    def save_store(self):
+        st = {}
+        for key in COMBO_KEYS:
+            it = self.sel(key)
+            if it is not None:
+                st[STORE_KEYS[key]] = it.Key
+        for key in TEXT_KEYS:
+            st[key] = self.c[key].Text
+        st["len_ftin"] = True             # lengths are stored as typed (feet-inches), not bare inches
+        for key in CHECK_KEYS:
+            st[key] = self.chk(key)
+        st["room_type"] = self.room_type().Key
+        st["swing"] = self.swing()
+        st["hand"] = self.hand()
+        st["lav_mode"] = "beside" if self.step_key("lav") == "beside" else "auto"
+        for _n, _o, k in STEP_COMBOS:
+            st["step_" + k] = self.step_key(k)
+        st["chkUrinal"] = self.step_key("urinal") != "none"
+        st["acc"] = [k for k, cb in self.acc_boxes.items() if cb.IsChecked]
+        st["acc_drop"] = [k for k, dd in self.acc_drop.items() if dd.SelectedIndex == 1]
+        st["fam_subs"] = dict(self.fam_sel)
+        st["user_pins"] = dict(self.user_pins)
+        st["place_mode"] = "room" if self.chk("rbPlaceRoom") else ("wall" if self.chk("rbPlaceWall") else "pick")
+        if self.layout is not None:
+            st["tpl"] = list(self.layout.tpl)
+        return st
+
+
+STORE_KEYS = {
+    "cbWC": "wc", "cbWcCl": "wc_cl", "cbLav": "lav", "cbUrinal": "urinal", "cbDoorLeaf": "door_leaf",
+    "cbWallFinish": "wall_finish", "cbFloorFinish": "floor_finish", "cbCeiling": "ceiling", "cbCeilingH": "ceiling_h",
+    "cbLight": "light", "cbBaseWall": "base_wall", "cbDoorFamily": "door_family",
+    "cbDwvOutlet": "dwv_outlet", "cbDwvSlope": "dwv_slope", "cbDwvPipeType": "dwv_pipe_type",
+}
+COMBO_KEYS = tuple(STORE_KEYS)
+TEXT_KEYS = ("tbCorridorW", "tbHingeOff", "tbCount", "tbPartition", "tbPsi", "tbElev", "tbLoss", "tbInvert", "tbVentRun",
+             "tbTarget", "tbAlong", "tbDeep", "tbOffAlong", "tbOffDepth")
+EDIT_LOCKED = ("tbCount", "chkMirror", "chkBaseWalls", "cbBaseWall", "chkRoom", "rbWcLeft", "rbWcRight",
+               "cbStepDoor", "cbStepWc")
+# Controls of the context panel / placement: they act themselves, they don't just recompute.
+CONTEXT_CONTROLS = ("lbChecks", "lbPlumbing", "lbNotes", "cbSelFam", "lbSelChecks", "chkSelInclude", "cbSelWall",
+                    "tbSelOff", "cbSelDrop", "tbWallDim", "lbWallItems", "rbPlacePick", "rbPlaceWall", "tbOffAlong",
+                    "tbOffDepth", "pnlThemes", "pnlPresets", "cbStepDoor", "cbStepWc", "cbStepLav",
+                    "cbStepUrinal")
+CHECK_KEYS = ("chkMirror", "chkUrinal", "chkFloorDrain", "chkBaseWalls", "chkClearances", "chkRefPlanes", "chkPipes",
+              "chkRoom", "chkMirrorPrivacy", "chkDwv", "chkShowFams", "chkTarget", "chkFitSpace")
+
+
+def hinge_note(lay):
+    """One line under the hinge side offset: what it does for the baby station."""
+    need = C.ACC["baby"].proj + C.LEAF_HANDLE_GAP
+    if "baby" not in lay.cfg.acc:
+        return u"Side wall to the hinge jamb; 4\" is typical."
+    if lay.swing != "in":
+        return u"The baby station can go behind the door only when it swings in."
+    b = lay.item("baby")
+    if b is not None and b.rect is not None and R.behind_leaf_gap(lay.door, b.rect) is not None:
+        return u"Baby station folds flat behind the open door; open it with the door closed."
+    if lay.cfg.hinge_off < need - 0.01:
+        return u"{0} or more lets the baby station go behind the open door.".format(C.fmt_ft_in(need))
+    return u"No clear spot behind the door in this layout: the baby station is on another wall."
+
+
+def finish_notes(lay, win):
+    wf = win.sel("cbWallFinish")
+    ff = win.sel("cbFloorFinish")
+    ce = win.sel("cbCeiling")
+    ch = win.sel("cbCeilingH")
+    cfm, cont = getattr(lay, "exhaust", (70, 50))
+    n_lights = len([i for i in lay.items if i.key.startswith("light")])
+    out = [
+        u"Walls: {0}. IBC 1210.2.2: smooth, hard, non-absorbent to 48\" AFF within 2' of WC/urinal.".format(wf.Label),
+        u"Floor: {0}. IBC 1210.2.1: non-absorbent floor with 4\" cove base; ADA 302 firm, stable, slip resistant.".format(ff.Label),
+        u"Ceiling: {0} at {1}.".format(ce.Label, ch.Label),
+        u"Lighting: {0} fixture(s) (~1 per 50 sf), occupancy sensor control (IECC C405.2.1).".format(n_lights),
+        u"Exhaust: {0} cfm intermittent / {1} cfm continuous (IMC Table 403.3.1.1, public toilet); ducted to the "
+        u"outdoors, not recirculated (IMC 403.2.1).".format(cfm, cont),
+        (u"Supply: {0} cfm grille (~{1:.0%} of exhaust) keeps the room negative; balance the rest through a door "
+         u"undercut or transfer grille.".format(lay.supply, C.SUPPLY_RATIO) if lay.supply else
+         u"Supply: none - make-up air by door undercut (3/4\" min) or transfer grille from the corridor."),
+        u"Power: GFCI protection for every 125 V receptacle in a bathroom (NEC 210.8(B)(1)); receptacle beside the "
+        u"lavatory, not over the basin; 15\"-48\" AFF (ADA 308).",
+        u"Power: hand dryer on its own circuit, hardwired j-box at the dryer (typ. 120 V 20 A or 208-277 V per cut "
+        u"sheet); exhaust fan, sensor faucet / flush valve transformers and any point-of-use water heater need power.",
+        (u"Lighting control: ceiling occupancy sensor (dual technology) - sees the whole room even behind the door; "
+         u"auto-off 20 min max (IECC C405.2.1.1)." if lay.item("occ_ceiling") is not None else
+         u"Lighting control: wall-switch occupancy sensor, auto-off 20 min max (IECC C405.2.1.1); with an in-swing "
+         u"door check the open leaf does not block its view, or use a ceiling sensor."),
+        u"Exhaust fan: run with the lights / occupancy sensor (or continuous at the lower rate).",
+        (u"Emergency light: battery unit over the door, 90 min (IBC 1008.3)." if lay.item("emergency") is not None else
+         u"Emergency light: not required for toilet rooms of 300 sf or less (IBC 1008.3.3); owner standards may "
+         u"still ask for one."),
+        u"Door: {0}; hardware operable without tight grasping, 34\"-48\" AFF (ADA 404.2.7); privacy lock.".format(
+            C.fmt_ft_in(lay.cfg.door_leaf) + " leaf"),
+        u"Signage: tactile + Braille, latch side, 48\"-60\" AFF (ADA 703.4); all-gender pictogram if unisex.",
+        u"Mirror bottom 40\" max over lavatory (ADA 603.3); coat hook 48\" max (ADA 603.4).",
+        (u"Fire alarm: visual strobe on the wall, entire lens 80\"-96\" AFF (NFPA 72 18.5.5, IBC 907.5.2.3)."
+         if lay.item("strobe") is not None else
+         u"Fire alarm: if the building has notification appliances, add a visual strobe here (IBC 907.5.2.3)."),
+        u"Blocking: in-wall blocking for grab bars (250 lbf, ADA 609.8), lavatory carrier, dispensers and baby station.",
+        u"Cleanouts: at the base of the stack / end of the horizontal branch (IPC 708); keep them accessible.",
+        u"Lavatory: insulate or guard exposed supply and drain pipes (ADA 606.5); tempered water 85-110 F at public hand-washing (IPC 416.5).",
+    ]
+    if lay.item("floor_drain") is not None:
+        out.append(u"Floor drain: 2\" trap with trap primer or trap-seal device (IPC 1002.4); slope the floor 1:48 "
+                   u"max inside clear floor / turning spaces (ADA 302, 304.2, 305.2); grate openings 1/2\" max.")
+    else:
+        out.append(u"Floor drain: not required by the IPC for a single-user toilet room; some health / local codes "
+                   u"require one - check with the AHJ.")
+    if lay.item("baby") is not None:
+        out.append(u"Baby station: nothing mounted over it; hand dryer kept 18\" min to the side (air blast and "
+                   u"noise at the infant); its open table must not block the door or the turning space.")
+        if R.behind_leaf_gap(lay.door, lay.item("baby").rect) is not None:
+            out.append(u"Baby station behind the door: opened only with the door closed - privacy lock with occupancy "
+                       u"indicator, and a door stop that keeps the handle off the station.")
+    if lay.cfg.urinal is not None:
+        out.append(u"Urinal: privacy screen optional in a single-user room; keep it out of the WC clearance.")
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Placement
+# ---------------------------------------------------------------------------
+def pick_frame(uidoc, lay, hand, t_in, count=1, pitch_in=0.0):
+    """Picks seen from the corridor: the corner where the room starts on the corridor wall, the direction
+    the room (or row) runs along that wall, and the room side. Returns (origin, U, V) of the room frame
+    (base-wall face corner at u = v = -t, the builder's convention) or None."""
+    sel = uidoc.Selection
+    with forms.WarningBar(title="1/3  Pick the CORNER where the room starts, on the corridor wall (room-side face of the base wall)"):
+        a = sel.PickPoint("Pick the start corner on the corridor wall")
+    with forms.WarningBar(title="2/3  Pick a point ALONG the corridor wall, the way the room / row runs"):
+        b = sel.PickPoint("Pick a point along the corridor wall")
+    with forms.WarningBar(title="3/3  Pick any point INSIDE the room (away from the corridor)"):
+        c = sel.PickPoint("Pick a point inside the room")
+    return frame_from(a, b, c, lay, hand, t_in, count, pitch_in)
+
+
+class _RoomsOnly(ISelectionFilter):
+    def AllowElement(self, e):
+        return isinstance(e, (Room, RoomTag))
+
+    def AllowReference(self, ref, pt):
+        return False
+
+
+def pick_room(doc, uidoc):
+    """(Room, corridor wall) picked in the model. A Room already selected is taken as it is."""
+    sel = uidoc.Selection
+    rooms = [e for e in (doc.GetElement(i) for i in sel.GetElementIds()) if isinstance(e, Room)]
+    if len(rooms) == 1:
+        room = rooms[0]
+    else:
+        with forms.WarningBar(title="1/2  Pick the ROOM (or its tag) the restroom goes in"):
+            room = doc.GetElement(sel.PickObject(ObjectType.Element, _RoomsOnly(), "Pick the room").ElementId)
+        if isinstance(room, RoomTag):
+            room = room.Room
+    with forms.WarningBar(title="2/2  Pick the room's CORRIDOR WALL (where its door is, or goes)"):
+        wall = doc.GetElement(sel.PickObject(ObjectType.Element, _WallsOnly(), "Pick the corridor wall").ElementId)
+    return room, wall
+
+
+def space_text(sp):
+    d = sp["door"]
+    out = [u"{0}: {1} along the corridor x {2} deep between the walls.".format(
+        sp["name"], C.fmt_ft_in(sp["along"]), C.fmt_ft_in(sp["deep"]))]
+    out.append(u'Its door stays: {0:g}" leaf, swings {1}, hinge on the {2}.'.format(
+        round(d["leaf"], 1), d["swing"], u"left" if d["left"] else u"right") if d is not None else
+        u"No door yet: one of the door family in Options is placed.")
+    if sp["obstacles"]:
+        out.append(u"Planned around: {0}.".format(u", ".join(o[0] for o in sp["obstacles"])))
+    return u" ".join(out)
+
+
+def same_space(a, b):
+    def num(sp):
+        d = sp["door"] or {}
+        return [sp["along"], sp["deep"], d.get("hinge", -1.0), d.get("leaf", -1.0)] + [
+            x for o in sp["obstacles"] for x in o[1]]
+    x, y = num(a), num(b)
+    return len(x) == len(y) and all(abs(p - q) < 0.05 for p, q in zip(x, y)) and \
+        (a["door"] or {}).get("swing") == (b["door"] or {}).get("swing")
+
+
+def build_in_room(doc, lay, frame, opts, fams, calc, settings, sp):
+    """Build in an existing room (roomscene.read_space): its walls, door and Room stay and get the restroom's ID; a
+    door is added when there is none."""
+    def finish(placed, notes):
+        pr, room = placed[0], doc.GetElement(sp["room"])
+        door = doc.GetElement(sp["door_id"]) if sp["door_id"] is not None else None
+        if door is None:
+            doc.Regenerate()
+            door = E.set_door(doc, None, opts.door_symbol, lay, pr.fr, pr.fr.level, notes, u"Door",
+                              wall=doc.GetElement(sp["wall"]))
+        for e, role in ((door, "door"), (room, "room")):
+            if e is not None:
+                B.tag(e, pr.rid, role)
+        return [room.Id]
+    return B.build(doc, lay, frame[0], frame[1], frame[2], sp["level"], opts, fams, calc, settings=settings,
+                   after=finish)
+
+
+class _WallsOnly(ISelectionFilter):
+    def AllowElement(self, e):
+        return isinstance(e, Wall)
+
+    def AllowReference(self, ref, pt):
+        return False
+
+
+def pick_frame_wall(doc, uidoc, lay, hand, t_in, count, pitch_in, off_along, off_depth):
+    """Place against a wall: pick the corridor wall, then a point on the room side near the end to measure
+    from. The room's corner is off_along (inches) from that end of the wall's location line, and its
+    corridor-side face is off_depth from the wall's room-side face."""
+    sel = uidoc.Selection
+    with forms.WarningBar(title="1/2  Pick the CORRIDOR WALL the room is placed against"):
+        ref = sel.PickObject(ObjectType.Element, _WallsOnly(), "Pick the corridor wall")
+    wall = doc.GetElement(ref.ElementId)
+    crv = getattr(wall.Location, "Curve", None)
+    if crv is None or crv.GetType().Name != "Line":
+        forms.alert(u"Pick a straight wall.")
+        return None
+    with forms.WarningBar(title="2/2  Pick a point on the ROOM SIDE of the wall, near the end to measure from"):
+        c = sel.PickPoint("Pick a point on the room side, near the end to measure from")
+    return frame_on_wall(wall, c, lay, hand, t_in, count, pitch_in, off_along, off_depth)
+
+
+def frame_on_wall(wall, c, lay, hand, t_in, count, pitch_in, off_along, off_depth):
+    """Room frame against a straight wall; c: a point on the room side, nearer the end measured from."""
+    crv = wall.Location.Curve
+    p0, p1 = crv.GetEndPoint(0), crv.GetEndPoint(1)
+    p0, p1 = XYZ(p0.X, p0.Y, 0.0), XYZ(p1.X, p1.Y, 0.0)
+    c = XYZ(c.X, c.Y, 0.0)
+    S, E_ = (p0, p1) if c.DistanceTo(p0) <= c.DistanceTo(p1) else (p1, p0)
+    D_ = (E_ - S).Normalize()
+    N = XYZ(-D_.Y, D_.X, 0.0)
+    if (c - S).DotProduct(N) < 0:
+        N = XYZ(-N.X, -N.Y, 0.0)
+    a = S + D_.Multiply(off_along * B.IN) + N.Multiply(wall.Width / 2.0 + off_depth * B.IN)
+    return frame_from(a, a + D_, a + N, lay, hand, t_in, count, pitch_in)
+
+
+def frame_from(a, b, c, lay, hand, t_in, count=1, pitch_in=0.0):
+    """Room frame from the start corner a (on the corridor wall's room-side face), a point b along that
+    wall the way the room / row runs, and a point c on the room side."""
+    P_ = XYZ(b.X - a.X, b.Y - a.Y, 0.0)
+    if P_.GetLength() < 1e-3:
+        return None
+    P_ = P_.Normalize()
+    Y = XYZ(-P_.Y, P_.X, 0.0)
+    if XYZ(c.X - a.X, c.Y - a.Y, 0.0).DotProduct(Y) < 0:
+        Y = XYZ(-Y.X, -Y.Y, 0.0)
+    R = XYZ(Y.Y, -Y.X, 0.0)                    # the viewer's right, looking into the room from the corridor
+    f, Wx, Dy = L.view(lay, hand)
+    IN = B.IN
+    xoff = 0.0 if R.DotProduct(P_) > 0 else -(Wx + 2.0 * t_in)
+    p0 = XYZ(a.X, a.Y, 0.0)
+
+    def world(u, v):
+        x, y = f(u, v)
+        return p0 + R.Multiply((x + t_in + xoff) * IN) + Y.Multiply((y + t_in) * IN)
+
+    origin = world(-t_in, -t_in)
+    U = (world(1.0, 0.0) - world(0.0, 0.0)).Normalize()
+    V = (world(0.0, 1.0) - world(0.0, 0.0)).Normalize()
+    if count > 1 and U.DotProduct(P_) < 0:
+        origin = origin + P_.Multiply((count - 1) * pitch_in * IN)     # copies run back toward the start
+    return origin, U, V
+
+
+def needed_families(lay, opts):
+    names = set()
+    for it in lay.items:
+        if it.family and it.family not in opts.substitutes:
+            names.add(it.family)
+    if opts.light_symbol is None:
+        names.add("ODI - LED Troffer 2x2")
+    return sorted(names)
+
+
+def _ensure(doc, lay, opts, resources_dir):
+    notes = {}
+    for n, (sym, rec) in PF.resolve(doc, resources_dir, needed_families(lay, opts), notes).items():
+        if n == ST.TROFFER.family:                  # your standard families (Prepare Family)
+            opts.light_symbol = sym
+        else:
+            opts.substitutes[n], opts.standards[n] = sym, rec
+    names = needed_families(lay, opts)
+    with forms.ProgressBar(title="Loading ODI restroom families ({value} of {max_value})") as pb:
+        def prog(i, n, name):
+            pb.update_progress(i, n)
+        fams, how = F.ensure_families(doc, HOST_APP.app, resources_dir, names, prog)
+    return fams, dict(how, **notes)
+
+
+def _options(win, count=1):
+    bw = win.sel("cbBaseWall")
+    df = win.sel("cbDoorFamily")
+    light = win.sel("cbLight")
+    return B.BuildOptions(
+        wall_finish=win.sel("cbWallFinish"), floor_finish=win.sel("cbFloorFinish"), ceiling=win.sel("cbCeiling"),
+        ceiling_h=win.sel("cbCeilingH").inches, base_walls=win.chk("chkBaseWalls") and win.edit is None,
+        base_wall_type=getattr(bw, "wall_type", None) if bw else None,
+        door_symbol=getattr(df, "symbol", None) if df else None,
+        light_symbol=getattr(light, "symbol", None), clearances=win.chk("chkClearances"),
+        ref_planes=win.chk("chkRefPlanes"), pipes=win.chk("chkPipes"), count=count,
+        partition_in=_f(win.c["tbPartition"].Text, B.DEFAULT_PARTITION_IN),
+        mirror_alternate=win.chk("chkMirror"), rooms=win.chk("chkRoom") and win.edit is None,
+        substitutes=win.substitutes(), dwv=win.chk("chkDwv"))
+
+
+def _dwv_options(win):
+    inv = _f(win.c["tbInvert"].Text, 0.0)
+    pt = win.sel("cbDwvPipeType")
+    return {
+        "outlet": win.sel("cbDwvOutlet").Key, "invert": inv if inv > 0 else None,
+        "slope": win.sel("cbDwvSlope").slope, "vent_run_ft": _f(win.c["tbVentRun"].Text, 25.0),
+        "pipe_type": pt.Key if pt is not None and pt.Key else None, "ceiling_h": win.sel("cbCeilingH").inches,
+    }
+
+
+def _run_dwv(doc, win, restroom_ids, extra_rids=None, resources_dir=None):
+    """Build / rebuild the DWV network of the rows holding these restrooms. Returns summary lines."""
+    if not win.chk("chkDwv"):
+        return []
+    try:
+        results, how = DWV.build(doc, HOST_APP.app, restroom_ids, _dwv_options(win), resources_dir,
+                                 extra_rids=extra_rids)
+    except Exception:
+        return [u"", u"DWV network failed:", traceback.format_exc()]
+    lines = [u"", u"DWV network (wye family: {0}):".format(how)]
+    for r in results:
+        lines += DWV.report(r)
+    return lines
+
+
+def _summary(win, lay, opts, fam_notes, res, head, extra=None):
+    built = [n for n, h in fam_notes.items() if h.startswith("built")]
+    failed = [u"{0}: {1}".format(n, h) for n, h in fam_notes.items() if h.startswith("failed")]
+    lines = head + [
+        u"Clear size: {0} x {1} ({2:.1f} sf), {3}".format(C.fmt_ft_in(lay.W), C.fmt_ft_in(lay.D), lay.area_sf, lay.describe()),
+        u"ADA: {0} passed, {1} failed, {2} warning(s)".format(
+            len([c for c in lay.checks if c.ok]), len(lay.failures), len(lay.warnings)),
+        u"",
+    ] + P.summary_lines(win.calc)
+    yours = sorted(n for n, h in fam_notes.items() if h.startswith("yours"))
+    if built:
+        lines += [u"", u"Families generated into _Resources: {0}".format(len(built))]
+    if yours:
+        lines += [u"", u"Your own families used as-is ({0}): {1}".format(len(yours), u", ".join(yours))]
+    if opts.substitutes:
+        lines += [u"", u"Picked families ({0}):".format(len(opts.substitutes))] + [
+            u"  {0} -> {1} : {2}".format(k.replace("ODI - ", ""), s.FamilyName, B.elem_name(s))
+            for k, s in sorted(opts.substitutes.items())]
+    if failed:
+        lines += [u"", u"Family problems:"] + failed
+    if res["notes"]:
+        lines += [u"", u"Notes:"] + res["notes"]
+    lines += extra or []
+    TaskDialog.Show("ADA Restroom", NL.join(lines))
+
+
+def _confirm_failures(lay, verb):
+    if lay.passed:
+        return True
+    res = forms.alert(u"This layout fails {0} ADA check(s):\n\n- {1}\n\n{2} anyway?".format(
+        len(lay.failures), u"\n- ".join(c.text for c in lay.failures[:8]), verb),
+        options=[verb + " anyway", "Cancel"])
+    return res == verb + " anyway"
+
+
+def _role_label(role):
+    for key, label, _d in ACC_CHOICES:
+        if key == role or (key == "supply" and role == "supply_grille"):
+            return label
+    return {"wc": "Water closet", "lav": "Lavatory", "urinal": "Urinal", "grab_side": "Side grab bar",
+            "grab_rear": "Rear grab bar", "tp": "Toilet paper dispenser", "floor_drain": "Floor drain",
+            "exhaust_fan": "Exhaust fan"}.get(role, role.replace("_", " "))
+
+
+def view_walls(lay, hand):
+    """The room's walls as the user sees them from the corridor (door wall at the bottom):
+    {view wall: (canonical wall, start, sign, length)} where the view offset of a point `along` the wall
+    is start + sign * along (x for the door / back walls from the left corner, y for the side walls from
+    the door-wall corner), plus "canon": {canonical wall: view wall}."""
+    f, Wx, Dy = L.view(lay, hand)
+    out, canon = {}, {}
+    for w in ("front", "back", "left", "right"):
+        Lw = L.wall_length(w, lay.W, lay.D)
+        x0, y0 = f(*L.wall_point(w, 0.0, 0.0, lay.W, lay.D))
+        x1, y1 = f(*L.wall_point(w, Lw, 0.0, lay.W, lay.D))
+        if abs(y1 - y0) < 1e-6:
+            vw = "door" if (y0 + y1) / 2.0 < Dy / 2.0 else "back"
+            start, sign = x0, (1.0 if x1 > x0 else -1.0)
+        else:
+            vw = "left" if (x0 + x1) / 2.0 < Wx / 2.0 else "right"
+            start, sign = y0, (1.0 if y1 > y0 else -1.0)
+        out[vw] = (w, start, sign, Lw)
+        canon[w] = vw
+    out["canon"] = canon
+    return out
+
+
+def view_offset(vm, canon_wall, along):
+    vw = vm["canon"][canon_wall]
+    _w, start, sign, _l = vm[vw]
+    return start + sign * along
+
+
+def with_user_pins(cfg, lay, hand, user_pins):
+    """cfg with the user's placements (view wall + offset) as engine pins for this layout."""
+    vm = view_walls(lay, hand)
+    c2 = copy.copy(cfg)
+    pins = dict(cfg.pins)
+    for key, p in user_pins.items():
+        m = vm.get(p.get("vwall"))
+        if m is None:
+            continue
+        canon, start, sign, Lw = m
+        off = float(p["off"])
+        pin = dict(wall=canon, w=p.get("w"), d=p.get("d"), z0=p.get("z0"), z1=p.get("z1"))
+        if sign > 0:
+            pin["along"] = off - start
+        else:                               # the view's corner is the wall's far end: hold it there on resize
+            pin["along"], pin["from_hi"] = Lw - (start - off), True
+        pins[key] = pin
+    c2.pins = pins
+    return c2
+
+
+def hand_for(allow, tpl, pref):
+    """The WC side that shows template `tpl` the way the placement steps say (prefer `pref`)."""
+    tpl = tuple(tpl)
+    hands = allow.get((tpl[0], tpl[1], tpl[3])) or allow.get((tpl[0], tpl[1], None)) or ()
+    if not hands or pref in hands:
+        return pref
+    return hands[0]
+
+
+def layout_steps(lay, hand):
+    """The four placement steps a layout has, seen from the corridor (values of STEP_*)."""
+    vm, end = L.view_map(lay.cfg, lay.door_pos, hand)
+    out = {"door": end, "wc": L.WC_ORIENT[lay.door_wall]}
+    lav = lay.item("lav")
+    if lav is not None and lav.wall:
+        out["lav"] = "beside" if lav.wall == "back" else vm[lav.wall]
+    ur = lay.item("urinal")
+    out["urinal"] = vm[ur.wall] if (ur is not None and ur.wall) else "none"
+    return out
+
+
+def ghost_insts(lay, allowed):
+    """Sprite insts of the allowed items the layout left out, where they would go (same template / size)."""
+    if lay is None:
+        return []
+    have = set(it.key for it in lay.items)
+    missing = [k for k in allowed if k not in have]
+    if not missing:
+        return []
+    c3 = copy.copy(lay.cfg)
+    c3.acc = set(lay.cfg.acc) | set(missing)
+    c3.acc_drop = set()
+    c3.grab_vert = lay.cfg.grab_vert or "grab_vert" in missing
+    g = L.evaluate(c3, lay.W, lay.D, lay.tpl, quick=True)
+    return [i for i in L.scene_of(g).insts if i.key in missing and i.body is not None]
+
+
+def _failing_keys(lay):
+    keys = set()
+    for c in lay.failures:
+        keys |= set(c.keys or ())
+        if c.zone:
+            keys.add(c.zone)
+    return keys
+
+
+def find_fixes(lay, inp):
+    """Single changes that make a failing layout pass (or fail less), each one tried on the rules.
+    Returns [dict(label, detail, action, payload, left)] best first; left = failures that remain."""
+    cfg, tpl, W, D = lay.cfg, tuple(lay.tpl), lay.W, lay.D
+    held = inp["mode"] != "optimum"
+    n0 = len(lay.failures)
+    bad = _failing_keys(lay)
+    out = []
+
+    def add(label, test, action, payload, why=u""):
+        if test is None:
+            return
+        left = len(test.failures)
+        if left >= n0:
+            return
+        detail = u"passes every check" if test.passed else u"{0} of {1} failures fixed".format(n0 - left, n0)
+        if why:
+            detail = why + u"  ·  " + detail
+        out.append(dict(label=label, detail=detail, action=action, payload=payload, left=left))
+
+    # 1. size: the smallest room where everything you chose passes (when the size is held, or pins clash)
+    in_room = inp["mode"] == "room"
+    sized = L._template_best(cfg, tpl) if not in_room else None
+    if sized is not None and (held or abs(sized.W - W) > 0.01 or abs(sized.D - D) > 0.01):
+        a, d = L.user_dims(sized)
+        add(u"Resize to {0} x {1} ({2:.1f} sf)".format(C.fmt_ft_in(a), C.fmt_ft_in(d), sized.area_sf), sized,
+            "size", (a, d), u"smallest room where your choices pass")
+    # 2. an item you placed: let the layout place it again
+    for key in sorted(inp.get("user_pins") or ()):
+        if key in bad:
+            c2 = copy.copy(cfg)
+            c2.pins = dict((k, v) for k, v in cfg.pins.items() if k != key)
+            add(u"Let the layout place the {0}".format(_role_label(key).lower()), L.evaluate(c2, W, D, tpl),
+                "unpin", key)
+    # 3. leave out an accessory that is in the way
+    for key in sorted(bad):
+        if key in cfg.acc and key not in ("switch", "sign"):
+            add(u"Leave out the {0}".format(_role_label(key).lower()),
+                L.evaluate(L._relaxed(cfg, acc=set(cfg.acc) - {key}), W, D, tpl), "drop", key)
+    # 4. the other door swing
+    other = "out" if tpl[2] == "in" else "in"
+    if not L.corridor_blocks(cfg, other) and not (in_room and inp["space"]["door"]):
+        t2 = (tpl[0], tpl[1], other, tpl[3])
+        add(u"Swing the door {0}".format(other), L.evaluate(cfg, W, D, t2), "tpl", t2)
+    # 5. another arrangement at this size (held size only: otherwise the chips show them)
+    if held and not in_room:
+        n = 0
+        for l2 in space_layouts(cfg, *L.user_dims(lay)):
+            if tuple(l2.tpl) != tpl and l2.passed:
+                add(u"Use the layout: " + chip_label(l2), l2, "tpl", tuple(l2.tpl), u"same size")
+                n += 1
+                if n >= 2:
+                    break
+    out.sort(key=lambda f: (f["left"], 0 if f["action"] != "size" else 1))
+    seen, uniq = set(), []
+    for f in out:
+        if f["label"] not in seen:
+            seen.add(f["label"])
+            uniq.append(f)
+    return uniq[:6]
+
+
+def space_layouts(cfg, along, depth):
+    """Every template laid out in a given space (along the corridor x depth), best first."""
+    out = []
+    for tpl in L.templates(cfg):
+        wall = L.parse_door(tpl[1])[0]
+        W, D = (along, depth) if wall in ("front", "back") else (depth, along)
+        lay = L.evaluate(cfg, W, D, tpl)
+        out.append(((len(lay.failures),) + L.rank(cfg, lay)[1:], lay))
+    out.sort(key=lambda x: x[0])
+    return [l for _k, l in out]
+
+
+def distinct(lays, n):
+    out, seen = [], set()
+    for l in lays or ():
+        k = l.short()
+        if k in seen:
+            continue
+        seen.add(k)
+        out.append(l)
+        if len(out) >= n:
+            break
+    return out
+
+
+def chip_label(lay):
+    """Short name of an arrangement for a theme chip."""
+    bits = [{"front": u"WC faces door", "back": u"WC on door wall", "right": u"WC side-on",
+             "left": u"WC side-on, by door"}[lay.door_wall]]
+    lav = lay.item("lav")
+    if lav is not None and lav.wall != "back":
+        bits.append(u"lav " + lay.rel(lav.wall).replace(u"on the ", u"").replace(u"facing the door", u"opposite"))
+    ur = lay.item("urinal")
+    if ur is not None:
+        bits.append(u"urinal " + (u"beside WC" if ur.wall == "back" else
+                                  lay.rel(ur.wall).replace(u"on the ", u"").replace(u"facing the door", u"opposite")))
+    if lay.swing == "out":
+        bits.append(u"out-swing")
+    return u", ".join(bits)
+
+
+def _plan_of(cfg, info, tpl):
+    """The layout the placed room was built from (its stored template at the built size)."""
+    if tpl:
+        try:
+            return L.evaluate(cfg, info.W, info.D, tuple(tpl))
+        except Exception:
+            pass
+    return L.fit_fixed(cfg, info.W, info.D)

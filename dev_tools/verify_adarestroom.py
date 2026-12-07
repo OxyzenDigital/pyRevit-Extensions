@@ -1,0 +1,596 @@
+# -*- coding: utf-8 -*-
+"""CPython verification suite for the ADA Restroom rules engine (lib/adarestroom).
+
+Run:  python dev_tools/verify_adarestroom.py
+"""
+
+import ast
+import re
+import shutil
+import os
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIB_DIR = os.path.join(REPO_ROOT, "ODI.extension", "lib")
+BTN_DIR = os.path.join(REPO_ROOT, "ODI.extension", "ODI.tab", "01_MODELING.panel", "Restrooms.pulldown",
+                       "ADA Restroom.pushbutton")
+if LIB_DIR not in sys.path:
+    sys.path.insert(0, LIB_DIR)
+
+from adarestroom import catalog as C  # noqa: E402
+from adarestroom import layout as L  # noqa: E402
+from adarestroom import plumbing as P  # noqa: E402
+from adarestroom import editmath as EM  # noqa: E402
+from adarestroom import dwvmath as DW  # noqa: E402
+from adarestroom import roommodel as RM  # noqa: E402
+from adarestroom import rules as RR  # noqa: E402
+from adarestroom import sprites as SP  # noqa: E402
+from adarestroom import standards as ST  # noqa: E402
+
+FAILS = []
+
+
+def check(cond, msg):
+    if not cond:
+        FAILS.append(msg)
+        print("FAIL  " + msg)
+    else:
+        print("ok    " + msg)
+
+
+def test_formatting():
+    check(C.fmt_ft_in(91) == "7'-7\"", "fmt 91in")
+    check(C.fmt_ft_in(60.5) == "5'-0 1/2\"", "fmt 60.5in")
+    for txt, want in ((u"7'-4\"", 88.0), (u"7' 4\"", 88.0), (u"7'4", 88.0), (u"7'-4 1/2\"", 88.5), (u"88\"", 88.0),
+                      (u"7.5'", 90.0), (u"7", 84.0), (u"7 4", 88.0), (u"5'", 60.0), (u"88 1/2\"", 88.5),
+                      (u"6'-0\"", 72.0), (u"abc", None), (u"", None)):
+        got = C.parse_ft_in(txt)
+        check(got == want, "parse %r -> %r (got %r)" % (txt, want, got))
+    check(C.parse_ft_in(u"88", bare="in") == 88.0, "bare inches")
+    for v in (60.0, 88.5, 91.125):
+        check(abs(C.parse_ft_in(C.fmt_ft_in(v)) - v) < 1e-9, "round trip %r" % v)
+    check(C.fmt_pipe(1.25) == '1-1/4"', "pipe 1-1/4")
+    check(C.fmt_pipe(0.75) == '3/4"', "pipe 3/4")
+    check(C.fmt_pipe(3.0) == '3"', "pipe 3")
+
+
+def test_geometry():
+    check(L.Rect(0, 0, 10, 10).overlaps(L.Rect(5, 5, 15, 15)), "rect overlap")
+    check(not L.Rect(0, 0, 10, 10).overlaps(L.Rect(10, 0, 20, 10)), "touching rects do not overlap")
+    check(L.quadrant_hits((0, 0), 36, 1, 1, L.Rect(10, 10, 20, 20)), "quadrant hit")
+    check(not L.quadrant_hits((0, 0), 36, 1, 1, L.Rect(30, 30, 40, 40)), "quadrant miss beyond radius")
+
+
+def test_plumbing():
+    calc = P.calculate([P.FixtureLoad("WC", C.WATER_CLOSETS[0]), P.FixtureLoad("LAV", C.LAVATORIES[0])])
+    check(calc["dfu"] == 5, "DFU WC+LAV = 5")
+    check(calc["sanitary_branch"] == 3.0, "WC forces 3in sanitary branch")
+    check(calc["vent_branch"] == 2.0, "2in branch vent with WC")
+    check(calc["pressure_ok"], "60 psi is enough for tank WC")
+    v = P.calculate([P.FixtureLoad("WC", C.WATER_CLOSETS[1])], static_psi=30.0, loss_psi=8.0)
+    check(not v["pressure_ok"], "30 psi too low for 25 psi flush valve after losses")
+    check(v["cw_main"] >= 1.0, "flush valve needs 1in min supply")
+    hi = P.calculate([P.FixtureLoad("LAV", C.LAVATORIES[0])], static_psi=95.0)
+    check(any("80 psi" in n for n in hi["notes"]), "PRV note above 80 psi")
+    check(P.vent_size(3.0) == 1.5 and P.vent_size(1.5) == 1.25, "IPC 906.2 vent sizing")
+    check(P.exhaust_cfm(1, 1)[0] == 140, "70 cfm per WC/urinal")
+
+
+def test_optimizer():
+    best, per = L.optimize(L.Config(), use_cache=False)
+    check(best is not None and best.passed, "unisex optimum passes")
+    check(best.W * best.D <= 96 * 96, "unisex optimum smaller than 8x8")
+    check(best.turning is not None, "turning circle found")
+    gs = best.item("grab_side")
+    check(gs.along - gs.width / 2.0 <= 12.0 and gs.along + gs.width / 2.0 >= 54.0, "side grab bar 12-54")
+    tp = best.item("tp")
+    check(7.0 <= tp.along - best.cfg.wc.depth <= 9.0, "TP 7-9in ahead of WC")
+    inn, _ = L.optimize(L.Config(swing="in"), use_cache=False)
+    check(inn is not None and inn.passed and inn.swing == "in", "in-swing optimum passes")
+    men, _ = L.optimize(L.Config(room_type="men", urinal=C.URINALS[0]), use_cache=False)
+    check(men is not None and men.passed and men.item("urinal") is not None, "men's room with urinal passes")
+    for lay in (best, inn, men):
+        wcc = lay.clearance("wc_clear").rect
+        check(not any(it.key in ("lav", "urinal") and it.rect.overlaps(wcc) for it in lay.items),
+              "no lav/urinal in WC clearance ({0})".format(lay.describe()))
+
+
+def test_air_and_strobe():
+    acc = set(["mirror", "soap", "towel", "hook", "switch", "gfci", "sign", "strobe", "supply"])
+    lay, _ = L.optimize(L.Config(acc=acc), use_cache=False)
+    check(lay is not None and lay.passed, "optimum with strobe + supply passes")
+    sg = lay.item("supply_grille")
+    fan = lay.item("exhaust_fan")
+    check(sg is not None and lay.supply is not None, "supply grille placed")
+    check(lay.supply < lay.exhaust[0], "supply cfm below exhaust (negative room)")
+    check(abs(sg.u - fan.u) + abs(sg.v - fan.v) >= 24.0, "supply grille away from exhaust fan")
+    half = C.SUPPLY_GRILLE.width / 2.0
+    check(half <= sg.u <= lay.W - half and half <= sg.v <= lay.D - half, "supply grille inside the ceiling")
+    st = lay.item("strobe")
+    check(st is not None and 80.0 <= st.z0 and st.z1 <= 96.0, "strobe lens 80-96in AFF")
+    none, _ = L.optimize(L.Config(), use_cache=False)
+    check(none.item("supply_grille") is None and none.supply is None, "no supply grille unless chosen")
+
+
+def test_baby_dryer_and_electrical():
+    acc = set(["mirror", "soap", "towel", "dryer", "hook", "switch", "gfci", "sign", "baby"])
+    lay, _ = L.optimize(L.Config(acc=acc), use_cache=False)
+    check(lay is not None and lay.passed and lay.item("baby") is not None, "optimum with baby + dryer passes")
+    for W, D in ((96, 84), (108, 72), (120, 90), (91, 80)):
+        f = L.fit_fixed(L.Config(acc=acc), float(W), float(D))
+        if f.item("baby") is not None:
+            bad = [c for c in f.failures if c.ref == "ADA 308 / mfr"]
+            check(not bad, "nothing above baby station / dryer 18in clear at {0}x{1}".format(W, D))
+    full = acc | set(["emergency", "occ_ceiling"])
+    lay, _ = L.optimize(L.Config(acc=full), use_cache=False)
+    em = lay.item("emergency")
+    check(em is not None and em.z0 >= C.DOOR_HEAD and em.z1 <= lay.cfg.ceiling_h, "emergency light over door head")
+    check(lay.item("occ_ceiling") is not None, "ceiling occupancy sensor placed")
+    ems = [c for c in lay.checks if c.ref == "IBC 1008.3.3"]
+    check(ems and ems[0].ok, "IBC 1008.3.3 check present")
+    q = L.evaluate(L.Config(acc=full), lay.W, lay.D, (lay.lav_pos, lay.door_pos, lay.swing, lay.urinal_pos), True)
+    check(q.item("occ_ceiling") is None and q.passed, "quick optimizer passes skip ceiling extras")
+
+
+def test_mirror_privacy():
+    cfgs = [L.Config(), L.Config(swing="in"), L.Config(room_type="men", urinal=C.URINALS[0]),
+            L.Config(acc=set(["mirror", "soap", "towel", "dryer", "baby", "hook", "switch", "gfci", "sign"]))]
+    for cfg in cfgs:
+        lay, _ = L.optimize(cfg, use_cache=False)
+        check(lay.passed and not L.mirror_faces_door(lay), "mirror not facing door ({0})".format(lay.describe()))
+    off, _ = L.optimize(L.Config(mirror_privacy=False), use_cache=False)
+    on, _ = L.optimize(L.Config(), use_cache=False)
+    check(off.W * off.D <= on.W * on.D, "privacy rule off never gives a bigger room")
+    check(not any(c.ref == "Privacy" for c in off.checks), "no privacy check when switched off")
+
+
+def test_family_specs_source():
+    """families.py imports Revit; check the spec table textually instead."""
+    src = open(os.path.join(LIB_DIR, "adarestroom", "families.py"), encoding="utf-8").read()
+    check("FAMILY_VERSION" in src and "VERSION_PARAM" in src, "families are versioned")
+    check('"Mounting Height + Height"' in src, "wall boxes have Mounting Height / Height parameters")
+    check("C.SUPPLY_GRILLE" in src and "OST_DuctTerminal" in src, "supply grille family is an Air Terminal")
+    check("OST_FireAlarmDevices" in src, "strobe family is a Fire Alarm Device")
+    check('return fam, "yours (project)"' in src and 'return fam, "yours (_Resources)"' in src,
+          "user-owned families are used as-is")
+    bsrc = open(os.path.join(LIB_DIR, "adarestroom", "builder.py"), encoding="utf-8").read()
+    check("def place_substitute(" in bsrc and "FamilyPlacementType.WorkPlaneBased" in bsrc,
+          "builder places picked families by placement type")
+
+
+def test_edit_math():
+    # two rooms in a row, 79" boxes with a 5" partition; both grow 6"
+    boxes = [{"a0": 0.0, "a1": 79.0, "grow": 6.0}, {"a0": 84.0, "a1": 163.0, "grow": 6.0}]
+    rows = EM.rows(boxes)
+    check(len(rows) == 1, "adjacent boxes form one row")
+    fn = EM.row_shifts(rows[0])
+    check(boxes[0]["shift"] == 0.0 and boxes[1]["shift"] == 6.0, "second room shifts by the first one's growth")
+    check(fn(81.5) == 6.0 and fn(165.5) == 12.0, "partition moves 6in, end wall 12in")
+    check(fn(-2.5) == 0.0, "wall before the row stays")
+    check(fn(500.0) is None, "walls far from the row are left alone")
+    check(EM.new_origin_along(84.0, 163.0, 6.0, 6.0, True) == 175.0, "mirrored room origin sits at its far end")
+    check(EM.new_origin_along(0.0, 79.0, 0.0, 6.0, False) == 0.0, "first room keeps its corner")
+    only = [{"a0": 0.0, "a1": 79.0, "grow": 6.0}, {"a0": 84.0, "a1": 163.0, "grow": 0.0}]
+    fn2 = EM.row_shifts(EM.rows(only)[0])
+    check(only[1]["shift"] == 6.0 and fn2(165.5) == 6.0, "unchanged neighbour is pushed along, not resized")
+    apart = EM.rows([{"a0": 0.0, "a1": 79.0}, {"a0": 300.0, "a1": 379.0}])
+    check(len(apart) == 2, "rooms far apart are separate rows")
+    missing, moved = EM.audit({"wc": (18.0, 14.0, 0.0), "soap": (40.0, 0.0, 40.0), "tp": (30.0, 0.0, 19.0)},
+                              {"wc": (18.0, 14.0, 0.0), "soap": (40.0, 0.0, 46.0)})
+    check(missing == ["tp"], "deleted item reported missing")
+    check(len(moved) == 1 and moved[0][0] == "soap" and abs(moved[0][1] - 6.0) < 1e-6, "hand-moved item reported")
+    check(EM.acc_from_roles(["mirror", "supply_grille", "wc", "clear_wc_clear"]) == ["mirror", "supply"],
+          "accessories read back from roles")
+    check(EM.room_type_from_roles(["urinal", "wc"]) == "men", "urinal means a men's room")
+    d = EM.loads(EM.dumps({"W": 84.0, "pos": {"wc": [1, 2, 3]}}))
+    check(d["W"] == 84.0 and EM.loads("not json") is None, "settings round-trip")
+
+
+def test_corridor():
+    # rooms in a row share their side walls: the door is always in the corridor (front / back) wall
+    for cfg in (L.Config(row=True), L.Config(room_type="men", urinal=C.URINALS[0], row=True)):
+        lay, _ = L.optimize(cfg, use_cache=False)
+        check(lay is not None and lay.passed and lay.door["wall"] in ("front", "back"),
+              "row optimum keeps the door off the shared walls ({0})".format(lay.describe() if lay else None))
+    forced = L.fit_fixed(L.Config(row=True, door_pos="right_hi"), 78.0, 112.0)
+    check(any(c.ref == "IBC 1020" and "next room" in c.text for c in forced.failures),
+          "side door in a row fails 'opens into the next room'")
+    # the corridor wall picks the WC orientation
+    for wall, word in (("front", "faces the door"), ("back", "door wall"), ("right", "side-on")):
+        lay, _ = L.optimize(L.Config(door_walls=(wall,)), use_cache=False)
+        check(lay.passed and lay.door_wall == wall, "door in the {0} wall when that is the corridor".format(wall))
+        check(word in lay.describe(), "{0} corridor: WC {1} ({2})".format(wall, word, lay.describe()))
+    # legacy door keys still read
+    check(L.parse_door("front_far")[0] == "front" and L.parse_door("side")[0] == "right", "legacy door keys map")
+    # corridor side of the door
+    narrow_out = L.fit_fixed(L.Config(swing="out", corridor_w=60.0), 90.0, 90.0)
+    check(any(c.ref == "IBC 1005.7.1" for c in narrow_out.failures), "36in out-swing door into 60in corridor fails")
+    wide_out = L.fit_fixed(L.Config(swing="out", corridor_w=74.0), 90.0, 90.0)
+    check(not any(c.ref in ("IBC 1005.7.1",) for c in wide_out.failures), "out-swing ok in a 74in corridor")
+    tight_in = L.fit_fixed(L.Config(swing="in", corridor_w=44.0), 90.0, 90.0)
+    check(any(c.ref == "ADA 404.2.4" and "Corridor" in c.text for c in tight_in.failures),
+          "in-swing push side needs 48in of corridor")
+    best, _ = L.optimize(L.Config(corridor_w=60.0), use_cache=False)
+    check(best.passed and best.swing == "in", "60in corridor: optimum swings the door in")
+    forced_out, _ = L.optimize(L.Config(swing="out", corridor_w=60.0), use_cache=False)
+    check(forced_out is not None and forced_out.swing == "out" and
+          any(c.ref == "IBC 1005.7.1" for c in forced_out.failures), "forced out-swing sized, corridor flagged")
+    unknown = L.fit_fixed(L.Config(corridor_w=None), 90.0, 90.0)
+    check(any(c.ref == "ADA 404.2.4" and "not given" in c.text for c in unknown.warnings), "unknown corridor warns")
+
+
+def test_target_and_explain():
+    base, _ = L.optimize(L.Config(), use_cache=False)
+    rep = L.target_report(L.Config(), base.area_sf + 5.0, base)
+    check(rep["fits"], "target above the optimum fits")
+    acc = set(["mirror", "soap", "towel", "hook", "switch", "gfci", "sign", "baby"])
+    full, _ = L.optimize(L.Config(acc=acc), use_cache=False)
+    rep = L.target_report(L.Config(acc=acc), base.area_sf + 0.5, full)
+    check(not rep["fits"] and rep["options"], "tight target offers relaxations")
+    check(any("baby" in s.lower() for s in rep["lines"]), "dropping the baby station is suggested")
+    why = L.explain(L.Config(), base)
+    check(len(why) == 2 and all(isinstance(s, type(u"")) for s in why), "explain gives a reason per axis")
+    drop = L.Config(acc=acc, acc_drop=set(["baby"]))
+    lay = L.fit_fixed(drop, base.W, base.D)
+    check(lay.item("baby") is None and lay.passed, "baby set to 'drop' leaves a small room passing")
+
+
+def test_pins():
+    cfg = L.Config()
+    base, _ = L.optimize(cfg, use_cache=False)
+    lav = base.item("lav")
+    sc = L.scene_of(base)
+    li = sc.get("lav")
+    pins = {"lav": dict(wall=li.wall, along=li.along + 3.0, w=li.w, d=li.d + 2.0, z0=li.z0, z1=li.z1)}
+    pinned = L.fit_fixed(L.Config(pins=pins), base.W + 6.0, base.D + 6.0)
+    pl = L.scene_of(pinned).get("lav")
+    check(pl is not None and abs(pl.along - (li.along + 3.0)) < 0.01 and abs(pl.d - (li.d + 2.0)) < 0.01,
+          "pinned lavatory stays where you put it, with its own depth")
+    check(lav is not None, "lavatory placed")
+
+
+def test_room_model():
+    """A layout rotated / mirrored into world coordinates and read back as a room gives the same checks."""
+    import math
+    from adarestroom import roommodel as RM
+    from adarestroom import rules as R
+    check(RM.recognize("Plumbing Fixtures", "Kohler Toilet", "Elongated") == "wc", "toilet family recognized")
+    check(RM.recognize("Specialty Equipment", "Bobrick Toilet Paper", "B-2888") == "tp", "toilet paper before toilet")
+    check(RM.recognize("Specialty Equipment", "Paper Towel Dispenser", "") == "towel", "paper towel")
+    check(RM.recognize("Generic Models", "ODI - ADA Clear Floor Space", "") == RM.IGNORE, "clearance pads ignored")
+    check(RM.recognize("Detail Items", "ODI - ADA Clearance Detail", "") == RM.IGNORE, "clearance details ignored")
+    fr = RM.room_frame([(0, 0), (88, 0), (88, 34), (88.5, 34), (88.5, 76), (0, 76)])
+    check(abs(fr["W"] - 88.0) < 0.01 and abs(fr["D"] - 76.0) < 0.01,
+          "finish stopping at a door opening (longer than the finish run) keeps the finish face: %r x %r"
+          % (fr["W"], fr["D"]))
+    check(RM.recognize("Detail Items", "ODI - ADA Turning Space 60 Detail", "") == RM.IGNORE, "turning details ignored")
+    check(RM.recognize("Plumbing Fixtures", "Mop Basin X", "", role="lav") == "lav", "tag wins over the name")
+    check(RM.recognize("Furniture", "Chair", "") is None, "unrelated family not recognized")
+    cfgs = (L.Config(corridor_w=60.0), L.Config(room_type="men", urinal=C.URINALS[0], corridor_w=60.0),
+            L.Config(acc=set(["mirror", "soap", "towel", "hook", "switch", "gfci", "baby"]), corridor_w=60.0))
+    for cfg in cfgs:
+        lay, _ = L.optimize(cfg, use_cache=False)
+        W, D = lay.W, lay.D
+        sc0 = L.scene_of(lay)
+        for ang, mirror in ((0, False), (33, False), (-120, True)):
+            ca, sa = math.cos(math.radians(ang)), math.sin(math.radians(ang))
+
+            def w(u, v, o=True):
+                u = -u if mirror else u
+                return ((300 if o else 0) + ca * u - sa * v, (-80 if o else 0) + sa * u + ca * v)
+            wc = sc0.get("wc").body
+            fr = RM.room_frame([w(0, 0), w(W, 0), w(W, D), w(0, D)],
+                               [w(wc[0], wc[1]), w(wc[2], wc[3]), w(wc[0], wc[3]), w(wc[2], wc[1])])
+            found = []
+            for i in sc0.insts:
+                b = i.body
+                pts = [RM.to_frame(fr, *w(x, y)) for x, y in ((b[0], b[1]), (b[2], b[3]), (b[0], b[3]), (b[2], b[1]))]
+                key = "grab" if i.key in ("grab_side", "grab_rear") else i.key
+                found.append(RM.Found(0, key, (min(p[0] for p in pts), min(p[1] for p in pts),
+                                               max(p[0] for p in pts), max(p[1] for p in pts), i.z0, i.z1)))
+            d = lay.door
+            cu, cv = L.wall_point(d["wall"], d["center"], -2.5, W, D)
+            mu, mv = L.wall_point(d["wall"], d["center"], 0.0, W, D)
+            nu, nv = L.wall_normal(d["wall"])
+            sg = 1.0 if d["swing"] == "in" else -1.0
+            hu, hv = d["hinge"][0] - mu, d["hinge"][1] - mv
+            n = math.hypot(hu, hv)
+            door = RM.door_in_frame(fr, fr["W"], fr["D"], w(cu, cv), w(sg * nu, sg * nv, False),
+                                    w(hu / n, hv / n, False), d["leaf"])
+            sc, _cfg, unk = RM.build_scene(fr["W"], fr["D"], door, found, {"corridor_w": cfg.corridor_w})
+            ch = R.check(sc)
+            tag = "{0} at {1} deg{2}".format(lay.short(), ang, " mirrored" if mirror else "")
+            check(abs(fr["W"] - W) < 0.01 and abs(fr["D"] - D) < 0.01, "room frame size read back: " + tag)
+            check(door["wall"] == d["wall"] and door["swing"] == d["swing"] and abs(door["hinge_a"] - d["hinge_a"]) < 0.01,
+                  "door read back: " + tag)
+            check(sorted(i.key for i in sc.insts) == sorted(i.key for i in sc0.insts), "items read back: " + tag)
+            check(not [c for c in ch if not c.ok and c.severity == "fail"], "read-back room passes: " + tag)
+
+
+def test_tracking():
+    rec = {"at": [10.0, 5.0, 40.0], "turn": 90.0, "fam": "ODI - Soap", "typ": "Std"}
+    check(EM.change(rec, (10.2, 5.0, 40.0), 90.5, "ODI - Soap", "Std") == u"", "untouched item: no change")
+    check(EM.change(rec, (16.0, 5.0, 40.0), 90.0, "ODI - Soap", "Std") == u'moved 6"', "moved item says how far")
+    check("swapped for Bobrick" in EM.change(rec, (10.0, 5.0, 40.0), 90.0, "Bobrick", "B-2111"), "swapped family named")
+    check(EM.change(rec, (10.0, 5.0, 40.0), -90.0, "ODI - Soap", "Std") == u"turned", "turned item")
+    check(EM.change({"mine": u"moved"}, (0, 0, 0), None, "x", "y") == u"moved", "a kept change stays a change")
+    check(EM.change(None, (0, 0, 0), None, "x", "y") == u"", "no record: nothing to compare")
+    check(EM.deleted({"wc": 1, "soap": 1}, set(["wc"])) == ["soap"], "removed item listed")
+    check(EM.nearest([(130.0, 5.0, 40.0), (14.0, 5.0, 40.0)], rec["at"]) == 1, "copied room: item goes to the nearer frame")
+
+
+def test_obstacles():
+    W, D = 96.0, 96.0
+    check(SP.obstacle("x", (0, 0, 10, 10, 90.0, 96.0), W, D) is None, "overhead object is in nobody's way")
+    check(SP.obstacle("x", (0, 0, 10, 10, -4.0, 0.2), W, D) is None, "object flush with the floor neither")
+    o = SP.obstacle("Bench", (80.0, 40.0, 100.0, 60.0, 0.0, 18.0), W, D, 7)
+    check(o.body == (80.0, 40.0, 96.0, 60.0) and o.wall == "right" and o.spr.blocks_turning, "floor object clipped to the room")
+    o = SP.obstacle("Frame", (0.0, 40.0, 2.0, 60.0, 40.0, 60.0), W, D)
+    check(not o.spr.blocks_turning and o.kind == SP.ACCESSORY, "shallow wall object leaves the floor clear")
+    cfg = L.Config()
+    best, _p = L.optimize(cfg)
+    u, v, r = best.turning
+    c2 = L.Config(obstacles=(("Storage cabinet", (best.W / 2.0 - 9, best.D / 2.0 - 9, best.W / 2.0 + 9, best.D / 2.0 + 9, 0.0, 60.0), 1),))
+    bad = L.evaluate(c2, best.W, best.D, best.tpl)
+    check(not bad.passed and any("Storage cabinet" in c.text for c in bad.failures), "an obstacle fails the room and is named")
+    b2, _p = L.optimize(c2)
+    check(b2 is None or (b2.passed and b2.area_sf > best.area_sf), "the search works around an obstacle")
+    found = [RM.Found(1, "wc", (9.0, 0.0, 27.0, 28.0, 0.0, 32.0)), RM.Found(2, None, (40.0, 40.0, 60.0, 60.0, 0.0, 30.0), "Locker")]
+    sc, _c, unk = RM.build_scene(W, D, None, found)
+    check(len(unk) == 1 and [i.key for i in sc.insts if i.other] == ["Locker"], "Check room: unrecognized object is an obstacle")
+    check(any("Locker" in c.text for c in RR.check(sc)) or RR.turning_obstacles(sc), "and the turning circle avoids it")
+    check(RM.recognize("Pipe Fittings", "Elbow", "Std") == RM.IGNORE, "pipe fittings are not obstacles")
+
+
+def _fx(key, kind, out, stack, drain, vent, dfu, rim, side=False, wc=False):
+    return dict(key=key, kind=kind, out=out, stack=stack, drain=drain, vent=vent, dfu=dfu, rim=rim, side=side, wc=wc)
+
+
+def _row_fixtures():
+    """Two rooms, the second mirrored: urinals back to back across the shared partition."""
+    return [
+        _fx("wc1", "floor", (18.5, 12.5, 0), (18.5, -2.5), 3, 2, 4, 17, wc=True),
+        _fx("lav1", "wall", (60, 6, 17), (60, -2.5), 1.5, 1.25, 1, 34),
+        _fx("ur1", "wall", (76, 40, 17), (81.5, 40), 2, 1.5, 4, 17, side=True),
+        _fx("fd1", "fd", (40, 50, -3), (40, -2.5), 2, 1.5, 2, 0),
+        _fx("wc2", "floor", (144.5, 12.5, 0), (144.5, -2.5), 3, 2, 4, 17, wc=True),
+        _fx("lav2", "wall", (103, 6, 17), (103, -2.5), 1.5, 1.25, 1, 34),
+        _fx("ur2", "wall", (87, 40, 17), (81.5, 40), 2, 1.5, 4, 17, side=True),
+    ]
+
+
+def test_dwv():
+    check(DW.min_slope(2.0) == 0.25 and DW.min_slope(3.0) == 0.125, "IPC 704.1 slopes by size")
+    check(DW.trap_arm_max(1.5) == 72 and DW.trap_arm_max(3.0) == 144, "IPC 909.1 trap arm lengths")
+    check(DW.main_size(6, 1) == 3.0 and DW.main_size(16, 3) == 4.0, "main: 3in with a WC, 4in past two WCs")
+    check(DW.half_size(3.0) == 1.5 and DW.half_size(1.5) == 1.25, "IPC 906.2 vent half the drain, 1-1/4 min")
+    check(DW.vent_size_906(3.0, 16, 48) == 2.0, "IPC 906.1: 3in stack 16 DFU 48ft -> 2in vent")
+    check(DW.vent_size_906(4.0, 600, 10) is None, "IPC 906.1: beyond the table -> None")
+    # single room: WC + lavatory on the wet wall, urinal in the side wall
+    one = [_fx("wc1", "floor", (18, 12, -0.5), (18, -2.5), 3, 2, 4, 17, wc=True),
+           _fx("lav1", "wall", (60, 2, 17), (60, -2.5), 1.5, 1.25, 1, 34),
+           _fx("ur1", "wall", (78.5, 45, 17), (82, 45), 2, 1.5, 4, 17, side=True)]
+    for outlet in ("hi", "lo"):
+        r = DW.plan(one, DW.Options(p_main=-2.5, a_lo=0, a_hi=79, outlet=outlet))
+        check(r["ok"], "single room plans clean, outlet {0}: {1}".format(
+            outlet, [c.text for c in r["checks"] if not c.ok]))
+        f = r["f"]
+        was = [w["W"][0] * f for w in r["main_wyes"]]
+        check(was == sorted(was), "wyes in flow order ({0})".format(outlet))
+        zs = [w["W"][2] for w in r["main_wyes"]]
+        check(all(zs[i] > zs[i + 1] for i in range(len(zs) - 1)), "main falls toward the outlet ({0})".format(outlet))
+        check(r["out_end"][0] * f > max(was) and r["up_end"][0] * f < min(was), "cleanout upstream, outlet downstream")
+        stacks = [it["stack"][0] * f for it in r["fixtures"]]
+        check(r["up_end"][0] * f < min(stacks) - 3, "upper cleanout clear of the risers ({0})".format(outlet))
+        side = [it for it in r["fixtures"] if it["side"]]
+        check(side and side[0]["join"] == "line_end" and "R" in side[0] and "Q" in side[0],
+              "side-wall urinal: under-slab line ending in a bend, with its own vent run")
+        check(all(it["H"][2] >= 34 + 6 for it in r["fixtures"]), "IPC 905.4: vents 6in over the flood rim")
+    # lavatory + urinal in one side wall: one line, one wye on the main, a wye on the line for the nearer riser
+    two = [_fx("wc1", "floor", (18, 12, -0.5), (18, -2.5), 3, 2, 4, 17, wc=True),
+           _fx("lav1", "wall", (78, 15, 17), (81.5, 15), 1.5, 1.25, 1, 34, side=True),
+           _fx("ur1", "wall", (78, 45, 17), (81.5, 45), 2, 1.5, 4, 17, side=True)]
+    r = DW.plan(two, DW.Options(p_main=-2.5, a_lo=0, a_hi=79))
+    check(r["ok"], "lav + urinal in one side wall plan clean: {0}".format([c.text for c in r["checks"] if not c.ok]))
+    check(len(r["lines"]) == 1 and len(r["main_wyes"]) == 2, "one side line, two wyes on the main")
+    ln = r["lines"][0]
+    near_, far_ = ln["members"]
+    check(near_["join"] == "line" and far_["join"] == "line_end", "nearer riser joins the line by a wye, farther ends it")
+    check(abs(near_["B"][1] - near_["stack"][1]) < 1e-6 and abs(near_["B"][0] - near_["stack"][0]) < 1e-6,
+          "line wye's bend sits right under its riser")
+    check(near_["B"][2] < near_["T"][2] - DW.tee_gap(near_["nd"]) + 1e-6, "riser has room between bend and tee")
+    check(far_["R"][2] > near_["LW"][2] > ln["B0"][2], "line falls toward the main")
+    check(near_["Q"][2] < near_["H"][2] and far_["Q"][2] < near_["Q"][2], "vent line rises toward the header")
+    check(all(abs(x["stack"][0] - ln["a"]) < 1e-6 and abs(x["T"][0] - ln["a"]) < 1e-6 for x in ln["members"]),
+          "risers of one side wall line up over their drain line")
+    check(all(DW.math.hypot(arm["T"][0] - arm["fx"]["out"][0], arm["T"][1] - arm["fx"]["out"][1])
+              >= DW.min_arm(arm["fx"]["drain"]) - 1e-6 for x in ln["members"] for arm in x["arms"]),
+          "side-wall trap arms leave room for the tee hub")
+    # mirrored row: back-to-back urinals share a riser; two back-to-back WCs never do
+    r = DW.plan(_row_fixtures(), DW.Options(p_main=-2.5, a_lo=0, a_hi=163))
+    check(r["main"] == 3.0 and r["dfu"] == 20 and r["ok"], "row: 3in main, 20 DFU, passes")
+    shared = [it for it in r["fixtures"] if it["shared"]]
+    check(len(shared) == 1 and len(shared[0]["members"]) == 2, "back-to-back urinals on one riser (common vent)")
+    # back-to-back lavatories in a thin partition: flagged with the depth the double fitting needs
+    thin = [_fx("wc1", "floor", (18, 12, -0.5), (18, -2.5), 3, 2, 4, 17, wc=True),
+            _fx("lavA", "wall", (78, 15, 17), (81.4, 15), 1.5, 1.25, 1, 34, side=True),
+            _fx("lavB", "wall", (84.8, 15, 17), (81.4, 15), 1.5, 1.25, 1, 34, side=True)]
+    rt = DW.plan(thin, DW.Options(p_main=-2.5, a_lo=0, a_hi=163))
+    check(any(c.ref == "Layout" and "back to back" in c.text and not c.ok for c in rt["checks"]),
+          "back-to-back in a thin partition fails with the depth it needs")
+    sh = [it for it in rt["fixtures"] if it["shared"]]
+    check(len(sh) == 1 and abs(sh[0]["stack"][0] - 81.4) < 1e-6, "back-to-back riser stays on the partition centre")
+    wcs = [_fx("wcA", "floor", (80, 12, 0), (80, -2.5), 3, 2, 4, 17, wc=True),
+           _fx("wcB", "floor", (81, 12, 0), (81, -2.5), 3, 2, 4, 17, wc=True)]
+    r2 = DW.plan(wcs, DW.Options(p_main=-2.5, a_lo=0, a_hi=163))
+    check(any(c.ref.startswith("IPC 706.3") and not c.ok for c in r2["checks"]),
+          "two WCs on one double sanitary tee fail (Table 706.3)")
+    # invert: too shallow fails, auto passes
+    shallow = DW.plan(_row_fixtures(), DW.Options(p_main=-2.5, a_lo=0, a_hi=163, invert=12))
+    check(not shallow["ok"] and any("too shallow" in c.text for c in shallow["checks"]), "shallow sewer invert fails")
+    # 1/8"/ft is too flat for a 2" main
+    flat = DW.plan([_fx("lav1", "wall", (60, 2, 17), (60, -2.5), 1.5, 1.25, 1, 34)],
+                   DW.Options(p_main=-2.5, a_lo=0, a_hi=79, slope=0.125))
+    check(any(c.ref == "IPC 704.1" and not c.ok for c in flat["checks"]), "1/8in/ft on a 2in main fails")
+    # wye-geometry formulas match the generated family
+    check(abs(DW.wye_l1(3.0) - 3.8) < 1e-9 and abs(DW.wye_l2(3.0) - 2.3) < 1e-9, "wye laying lengths match family")
+    fsrc = open(os.path.join(LIB_DIR, "adarestroom", "fittings.py"), encoding="utf-8").read()
+    check('"Nominal Diameter * 1.1 + 0.5\\""' in fsrc and '"Nominal Diameter * 0.6 + 0.5\\""' in fsrc
+          and '"Nominal Diameter * 1.3 + 0.5\\""' in fsrc, "family formulas are the ones dwvmath mirrors")
+
+
+def test_fixed_fail():
+    lay = L.fit_fixed(L.Config(), 60.0, 60.0)
+    check(not lay.passed, "5x5 room fails")
+    check(any("604.3" in c.ref for c in lay.failures) or any("fit" == c.ref for c in lay.failures),
+          "5x5 failure cites WC clearance or fit")
+
+
+def test_existing_room():
+    """Placing in a room that is there: the real door stays, both mirror images are tried."""
+    cfg = L.Config(row=False, floor_drain=True)
+    for left, hinge in ((True, 8.0), (False, 112.0)):
+        kw = dict(door_leaf=36.0, swing="in", door_at=8.0, row=False)
+        space = dict(along=120.0, deep=100.0, obstacles=(), door=dict(hinge=hinge, left=left, leaf=36.0, swing="in"))
+        ls = L.room_layouts(L.Config(**kw), space, None)
+        check(ls and ls[0].passed, "10' x 8'-4 room with a {0}-hinged door passes".format("left" if left else "right"))
+        check(all(l.cfg.hinge_off == 8.0 and l.swing == "in" for l in ls), "the door stays where it is")
+        check(all(sorted((l.W, l.D)) == [100.0, 120.0] for l in ls), "the room keeps its size")
+    ls = L.room_layouts(cfg, dict(along=120.0, deep=100.0, obstacles=(), door=None), None)
+    check(ls[0].passed and len(set(l.cfg.hand for l in ls)) == 2, "no door: both mirror images are tried")
+    cabinet = ("Cabinet", (96.0, 76.0, 120.0, 100.0, 0.0, 84.0), 1)          # far right corner, seen from the corridor
+    ls = L.room_layouts(cfg, dict(along=120.0, deep=100.0, obstacles=(cabinet,), door=None), None)
+    check(ls[0].passed and all(len(l.cfg.obstacles) == 1 for l in ls), "a cabinet in the corner is worked around")
+    check(L.Config(door_at=46.5).hinge_off == 46.5 and L.Config(hinge_off=46.5).hinge_off == C.HINGE_OFF_MAX,
+          "a real door may stand past the offset you can type")
+    tab = open(os.path.join(LIB_DIR, "adarestroom", "createtab.py"), encoding="utf-8").read()
+    check('kw["door_at"] = self._door_at[1]' in tab, "editing keeps a door that stands past it")
+
+
+def _box(x0, y0, z0, x1, y1, z1):
+    return [(x, y, z) for x in (x0, x1) for y in (y0, y1) for z in (z0, z1)]
+
+
+def test_standards():
+    """Prepare Family: measuring a vendor family, its size in the catalog, and back."""
+    wc = ST.BY_NAME[C.WATER_CLOSETS[0].family]
+    bowl, tank = _box(-7, -20, 0, 7, 6, 17.5), _box(-9, 2, 16, 9, 9, 30)        # front to -Y, back at y = 9
+    turned = [(y, -x, z) for x, y, z in bowl + tank]
+    check(ST.guess_turn(bowl + tank) == 0, "tank at the back: as modelled")
+    t = ST.guess_turn(turned)
+    r0, r1 = ST.fit(wc, bowl + tank, "level", 0), ST.fit(wc, turned, "level", t)
+    check(t in (90, 270) and [r1[k] for k in "wdh"] == [18.0, 29.0, 30.0], "turned family: turned back, same size")
+    check([r0[k] for k in ("w", "d", "h", "face", "bottom")] == [18.0, 29.0, 30.0, 17.5, 0.0], "WC size and seat height")
+    check(not ST.remarks(wc, r0, ("Sanitary", "DomesticColdWater")), "a good WC: nothing to look at")
+    low = dict(r0, face=16.5)
+    check(any("604.4" in x for x in ST.remarks(wc, low)) and any("any size" in x for x in ST.remarks(wc, low)),
+          "a low seat is said, and that no room size helps")
+    tp = [s for s in ST.SLOTS if s.key == "tp"][0]
+    check(any("307.2" in x for x in ST.remarks(tp, dict(w=6, d=6.5, h=11, bottom=19.0))), "a deep dispenser is said")
+    # connectors: the ODI outlet (12" from the wall, down) and supply, in the vendor family's own axes
+    prims = [("cylz", 0.0, -12.0, 1.5, -0.5, 0.0, "m", None), ("box", -7.0, -5.0, -1.0, 0.0, 7.0, 9.0, "m", None)]
+    cons = [("Sanitary", 3.0, 0, (0, 0, -1)), ("DomesticColdWater", 0.5, 1, (0, 1, 0))]
+    got = ST.rough_in(prims, cons, bowl + tank, r0)                 # its back is at y = 9
+    check(got == [("Sanitary", 3.0, (0, -3.0, -0.5), (0, 0, -1)), ("DomesticColdWater", 0.5, (-6.0, 9.0, 8.0), (0, 1, 0))]
+          or [tuple(round(float(v), 6) + 0.0 for v in g[2] + g[3]) for g in got] ==
+          [(0.0, -3.0, -0.5, 0.0, 0.0, -1.0), (-6.0, 9.0, 8.0, 0.0, 1.0, 0.0)], "ODI connectors in the vendor family")
+    for turn in (0, 90, 180, 270):
+        p = (3.0, -5.0, 7.0)
+        q = ST.unseen(ST.seen([p], "level", turn)[0], "level", turn)
+        check(max(abs(q[i] - p[i]) for i in range(3)) < 1e-9, "axes there and back, turned {0}".format(turn))
+    p = ST.unseen(ST.seen([(3.0, -5.0, 7.0)], "wall")[0], "wall")
+    check(p == (3.0, -5.0, 7.0), "axes there and back, on the wall")
+    base = L.optimize(L.Config(row=False))[0]
+    rev = C.REVISION[0]
+    try:
+        ST.apply({wc.name: dict(r0, d=34.0, family="Vendor", type="A", file="Vendor.rfa")})
+        o = C.WATER_CLOSETS[0]
+        check(o.depth == 34.0 and o.seat == 17.5 and "Vendor" in o.Label and C.REVISION[0] > rev, "catalog has the real size")
+        lay = L.optimize(L.Config(row=False))[0]
+        check(lay is not None and [i for i in lay.items if i.key == "wc"][0].proj == 34.0, "the layout is planned for it")
+    finally:
+        ST.apply({})
+    again = L.optimize(L.Config(row=False))[0]
+    check((again.W, again.D) == (base.W, base.D) and C.WATER_CLOSETS[0].depth == ST.original(C.WATER_CLOSETS[0]).depth,
+          "back to the ODI family")
+    tmp = tempfile.mkdtemp()
+    try:
+        ST.put(tmp, wc.name, dict(r0, family=u"V\u00e9ndor", type="A", file="v.rfa"))
+        check(ST.load(tmp)[wc.name]["family"] == u"V\u00e9ndor" and not ST.sync(tmp), "record is saved and read")
+        ST.put(tmp, wc.name, None)
+        check(not ST.load(tmp) and not ST.current(), "record is taken away")
+    finally:
+        shutil.rmtree(tmp)
+        ST.apply({})
+
+
+def test_button_files():
+    xaml = os.path.join(LIB_DIR, "adarestroom", "app.xaml")
+    ET.parse(xaml)
+    check(True, "app.xaml parses")
+    names = set()
+    for el in ET.parse(xaml).iter():
+        n = el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name")
+        if n:
+            names.add(n)
+    tab = open(os.path.join(LIB_DIR, "adarestroom", "createtab.py"), encoding="utf-8").read()
+    used = set(re.findall(r'"((?:rb|cb|tb|chk|txt|lb|cv|btn|exp|pnl|grid|edit|acc|fam)[A-Z][A-Za-z]*)"', tab))
+    missing = sorted(n for n in used if n not in names)
+    check(not missing, "every control createtab.py names is in app.xaml {0}".format(missing))
+    app_src = open(os.path.join(LIB_DIR, "adarestroom", "app.py"), encoding="utf-8").read()
+    used = set(re.findall(r"self\.((?:rb|cb|tb|chk|txt|lb|cv|btn|exp|pnl|tab)[A-Z][A-Za-z]*)", app_src))
+    missing = sorted(n for n in used if n not in names)
+    check(not missing, "every control app.py uses is in app.xaml {0}".format(missing))
+    for n in ("rbWcLeft", "rbWcRight", "rbSwingAuto", "rbLavBeside", "chkTarget", "tbTarget", "pnlThemes", "pnlPresets", "lbWhy", "pnlWall", "tbWallDim",
+              "cbSelWall", "tbSelOff", "chkSelInclude", "rbPlaceWall", "tbOffAlong", "tbOffDepth",
+              "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtRoomHead", "btnSmallest", "tbHingeOff", "txtHingeNote",
+              "chkSizeLock", "chkKeepMine", "cvPlan", "btnPlace", "tbCorridorW", "tabs", "tabCheck", "tabCreate",
+              "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom", "txtPickRoom", "btnSelectWhole", "btnReconnect", "lbChanged", "expChanged", "cvCheck", "cbCkSwap", "cbSelFam"):
+        check(n in names, "xaml has " + n)
+    check(len(names) == len([1 for el in ET.parse(xaml).iter()
+                             if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name")]),
+          "control names are unique")
+    for btn in ("ADA Restroom.pushbutton", "Restroom Check.pushbutton"):
+        src = open(os.path.join(os.path.dirname(BTN_DIR), btn, "script.py"), encoding="utf-8").read()
+        ast.parse(src)
+        check("app.launch(" in src, btn + " opens the shared window")
+    src = open(os.path.join(os.path.dirname(BTN_DIR), "Prepare Family.pushbutton", "script.py"), encoding="utf-8").read()
+    ast.parse(src)
+    check("prepare.run(" in src, "Prepare Family button")
+    pre = set(el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name")
+              for el in ET.parse(os.path.join(LIB_DIR, "adarestroom", "prepare.xaml")).iter())
+    psrc = open(os.path.join(LIB_DIR, "adarestroom", "prepare.py"), encoding="utf-8").read()
+    used = set(re.findall(r"self\.((?:cb|tb|chk|txt|lbl|btn|row)[A-Z][A-Za-z]*)", psrc))
+    check(used and not used - pre, "every control prepare.py uses is in prepare.xaml {0}".format(sorted(used - pre)))
+    for mod in ("families.py", "builder.py", "edit.py", "fittings.py", "dwv.py", "modelscene.py", "roomscene.py", "track.py",
+                "overlay.py", "planview.py", "createtab.py", "app.py", "prepare.py", "standards.py"):
+        ast.parse(open(os.path.join(LIB_DIR, "adarestroom", mod), encoding="utf-8").read())
+        check(True, mod + " parses")
+
+
+if __name__ == "__main__":
+    test_formatting()
+    test_geometry()
+    test_plumbing()
+    test_optimizer()
+    test_air_and_strobe()
+    test_baby_dryer_and_electrical()
+    test_mirror_privacy()
+    test_family_specs_source()
+    test_edit_math()
+    test_corridor()
+    test_target_and_explain()
+    test_pins()
+    test_room_model()
+    test_tracking()
+    test_obstacles()
+    test_dwv()
+    test_fixed_fail()
+    test_existing_room()
+    test_standards()
+    test_button_files()
+    print("")
+    print("{0} failure(s)".format(len(FAILS)))
+    sys.exit(1 if FAILS else 0)

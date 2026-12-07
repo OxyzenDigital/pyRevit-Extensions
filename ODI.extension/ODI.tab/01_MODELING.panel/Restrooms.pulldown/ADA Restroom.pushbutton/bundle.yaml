@@ -1,0 +1,5 @@
+title: "ADA\nRestroom"
+tooltip: "Opens the ADA Restroom window: Create new (nothing selected) or Check room (a room selected). Build an ADA single-user restroom (unisex / men with urinal / women) as ordinary elements you can change freely (tracked by ODI Restroom ID): finds the smallest compliant layout or checks a fixed size, then places thin finish walls, floor finish, ceiling, WC, lavatory, urinal, grab bars, dispensers, mirror, 3D clearance zones + 60\" turning space, reference planes, lights, exhaust fan and plumbing rough-in sized per IPC."
+author: Oxyzen Digital Inc
+engine:
+  clean: false

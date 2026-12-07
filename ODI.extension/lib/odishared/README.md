@@ -4,7 +4,7 @@ Pieces any ODI tool can reuse. Nothing here depends on a particular tool.
 
 ## Identification parameters (`params.py`)
 
-Four instance project parameters, bound to the model categories in `item_categories()`
+Instance project parameters, bound to the model categories in `item_categories()`
 (equipment, plumbing, mechanical, electrical, lighting, fire alarm, furniture, casework, generic models, doors...):
 
 | Parameter | What it holds |
@@ -13,6 +13,8 @@ Four instance project parameters, bound to the model categories in `item_categor
 | ODI Item Source | The tool that placed it (`Commercial Kitchen`, `ADA Restroom`). Empty: placed by hand. |
 | ODI Item Parent | Element Id of the item it belongs with (a suppression cabinet's hood). |
 | ODI Item Offset | Where it sat from that parent when placed: `dx, dy, dz, turn` (inches, degrees) in the parent's axes. |
+| ODI Restroom ID | The restroom the element belongs to (ADA Restroom only; also on walls, floors, ceilings, pipes and Rooms, see `adarestroom/track.py`). |
+| ODI Family Item | What item a family is (`wc`, `lav`, `tp`...). A type parameter inside the family, written by Prepare Family; it is not bound in the project. The restroom tools recognize the family by it. |
 
 ```python
 from odishared import params as P

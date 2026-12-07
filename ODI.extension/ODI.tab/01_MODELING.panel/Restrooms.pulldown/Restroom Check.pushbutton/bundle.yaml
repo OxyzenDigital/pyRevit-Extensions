@@ -1,0 +1,6 @@
+title: "Restroom\nCheck"
+tooltip: "Live ADA check of a restroom as it stands in the model. Select a Room (or anything in it): the window shows its fixtures and accessories, their clearances and the ADA checks, draws the clearances in the Revit views, and follows every change you make. Click an item to see its checks or swap its family type. Same window as ADA Restroom: with nothing selected it opens on Create new."
+author: Oxyzen Digital Inc
+highlight: new
+engine:
+  clean: false

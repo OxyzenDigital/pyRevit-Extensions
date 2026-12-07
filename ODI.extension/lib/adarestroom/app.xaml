@@ -1,0 +1,865 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ADA Restroom" Width="1320" Height="880" MinWidth="1040" MinHeight="620"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="12"
+        Background="#F0F0F0">
+    <!-- Revit look: light grey chrome, white Properties palette with grey category bars and label | value
+         rows, ribbon-style panels with captions, a view control bar under each plan. -->
+    <Window.Resources>
+        <SolidColorBrush x:Key="TextBrush" Color="#1E1E1E"/>
+        <SolidColorBrush x:Key="TextLightBrush" Color="#6B6B6B"/>
+        <SolidColorBrush x:Key="ControlBrush" Color="#FFFFFF"/>
+        <SolidColorBrush x:Key="LineBrush" Color="#BEBEBE"/>
+
+        <Style x:Key="Hint" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Foreground" Value="#6B6B6B"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,2,0,0"/>
+        </Style>
+        <Style x:Key="Label" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#1E1E1E"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,0,6,0"/>
+        </Style>
+        <Style x:Key="Group" TargetType="TextBlock">
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#3C3C3C"/>
+            <Setter Property="Margin" Value="0,8,0,2"/>
+        </Style>
+        <Style x:Key="SelName" TargetType="TextBlock">
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Foreground" Value="#1E1E1E"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style x:Key="SelText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#1E1E1E"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style x:Key="Row" TargetType="Border">
+            <Setter Property="BorderBrush" Value="#E4E4E4"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+            <Setter Property="Padding" Value="8,3,6,3"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+        </Style>
+        <Style x:Key="RowLabel" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#1E1E1E"/>
+            <Setter Property="VerticalAlignment" Value="Center"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="Margin" Value="0,0,8,0"/>
+        </Style>
+        <Style x:Key="Cat" TargetType="Expander">
+            <Setter Property="IsExpanded" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Expander">
+                        <DockPanel>
+                            <ToggleButton DockPanel.Dock="Top" Focusable="False" Cursor="Hand" Content="{TemplateBinding Header}"
+                                          IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <Border Background="#E3E3E3" BorderBrush="#C9C9C9" BorderThickness="0,0,0,1" Padding="4,3">
+                                            <DockPanel>
+                                                <TextBlock x:Name="arr" Text="▾" Width="14" Foreground="#555555" FontSize="11"
+                                                           VerticalAlignment="Center"/>
+                                                <ContentPresenter TextBlock.FontWeight="SemiBold" TextBlock.Foreground="#1E1E1E"
+                                                                  VerticalAlignment="Center"/>
+                                            </DockPanel>
+                                        </Border>
+                                        <ControlTemplate.Triggers>
+                                            <Trigger Property="IsChecked" Value="False">
+                                                <Setter TargetName="arr" Property="Text" Value="▸"/>
+                                            </Trigger>
+                                        </ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="body"/>
+                        </DockPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsExpanded" Value="False">
+                                <Setter TargetName="body" Property="Visibility" Value="Collapsed"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="Chip" TargetType="Button">
+            <Setter Property="Padding" Value="8,2"/>
+            <Setter Property="Margin" Value="0,0,4,3"/>
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#BEBEBE"/>
+            <Setter Property="Foreground" Value="#1E1E1E"/>
+        </Style>
+        <Style x:Key="Primary" TargetType="Button">
+            <Setter Property="Background" Value="#0696D7"/>
+            <Setter Property="BorderBrush" Value="#0577AB"/>
+            <Setter Property="Foreground" Value="#FFFFFF"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+            <Setter Property="Padding" Value="14,4"/>
+        </Style>
+        <Style x:Key="Tool" TargetType="Button">
+            <Setter Property="Padding" Value="7,0"/>
+            <Setter Property="Margin" Value="0,0,2,0"/>
+            <Setter Property="Background" Value="#F4F4F4"/>
+            <Setter Property="BorderBrush" Value="#BEBEBE"/>
+            <Setter Property="MinWidth" Value="24"/>
+        </Style>
+        <Style x:Key="PalTitle" TargetType="Border">
+            <Setter Property="Background" Value="#D6D6D6"/>
+            <Setter Property="BorderBrush" Value="#BEBEBE"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+            <Setter Property="Padding" Value="8,4"/>
+        </Style>
+        <Style x:Key="TypeBox" TargetType="Border">
+            <Setter Property="Background" Value="#FFFFFF"/>
+            <Setter Property="BorderBrush" Value="#BEBEBE"/>
+            <Setter Property="BorderThickness" Value="0,0,0,1"/>
+            <Setter Property="Padding" Value="8,6"/>
+        </Style>
+        <Style x:Key="RibbonCaption" TargetType="TextBlock">
+            <Setter Property="HorizontalAlignment" Value="Center"/>
+            <Setter Property="Foreground" Value="#555555"/>
+            <Setter Property="FontSize" Value="11"/>
+            <Setter Property="Margin" Value="0,1,0,1"/>
+        </Style>
+        <Style TargetType="RadioButton">
+            <Setter Property="Margin" Value="0,1,12,1"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="CheckBox">
+            <Setter Property="Margin" Value="0,1,0,1"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="ComboBox">
+            <Setter Property="Margin" Value="0,1,0,1"/>
+            <Setter Property="DisplayMemberPath" Value="Label"/>
+        </Style>
+        <Style TargetType="TextBox">
+            <Setter Property="Padding" Value="3,1"/>
+            <Setter Property="BorderBrush" Value="#ABABAB"/>
+            <Setter Property="VerticalContentAlignment" Value="Center"/>
+        </Style>
+        <Style TargetType="Button">
+            <Setter Property="Padding" Value="10,3"/>
+            <Setter Property="Background" Value="#F4F4F4"/>
+            <Setter Property="BorderBrush" Value="#ABABAB"/>
+        </Style>
+        <Style TargetType="ListBox">
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Padding" Value="4,2"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+        </Style>
+    </Window.Resources>
+
+    <TabControl x:Name="tabs" Margin="6" Padding="8" Background="#F7F7F7">
+        <!-- ======================================================================== CHECK ROOM -->
+        <TabItem x:Name="tabCheck" Header="  Check room  ">
+            <DockPanel>
+                <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock x:Name="txtRoom" FontSize="17" FontWeight="SemiBold" Foreground="{StaticResource TextBrush}"
+                                   Text="No room selected"/>
+                        <TextBlock x:Name="txtStatus" Margin="0,2,0,0" Foreground="{StaticResource TextLightBrush}" TextWrapping="Wrap"
+                                   Text="Select a room in Revit, or anything standing in it. To make a new restroom, use the Create new tab."/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Top">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <TextBlock Text="Corridor" Style="{StaticResource Label}"/>
+                            <TextBox x:Name="tbCorridor" Width="64" Text=""
+                                     ToolTip="Clear corridor depth outside the door, e.g. 5'-0&quot;. Blank = measured by casting rays out of the door."/>
+                            <TextBlock x:Name="txtCorridorHow" Text="blank = measure" Margin="6,0,0,0" VerticalAlignment="Center"
+                                       Foreground="{StaticResource TextLightBrush}"/>
+                            <Button x:Name="btnEditLayout" Content="Edit layout…" Margin="12,0,0,0" Visibility="Collapsed"
+                                    ToolTip="Open this restroom in the Create tab, as it stands now, to change its layout"/>
+                            <Button x:Name="btnSelectWhole" Content="Select whole restroom" Margin="6,0,0,0" Visibility="Collapsed"
+                                    ToolTip="Select everything of this restroom in Revit (its items, finishes, door, Room, clearances and what else stands in it) to move or copy it as one"/>
+                            <Button x:Name="btnReconnect" Content="Reconnect pipes" Margin="6,0,0,0" Visibility="Collapsed"
+                                    ToolTip="Connect the fixtures to their pipes again after a swap or a move. When a pipe no longer lines up, it offers to rebuild the drains and vents."/>
+                            <Button x:Name="btnRefresh" Content="Refresh" Margin="6,0,0,0"/>
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
+                            <CheckBox x:Name="chkFollow" Content="Follow selection" IsChecked="True" Margin="0,0,14,0"
+                                      ToolTip="Switch to the room of whatever you select in Revit"/>
+                            <CheckBox x:Name="chkInView" Content="Clearances in Revit view" IsChecked="True"
+                                      ToolTip="Draw the clearances in the Revit views (temporary graphics, not model elements)"/>
+                        </StackPanel>
+                    </StackPanel>
+                </Grid>
+                <Border DockPanel.Dock="Bottom" Margin="0,6,0,0" Padding="6,3" Background="#E9E9E9" BorderBrush="#C9C9C9" BorderThickness="1">
+                    <TextBlock x:Name="txtNote" TextWrapping="Wrap" Foreground="#3C3C3C"
+                               Text="Live: move, swap, add or delete anything in the room in Revit and this view follows. Select items here or in Revit: they and their clearances are highlighted."/>
+                </Border>
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="340"/>
+                    </Grid.ColumnDefinitions>
+                    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Background="#FFFFFF">
+                        <DockPanel>
+                            <Border DockPanel.Dock="Bottom" Background="#EDEDED" BorderBrush="#C9C9C9" BorderThickness="0,1,0,0" Padding="4,2">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Plan" Foreground="#555555" VerticalAlignment="Center" Margin="2,0,10,0"/>
+                                    <Button x:Name="btnCkFit" Content="Zoom to fit" Style="{StaticResource Tool}"/>
+                                    <Button x:Name="btnCkZoomIn" Content="+" Style="{StaticResource Tool}" ToolTip="Zoom in (or mouse wheel)"/>
+                                    <Button x:Name="btnCkZoomOut" Content="−" Style="{StaticResource Tool}" ToolTip="Zoom out (or mouse wheel)"/>
+                                </StackPanel>
+                            </Border>
+                            <Border ClipToBounds="True" Background="#FAFAFA">
+                                <Canvas x:Name="cvCheck" Background="Transparent"/>
+                            </Border>
+                        </DockPanel>
+                    </Border>
+                    <Border Grid.Column="2" Background="#FFFFFF" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                        <DockPanel>
+                            <Border DockPanel.Dock="Top" Style="{StaticResource PalTitle}">
+                                <TextBlock Text="Properties" FontWeight="SemiBold"/>
+                            </Border>
+                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                <StackPanel>
+                                    <Border x:Name="pnlCkSel" Visibility="Collapsed">
+                                        <StackPanel>
+                                            <Border Style="{StaticResource TypeBox}">
+                                                <StackPanel>
+                                                    <TextBlock x:Name="txtCkName" Style="{StaticResource SelName}"/>
+                                                    <TextBlock x:Name="txtCkKind" Foreground="{StaticResource TextLightBrush}" TextWrapping="Wrap"/>
+                                                    <StackPanel x:Name="pnlCkSwap" Margin="0,6,0,0" Visibility="Collapsed">
+                                                        <ComboBox x:Name="cbCkSwap" ToolTip="Family : type from the model - picking one swaps this element's type"/>
+                                                        <TextBlock x:Name="txtCkSwapHint" Style="{StaticResource Hint}"
+                                                                   Text="Picking one swaps the selected element's type in the model."/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Border>
+                                            <Expander Header="Dimensions" Style="{StaticResource Cat}">
+                                                <StackPanel>
+                                                    <Border Style="{StaticResource Row}"><TextBlock x:Name="txtCkDims" Style="{StaticResource SelText}"/></Border>
+                                                    <Border Style="{StaticResource Row}"><TextBlock x:Name="txtCkZones" Style="{StaticResource SelText}"/></Border>
+                                                </StackPanel>
+                                            </Expander>
+                                            <Expander Header="Code checks (selection)" Style="{StaticResource Cat}">
+                                                <ListBox x:Name="lbCkSel"/>
+                                            </Expander>
+                                        </StackPanel>
+                                    </Border>
+                                    <Expander Header="Code checks" Style="{StaticResource Cat}">
+                                        <StackPanel>
+                                            <Border Style="{StaticResource Row}">
+                                                <TextBlock x:Name="txtCkChecks" FontWeight="SemiBold" Text="Checks" TextWrapping="Wrap"/>
+                                            </Border>
+                                            <ListBox x:Name="lbCkChecks" MaxHeight="300"/>
+                                        </StackPanel>
+                                    </Expander>
+                                    <Expander Header="In this room" Style="{StaticResource Cat}">
+                                        <ListBox x:Name="lbCkItems" SelectionMode="Extended"/>
+                                    </Expander>
+                                    <Expander x:Name="expChanged" Header="Changed since placed" Style="{StaticResource Cat}" Visibility="Collapsed">
+                                        <StackPanel>
+                                            <Border Style="{StaticResource Row}">
+                                                <TextBlock x:Name="txtChanged" TextWrapping="Wrap"/>
+                                            </Border>
+                                            <ListBox x:Name="lbChanged"/>
+                                        </StackPanel>
+                                    </Expander>
+                                    <Expander Header="Not recognized (counted as obstacles)" Style="{StaticResource Cat}">
+                                        <StackPanel>
+                                            <Border Style="{StaticResource Row}">
+                                                <TextBlock x:Name="txtUnknown" Foreground="#B45309" TextWrapping="Wrap" Text="None."/>
+                                            </Border>
+                                            <ListBox x:Name="lbUnknown"/>
+                                        </StackPanel>
+                                    </Expander>
+                                </StackPanel>
+                            </ScrollViewer>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </DockPanel>
+        </TabItem>
+
+        <!-- ======================================================================== CREATE NEW -->
+        <!-- Layout: steps ribbon (placement order) on top, plan in the middle, Properties on the right with
+             two fixed parts: Room (always the same settings) and Selection (the clicked item / wall, always
+             the same rows; rows that don't apply are greyed, not hidden). -->
+        <TabItem x:Name="tabCreate" Header="  Create new  ">
+            <DockPanel>
+                <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock x:Name="txtHeadline" FontSize="17" FontWeight="SemiBold" Text="Computing…"
+                                   Foreground="{StaticResource TextBrush}" TextWrapping="Wrap"/>
+                        <TextBlock x:Name="txtChecks" Margin="0,2,0,0" TextWrapping="Wrap"/>
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top">
+                        <Button x:Name="btnCancel" Content="Close" Margin="0,0,6,0" Visibility="Collapsed"/>
+                        <Button x:Name="btnPlace" Content="Place…" MinWidth="110" Style="{StaticResource Primary}"/>
+                    </StackPanel>
+                </Grid>
+
+                <!-- Ribbon: placement steps | suggested layouts | presets -->
+                <Border DockPanel.Dock="Top" Background="#FBFBFB" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Margin="0,0,0,6">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto"/>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <DockPanel>
+                            <Border DockPanel.Dock="Bottom" Background="#EDEDED" BorderBrush="#D4D4D4" BorderThickness="0,1,0,0">
+                                <TextBlock Text="Placement order  (each step re-arranges everything after it)" Style="{StaticResource RibbonCaption}"/>
+                            </Border>
+                            <StackPanel Orientation="Horizontal" Margin="6,5,2,3">
+                                <StackPanel Width="150" Margin="0,0,8,0">
+                                    <TextBlock Text="1  Door" FontWeight="SemiBold"/>
+                                    <ComboBox x:Name="cbStepDoor" ToolTip="Where the door sits in the corridor wall, seen from the corridor. The hinge side offset is under Door and corridor."/>
+                                    <TextBlock x:Name="txtStepDoor" Style="{StaticResource Hint}" Text=" "/>
+                                </StackPanel>
+                                <StackPanel Width="150" Margin="0,0,8,0">
+                                    <TextBlock Text="2  Water closet" FontWeight="SemiBold"/>
+                                    <ComboBox x:Name="cbStepWc" ToolTip="The wall the WC is on, seen from the door. It always sits in its ADA corner with its grab bars."/>
+                                    <TextBlock x:Name="txtStepWc" Style="{StaticResource Hint}" Text=" "/>
+                                </StackPanel>
+                                <StackPanel Width="150" Margin="0,0,8,0">
+                                    <TextBlock Text="3  Lavatory" FontWeight="SemiBold"/>
+                                    <ComboBox x:Name="cbStepLav" ToolTip="Centred in the wall left free between the clearance lines. Mirror, soap, towel / dryer and GFCI follow it."/>
+                                    <TextBlock x:Name="txtStepLav" Style="{StaticResource Hint}" Text=" "/>
+                                </StackPanel>
+                                <StackPanel Width="150" Margin="0,0,4,0">
+                                    <TextBlock Text="4  Urinal" FontWeight="SemiBold"/>
+                                    <ComboBox x:Name="cbStepUrinal" ToolTip="Men's rooms. Placed after the lavatory, in the wall it leaves free."/>
+                                    <TextBlock x:Name="txtStepUrinal" Style="{StaticResource Hint}" Text=" "/>
+                                </StackPanel>
+                                <Button x:Name="btnSmallest" Width="96" Margin="6,0,2,0" Padding="6,4" VerticalAlignment="Stretch"
+                                        ToolTip="Every step back to Auto, no size held, items you placed by hand let go: the smallest room that passes every check, out of all door, WC, lavatory and urinal arrangements. With a baby station it also tries an 8&quot; hinge side offset, so the station can fold behind the door.">
+                                    <TextBlock TextWrapping="Wrap" TextAlignment="Center" FontWeight="SemiBold" Text="Smallest passing room"/>
+                                </Button>
+                            </StackPanel>
+                        </DockPanel>
+                        <DockPanel Grid.Column="1">
+                            <Border DockPanel.Dock="Left" Width="1" Background="#D4D4D4"/>
+                            <Border DockPanel.Dock="Bottom" Background="#EDEDED" BorderBrush="#D4D4D4" BorderThickness="0,1,0,0">
+                                <TextBlock Text="Layouts that keep your steps  (click to use; area it costs)" Style="{StaticResource RibbonCaption}"/>
+                            </Border>
+                            <WrapPanel x:Name="pnlThemes" Margin="6,5,4,2"/>
+                        </DockPanel>
+                        <DockPanel Grid.Column="2">
+                            <Border DockPanel.Dock="Left" Width="1" Background="#D4D4D4"/>
+                            <Border DockPanel.Dock="Bottom" Background="#EDEDED" BorderBrush="#D4D4D4" BorderThickness="0,1,0,0">
+                                <TextBlock Text="Presets" Style="{StaticResource RibbonCaption}"/>
+                            </Border>
+                            <WrapPanel x:Name="pnlPresets" Margin="6,5,4,2" MaxWidth="250"/>
+                        </DockPanel>
+                    </Grid>
+                </Border>
+
+                <Border DockPanel.Dock="Bottom" Margin="0,6,0,0" Padding="6,3" Background="#E9E9E9" BorderBrush="#C9C9C9" BorderThickness="1">
+                    <TextBlock x:Name="statusLabel" TextWrapping="Wrap" Foreground="#3C3C3C"/>
+                </Border>
+
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="8"/>
+                        <ColumnDefinition Width="360"/>
+                    </Grid.ColumnDefinitions>
+                    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Background="#FFFFFF">
+                        <DockPanel>
+                            <Border DockPanel.Dock="Bottom" Background="#EDEDED" BorderBrush="#C9C9C9" BorderThickness="0,1,0,0" Padding="4,2">
+                                <StackPanel Orientation="Horizontal">
+                                    <TextBlock Text="Plan" Foreground="#555555" VerticalAlignment="Center" Margin="2,0,10,0"/>
+                                    <Button x:Name="btnFit" Content="Zoom to fit" Style="{StaticResource Tool}"/>
+                                    <Button x:Name="btnZoomIn" Content="+" Style="{StaticResource Tool}" ToolTip="Zoom in (or mouse wheel)"/>
+                                    <Button x:Name="btnZoomOut" Content="−" Style="{StaticResource Tool}" ToolTip="Zoom out (or mouse wheel)"/>
+                                </StackPanel>
+                            </Border>
+                            <Border ClipToBounds="True" Background="#FAFAFA">
+                                <Canvas x:Name="cvPlan" Background="Transparent"/>
+                            </Border>
+                        </DockPanel>
+                    </Border>
+
+                    <!-- Properties palette -->
+                    <Border Grid.Column="2" Background="#FFFFFF" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
+                        <DockPanel>
+                            <Border DockPanel.Dock="Top" Style="{StaticResource PalTitle}">
+                                <TextBlock Text="Properties" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                            </Border>
+                            <Border x:Name="pnlFix" DockPanel.Dock="Top" Visibility="Collapsed" Background="#FEF2F2"
+                                    BorderBrush="#F2B8B8" BorderThickness="0,0,0,1" Padding="8,5">
+                                <StackPanel>
+                                    <TextBlock x:Name="txtFixHead" FontWeight="SemiBold" Foreground="#B91C1C" TextWrapping="Wrap"/>
+                                    <StackPanel x:Name="spFixes" Margin="0,4,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <Grid>
+                                <Grid.RowDefinitions>
+                                    <RowDefinition Height="*" MinHeight="120"/>
+                                    <RowDefinition Height="5"/>
+                                    <RowDefinition Height="290" MinHeight="120"/>
+                                </Grid.RowDefinitions>
+
+                                <!-- ROOM: always here -->
+                                <DockPanel>
+                                    <Border DockPanel.Dock="Top" Style="{StaticResource TypeBox}">
+                                        <StackPanel>
+                                            <TextBlock x:Name="txtRoomName" Style="{StaticResource SelName}" Text="Restroom"/>
+                                            <TextBlock x:Name="txtRoomHead" Foreground="{StaticResource TextLightBrush}" TextWrapping="Wrap"/>
+                                        </StackPanel>
+                                    </Border>
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="pnlRoom">
+                                            <Border x:Name="editPanel" Visibility="Collapsed" Background="#FFF8E1" BorderBrush="#E0B000"
+                                                    BorderThickness="0,0,0,1" Padding="8,6">
+                                                <StackPanel>
+                                                    <TextBlock Text="Editing a placed restroom" FontWeight="SemiBold"/>
+                                                    <TextBlock x:Name="txtEditInfo" TextWrapping="Wrap" Margin="0,3,0,4"/>
+                                                    <CheckBox x:Name="chkSizeLock" Content="Keep the built size (untick to re-optimize)" IsChecked="True"/>
+                                                    <CheckBox x:Name="chkKeepMine" Content="Keep the items you changed that still pass, and your own" IsChecked="True"/>
+                                                    <CheckBox x:Name="chkAllCopies" Content="Update the restrooms built alike" IsChecked="True"/>
+                                                    <CheckBox x:Name="chkMoveWalls" Content="Move the walls around it if the size changes" IsChecked="True"/>
+                                                    <Button x:Name="btnNewInstead" Content="Start a new restroom instead" HorizontalAlignment="Left" Margin="0,4,0,0"/>
+                                                </StackPanel>
+                                            </Border>
+
+                                            <Expander Header="Identity Data" Style="{StaticResource Cat}">
+                                                <StackPanel>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="120"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Room type" Style="{StaticResource RowLabel}"/>
+                                                            <WrapPanel Grid.Column="1">
+                                                                <RadioButton x:Name="rbUnisex" GroupName="rt" Content="Unisex" IsChecked="True"/>
+                                                                <RadioButton x:Name="rbMen" GroupName="rt" Content="Men"/>
+                                                                <RadioButton x:Name="rbWomen" GroupName="rt" Content="Women"/>
+                                                            </WrapPanel>
+                                                        </Grid>
+                                                    </Border>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <TextBlock x:Name="txtSub" Style="{StaticResource Hint}"/>
+                                                    </Border>
+                                                </StackPanel>
+                                            </Expander>
+
+                                            <Expander Header="Dimensions" Style="{StaticResource Cat}">
+                                                <StackPanel>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <CheckBox x:Name="chkFitSpace" Content="Hold a given size (else the smallest that passes)"/>
+                                                    </Border>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="120"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Along corridor" Style="{StaticResource RowLabel}"/>
+                                                            <TextBox x:Name="tbAlong" Grid.Column="1" Text="7'-0&quot;"
+                                                                     ToolTip="Clear, along the corridor wall. Feet and inches as in Revit: 7'-4&quot;, 7' 4, 88&quot;."/>
+                                                        </Grid>
+                                                    </Border>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="120"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Depth" Style="{StaticResource RowLabel}"/>
+                                                            <TextBox x:Name="tbDeep" Grid.Column="1" Text="6'-6&quot;"
+                                                                     ToolTip="Clear, from the corridor wall. Feet and inches as in Revit: 6'-6&quot;, 6' 6, 78&quot;."/>
+                                                        </Grid>
+                                                    </Border>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="120"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <CheckBox x:Name="chkTarget" Content="Target area (sf)"/>
+                                                            <TextBox x:Name="tbTarget" Grid.Column="1" Text="50"/>
+                                                        </Grid>
+                                                    </Border>
+                                                </StackPanel>
+                                            </Expander>
+
+                                            <Expander Header="Door and corridor" Style="{StaticResource Cat}">
+                                                <StackPanel>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="120"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Door leaf" Style="{StaticResource RowLabel}"/>
+                                                            <ComboBox x:Name="cbDoorLeaf" Grid.Column="1"/>
+                                                        </Grid>
+                                                    </Border>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="120"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Door swing" Style="{StaticResource RowLabel}"/>
+                                                            <StackPanel Grid.Column="1">
+                                                                <WrapPanel>
+                                                                    <RadioButton x:Name="rbSwingAuto" GroupName="sw" Content="Auto" IsChecked="True"
+                                                                                 ToolTip="In, unless it can't comply"/>
+                                                                    <RadioButton x:Name="rbSwingIn" GroupName="sw" Content="In"/>
+                                                                    <RadioButton x:Name="rbSwingOut" GroupName="sw" Content="Out"/>
+                                                                </WrapPanel>
+                                                                <TextBlock x:Name="txtSwingNote" Style="{StaticResource Hint}"/>
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </Border>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="120"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Hinge side offset" Style="{StaticResource RowLabel}"/>
+                                                            <StackPanel Grid.Column="1">
+                                                                <TextBox x:Name="tbHingeOff" Text="0'-4&quot;"
+                                                                         ToolTip="From the side wall finish to the hinge jamb: 2&quot; to 3'-0&quot;. A bare number is inches."/>
+                                                                <TextBlock x:Name="txtHingeNote" Style="{StaticResource Hint}"/>
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </Border>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="120"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Corridor width" Style="{StaticResource RowLabel}"/>
+                                                            <TextBox x:Name="tbCorridorW" Grid.Column="1" Text="5'-0&quot;"
+                                                                     ToolTip="Clear corridor width, feet and inches as in Revit: 5'-0&quot;, 5' 6, 66&quot;."/>
+                                                        </Grid>
+                                                    </Border>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <Grid>
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="120"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Rooms in a row" Style="{StaticResource RowLabel}"/>
+                                                            <StackPanel Grid.Column="1" Orientation="Horizontal">
+                                                                <TextBox x:Name="tbCount" Text="1" Width="40"/>
+                                                                <CheckBox x:Name="chkMirror" Content="Mirror every other" Margin="8,0,0,0"/>
+                                                            </StackPanel>
+                                                        </Grid>
+                                                    </Border>
+                                                </StackPanel>
+                                            </Expander>
+
+                                            <Expander Header="Placement in the model" Style="{StaticResource Cat}">
+                                                <StackPanel>
+                                                    <Border Style="{StaticResource Row}">
+                                                        <StackPanel>
+                                                            <RadioButton x:Name="rbPlaceRoom" GroupName="pl" Content="In an existing room: pick the Room, then its corridor wall"
+                                                                         ToolTip="The layout is planned for the size between the walls that are there, around the door and what stands in the room. Your walls, door and Room stay."/>
+                                                            <RadioButton x:Name="rbPlacePick" GroupName="pl" Content="Pick 3 points (corner, direction, room side)" IsChecked="True"/>
+                                                            <RadioButton x:Name="rbPlaceWall" GroupName="pl" Content="Pick the corridor wall, with offsets"/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <Border x:Name="pnlPlaceRoom" Style="{StaticResource Row}">
+                                                        <StackPanel>
+                                                            <Button x:Name="btnPickRoom" Content="Pick room and wall…" HorizontalAlignment="Left" Margin="0,2"
+                                                                    ToolTip="Shows the layout for the room first. Place without it picks the room and places at once when the layout passes."/>
+                                                            <TextBlock x:Name="txtPickRoom" Style="{StaticResource Hint}" Text="No room picked yet: Place asks for it."/>
+                                                        </StackPanel>
+                                                    </Border>
+                                                    <StackPanel x:Name="gridPlaceWall">
+                                                        <Border Style="{StaticResource Row}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="120"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="Offset along wall" Style="{StaticResource RowLabel}"/>
+                                                                <TextBox x:Name="tbOffAlong" Grid.Column="1" Text="0' - 0&quot;"
+                                                                         ToolTip="From the end of the wall nearest the point you pick, to the room's corner (base-wall face)."/>
+                                                            </Grid>
+                                                        </Border>
+                                                        <Border Style="{StaticResource Row}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="120"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="Offset from face" Style="{StaticResource RowLabel}"/>
+                                                                <TextBox x:Name="tbOffDepth" Grid.Column="1" Text="0' - 0&quot;"
+                                                                         ToolTip="From the picked wall's room-side face to the room's corridor-side face. 0 = against the wall."/>
+                                                            </Grid>
+                                                        </Border>
+                                                        <Border Style="{StaticResource Row}">
+                                                            <TextBlock Style="{StaticResource Hint}" Text="Pick the wall, then a point on the room side near the end to measure from."/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Expander>
+
+                                            <Expander x:Name="expItems" Header="Accessories" Style="{StaticResource Cat}" IsExpanded="False">
+                                                <StackPanel Margin="8,4,6,4">
+                                                    <Grid Margin="0,0,0,2">
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="*"/>
+                                                            <ColumnDefinition Width="96"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <TextBlock Text="Include" Foreground="#6B6B6B" FontSize="11"/>
+                                                        <TextBlock Grid.Column="1" Text="If no room" Foreground="#6B6B6B" FontSize="11"/>
+                                                    </Grid>
+                                                    <StackPanel x:Name="accPanel"/>
+                                                    <TextBlock Style="{StaticResource Hint}" Text="Placed after the fixtures, by rule: soap, towel / dryer and GFCI around the lavatory; switch, hook and sign by the door latch. Grow: the room gets bigger to fit it. Drop: left out with a warning instead."/>
+                                                </StackPanel>
+                                            </Expander>
+
+                                            <Expander x:Name="expModel" Header="Model settings" Style="{StaticResource Cat}" IsExpanded="False">
+                                                <StackPanel Margin="8,2,6,6">
+                                                    <TextBlock Text="Fixtures" Style="{StaticResource Group}"/>
+                                                    <ComboBox x:Name="cbWC"/>
+                                                    <ComboBox x:Name="cbWcCl"/>
+                                                    <ComboBox x:Name="cbLav"/>
+                                                    <ComboBox x:Name="cbUrinal"/>
+                                                    <CheckBox x:Name="chkFloorDrain" Content="Floor drain with trap primer (placed out of the way)"/>
+                                                    <CheckBox x:Name="chkMirrorPrivacy" Content="Mirror may not face the door opening (privacy)" IsChecked="True"/>
+
+                                                    <TextBlock Text="Finishes and ceiling" Style="{StaticResource Group}"/>
+                                                    <ComboBox x:Name="cbWallFinish"/>
+                                                    <ComboBox x:Name="cbFloorFinish"/>
+                                                    <ComboBox x:Name="cbCeiling"/>
+                                                    <ComboBox x:Name="cbCeilingH"/>
+                                                    <ComboBox x:Name="cbLight"/>
+
+                                                    <TextBlock Text="Model" Style="{StaticResource Group}"/>
+                                                    <CheckBox x:Name="chkBaseWalls" Content="Also build base walls + door (fresh model)"/>
+                                                    <ComboBox x:Name="cbBaseWall"/>
+                                                    <ComboBox x:Name="cbDoorFamily"/>
+                                                    <StackPanel Orientation="Horizontal" Margin="0,2">
+                                                        <TextBlock Text="Partition between rooms (in)" Style="{StaticResource Label}"/>
+                                                        <TextBox x:Name="tbPartition" Text="4.875" Width="56"/>
+                                                    </StackPanel>
+                                                    <CheckBox x:Name="chkClearances" Content="ADA clearance zones + 60&quot; turning circle (outline in plan, transparent in 3D)" IsChecked="True"/>
+                                                    <CheckBox x:Name="chkRefPlanes" Content="Reference planes" IsChecked="True"/>
+                                                    <CheckBox x:Name="chkRoom" Content="Room element per restroom" IsChecked="True"/>
+
+                                                    <TextBlock Text="Families" Style="{StaticResource Group}"/>
+                                                    <CheckBox x:Name="chkShowFams" Content="Use project families instead of the ODI ones"/>
+                                                    <TextBlock x:Name="txtFamHint" Style="{StaticResource Hint}" Visibility="Collapsed"
+                                                               Text="Your family is centred on the item, set back to the wall face and set to the planned mounting height. Tip: click an item in the plan to pick its family."/>
+                                                    <StackPanel x:Name="famPanel" Visibility="Collapsed" Margin="0,4,0,0"/>
+
+                                                    <TextBlock Text="Plumbing" Style="{StaticResource Group}"/>
+                                                    <CheckBox x:Name="chkPipes" Content="Supply rough-in (CW, HW; sanitary + vent stubs when DWV is off)" IsChecked="True"/>
+                                                    <StackPanel Orientation="Horizontal" Margin="0,2">
+                                                        <TextBlock Text="Static psi" Style="{StaticResource Label}"/>
+                                                        <TextBox x:Name="tbPsi" Text="60" Width="40"/>
+                                                        <TextBlock Text="  Rise (ft)" Style="{StaticResource Label}"/>
+                                                        <TextBox x:Name="tbElev" Text="4" Width="36"/>
+                                                        <TextBlock Text="  Losses" Style="{StaticResource Label}"/>
+                                                        <TextBox x:Name="tbLoss" Text="8" Width="36"/>
+                                                    </StackPanel>
+                                                    <CheckBox x:Name="chkDwv" Content="DWV network: drain main, wyes, risers, vents, cleanouts (IPC)" IsChecked="True" Margin="0,8,0,2"/>
+                                                    <StackPanel x:Name="gridDwv" Margin="18,0,0,0">
+                                                        <TextBlock Text="Drain leaves the row at" Style="{StaticResource Label}"/>
+                                                        <ComboBox x:Name="cbDwvOutlet"/>
+                                                        <StackPanel Orientation="Horizontal" Margin="0,2">
+                                                            <TextBlock Text="Sewer invert below floor (in, blank = auto)" Style="{StaticResource Label}"/>
+                                                            <TextBox x:Name="tbInvert" Width="44"/>
+                                                        </StackPanel>
+                                                        <ComboBox x:Name="cbDwvSlope"/>
+                                                        <StackPanel Orientation="Horizontal" Margin="0,2">
+                                                            <TextBlock Text="Vent run to VTR (ft)" Style="{StaticResource Label}"/>
+                                                            <TextBox x:Name="tbVentRun" Text="25" Width="44"/>
+                                                        </StackPanel>
+                                                        <TextBlock Text="DWV pipe type" Style="{StaticResource Label}"/>
+                                                        <ComboBox x:Name="cbDwvPipeType"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Expander>
+
+                                            <Expander x:Name="expChecks" Header="Code checks" Style="{StaticResource Cat}" IsExpanded="False">
+                                                <ListBox x:Name="lbChecks" MaxHeight="260"/>
+                                            </Expander>
+
+                                            <Expander Header="Analysis" Style="{StaticResource Cat}" IsExpanded="False">
+                                                <StackPanel Margin="8,4,6,4">
+                                                    <TextBlock Text="Why this size" Style="{StaticResource Group}" Margin="0,0,0,2"/>
+                                                    <ItemsControl x:Name="lbWhy"/>
+                                                    <StackPanel x:Name="pnlTarget" Visibility="Collapsed">
+                                                        <TextBlock Text="Target" Style="{StaticResource Group}"/>
+                                                        <ItemsControl x:Name="lbTarget"/>
+                                                    </StackPanel>
+                                                </StackPanel>
+                                            </Expander>
+                                            <Expander x:Name="expNotes" Header="Plumbing and MEP notes" Style="{StaticResource Cat}" IsExpanded="False">
+                                                <StackPanel>
+                                                    <ListBox x:Name="lbPlumbing" MaxHeight="220"/>
+                                                    <ListBox x:Name="lbNotes" MaxHeight="260"/>
+                                                </StackPanel>
+                                            </Expander>
+
+                                            <!-- driven by the placement steps (kept for settings and edit mode) -->
+                                            <StackPanel Visibility="Collapsed">
+                                                <RadioButton x:Name="rbWcLeft" GroupName="hand" Content="Left"/>
+                                                <RadioButton x:Name="rbWcRight" GroupName="hand" Content="Right" IsChecked="True"/>
+                                                <RadioButton x:Name="rbLavBeside" GroupName="lav" Content="Beside WC"/>
+                                                <RadioButton x:Name="rbLavAuto" GroupName="lav" Content="Best fit" IsChecked="True"/>
+                                                <CheckBox x:Name="chkUrinal"/>
+                                                <TextBlock x:Name="txtUrinalHint"/>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </DockPanel>
+
+                                <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" Background="#C9C9C9" ResizeDirection="Rows"/>
+
+                                <!-- SELECTION: what you clicked in the plan; same rows every time -->
+                                <DockPanel Grid.Row="2">
+                                    <Border DockPanel.Dock="Top" Style="{StaticResource PalTitle}">
+                                        <DockPanel>
+                                            <Button x:Name="btnRoomSettings" DockPanel.Dock="Right" Content="Clear" Padding="6,0" Style="{StaticResource Tool}"
+                                                    ToolTip="Clear the selection"/>
+                                            <TextBlock Text="Selection" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                        </DockPanel>
+                                    </Border>
+                                    <Border DockPanel.Dock="Top" Style="{StaticResource TypeBox}">
+                                        <StackPanel>
+                                            <TextBlock x:Name="txtSelName" Style="{StaticResource SelName}" Text="Nothing selected"/>
+                                            <TextBlock x:Name="txtSelKind" Foreground="{StaticResource TextLightBrush}" TextWrapping="Wrap"
+                                                       Text="Click an item or a wall in the plan."/>
+                                        </StackPanel>
+                                    </Border>
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <StackPanel>
+                                            <!-- ITEM (also the door) -->
+                                            <StackPanel x:Name="pnlSel" Visibility="Collapsed">
+                                                <Expander Header="Constraints" Style="{StaticResource Cat}">
+                                                    <StackPanel>
+                                                        <Border Style="{StaticResource Row}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="110"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="Include" Style="{StaticResource RowLabel}"/>
+                                                                <CheckBox x:Name="chkSelInclude" Grid.Column="1" Content="In the room"/>
+                                                            </Grid>
+                                                        </Border>
+                                                        <Border x:Name="pnlSelFam" Style="{StaticResource Row}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="110"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="Family : type" Style="{StaticResource RowLabel}"/>
+                                                                <ComboBox x:Name="cbSelFam" Grid.Column="1" ToolTip="Family : type to place for this item"/>
+                                                            </Grid>
+                                                        </Border>
+                                                        <StackPanel x:Name="pnlSelPlace">
+                                                            <Border Style="{StaticResource Row}">
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="110"/>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="Host wall" Style="{StaticResource RowLabel}"/>
+                                                                    <ComboBox x:Name="cbSelWall" Grid.Column="1"/>
+                                                                </Grid>
+                                                            </Border>
+                                                            <Border Style="{StaticResource Row}">
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="110"/>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                        <ColumnDefinition Width="Auto"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock x:Name="txtSelOffFrom" Text="Offset" Style="{StaticResource RowLabel}"/>
+                                                                    <TextBox x:Name="tbSelOff" Grid.Column="1"
+                                                                             ToolTip="Centerline offset, feet and inches as in Revit (2'-4&quot;, 2' 4, 28&quot;). Press Enter to apply."/>
+                                                                    <Button x:Name="btnSelReset" Grid.Column="2" Content="Auto" Margin="4,0,0,0" Padding="6,0"
+                                                                            ToolTip="Let the layout place it again (by rule)"/>
+                                                                </Grid>
+                                                            </Border>
+                                                        </StackPanel>
+                                                        <Border x:Name="pnlSelDrop" Style="{StaticResource Row}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="110"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="If no room" Style="{StaticResource RowLabel}"/>
+                                                                <ComboBox x:Name="cbSelDrop" Grid.Column="1"/>
+                                                            </Grid>
+                                                        </Border>
+                                                        <Border Style="{StaticResource Row}">
+                                                            <TextBlock x:Name="txtSelHint" Style="{StaticResource Hint}"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Expander>
+                                                <Expander Header="Dimensions" Style="{StaticResource Cat}">
+                                                    <StackPanel>
+                                                        <Border Style="{StaticResource Row}"><TextBlock x:Name="txtSelDims" Style="{StaticResource SelText}"/></Border>
+                                                        <Border Style="{StaticResource Row}"><TextBlock x:Name="txtSelZones" Style="{StaticResource SelText}"/></Border>
+                                                    </StackPanel>
+                                                </Expander>
+                                                <Expander Header="Code checks" Style="{StaticResource Cat}">
+                                                    <ListBox x:Name="lbSelChecks"/>
+                                                </Expander>
+                                            </StackPanel>
+
+                                            <!-- WALL -->
+                                            <StackPanel x:Name="pnlWall" Visibility="Collapsed">
+                                                <Expander Header="Dimensions" Style="{StaticResource Cat}">
+                                                    <StackPanel>
+                                                        <Border Style="{StaticResource Row}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="150"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock x:Name="txtWallDim" Text="Depth from the corridor" Style="{StaticResource RowLabel}"/>
+                                                                <TextBox x:Name="tbWallDim" Grid.Column="1"
+                                                                         ToolTip="Feet and inches as in Revit. Press Enter: the wall moves and the layout re-flows."/>
+                                                            </Grid>
+                                                        </Border>
+                                                        <Border Style="{StaticResource Row}">
+                                                            <StackPanel>
+                                                                <TextBlock x:Name="txtWallInfo" Style="{StaticResource SelText}"/>
+                                                                <TextBlock Style="{StaticResource Hint}"
+                                                                           Text="Type the clear size and press Enter: this wall moves, the size is held and the layout re-flows inside it."/>
+                                                            </StackPanel>
+                                                        </Border>
+                                                        <Border Style="{StaticResource Row}">
+                                                            <Button x:Name="btnWallFree" Content="Back to the smallest room" HorizontalAlignment="Left"/>
+                                                        </Border>
+                                                    </StackPanel>
+                                                </Expander>
+                                                <Expander Header="Hosted on this wall" Style="{StaticResource Cat}">
+                                                    <ListBox x:Name="lbWallItems"/>
+                                                </Expander>
+                                            </StackPanel>
+                                        </StackPanel>
+                                    </ScrollViewer>
+                                </DockPanel>
+                            </Grid>
+                        </DockPanel>
+                    </Border>
+                </Grid>
+            </DockPanel>
+        </TabItem>
+    </TabControl>
+</Window>
