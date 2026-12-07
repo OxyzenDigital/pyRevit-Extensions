@@ -1,5 +1,5 @@
-name: "Modify Cooler Doors"
-description: "Modify selected curtain walls to given size."
+name: "Count Cooler Doors"
+description: "Counts panels in selected curtain walls or scans model for 'Cooler' walls."
 author: "Oxyzen Digital Inc"
 version: "1.0"
 output: "self"

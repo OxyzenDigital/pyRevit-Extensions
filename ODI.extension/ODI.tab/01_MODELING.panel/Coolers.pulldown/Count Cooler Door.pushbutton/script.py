@@ -6,7 +6,7 @@ __title__ = 'Count\nCooler Doors'
 __author__ = 'Claude'
 __helpurl__ = ''
 __min_revit_ver__ = 2019
-__max_revit_ver__ = 2024
+__doc__ = "Count Cooler Doors"
 
 def __context__(context):
     from Autodesk.Revit.DB import ViewType
