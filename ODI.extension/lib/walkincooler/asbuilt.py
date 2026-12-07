@@ -205,8 +205,25 @@ def zone_specs(found, p):
     return out
 
 
-def line_nets(found, p, d):
-    """(nets, notes): refrigerant lines and condensate stubs for the equipment where it stands."""
+def drain_drop(vm, d):
+    return RF.drop_for(vm.SelectedDrainDrop.key, d.bt.frozen, vm.SelectedSideDoor.wall if vm.SelectedSideDoor else None)
+
+
+def shelves_hit(net, found):
+    """True when a pipe of the net runs through shelving."""
+    m = 0.5 * net.od_in / 12.0
+    for i, j, _s in net.edges:
+        (u0, u1), (v0, v1), (z0, z1) = [sorted(x) for x in zip(net.pts[i], net.pts[j])]
+        for f in found:
+            q = f.rect
+            if f.role in ("SHELVING", "DOOR_SHELF") and u1 + m > q.u0 and u0 - m < q.u1 and v1 + m > q.v0 \
+                    and v0 - m < q.v1 and z1 + m > f.z0 and z0 - m < f.z1:
+                return True
+    return False
+
+
+def line_nets(found, p, d, drop):
+    """(nets, notes): refrigerant lines and condensate drain for the equipment where it stands."""
     evs = [f for f in found if f.role == "EVAP"]
     if not evs:
         return [], []
@@ -217,8 +234,12 @@ def line_nets(found, p, d):
         m = catalog_evaporator(f.type_name)
         units.append((f.rect, f.z0, f.z1, m.capacity(d.td) if m is not None else 12000.0))
     cu = next((f for f in found if f.role == "COND_UNIT"), None)
-    return RF.plan_lines(units, p.evap_wall, p.ext_w, p.ext_d, p.height + p.panel_t,
-                         cu.rect if cu is not None else None, cu.z0 if cu is not None else None, d.bt.frozen)
+    nets, notes = RF.plan_lines(units, p.evap_wall, p.ext_w, p.ext_d, p.height + p.panel_t,
+                                cu.rect if cu is not None else None, cu.z0 if cu is not None else None, d.bt.frozen,
+                                p.panel_t, drop)
+    if any(n.system == "condensate" and shelves_hit(n, found) for n in nets):
+        notes.append(u"The drain runs through shelving: move the shelving or choose another drain drop.")
+    return nets, notes
 
 
 def _equipment_findings(found, elec, site):
@@ -278,7 +299,8 @@ def evaluate(vm, found, site, blocked=None):
         z.status = u", ".join(names) if names else u"Clear"
         if names:
             b.findings.append(R.Finding("zone_" + z.key, R.WARN, u"{0}: {1} in it".format(z.name, z.status), u"", z.code))
-    b.nets, notes = line_nets(found, p, d)
+    drop = drain_drop(vm, d)
+    b.nets, notes = line_nets(found, p, d, drop)
     p.pipes = [(n.system, n.pts[i][:2], n.pts[j][:2]) for n in b.nets for i, j, _s in n.edges
                if n.pts[i][:2] != n.pts[j][:2]]
     b.notes += notes
@@ -290,5 +312,11 @@ def evaluate(vm, found, site, blocked=None):
                                         .format(n.od_in, next((x.od_in for x in b.nets if x.system == "liquid"), 0.0),
                                                 n.length()),
                                         u"Check oil return in the suction riser (trap at its foot).", "line_set"))
+        elif n.system == "condensate":
+            cold = d.bt.frozen and drop.inside
+            b.findings.append(R.Finding("drain_drop", R.WARN if cold else R.INFO,
+                                        u"Trapped 3/4\" drain drops {0}, open end 6\" above the floor".format(drop.text()),
+                                        u"In a freezer the trap freezes: drop the drain outside the box." if cold
+                                        else u"Connect it to a drain through an air gap.", "indirect_waste"))
     b.findings.sort(key=lambda f: R.ORDER[f.status])
     return b

@@ -893,6 +893,11 @@ def _engine_options():
     return box, prod, usage, refr, volt, exp
 
 
+DRAIN_DROPS = [CatalogOption(label, key=key) for label, key in (
+    (u"Automatic", "auto"), (u"Inside the box, left end", "in_left"), (u"Inside the box, right end", "in_right"),
+    (u"Outside the box, left end", "out_left"), (u"Outside the box, right end", "out_right"))]
+
+
 def _by_key(options, key):
     for o in options:
         if getattr(o, "key", None) == key:
@@ -905,7 +910,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
     the window recomputes the load, equipment, electrical and checks from it."""
 
     _CHOICES = ("BoxType", "Product", "Usage", "Refrigerant", "Voltage", "FrontExposure", "BackExposure",
-                "SideExposure", "CeilingExposure", "FloorExposure")
+                "SideExposure", "CeilingExposure", "FloorExposure", "DrainDrop")
     _FLAGS = ("AddEquipment", "AddLines", "AddClearances")
     _TEXTS = ("ExteriorDesignF", "RoofAmbientF", "LightHours", "SafetyPct", "MaxEvaporators", "RoofElevationFt")
 
@@ -914,12 +919,13 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         box, prod, usage, refr, volt, exp = _engine_options()
         self._opts = {"BoxType": box, "Product": prod, "Usage": usage, "Refrigerant": refr, "Voltage": volt,
                       "FrontExposure": exp, "BackExposure": exp, "SideExposure": exp, "CeilingExposure": exp,
-                      "FloorExposure": exp}
+                      "FloorExposure": exp, "DrainDrop": DRAIN_DROPS}
         self._sel = {"BoxType": _by_key(box, "cooler"), "Product": _by_key(prod, "general"),
                      "Usage": _by_key(usage, "typical"), "Refrigerant": _by_key(refr, "R-454C"),
                      "Voltage": _by_key(volt, "208-230/3"), "FrontExposure": _by_key(exp, "sales"),
                      "BackExposure": _by_key(exp, "kitchen"), "SideExposure": _by_key(exp, "kitchen"),
-                     "CeilingExposure": _by_key(exp, "plenum"), "FloorExposure": _by_key(exp, "slab")}
+                     "CeilingExposure": _by_key(exp, "plenum"), "FloorExposure": _by_key(exp, "slab"),
+                     "DrainDrop": DRAIN_DROPS[0]}
         self._txt = {"ExteriorDesignF": "95", "RoofAmbientF": "105", "LightHours": "24", "SafetyPct": "10",
                      "MaxEvaporators": "2", "RoofElevationFt": ""}
         self._floor_insulated = True
@@ -970,7 +976,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
 
     @property
     def AddLines(self):
-        """Model the refrigerant lines and condensate stubs."""
+        """Model the refrigerant lines and the condensate drain."""
         return self._add_lines
 
     @AddLines.setter

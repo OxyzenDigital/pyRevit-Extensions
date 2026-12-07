@@ -10,6 +10,7 @@ ODI - Air-Cooled Condensing Unit (Mechanical Equipment, work-plane based; hosted
 
 Each has one balanced power connector whose Apparent Power, Voltage and Number of Poles follow type parameters,
 so every catalog model is a type with its own nameplate-style load (TYP values from walkincooler.catalog).
+The unit cooler also has a 3/4" drain outlet with a pipe connector, flush in the middle of its back.
 """
 
 from Autodesk.Revit.DB import (
@@ -34,6 +35,7 @@ from Autodesk.Revit.DB import (
     XYZ,
 )
 from Autodesk.Revit.DB.Electrical import ElectricalSystemType
+from Autodesk.Revit.DB.Plumbing import PipeSystemType
 
 from walkincooler import camshelving_family as _cf
 from walkincooler.catalog import condensing_unit_type_name, unit_cooler_type_name
@@ -160,6 +162,23 @@ def uc_description(e):
         e.btuh_10td, e.fans, e.throw_ft, u", electric defrost {0:.0f} W".format(e.defrost_w) if e.defrost_w else u"")
 
 
+def _drain_outlet(fdoc, fm, sp):
+    """A small block flush in the middle of the back, its centre DRAIN_OUTLET_IN above the bottom (family Z runs down
+    from the ceiling: Height less that), with the pipe connector on its back face."""
+    from walkincooler import catalog as C
+    h = 0.5 * C.CONDENSATE_NOMINAL_IN * IN
+    block = fdoc.FamilyCreate.NewExtrusion(True, _cf._rect_profile(-h, 0.0, h, 2 * h), sp, 2 * h)
+    for name, bip, up in (("Drain Outlet Bottom", BuiltInParameter.EXTRUSION_END_PARAM, -h),
+                          ("Drain Outlet Top", BuiltInParameter.EXTRUSION_START_PARAM, h)):
+        p = fm.AddParameter(name, GroupTypeId.Geometry, SpecTypeId.Length, False)
+        fm.SetFormula(p, "Height - {0:.6f}'".format(C.DRAIN_OUTLET_IN * IN + up))
+        fm.AssociateElementParameterToFamilyParameter(block.get_Parameter(bip), p)
+    fdoc.Regenerate()
+    face = face_with_normal(block, XYZ(0.0, -1.0, 0.0))
+    con = ConnectorElement.CreatePipeConnector(fdoc, PipeSystemType.OtherPipe, face.Reference)
+    con.get_Parameter(BuiltInParameter.CONNECTOR_RADIUS).Set(h)
+
+
 def build_unit_cooler_document(app, seed=None):
     from walkincooler import catalog as C
     seed = seed or C.EVAPORATORS[0]
@@ -206,6 +225,7 @@ def build_unit_cooler_document(app, seed=None):
         missing = add_power_connector(fdoc, fm, face, P) if face is not None else ["connector"]
         if missing:
             raise Exception("Unit cooler connector: could not link " + ", ".join(missing))
+        _drain_outlet(fdoc, fm, sp)
         t.Commit()
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:

@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Refrigerant line set and condensate stubs of a walk-in cooler as data: sizes and routes.
+"""Refrigerant line set and condensate drain of a walk-in cooler as data: sizes and routes.
 
 Each unit cooler's suction and liquid lines leave its back, turn up through the ceiling panel in the gap behind the
 unit, run over the box and rise through the roof beside the condensing unit. Several unit coolers share one line
-through tees. The condensate drain leaves through the panel behind the unit and drops to 6" above the floor, to be
-piped to an indirect receptor.
+through tees. The unit coolers drain into one sloped line along the back wall, inside or outside the box, that drops at
+a corner through a trap and ends open 6" above the floor, to be connected to an indirect drain.
 
 Points are feet in the cooler frame (u, v as layout.py, z above the level). Pure Python (IronPython 2.7 / CPython 3).
 """
@@ -20,6 +20,11 @@ BESIDE_CU = 6.0 * IN
 INTO_CU = 8.0 * IN            # height of the connection above the roof
 DRAIN_END = 6.0 * IN          # end of the condensate drop above the floor
 DRAIN_SLOPE = 0.25 * IN       # ft per ft (1/4" per ft)
+DRAIN_LEG = 6.0 * IN          # shortest drain pipe between two fittings
+DRAIN_STUB = 4.0 * IN         # shortest pipe from the unit cooler to the drain line
+DRAIN_IN = 2.0 * IN           # drain line off the panel's inside face
+DRAIN_OUT = 4.0 * IN          # ... and off its outside face
+TRAP_Z = 8.0 * IN             # bottom of the trap above the floor
 
 
 def nominal(od_in):
@@ -140,20 +145,77 @@ def line_set(system, units, cu, cu_z, box_top, s_ext, low_temp):
     return net
 
 
-def condensate(u, s_ext):
-    """Drain of one unit cooler (Net in a, s, z): out through the panel behind it, then down to 6" above the floor."""
+class Drop(object):
+    """Where the drain line comes down: side "Left" / "Right" end of the back wall, inside or outside the box."""
+
+    def __init__(self, side, inside):
+        self.side, self.inside = side, inside
+
+    def text(self):
+        return u"{0} the box, {1} end of the back wall".format(u"inside" if self.inside else u"outside",
+                                                              self.side.lower())
+
+
+def drop_for(key, frozen, entry_wall):
+    """Drop for the window's choice. "auto": away from the entry door; inside a cooler, outside a freezer."""
+    if key and key != "auto":
+        place, side = key.split("_")
+        return Drop(side.capitalize(), place == "in")
+    return Drop("Left" if entry_wall == "Right" else "Right", not frozen)
+
+
+def condensate(units, wall, ext_w, ext_d, panel_t, drop):
+    """The drain (Net in u, v, z). units: [(u, v, z) of the drain outlet at the back of each unit].
+    Raises ValueError when a unit cooler is too close to the wall."""
+    v_run = ext_d - panel_t - DRAIN_IN if drop.inside else ext_d + DRAIN_OUT
+    ends = {"Left": panel_t + DRAIN_IN, "Right": ext_w - panel_t - DRAIN_IN}
+    foot = (ends[drop.side], v_run)
+    if wall == "Back":
+        taps = [((u, v_run), (u, v, z)) for u, v, z in units]
+        taps.sort(key=lambda x: -abs(x[0][0] - foot[0]))
+        route = [t[0] for t in taps] + [foot]
+    else:                                       # along the side wall to the back wall first
+        taps = [((ends[wall], v), (u, v, z)) for u, v, z in units]
+        taps.sort(key=lambda x: x[0][1])
+        route = [t[0] for t in taps] + [(ends[wall], v_run)] + ([foot] if wall != drop.side else [])
+
+    def gap(p, q):
+        return abs(p[0] - q[0]) + abs(p[1] - q[1])
+
+    if any(gap(t, o) < DRAIN_STUB - 1e-9 or (o[1] > t[1] if wall == "Back" else (o[0] - t[0]) * (
+            1.0 if wall == "Right" else -1.0) > 0) for t, o in taps):
+        raise ValueError(u"a unit cooler is too close to the wall")
+    along = [0.0]
+    for p, q in zip(route, route[1:]):
+        along.append(along[-1] + gap(p, q))
+    low = [o[2] - gap(t, o) * DRAIN_SLOPE for t, o in taps]             # each branch where it reaches the line
+    top = low[0]
+    if len(taps) > 1:                                                   # every branch drops into the line from above
+        top = min(z - DRAIN_LEG + x * DRAIN_SLOPE for z, x in zip(low, along))
+    line = [p + (top - x * DRAIN_SLOPE,) for p, x in zip(route, along)]
+    for k in range(1, len(taps)):               # a tee needs its branch square to the sloped line: it leans with it
+        back = (low[k] - line[k][2]) * DRAIN_SLOPE / gap(route[k - 1], route[k])
+        line[k] = tuple(b + (a - b) * back for a, b in zip(line[k - 1], line[k]))
     net = Net("condensate")
-    a, out = u.a + 0.5 * u.length - 4.0 * IN, s_ext + 4.0 * IN
-    z1 = u.z - (out - u.s) * DRAIN_SLOPE
-    net.add((a, u.s, u.z), (a, out, z1), C.CONDENSATE_NOMINAL_IN)
-    net.add((a, out, z1), (a, out, DRAIN_END), C.CONDENSATE_NOMINAL_IN)
-    net.od_in = C.CONDENSATE_NOMINAL_IN
+    net.od_in = size = C.CONDENSATE_NOMINAL_IN
+    for (t, o), z, q in zip(taps, low, line):
+        net.add(o, t + (z,), size)
+        net.add(t + (z,), q, size)
+    for p, q in zip(line, line[1:]):
+        net.add(p, q, size)
+    # trap: down, across, up, across, down; along the side wall inside the box, along the back wall outside it
+    du, dv = (0.0, -1.0) if drop.inside else ((1.0 if drop.side == "Left" else -1.0), 0.0)
+    path = [line[-1]]
+    for k, z in ((0, TRAP_Z), (1, TRAP_Z), (1, TRAP_Z + DRAIN_LEG), (2, TRAP_Z + DRAIN_LEG), (2, DRAIN_END)):
+        path.append((foot[0] + k * du * DRAIN_LEG, foot[1] + k * dv * DRAIN_LEG, z))
+    for p, q in zip(path, path[1:]):
+        net.add(p, q, size)
     return net
 
 
-def plan_lines(units, wall, ext_w, ext_d, box_top, cu_rect, cu_z, low_temp=False):
+def plan_lines(units, wall, ext_w, ext_d, box_top, cu_rect, cu_z, low_temp=False, panel_t=4.0 * IN, drop=None):
     """(nets in u, v, z; notes). units: [(rect, z0, z1 above the level, Btu/h)] with their backs to `wall`
-    ("Back", "Left", "Right"); cu_rect / cu_z: the condensing unit and its base, or None."""
+    ("Back", "Left", "Right"); cu_rect / cu_z: the condensing unit and its base, or None; drop: where the drain comes down."""
     if not units:
         return [], []
     to_uv, to_as = axes(wall, ext_w)
@@ -167,7 +229,7 @@ def plan_lines(units, wall, ext_w, ext_d, box_top, cu_rect, cu_z, low_temp=False
     for r, z0, z1, btuh in units:
         a0, a1, _s0, s1 = span(r)
         refr.append(Unit(0.5 * (a0 + a1), s1, z0 + 0.6 * (z1 - z0), a1 - a0, btuh))
-        drains.append(Unit(0.5 * (a0 + a1), s1, z0 + 2.0 * IN, a1 - a0, btuh))
+        drains.append(to_uv(0.5 * (a0 + a1), s1) + (z0 + C.DRAIN_OUTLET_IN * IN,))
     nets, notes = [], []
     if cu_rect is not None:
         for system in ("suction", "liquid"):
@@ -175,8 +237,12 @@ def plan_lines(units, wall, ext_w, ext_d, box_top, cu_rect, cu_z, low_temp=False
                 nets.append(line_set(system, refr, span(cu_rect), cu_z, box_top, s_ext, low_temp))
             except ValueError as ex:
                 notes.append(u"{0} line not drawn: {1}.".format(system.capitalize(), ex))
-    nets += [condensate(u, s_ext) for u in drains]
+    for n in nets:
+        n.pts = [to_uv(a, s) + (z,) for a, s, z in n.pts]
+    try:
+        nets.append(condensate(drains, wall, ext_w, ext_d, panel_t, drop or drop_for("auto", low_temp, None)))
+    except ValueError as ex:
+        notes.append(u"Drain not drawn: {0}.".format(ex))
     for n in nets:
         n.merge()
-        n.pts = [to_uv(a, s) + (z,) for a, s, z in n.pts]
     return nets, notes

@@ -373,7 +373,9 @@ def _net_ok(n):
     for i, j, size in n.edges:
         d = [b - a for a, b in zip(n.pts[i], n.pts[j])]
         long_enough = sum(x * x for x in d) ** 0.5 >= 3.5 / 12
-        if not long_enough or size <= 0 or (n.system != "condensate" and len([x for x in d if abs(x) > 1e-6]) != 1):
+        if n.system == "condensate" and d[2] and max(abs(d[0]), abs(d[1])) > 1e-6:
+            d = [0.0 if abs(x) < 0.025 * max(abs(y) for y in d) else x for x in d]      # sloped, or leaning with it
+        if not long_enough or size <= 0 or len([x for x in d if abs(x) > 1e-6]) != 1:
             return False
     used = set(k for e in n.edges for k in e[:2])
     seen, todo = set(), [n.edges[0][0]]
@@ -409,7 +411,7 @@ def test_lines():
                     cu = LY.Rect(base[0] + du - 1.25, base[1] + dv - 0.9, base[0] + du + 1.25, base[1] + dv + 0.9)
                     nets, notes = RF.plan_lines(units, wall, w, d, 8.4, cu, 12.0)
                     key = (wall, n, du, dv)
-                    if notes or len(nets) != 2 + n or not all(_net_ok(x) for x in nets):
+                    if notes or len(nets) != 3 or not all(_net_ok(x) for x in nets):
                         bad.append(key)
                     inside = cu.u0 > 1 and cu.u1 < w - 1 and cu.v0 > 1 and cu.v1 < d - 1
                     if inside and any(not (0 <= p[0] <= w and 0 <= p[1] <= d) for x in nets[:2] for p in x.pts):
@@ -423,8 +425,47 @@ def test_lines():
     nets, notes = RF.plan_lines([(LY.Rect(5, 8, 8, 9), 6.8, 8.0, 9000.0)], "Back", 16, 11, 8.4,
                                 LY.Rect(5, 5, 8, 7), 8.6)
     check(len(notes) == 2 and [n.system for n in nets] == ["condensate"], "roof too low: says so, keeps the drain")
-    drain = nets[0].pts
-    check(drain[0][2] > drain[1][2] and near(min(p[2] for p in drain), 0.5, 1e-9), "condensate falls to 6 in above floor")
+    check(near(min(p[2] for p in nets[0].pts), 0.5, 1e-9), "drain ends 6 in above the floor")
+
+
+def test_drain():
+    """One drain for all unit coolers: sloped all the way, on the back wall, trapped, at the chosen end."""
+    w, d, t, bad = 24.0, 12.0, 4.0 / 12, []
+    for wall in AB.WALLS:
+        for n in (1, 2, 3):
+            for key in ("in_left", "in_right", "out_left", "out_right"):
+                units = []
+                for k in range(n):
+                    c = (w if wall == "Back" else d) * (k + 1.0) / (n + 1.0)
+                    units.append({"Back": (c, d - t - 1.0), "Right": (w - t - 1.0, c), "Left": (t + 1.0, c)}[wall] + (6.9,))
+                drop = RF.drop_for(key, False, None)
+                net = RF.condensate(units, wall, w, d, t, drop)
+                net.merge()
+                deg = [len([e for e in net.edges if i in e[:2]]) for i in range(len(net.pts))]
+                ends = [p for p, g in zip(net.pts, deg) if g == 1]
+                foot = min(ends, key=lambda p: p[2])
+                flat = [e for e in net.edges if net.pts[e[0]][2] == net.pts[e[1]][2]]
+                up = [e for e in net.edges if net.pts[e[1]][2] > net.pts[e[0]][2] + 1e-9]      # pipes run with the flow
+                square = True
+                for i, g in enumerate(deg):
+                    if g == 3:
+                        ds = [[b - a for a, b in zip(net.pts[i], net.pts[e[1] if e[0] == i else e[0]])]
+                              for e in net.edges if i in e[:2]]
+                        ds = [[x / sum(y * y for y in v) ** 0.5 for x in v] for v in ds]
+                        dots = sorted(sum(x * y for x, y in zip(ds[p], ds[q])) for p, q in ((0, 1), (0, 2), (1, 2)))
+                        square &= dots[0] < -0.999999 and abs(dots[1]) < 1e-4 and abs(dots[2]) < 1e-4
+                ok = (square and _net_ok(net) and len(ends) == n + 1 and deg.count(3) == n - 1 and near(foot[2], 0.5, 1e-9)
+                      and all(u in net.pts for u in units)
+                      and len(flat) == 2 and len(up) == 1                                     # only in the trap
+                      and (foot[0] < w / 2) == (drop.side == "Left") and (foot[1] < d) == drop.inside)
+                if not ok:
+                    bad.append((wall, n, key))
+    check(not bad, "drain: one sloped, trapped line to the chosen end for every wall and unit count (%s)" % bad[:4])
+    a, f = RF.drop_for("auto", False, "Right"), RF.drop_for("auto", True, "Left")
+    check((a.side, a.inside, f.side, f.inside) == ("Left", True, "Right", False),
+          "automatic drop: away from the entry door, outside a freezer")
+    nets, notes = RF.plan_lines([(LY.Rect(5, 9.5, 8, 10.4), 6.8, 8.0, 9000.0)], "Back", 16, 11, 8.4, None, None)
+    check(not nets and "too close" in notes[0], "unit cooler against the wall: says the drain was not drawn")
 
 
 def _placed(vm):
@@ -464,6 +505,15 @@ def test_asbuilt():
     check([z.key for z in b.zones] == ["aisle", "evap", "cu"] and all(z.status == "Clear" for z in b.zones),
           "three clearance zones")
     check(len(b.nets) == 3 and b.plan.pipes, "suction, liquid and condensate planned")
+    check(keys.get("drain_drop") == R.INFO, "drain drop reported")
+    vm.select_key("DrainDrop", "out_left")
+    vm9 = VM.CoolerAppViewModel()
+    vm9.apply_settings(vm.settings())
+    check(vm9.SelectedDrainDrop.key == "out_left", "drain drop kept in the settings")
+    vm.select_key("DrainDrop", "auto")
+    hit = AB.Found("SHELVING", 99, LY.Rect(0.4, 5.0, b.plan.ext_w - 0.4, b.plan.ext_d - 0.4), 0.0, 6.0)
+    check(any("through shelving" in f.title for f in AB.evaluate(vm, found + [hit], site).findings)
+          and not any("through shelving" in f.title for f in b.findings), "drain through shelving is reported")
     import copy
     shelf = next(f for f in found if f.role == "DOOR_SHELF")
     old, shelf.rect = shelf.rect, LY.Rect(shelf.rect.u0, shelf.rect.v0 + 3.8, shelf.rect.u1, shelf.rect.v1 + 3.8)
@@ -549,6 +599,7 @@ if __name__ == "__main__":
     test_roof_level()
     test_equipment()
     test_lines()
+    test_drain()
     test_asbuilt()
     test_calcsheet()
     print("")

@@ -383,6 +383,7 @@ LIQUID_OD = [(18000.0, 0.375), (42000.0, 0.5), (90000.0, 0.625)]
 ACR_OD = [0.375, 0.5, 0.625, 0.875, 1.125, 1.375, 1.625, 2.125]
 LONG_RUN_FT = 75.0
 CONDENSATE_NOMINAL_IN = 0.75
+DRAIN_OUTLET_IN = 2.0           # drain outlet above the bottom of a unit cooler
 
 
 # Family type names of the equipment (equipment_family.py makes them, asbuilt.py reads them back)

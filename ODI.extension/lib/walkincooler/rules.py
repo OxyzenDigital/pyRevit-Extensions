@@ -185,7 +185,7 @@ def check(d, sel, elec, facts=None):
         add(Finding("floors", FAIL, u"Floor must be smooth and non-absorbent with a coved base", u"", "floors"))
     elif facts.floor_finish_ok and facts.coved_base:
         add(Finding("floors", PASS, u"Quarry-tile floor with coved base", u"", "floors"))
-    add(Finding("condensate", INFO, u"Unit-cooler condensate drains to an indirect receptor outside the box"
+    add(Finding("condensate", INFO, u"Unit-cooler condensate drains through an air gap to an indirect drain"
                 + (u" (heated drain line)" if bt.frozen else u""), u"", "indirect_waste"))
     if facts.evap_clear_in is not None and facts.evap_clear_in < C.EVAP_BACK_CLEAR_IN:
         add(Finding("evap_clear", WARN, _f(u"Unit cooler {0:.0f}\" from the wall (< {1:.0f}\")", facts.evap_clear_in,

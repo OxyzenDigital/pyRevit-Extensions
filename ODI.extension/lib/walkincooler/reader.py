@@ -17,6 +17,7 @@ from Autodesk.Revit.DB import (
     BuiltInCategory,
     BuiltInParameter,
     CategoryType,
+    Domain,
     ElementId,
     ElementIntersectsSolidFilter,
     FamilyInstance,
@@ -378,6 +379,19 @@ def _pipe_kit(doc):
     return MK.copy_type(doc, src, PIPE_TYPE), systems
 
 
+def _connect_units(doc, r, ends, pts):
+    """Connect the drain's open ends to the unit coolers' drain outlets (families made before it have none)."""
+    outlets = [c for f in r.found if f.role == "EVAP" for c in MK.connectors(doc.GetElement(ElementId(f.id)))
+               if c.Domain == Domain.DomainPiping]
+    for n, es in ends.items():
+        for c in outlets:
+            if len(es) == 1 and not c.IsConnected and c.Origin.DistanceTo(pts[n]) < 0.02:
+                try:
+                    MK.nearest(es[0][0], pts[n])[0].ConnectTo(c)
+                except Exception:
+                    pass
+
+
 def _draw_net(doc, r, net, ptype, system, notes):
     """The net's pipes and fittings; returns the elements made."""
     pts = [r.frame.to_world(u, v, r.level.Elevation + z) for u, v, z in net.pts]
@@ -398,6 +412,8 @@ def _draw_net(doc, r, net, ptype, system, notes):
             made.append(MK.join(doc, cs, [d for _e, d in es]))
         except Exception:
             missed += 1
+    if net.system == "condensate":
+        _connect_units(doc, r, ends, pts)
     if missed:
         notes.append(u"{0} line: {1} fitting(s) not made; the pipe ends meet there.".format(
             net.system.capitalize(), missed))
@@ -469,7 +485,6 @@ def pipe_text(built):
     for n in built.nets:
         if n.system != "condensate":
             out.append(u"{0} {1:g}\" OD, {2}".format(n.system, n.od_in, format_feet_inches(n.length())))
-    k = len([n for n in built.nets if n.system == "condensate"])
-    if k:
-        out.append(u"{0} condensate drain{1}, 3/4\"".format(k, u"s" if k > 1 else u""))
+        else:
+            out.append(u"condensate drain 3/4\", {0}".format(format_feet_inches(n.length())))
     return out
