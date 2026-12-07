@@ -1,0 +1,88 @@
+# odishared
+
+Pieces any ODI tool can reuse. Nothing here depends on a particular tool.
+
+## Identification parameters (`params.py`)
+
+Four instance project parameters, bound to the model categories in `item_categories()`
+(equipment, plumbing, mechanical, electrical, lighting, fire alarm, furniture, casework, generic models, doors...):
+
+| Parameter | What it holds |
+|---|---|
+| ODI Item Key | What the element is: `fryer`, `hand_sink`, `clearance`... Tools write it; type it on your own families so the checks recognize them. |
+| ODI Item Source | The tool that placed it (`Commercial Kitchen`, `ADA Restroom`). Empty: placed by hand. |
+| ODI Item Parent | Element Id of the item it belongs with (a suppression cabinet's hood). |
+| ODI Item Offset | Where it sat from that parent when placed: `dx, dy, dz, turn` (inches, degrees) in the parent's axes. |
+
+```python
+from odishared import params as P
+P.ensure_item_params(doc, app)          # binds them (own transaction unless one is open)
+P.stamp(inst, "grab_bar", u"ADA Restroom")
+key = P.get_text(elem, P.ITEM_KEY)
+```
+
+All definitions live in `ODI_SharedParameters.txt` (group `ODI`, fixed GUIDs). Load that file in Revit
+(Manage > Shared Parameters) to put these parameters on a tag label or in a schedule by hand.
+
+## Clearance zones (`clearance.py`)
+
+`ODI - Clearance Zone` is the one family every ODI tool uses for clearances. It is an unhosted, level-based Generic
+Model, built from the Generic Model template on first use and cached in `_families/`.
+
+- **Looks:** a transparent solid in 3D views and a dashed outline in plan.
+- **Origin** is at the zone's centre on its base. Width runs along local X, Depth along local Y and Height up
+  (80" unless the tool sets it). `ODI Clearance Round` = Yes makes a cylinder whose diameter is the Width.
+- **Types** only set the colour: Work Aisle (green), Keep Clear (red), Information (grey), Accessibility (blue).
+- **Instance parameters** (shared, so you can schedule and tag them): Name, Kind, Owner, Owner Key, Owner Id, Link,
+  Code, Status, Item Source, Width, Depth, Height, Round, and Area and Volume (formulas).
+- **Mark** numbers the zones CL-001, CL-002 and so on.
+- **`ODI - Clearance Tag`** shows the Mark. It is made from a tag in the project that has a Mark label (Door
+  Tag). To also show the name or size, edit that tag and add labels for the ODI Clearance parameters.
+- **Schedule `ODI Clearances`** lists every zone.
+
+```python
+from odishared import clearance as CL
+kit = CL.get_kit(doc, notes)                                # outside a transaction
+t = Transaction(doc, "Clearances"); t.Start()
+CL.remove(doc, source=u"ADA Restroom", where=lambda z: room.IsPointInRoom(CL.centre(z)))
+zs = [CL.Zone(u"WC clearance", "ada", (x_ft, y_ft), 60.0, 56.0, owner=u"Water closet", owner_id=wc.Id,
+              code=u"ADA 604.3", source=u"ADA Restroom")]
+CL.place_all(doc, kit, level, zs, notes)                    # places, links and tags
+t.Commit()
+```
+
+Positions are in feet in model coordinates, sizes and offset are in inches, and the angle is in radians from model X.
+Kinds: `work`, `keep`, `info`, `ada`, or a type name.
+
+### Staying with the owner (`follow.py`)
+
+`ODI Clearance Link` stores where the zone sits from its owner and where the owner was. Nothing runs in the
+background: `CL.refresh(doc)` (the **Update Clearances** button) does the work when asked.
+
+| What happened | What refresh does |
+|---|---|
+| The owner moved or turned | The zone moves with it |
+| You moved the zone | Your position is kept |
+| You resized the zone | Your size is kept |
+| The owner was deleted | Status becomes `Owner deleted`; the zone stays |
+
+The owner can be a family instance or a reference plane. Place zones outside model groups.
+
+### Turning them off
+
+`CL.set_shown(doc, views)` (the **Show / Hide Clearances** button) hides or shows the zones and their tags in the
+given views. It uses Hide in View > Elements, so view templates do not block it. The `ODI Clearance` subcategory
+of Generic Models also works in Visibility/Graphics and in view templates.
+
+### Saving
+
+The tools run SaveAs to cache the family and to make the tag. Agent runs block SaveAs, so there the tag is skipped and
+the family is rebuilt on each run.
+
+## Pipes and ducts (`mepkit.py`)
+
+Used by the Commercial Kitchen and the Walk-In Cooler, inside the caller's transaction.
+
+- `pick(types, words, need)` and `copy_type(doc, src, name)` choose a type that has fittings and copy it under an ODI name.
+- `connectors(elem)`, `nearest(elem, point)` and `join(doc, connectors, directions)` connect pipe ends with an elbow or tee.
+- `quiet(transaction)` commits without dialogs. A piece too short for its fittings is removed and listed in `DROPPED`.

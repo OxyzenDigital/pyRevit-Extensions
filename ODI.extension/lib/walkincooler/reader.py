@@ -1,0 +1,475 @@
+# -*- coding: utf-8 -*-
+"""Read a placed cooler from the model for the Check tab, and draw its pipes and clearance zones (sync).
+
+read()  nothing is written: where the cooler's items stand, the roof, receptacle and air intakes around it, then
+        asbuilt.evaluate. Works from the cooler context of builder.detect_existing_cooler_selection.
+sync()  draws refrigerant.py's pipes and asbuilt.py's clearance zones for the cooler as it stands: after Place /
+        Update and from the Check tab. They stay outside the group, tagged with the cooler's id, and are rebuilt only
+        when the cooler, a setting or their number changed, so pipes you edited stay while nothing else moves.
+
+Call in Revit's API context after builder.bind(). (Revit / IronPython.)
+"""
+
+from System.Collections.Generic import List
+
+from Autodesk.Revit.DB import (
+    BoundingBoxIntersectsFilter,
+    BuiltInCategory,
+    BuiltInParameter,
+    CategoryType,
+    ElementId,
+    ElementIntersectsSolidFilter,
+    FamilyInstance,
+    FamilyInstanceFilter,
+    FamilySymbol,
+    FilteredElementCollector,
+    FindReferenceTarget,
+    CurveLoop,
+    GeometryCreationUtilities,
+    GeometryInstance,
+    Group,
+    MEPSystemClassification,
+    Options,
+    Outline,
+    ReferenceIntersector,
+    ReferencePlane,
+    Solid,
+    Transaction,
+    XYZ,
+)
+from Autodesk.Revit.DB.Plumbing import Pipe, PipeType, PipingSystemType
+
+from odishared import clearance as CL
+from odishared import mepkit as MK
+
+from walkincooler import asbuilt as AB
+from walkincooler import builder as B
+from walkincooler import layout as LY
+from walkincooler import rules as R
+from walkincooler.viewmodel import format_feet_inches
+
+SOURCE = u"Walk-In Cooler"
+NEAR_FT = 30.0
+LINE_ROLE, ZONE_ROLE = "LINE", "CLEARANCE"
+ROLES = ("SIDE_DOOR", "DOOR_SHELF", "SHELVING", "CEIL_LIGHT", "DOOR_LIGHT", "DOOR_OUTLET", "OCC_SENSOR", "EVAP",
+         "COND_UNIT")
+CIRCUITED = ("CEIL_LIGHT", "DOOR_LIGHT", "EVAP", "COND_UNIT")
+NAMES = {"SIDE_DOOR": u"Entry door", "DOOR_SHELF": u"Camshelving", "SHELVING": u"Wire shelving",
+         "CEIL_LIGHT": u"Ceiling light", "EVAP": u"Unit cooler", "COND_UNIT": u"Condensing unit"}
+PIPE_TYPE = u"ODI - Refrigerant Copper (ACR)"
+SYSTEMS = {"suction": u"ODI - Refrigerant Suction", "liquid": u"ODI - Refrigerant Liquid",
+           "condensate": u"ODI - Condensate"}
+
+
+class Reading(object):
+    """A cooler as read: ctx, vm (its own settings), level, frame, found, built, what is drawn and what is due."""
+
+    def __init__(self, ctx):
+        self.ctx = ctx
+        self.vm = self.level = self.frame = self.built = None
+        self.found = []
+        self.drawn = {LINE_ROLE: [], ZONE_ROLE: []}
+        self.want = {}                    # role -> signature the drawn elements should carry
+        self.watch = set()                # ids whose change makes this reading old
+
+    def touched(self, doc, changed, gone):
+        """True when a change can matter: to something read before, or to anything within NEAR_FT of the box."""
+        if any(B.get_id_val(i) in self.watch for i in gone):
+            return True
+        p, f = self.built.plan, self.frame
+        cs = [f.to_world(u, v) for u in (0.0, p.ext_w) for v in (0.0, p.ext_d)]
+        x0, x1 = min(c.X for c in cs) - NEAR_FT, max(c.X for c in cs) + NEAR_FT
+        y0, y1 = min(c.Y for c in cs) - NEAR_FT, max(c.Y for c in cs) + NEAR_FT
+        for i in changed:
+            if B.get_id_val(i) in self.watch:
+                return True
+            el = doc.GetElement(i)
+            bb = el.get_BoundingBox(None) if el is not None and el.Category is not None else None
+            if bb is not None and bb.Max.X > x0 and bb.Min.X < x1 and bb.Max.Y > y0 and bb.Min.Y < y1:
+                return True
+        return False
+
+    def due(self, role):
+        """None when the pipes / zones match the cooler; else u"missing" or u"out of date"."""
+        els, want = self.drawn[role], self.want.get(role)
+        if not want:
+            return u"out of date" if els else None
+        if not els:
+            return u"missing"
+        tag = "{0}-{1}".format(want, len(els))
+        return None if all(B._parse_cooler_sig(e) == tag for e in els) else u"out of date"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------------------------------------------------
+def _corners(bb, tr=None):
+    for x in (bb.Min.X, bb.Max.X):
+        for y in (bb.Min.Y, bb.Max.Y):
+            for z in (bb.Min.Z, bb.Max.Z):
+                yield XYZ(x, y, z) if tr is None else tr.OfPoint(XYZ(x, y, z))
+
+
+def _light_corners(geom, tr):
+    """Corners of the boxes round a light fixture's solids without its light source, in model coordinates."""
+    out = []
+    for g in geom:
+        if isinstance(g, GeometryInstance):
+            out += _light_corners(g.GetSymbolGeometry(), tr.Multiply(g.Transform))
+        elif isinstance(g, Solid) and g.Faces.Size:
+            st = B.doc.GetElement(g.GraphicsStyleId)
+            if st is None or "light source" not in st.GraphicsStyleCategory.Name.lower():
+                bb = g.GetBoundingBox()
+                out += _corners(bb, tr.Multiply(bb.Transform))
+    return out
+
+
+def _extents(el, frame):
+    """(rect, z0, z1) in the cooler frame; tight for a rotated family instance. None when it has no geometry."""
+    pts = None
+    if isinstance(el, FamilyInstance):
+        try:
+            g = el.GetOriginalGeometry(Options())
+            if el.Category.Id == ElementId(BuiltInCategory.OST_LightingFixtures):
+                pts = _light_corners(g, el.GetTransform())
+            else:
+                bb = g.GetBoundingBox()
+                if bb.Max.X > bb.Min.X:
+                    pts = list(_corners(bb, el.GetTransform().Multiply(bb.Transform)))
+        except Exception:
+            pts = None
+    if not pts:
+        bb = el.get_BoundingBox(None)
+        if bb is None:
+            return None
+        pts = list(_corners(bb))
+    rel = [p - frame.origin for p in pts]
+    us = [r.DotProduct(frame.right_vec) for r in rel]
+    vs = [r.DotProduct(frame.back_vec) for r in rel]
+    zs = [r.Z for r in rel]
+    return LY.Rect(min(us), min(vs), max(us), max(vs)), min(zs), max(zs)
+
+
+def _shelf_in(el):
+    p = el.LookupParameter("Bottom Shelf Elevation")
+    if p is None:
+        sym = B.doc.GetElement(el.GetTypeId())
+        p = sym.LookupParameter("Bottom Shelf Elevation") if sym is not None else None
+    return p.AsDouble() * 12.0 if p is not None else None
+
+
+def _found(el, role, frame):
+    ext = _extents(el, frame)
+    if ext is None:
+        return None
+    f = AB.Found(role, B.get_id_val(el.Id), *ext)
+    f.type_name = B.get_element_name(B.doc.GetElement(el.GetTypeId()))
+    f.label = NAMES.get(role, role) + (u": " + f.type_name if role != "SIDE_DOOR" and f.type_name else u"")
+    try:
+        fo = el.FacingOrientation
+        f.facing = (fo.DotProduct(frame.right_vec), fo.DotProduct(frame.back_vec))
+    except Exception:
+        pass
+    if role in CIRCUITED:
+        systems = B._systems_of(el)
+        f.circuit = bool(systems)
+        for s in systems:
+            try:
+                f.rating = float(s.Rating)
+            except Exception:
+                pass
+    if role in ("DOOR_SHELF", "SHELVING"):
+        f.shelf_in = _shelf_in(el)
+    return f
+
+
+def _instances_named(words, cats):
+    """Family instances of the categories whose family or type name has one of the words."""
+    out = []
+    for cat in cats:
+        for s in FilteredElementCollector(B.doc).OfCategory(cat).OfClass(FamilySymbol):
+            name = (u"{0} {1}".format(s.FamilyName, B.get_element_name(s))).lower()
+            if any(w in name for w in words):
+                out.extend(FilteredElementCollector(B.doc).WherePasses(FamilyInstanceFilter(B.doc, s.Id)))
+    return out
+
+
+def _gap(p, pts):
+    """Plan distance from a point to the nearest of pts (a rectangle's corners and middle)."""
+    return min(((p.X - q.X) ** 2 + (p.Y - q.Y) ** 2) ** 0.5 for q in pts)
+
+
+def _to_segment(q, a, b):
+    dx, dy = b.X - a.X, b.Y - a.Y
+    n = dx * dx + dy * dy
+    t = 0.0 if n < 1e-12 else max(0.0, min(1.0, ((q.X - a.X) * dx + (q.Y - a.Y) * dy) / n))
+    return ((q.X - a.X - t * dx) ** 2 + (q.Y - a.Y - t * dy) ** 2) ** 0.5
+
+
+def _roof_edge(roof, centre, pts):
+    """Plan distance from pts to the nearest outer edge of the roof's top face(s), or None."""
+    v3 = B._view3d()
+    if v3 is None:
+        return None
+    try:
+        hit = ReferenceIntersector(roof.Id, FindReferenceTarget.Face, v3).FindNearest(
+            XYZ(centre.X, centre.Y, centre.Z + 20.0), XYZ(0.0, 0.0, -1.0))
+        face = roof.GetGeometryObjectFromReference(hit.GetReference())
+        best = None
+        for loop in face.EdgeLoops:
+            for e in loop:
+                other = [e.GetFace(0), e.GetFace(1)]
+                if all(o is not None and o.FaceNormal.Z > 0.5 for o in other):      # a ridge or valley, not an edge
+                    continue
+                seg = list(e.Tessellate())
+                for a, b in zip(seg, seg[1:]):
+                    d = min(_to_segment(q, a, b) for q in pts)
+                    best = d if best is None else min(best, d)
+        return best
+    except Exception:
+        return None
+
+
+def _site(r):
+    frame, level, ctx = r.frame, r.level, r.ctx
+    s = AB.Site()
+    for i in ctx["extra_ids"] + ctx["delete_ids"]:
+        rp = B.doc.GetElement(i)
+        if isinstance(rp, ReferencePlane) and rp.Name.startswith(B.roof_plane_name(u"").rstrip()):
+            s.roof_plane_z = rp.GetPlane().Origin.Z - level.Elevation
+    p = LY.plan_from(r.vm)
+    inside = LY.Rect(0.0, 0.0, p.ext_w, p.ext_d)
+    C = BuiltInCategory
+    for t in _instances_named(("thermometer", "temperature alarm"),
+                              (C.OST_MechanicalEquipment, C.OST_GenericModel, C.OST_SpecialityEquipment)):
+        pt = B._get_element_xy(t)
+        if pt is not None:
+            rel = pt - frame.origin
+            if inside.contains(rel.DotProduct(frame.right_vec), rel.DotProduct(frame.back_vec)):
+                s.thermometer = True
+    cu = next((f for f in r.found if f.role == "COND_UNIT"), None)
+    if cu is None:
+        return s
+    if s.roof_plane_z is None:
+        s.roof_plane_z = cu.z0
+    q, mid_u, mid_v = cu.rect, 0.5 * (cu.rect.u0 + cu.rect.u1), 0.5 * (cu.rect.v0 + cu.rect.v1)
+    pts = [frame.to_world(u, v) for u in (q.u0, mid_u, q.u1) for v in (q.v0, mid_v, q.v1)]
+    top = level.Elevation + p.height + p.panel_t
+    z, roof = B.find_roof_above(frame, 2.0 * mid_u, 2.0 * mid_v, top)          # straight above the box at the unit
+    if roof is not None:
+        s.roof_z, s.roof_name = z - level.Elevation, B.get_element_name(roof)
+        s.roof_edge_ft = _roof_edge(roof, frame.to_world(mid_u, mid_v, z), pts)
+        r.watch.add(B.get_id_val(roof.Id))
+    roof_z = level.Elevation + s.roof_plane_z
+    for words, cats, attr in (
+            (("receptacle", "outlet", "gfci", "duplex"), (C.OST_ElectricalFixtures,), "receptacle_ft"),
+            (("intake", "outside air", "outdoor air"), (C.OST_DuctTerminal, C.OST_MechanicalEquipment), "intake_ft")):
+        for el in _instances_named(words, cats):
+            pt = B._get_element_xy(el)
+            if pt is None or not -1.0 < pt.Z - roof_z < 8.0 or B._parse_cooler_tag(el)[0]:     # not a box-top outlet
+                continue
+            d = _gap(pt, pts)
+            if d <= 100.0 and (getattr(s, attr) is None or d < getattr(s, attr)):
+                setattr(s, attr, d)
+            r.watch.add(B.get_id_val(el.Id))
+    return s
+
+
+NOT_SOLID = (BuiltInCategory.OST_Rooms, BuiltInCategory.OST_MEPSpaces, BuiltInCategory.OST_Areas,
+             BuiltInCategory.OST_Mass)
+
+
+def _blocked(r, cooler_vals):
+    """callable(ZoneSpec) -> names of what other elements stand in it."""
+    skip = set(B.get_id_val(ElementId(c)) for c in NOT_SOLID)
+    m = 1.0 / 12.0                                              # touching its edge is not in it
+
+    def go(z):
+        q, z0 = z.rect, r.level.Elevation + z.z0 + m
+        h = z.z1 - z.z0 - 2 * m
+        if q.w <= 3 * m or q.d <= 3 * m or h <= m:
+            return []
+        loop = r.frame.make_rect_curveloop(q.u0 + m, q.v0 + m, q.u1 - m, q.v1 - m, z0)
+        loops = List[CurveLoop]()
+        loops.Add(loop)
+        solid = GeometryCreationUtilities.CreateExtrusionGeometry(loops, XYZ.BasisZ, h)
+        ps = [c.GetEndPoint(0) for c in loop]
+        box = Outline(XYZ(min(p.X for p in ps), min(p.Y for p in ps), z0),
+                      XYZ(max(p.X for p in ps), max(p.Y for p in ps), z0 + h))
+        names = []
+        for e in FilteredElementCollector(B.doc).WhereElementIsNotElementType().WherePasses(
+                BoundingBoxIntersectsFilter(box)).WherePasses(ElementIntersectsSolidFilter(solid)):
+            cat = e.Category
+            if (cat is None or cat.CategoryType != CategoryType.Model or B.get_id_val(cat.Id) in skip
+                    or B.get_id_val(e.Id) in cooler_vals or CL.is_zone(e)):
+                continue
+            r.watch.add(B.get_id_val(e.Id))
+            n = u"{0} ({1})".format(cat.Name, B.get_element_name(e) or B.get_id_val(e.Id))
+            if n not in names:
+                names.append(n)
+        return names[:4]
+    return go
+
+
+def find(ids):
+    """Context of the placed cooler that one of the elements belongs to, or None (never an untagged wall or group)."""
+    for i in ids or ():
+        el = B.doc.GetElement(i)
+        if el is None:
+            continue
+        grp = el if isinstance(el, Group) else B.doc.GetElement(el.GroupId)
+        if B._parse_cooler_tag(el)[0] or (isinstance(grp, Group) and any(
+                B._parse_cooler_tag(B.doc.GetElement(m))[0] for m in grp.GetMemberIds())):
+            return B.detect_existing_cooler_selection([i])
+    return None
+
+
+def read(ctx):
+    """Reading of the cooler in ctx (builder.detect_existing_cooler_selection)."""
+    r = Reading(ctx)
+    r.vm, _n = B.new_viewmodel(ctx)
+    r.vm.keep_door_layout = {"left": ctx.get("bank_left_jamb"), "old_clear_w": ctx.get("old_clear_w"),
+                             "side_door_v": ctx.get("side_door_v")}
+    r.level = B.doc.GetElement(ctx["door_wall"].LevelId) or B.get_active_level(B.doc.ActiveView)
+    r.frame = B.resolve_cooler_frame(r.vm, ctx["door_start_pt"], r.level, ctx["right_vec"], ctx["back_vec"], ctx)
+    ids = list(ctx["delete_ids"]) + list(ctx["extra_ids"])
+    r.watch = set(B.get_id_val(i) for i in ids)
+    if ctx.get("group") is not None:
+        r.watch.add(B.get_id_val(ctx["group"].Id))
+    cooler_vals = set(r.watch)
+    for i in ids:
+        el = B.doc.GetElement(i)
+        role = B._parse_cooler_tag(el)[1]
+        if role in r.drawn:
+            r.drawn[role].append(el)
+        elif role in ROLES:
+            f = _found(el, role, r.frame)
+            if f is not None:
+                r.found.append(f)
+    r.built = AB.evaluate(r.vm, r.found, _site(r), _blocked(r, cooler_vals))
+    b, fr = r.built, r.frame
+    at = [B._rnd(x) for x in (fr.origin.X, fr.origin.Y, fr.origin.Z, fr.right_vec.X, fr.right_vec.Y)]
+    if b.nets and r.vm.AddLines:
+        r.want[LINE_ROLE] = B._sig(at, [(n.system, [[B._rnd(x) for x in p] for p in n.pts], n.edges) for n in b.nets])
+    if b.zones and r.vm.AddClearances:
+        r.want[ZONE_ROLE] = B._sig(at, [(z.name, z.owner.id, z.status, [B._rnd(x) for x in (
+            z.rect.u0, z.rect.v0, z.rect.u1, z.rect.v1, z.z0, z.z1)]) for z in b.zones])
+    for role, what in ((LINE_ROLE, u"Refrigerant and condensate pipes"), (ZONE_ROLE, u"Clearance zones")):
+        due = r.due(role)
+        if due:
+            b.findings.append(R.Finding("due_" + role, R.WARN, u"{0} are {1}".format(what, due),
+                                        u"Update pipes and clearances to match the cooler as it stands.", None))
+    b.findings.sort(key=lambda f: R.ORDER[f.status])
+    return r
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Drawing
+# ---------------------------------------------------------------------------------------------------------------------
+def _pipe_kit(doc):
+    types = list(FilteredElementCollector(doc).OfClass(PipeType))
+    src = MK.pick(types, (PIPE_TYPE, "Copper", "Domestic", "Standard"), MK.has_fittings)
+    if src is None:
+        raise Exception(u"the project has no pipe type")
+    have = dict((MK.name_of(s), s) for s in FilteredElementCollector(doc).OfClass(PipingSystemType))
+    systems = {}
+    for key, name in SYSTEMS.items():
+        systems[key] = have.get(name) or PipingSystemType.Create(doc, MEPSystemClassification.OtherPipe, name)
+    return MK.copy_type(doc, src, PIPE_TYPE), systems
+
+
+def _draw_net(doc, r, net, ptype, system, notes):
+    """The net's pipes and fittings; returns the elements made."""
+    pts = [r.frame.to_world(u, v, r.level.Elevation + z) for u, v, z in net.pts]
+    made, ends, missed = [], {}, 0
+    for i, j, size in net.edges:
+        el = Pipe.Create(doc, system.Id, ptype.Id, r.level.Id, pts[i], pts[j])
+        el.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).Set(size / 12.0)
+        made.append(el)
+        for a, b in ((i, j), (j, i)):
+            v = (pts[b] - pts[a]).Normalize()
+            ends.setdefault(a, []).append((el, (v.X, v.Y, v.Z)))
+    doc.Regenerate()
+    for n, es in ends.items():
+        if len(es) < 2:
+            continue
+        try:
+            cs = [MK.nearest(el, pts[n])[0] for el, _d in es]
+            made.append(MK.join(doc, cs, [d for _e, d in es]))
+        except Exception:
+            missed += 1
+    if missed:
+        notes.append(u"{0} line: {1} fitting(s) not made; the pipe ends meet there.".format(
+            net.system.capitalize(), missed))
+    return made
+
+
+def _tag_all(els, r, role):
+    els = [e for e in els if e is not None and e.IsValidObject]
+    for e in els:
+        B._tag_element(e, r.ctx["cooler_id"], role, "{0}-{1}".format(r.want[role], len(els)))
+    return len(els)
+
+
+def _cl_zone(r, z):
+    q = z.rect
+    c = r.frame.to_world(0.5 * (q.u0 + q.u1), 0.5 * (q.v0 + q.v1))
+    return CL.Zone(z.name, z.kind, (c.X, c.Y), q.w * 12.0, q.d * 12.0, (z.z1 - z.z0) * 12.0, angle=r.frame.rot_angle,
+                   owner=NAMES.get(z.owner.role, u"Cooler"), owner_key=z.key, owner_id=z.owner.id, code=z.code,
+                   source=SOURCE, status=z.status, offset=z.z0 * 12.0)
+
+
+def _replace(doc, r, role):
+    old = List[ElementId]([e.Id for e in r.drawn[role] if e.IsValidObject])
+    if old.Count:
+        doc.Delete(old)
+
+
+def sync(r):
+    """Draw what is due of the pipes and clearance zones of a fresh reading. Returns what was done, as lines of text."""
+    doc, out = B.doc, []
+    if r.due(LINE_ROLE):
+        del MK.DROPPED[:]
+        with Transaction(doc, "Walk-In Cooler: refrigerant lines") as t:
+            t.Start()
+            MK.quiet(t)
+            _replace(doc, r, LINE_ROLE)
+            made = []
+            if r.want.get(LINE_ROLE):
+                try:
+                    ptype, systems = _pipe_kit(doc)
+                    for net in r.built.nets:
+                        made += _draw_net(doc, r, net, ptype, systems[net.system], out)
+                except Exception as ex:
+                    out.append(u"Pipes not drawn: {0}.".format(ex))
+                _tag_all(made, r, LINE_ROLE)
+            t.Commit()
+        if made:
+            out.append(u"Pipes: {0}.".format(u", ".join(pipe_text(r.built))))
+        if MK.DROPPED:
+            out.append(u"{0} piece(s) of pipe were too short for their fittings and left out.".format(len(MK.DROPPED)))
+    if r.due(ZONE_ROLE):
+        kit = CL.get_kit(doc, out) if r.want.get(ZONE_ROLE) else None
+        with Transaction(doc, "Walk-In Cooler: clearances") as t:
+            t.Start()
+            _replace(doc, r, ZONE_ROLE)
+            made = []
+            if kit is not None:
+                CL.place_all(doc, kit, r.level, [_cl_zone(r, z) for z in r.built.zones], out, made)
+                _tag_all(made, r, ZONE_ROLE)
+            t.Commit()
+        if made:
+            out.append(u"Clearance zones: {0}.".format(len(made)))
+    return out
+
+
+def pipe_text(built):
+    """Short descriptions of the pipes: sizes and lengths."""
+    out = []
+    for n in built.nets:
+        if n.system != "condensate":
+            out.append(u"{0} {1:g}\" OD, {2}".format(n.system, n.od_in, format_feet_inches(n.length())))
+    k = len([n for n in built.nets if n.system == "condensate"])
+    if k:
+        out.append(u"{0} condensate drain{1}, 3/4\"".format(k, u"s" if k > 1 else u""))
+    return out

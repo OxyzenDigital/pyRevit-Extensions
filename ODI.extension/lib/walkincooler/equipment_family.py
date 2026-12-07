@@ -36,6 +36,7 @@ from Autodesk.Revit.DB import (
 from Autodesk.Revit.DB.Electrical import ElectricalSystemType
 
 from walkincooler import camshelving_family as _cf
+from walkincooler.catalog import condensing_unit_type_name, unit_cooler_type_name
 
 UNIT_COOLER_FAMILY = "ODI - Unit Cooler"
 CONDENSING_UNIT_FAMILY = "ODI - Air-Cooled Condensing Unit"
@@ -142,10 +143,6 @@ def unit_cooler_values(e):
     return va, 120.0, 1
 
 
-def unit_cooler_type_name(e):
-    return e.model.replace(u"(", u"").replace(u")", u"").strip()
-
-
 def _uc_apply(fm, P, e):
     fm.Set(P["Length"], e.w_in * IN)
     fm.Set(P["Depth"], e.d_in * IN)
@@ -229,11 +226,6 @@ def condensing_unit_values(cu, voltage_key):
     rla, fan, mca, mocp = cu.electrical(voltage_key)
     va = (rla + fan) * v.volts * (math.sqrt(3.0) if v.phase == 3 else 1.0)
     return va, v.volts, v.poles, rla, fan, mca, mocp
-
-
-def condensing_unit_type_name(cu, voltage_key):
-    return u"{0} {1}".format(cu.model.replace(u"(", u"").replace(u")", u"").replace(u",", u"").strip(),
-                             voltage_key.replace(u"/", u"V-") + u"ph")
 
 
 def cu_description(cu, voltage_key, refrigerant=None):

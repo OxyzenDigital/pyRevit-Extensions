@@ -21,6 +21,8 @@ from walkincooler import loadcalc as LC  # noqa: E402
 from walkincooler import rules as R  # noqa: E402
 from walkincooler import layout as LY  # noqa: E402
 from walkincooler import viewmodel as VM  # noqa: E402
+from walkincooler import asbuilt as AB  # noqa: E402
+from walkincooler import refrigerant as RF  # noqa: E402
 
 FAILS = []
 
@@ -278,7 +280,7 @@ def test_layout():
 
 def test_sources():
     for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
-                "builder.py", "app.py", "planview.py", "camshelving_family.py", "doorlight_family.py",
+                "builder.py", "app.py", "planview.py", "refrigerant.py", "asbuilt.py", "reader.py", "camshelving_family.py", "doorlight_family.py",
                 "equipment_family.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
         src = io.open(path, encoding="utf-8").read()
@@ -324,6 +326,16 @@ def test_door_light():
           "display-door wall carries the whole-cooler signature")
 
 
+def test_roof_level():
+    main = [("LEVEL 01", 0.0), ("LEVEL 01-Plenum at 11.094", 9.0), ("LEVEL 02", 9.5), ("ROOF", 14.0)]
+    check(LY.roof_level(main, 8.4) == ("ROOF", 14.0), "roof plane aligns with the roof level, not the plenum or level 2")
+    check(LY.roof_level(main + [("ROOF PARAPET", 17.0), ("HIGH ROOF", 20.0)], 8.4) == ("ROOF", 14.0),
+          "lowest roof level above the box; parapet ignored")
+    check(LY.roof_level([("L1", 0.0), ("L2", 12.0), ("L3", 24.0)], 8.4) == ("L3", 24.0), "no roof level: the top level")
+    check(LY.roof_level([("L1", 0.0), ("Ceiling", 10.0)], 8.4) is None, "no level above: left for the user to align")
+    check(LY.roof_level([("L1", 0.0), ("ROOF", 8.0)], 8.4) is None, "a roof level below the box top is not used")
+
+
 def test_equipment():
     vm = VM.CoolerAppViewModel()
     check(vm.AddEquipment and vm.RoofElevationFt == "", "equipment modelled by default, roof found automatically")
@@ -355,6 +367,128 @@ def test_equipment():
           "unit coolers placed inside the box (%s wall)" % plan.evap_wall)
 
 
+def _net_ok(n):
+    """Every pipe long enough for its fittings, square to the others, and one connected tree."""
+    for i, j, size in n.edges:
+        d = [b - a for a, b in zip(n.pts[i], n.pts[j])]
+        long_enough = sum(x * x for x in d) ** 0.5 >= 3.5 / 12
+        if not long_enough or size <= 0 or (n.system != "condensate" and len([x for x in d if abs(x) > 1e-6]) != 1):
+            return False
+    used = set(k for e in n.edges for k in e[:2])
+    seen, todo = set(), [n.edges[0][0]]
+    while todo:
+        k = todo.pop()
+        if k not in seen:
+            seen.add(k)
+            todo += [e[1] if e[0] == k else e[0] for e in n.edges if k in e[:2]]
+    return seen == used and len(n.edges) == len(used) - 1
+
+
+def test_lines():
+    check(RF.line_od("suction", 12000) == 0.875 and RF.line_od("liquid", 12000) == 0.375, "line sizes, 12,000 Btu/h")
+    check(RF.line_od("suction", 12000, True) > RF.line_od("suction", 12000), "freezer suction line is larger")
+    check(RF.line_od("suction", 12000, run_ft=90) == 1.125, "one size up over 75 ft")
+    bad, outside, sizes = [], [], []
+    for wall in AB.WALLS:
+        for n in (1, 2, 3):
+            for du in (-6.0, -2.0, 0.0, 0.3, 1.0, 5.0):
+                for dv in (-4.0, -0.4, 0.0, 0.4):
+                    w, d = 30.0, 12.0
+                    units = []
+                    for k in range(n):
+                        if wall == "Back":
+                            c = w * (k + 1.0) / (n + 1.0)
+                            r = LY.Rect(c - 1.5, d - 2.8, c + 1.5, d - 1.4)
+                        else:
+                            c = d * (k + 1.0) / (n + 1.0)
+                            u = w - 2.8 if wall == "Right" else 1.4
+                            r = LY.Rect(u, c - 1.0, u + 1.4, c + 1.0)
+                        units.append((r, 6.8, 8.0, 10000.0))
+                    base = {"Back": (15.0, 9.5), "Right": (27.5, 6.0), "Left": (2.5, 6.0)}[wall]
+                    cu = LY.Rect(base[0] + du - 1.25, base[1] + dv - 0.9, base[0] + du + 1.25, base[1] + dv + 0.9)
+                    nets, notes = RF.plan_lines(units, wall, w, d, 8.4, cu, 12.0)
+                    key = (wall, n, du, dv)
+                    if notes or len(nets) != 2 + n or not all(_net_ok(x) for x in nets):
+                        bad.append(key)
+                    inside = cu.u0 > 1 and cu.u1 < w - 1 and cu.v0 > 1 and cu.v1 < d - 1
+                    if inside and any(not (0 <= p[0] <= w and 0 <= p[1] <= d) for x in nets[:2] for p in x.pts):
+                        outside.append(key)
+                    if n > 1:
+                        s = [e[2] for e in nets[0].edges]
+                        sizes.append(max(s) > min(s))
+    check(not bad, "line sets route as connected trees for every wall and unit position (%s)" % bad[:4])
+    check(not outside, "lines stay over the box when the condensing unit does (%s)" % outside[:4])
+    check(all(sizes), "shared suction line is larger than its branches")
+    nets, notes = RF.plan_lines([(LY.Rect(5, 8, 8, 9), 6.8, 8.0, 9000.0)], "Back", 16, 11, 8.4,
+                                LY.Rect(5, 5, 8, 7), 8.6)
+    check(len(notes) == 2 and [n.system for n in nets] == ["condensate"], "roof too low: says so, keeps the drain")
+    drain = nets[0].pts
+    check(drain[0][2] > drain[1][2] and near(min(p[2] for p in drain), 0.5, 1e-9), "condensate falls to 6 in above floor")
+
+
+def _placed(vm):
+    """What reader.py would find of the planned cooler, as built."""
+    sel = LC.design(LY.box_design(vm, LY.plan_from(vm)))
+    p = LY.plan_from(vm, sel)
+    found, k = [], 0
+    roles = {"entry": "SIDE_DOOR", "light": "CEIL_LIGHT", "evap": "EVAP"}
+    face = {"Back": (0.0, -1.0), "Right": (-1.0, 0.0), "Left": (1.0, 0.0)}[p.evap_wall]
+    for it in p.items:
+        role = roles.get(it.kind) or {"door_shelving": "DOOR_SHELF", "back_shelving": "SHELVING"}.get(it.key)
+        if role:
+            k += 1
+            f = AB.Found(role, k, it.rect, 0.0, 6.0, facing=face, circuit=role in ("EVAP", "CEIL_LIGHT") or None)
+            if role == "EVAP":
+                f.z0, f.z1 = 6.8, 8.0
+                f.type_name = C.unit_cooler_type_name(sel.evaporator)
+            found.append(f)
+    cu = sel.condensing_unit
+    r = p.item("evaporator").rect
+    cu_f = AB.Found("COND_UNIT", k + 1, LY.Rect(r.u0, r.v0, r.u0 + cu.w_in / 12.0, r.v0 + cu.d_in / 12.0), 12.0, 14.0,
+                    circuit=True, rating=None)
+    cu_f.type_name = C.condensing_unit_type_name(cu, C.DEFAULT_VOLTAGE)
+    return sel, p, found + [cu_f]
+
+
+def test_asbuilt():
+    vm = VM.CoolerAppViewModel()
+    vm.DoorCount, vm.ClearDepthFt = "5", "10"
+    sel, plan, found = _placed(vm)
+    site = AB.Site(roof_plane_z=12.0, roof_z=12.0, roof_edge_ft=20.0, receptacle_ft=10.0)
+    b = AB.evaluate(vm, found, site)
+    keys = dict((f.key, f.status) for f in b.findings)
+    check(b.sel.evaporator is sel.evaporator and b.sel.condensing_unit is sel.condensing_unit,
+          "installed equipment recognized from its type names")
+    check(keys.get("capacity") == R.PASS and near(b.plan.aisle_in, plan.aisle_in, 0.01), "as built as designed: holds")
+    check([z.key for z in b.zones] == ["aisle", "evap", "cu"] and all(z.status == "Clear" for z in b.zones),
+          "three clearance zones")
+    check(len(b.nets) == 3 and b.plan.pipes, "suction, liquid and condensate planned")
+    import copy
+    shelf = next(f for f in found if f.role == "DOOR_SHELF")
+    old, shelf.rect = shelf.rect, LY.Rect(shelf.rect.u0, shelf.rect.v0 + 3.8, shelf.rect.u1, shelf.rect.v1 + 3.8)
+    b2 = AB.evaluate(vm, found, site)
+    check(b2.plan.aisle_in < 36 and any(f.status == R.FAIL and "Aisle" in f.title for f in b2.findings),
+          "a shelf moved into the aisle fails the aisle check")
+    shelf.rect = old
+    no_cu = [f for f in found if f.role != "COND_UNIT"]
+    b3 = AB.evaluate(vm, no_cu, AB.Site())
+    check(any(f.key == "capacity" and f.status == R.FAIL for f in b3.findings) and [n.system for n in b3.nets] == ["condensate"],
+          "condensing unit deleted: capacity fails, only the drain is drawn")
+    odd = copy.copy(next(f for f in found if f.role == "EVAP"))
+    odd.type_name, odd.circuit = "Maker X 123", False
+    b4 = AB.evaluate(vm, [f for f in found if f.role != "EVAP"] + [odd], site, blocked=lambda z: ["Wall"] if z.key == "cu" else [])
+    titles = " ".join(f.title for f in b4.findings)
+    check("not in the catalog" in titles and "not on a circuit" in titles and "Wall in it" in titles,
+          "unknown type, missing circuit and blocked zone are reported")
+    b5 = AB.evaluate(vm, found, AB.Site(roof_plane_z=12.0, roof_z=14.0))
+    k5 = dict((f.key, f.status) for f in b5.findings)
+    check(k5.get("roof_moved") == R.WARN and k5.get("service_rcpt") == R.WARN, "roof moved, no roof receptacle: warned")
+    check(all(AB.catalog_condensing_unit(C.condensing_unit_type_name(cu, v)) == (cu, v)
+              for cu in C.CONDENSING_UNITS for v in C.VOLTAGE_ORDER), "every condensing unit type is read back")
+    s = vm.settings()
+    check(s["AddLines"] and s["AddClearances"], "pipe and clearance settings are stored")
+
+
 if __name__ == "__main__":
     test_tables()
     test_psychrometrics()
@@ -366,7 +500,10 @@ if __name__ == "__main__":
     test_layout()
     test_sources()
     test_door_light()
+    test_roof_level()
     test_equipment()
+    test_lines()
+    test_asbuilt()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

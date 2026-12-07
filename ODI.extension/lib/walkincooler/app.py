@@ -5,6 +5,8 @@
   Plan       the box as it will be built, seen from the sales floor; click an item for its properties.
   Palette    Revit-style Properties: Box, Doors, Shelving, Lighting and power, Refrigeration, Load calculation,
              Electrical, Code checks. Every change re-runs the engine (loadcalc, electrical, rules) and the plan.
+  Check      the placed cooler read back from the model (reader.py): its items where they stand, the equipment
+             installed, code checks, pipes and clearances; it follows the selection and every change in Revit.
   Place      picks the front-left exterior corner and builds the group; with a placed cooler selected when the window
              opens (or right after placing), the button updates that cooler in place.
 
@@ -36,6 +38,10 @@ from Autodesk.Revit.UI import TaskDialog
 
 from pyrevit import forms, script, HOST_APP
 from pyrevit.revit import events
+try:
+    from pyrevit import EXEC_PARAMS
+except Exception:
+    EXEC_PARAMS = None
 
 from walkincooler import builder as B
 from walkincooler import catalog as C
@@ -43,6 +49,7 @@ from walkincooler import electrical as E
 from walkincooler import layout as LY
 from walkincooler import loadcalc as LC
 from walkincooler import planview as PV
+from walkincooler import reader as RD
 from walkincooler import rules as R
 from walkincooler.viewmodel import format_feet_inches
 
@@ -54,6 +61,10 @@ SECTION_EXPANDER = {"box": "expBox", "doors": "expDoors", "shelving": "expShelvi
 DOOR_CHIPS = (3, 5, 8, 11, 15)
 DEPTH_CHIPS = (8.0, 10.0, 12.0)
 PRODUCT_CHIPS = ("general", "beverage", "dairy", "produce", "meat")
+LEGEND = {False: u"Plan, seen from the sales floor. Click an item for its properties. Dashed blue: proposed unit cooler "
+                 u"and its air throw.",
+          True: u"The cooler as it stands in the model. Click an item to select it in Revit. Dashed purple: condensing "
+                u"unit on the roof. Pipes: blue suction, brown liquid, green condensate."}
 FIX_KEYS = ("panel_in", "refrigerant", "safety", "max_evaporators", "floor_insulated", "box_lights")
 
 
@@ -95,6 +106,13 @@ def _kv(label, value, bold=False):
     return g
 
 
+def _eid(i):
+    try:
+        return ElementId(System.Int64(i))
+    except Exception:
+        return ElementId(int(i))
+
+
 def _btuh(x):
     return u"{0:,.0f} Btu/h".format(x)
 
@@ -115,6 +133,12 @@ class CoolerWindow(forms.WPFWindow):
         self.findings = []
         self.sel_key = None
         self._busy = False
+        self.checking = False         # Check mode
+        self.check_ids = None         # ids that find the cooler being checked
+        self.reading = None           # reader.Reading
+        self.check_key = None
+        self._pending = self._closing = False
+        self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
 
         self.planview = PV.PlanCanvas(self.cvPlan, self._plan_clicked)
         self.timer = DispatcherTimer()
@@ -122,6 +146,9 @@ class CoolerWindow(forms.WPFWindow):
         self.timer.Tick += self._tick
         self.btnPlace.Click += self._place_clicked
         self.btnNew.Click += self._new_clicked
+        self.btnSync.Click += self._sync_clicked
+        self.rbDesign.Checked += lambda s, e: self.set_mode(False)
+        self.rbCheck.Checked += lambda s, e: self.set_mode(True)
         self.Closed += self._on_closed
         self._build_chips()
 
@@ -130,6 +157,8 @@ class CoolerWindow(forms.WPFWindow):
         self.vm = vm
         self.edit_ids = edit_ids
         self.edit_name = edit_name
+        if edit_ids:
+            self.check_ids = edit_ids
         self.DataContext = vm
         vm.add_PropertyChanged(self._vm_changed)
         self.btnNew.Visibility = Visibility.Visible if edit_ids else Visibility.Collapsed
@@ -166,6 +195,9 @@ class CoolerWindow(forms.WPFWindow):
 
     # -- rendering ------------------------------------------------------------------------------------
     def render(self):
+        if self.checking:
+            self.render_check()
+            return
         vm, p, s = self.vm, self.plan, self.sel
         self.planview.set_plan(p, self.sel_key)
         self._render_chips()
@@ -184,7 +216,15 @@ class CoolerWindow(forms.WPFWindow):
         if editing:
             head = u"Editing {0}: {1}".format(self.edit_name or u"cooler", head)
         self.txtHeadline.Text = head
-        n = R.summary(self.findings)
+        self._render_summary(self.findings, valid)
+        self._render_refrigeration()
+        self._render_load()
+        self._render_electrical()
+        self._render_checks()
+        self._render_selection()
+
+    def _render_summary(self, findings, valid=u""):
+        n = R.summary(findings)
         parts = []
         if valid:
             parts.append(valid)
@@ -198,11 +238,6 @@ class CoolerWindow(forms.WPFWindow):
         self.txtChecks.Text = u"  ·  ".join(parts)
         self.txtChecks.Foreground = brush(STATUS_COLORS[R.FAIL] if (valid or n[R.FAIL]) else
                                           (STATUS_COLORS[R.WARN] if n[R.WARN] else STATUS_COLORS[R.PASS]))
-        self._render_refrigeration()
-        self._render_load()
-        self._render_electrical()
-        self._render_checks()
-        self._render_selection()
 
     def _render_refrigeration(self):
         sp, s, d = self.spRefResult, self.sel, self.design
@@ -266,8 +301,7 @@ class CoolerWindow(forms.WPFWindow):
         sp.Children.Add(_tb(u"Connected load", "#3C3C3C", True, margin=(0, 8, 0, 0)))
         for k, va in sorted(el.va_by_voltage().items()):
             sp.Children.Add(_kv(k, u"{0:,.0f} VA".format(va)))
-        sp.Children.Add(_tb(u"Circuits in the model are created by Place / Update for the lights and outlets; "
-                            u"equipment circuits follow with the equipment families.", "#6B6B6B", size=11,
+        sp.Children.Add(_tb(u"Place / Update creates the circuits in the model.", "#6B6B6B", size=11,
                             margin=(0, 4, 0, 0)))
 
     def _finding_row(self, f, with_fix=True):
@@ -400,6 +434,9 @@ class CoolerWindow(forms.WPFWindow):
 
     # -- plan -----------------------------------------------------------------------------------------
     def _plan_clicked(self, key):
+        if self.checking:
+            self._check_clicked(key)
+            return
         self.sel_key = key
         self._render_selection()
         it = self.plan.item(key) if (self.plan is not None and key) else None
@@ -413,6 +450,157 @@ class CoolerWindow(forms.WPFWindow):
                 exp.BringIntoView()
             except Exception:
                 pass
+
+    # -- check mode -----------------------------------------------------------------------------------
+    def set_mode(self, checking):
+        if checking == self.checking:
+            return
+        self.checking = checking
+        show, hide = Visibility.Visible, Visibility.Collapsed
+        for el in (self.bdChips, self.svPalette, self.btnPlace):
+            el.Visibility = hide if checking else show
+        for el in (self.bdCheck, self.svCheck):
+            el.Visibility = show if checking else hide
+        self.btnNew.Visibility = show if (self.edit_ids and not checking) else hide
+        self.txtLegend.Text = LEGEND[checking]
+        self.render()
+        if checking:
+            self.request_refresh()
+
+    def render_check(self):
+        r = self.reading
+        self.pnlFix.Visibility = Visibility.Collapsed
+        self.spBuilt.Children.Clear()
+        self.spBuiltChecks.Children.Clear()
+        self.btnSync.Visibility = Visibility.Visible if r is not None else Visibility.Collapsed
+        if r is None or not r.built.plan.ok:
+            p = LY.Plan()
+            p.message = r.built.plan.message if r is not None else u"Select a placed cooler, or anything in it."
+            self.planview.set_plan(p)
+            self.txtHeadline.Text = u"Walk-In Cooler check"
+            self.txtChecks.Text = self.txtSelKind.Text = u""
+            self.txtSelName.Text = p.message
+            return
+        b = r.built
+        p, s = b.plan, b.sel
+        self.planview.set_plan(p, self.check_key)
+        self.txtHeadline.Text = u"In the model: {0} · {1} doors · {2} × {3} clear".format(
+            r.vm.SelectedBoxType.Label, p.door_n, format_feet_inches(p.clear_w), format_feet_inches(p.clear_d))
+        self._render_summary(b.findings)
+        it = p.item(self.check_key) if self.check_key else None
+        self.txtSelName.Text = it.label if it is not None else u"Placed cooler"
+        self.txtSelKind.Text = u"Selected in Revit" if it is not None else u"Updates as you change the model"
+        add = self.spBuilt.Children.Add
+        add(_kv(u"Load", _btuh(s.load.required_btuh), True))
+        if s.evaporator is not None:
+            add(_kv(u"Unit coolers installed", u"{0} · {1}".format(s.evap_count, _btuh(s.evap_btuh))))
+        if s.condensing_unit is not None:
+            add(_kv(u"Condensing unit installed", _btuh(s.cu_btuh)))
+        add(_kv(u"Narrowest aisle", u"{0:.0f}\"".format(p.aisle_in)))
+        for t in RD.pipe_text(b):
+            add(_tb(t[0].upper() + t[1:], "#3C3C3C"))
+        due = r.due(RD.LINE_ROLE) or r.due(RD.ZONE_ROLE)
+        self.btnSync.IsEnabled = bool(due) and not self._busy
+        for f in b.findings:
+            self.spBuiltChecks.Children.Add(self._finding_row(f, with_fix=False))
+
+    def _check_clicked(self, key):
+        self.check_key = key
+        self.render_check()
+        it = self.reading.built.plan.item(key) if (self.reading is not None and key) else None
+        ids = it.extra.get("ids") if it is not None else None
+        if ids:
+            def go():
+                HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](
+                    [i for i in (_eid(v) for v in ids) if HOST_APP.doc.GetElement(i) is not None]))
+            self.run_in_revit(go)
+
+    def request_refresh(self):
+        """One new reading when Revit is idle, however many changes asked for it."""
+        if self._closing or self._pending or not self.checking:
+            return
+        self._pending = True
+        if not events.execute_in_revit_context(self._refresh_now):
+            self._pending = False
+
+    def _refresh_now(self):
+        self._pending = False
+        if self._closing or not self.checking:
+            return
+        try:
+            doc = B.bind(self.resources_dir)
+            ctx = None
+            if doc is not None and not doc.IsFamilyDocument:
+                ctx = RD.find(HOST_APP.uidoc.Selection.GetElementIds()) or RD.find(self.check_ids)
+            self.reading = RD.read(ctx) if ctx is not None else None
+            if ctx is not None:
+                self.check_ids = [e.Id for e in (ctx.get("group"), ctx["door_wall"]) if e is not None]
+            self._follow_selection()
+            self.dispatch(self.render)
+        except Exception:
+            err = traceback.format_exc()
+            self.reading = None
+            self.dispatch(lambda: (self.render(), setattr(self.txtChecks, "Text", u"Could not read the cooler:\n" + err)))
+
+    def _follow_selection(self):
+        """Mark the selected item on the plan. True when a selected element is not part of this cooler."""
+        vals = set(B.get_id_val(i) for i in HOST_APP.uidoc.Selection.GetElementIds())
+        r = self.reading
+        if r is None:
+            return bool(vals)
+        self.check_key = next(("id:{0}".format(f.id) for f in r.found if f.id in vals), None)
+        return bool(vals - r.watch)
+
+    def on_doc_changed(self, sender, args):
+        if self._closing or not self.checking or self._pending or self.reading is None:
+            return
+        try:
+            doc = args.GetDocument()
+            if doc.Equals(B.doc) and self.reading.touched(
+                    doc, list(args.GetAddedElementIds()) + list(args.GetModifiedElementIds()),
+                    args.GetDeletedElementIds()):
+                self.request_refresh()
+        except Exception:
+            pass
+
+    def on_selection_changed(self, sender, args):
+        if self._closing or not self.checking:
+            return
+        try:
+            if self._follow_selection():
+                self.request_refresh()
+            else:
+                self.dispatch(self.render)
+        except Exception:
+            pass
+
+    def on_context_changed(self, sender, args):
+        """View activated or document closed: the cooler may be in another model now."""
+        if self.checking and not self._closing:
+            try:
+                doc = HOST_APP.doc
+                if doc is None or not doc.Equals(B.doc):
+                    self.reading = self.check_ids = None
+                    self.request_refresh()
+            except Exception:
+                self.reading = None
+
+    def _sync_clicked(self, sender, args):
+        if self._busy:
+            return
+        self.btnSync.IsEnabled = False
+
+        def go():
+            B.bind(self.resources_dir)
+            ctx = RD.find(self.check_ids)
+            if ctx is None:
+                self.request_refresh()
+                return
+            lines = RD.sync(RD.read(ctx)) or [u"Pipes and clearances already match the cooler."]
+            self.dispatch(lambda: setattr(self.vm, "StatusText", u" ".join(lines)))
+            self.request_refresh()
+        if not self.run_in_revit(go):
+            self.btnSync.IsEnabled = True
 
     # -- Revit side -----------------------------------------------------------------------------------
     def run_in_revit(self, fn):
@@ -507,6 +695,12 @@ class CoolerWindow(forms.WPFWindow):
                 ids = [gid] if gid is not None else ([wall.Id] if wall is not None else None)
                 if ids:
                     try:
+                        drawn = RD.sync(RD.read(B.detect_existing_cooler_selection(ids)))
+                        if drawn:
+                            summary += u"\n" + u"\n".join(drawn)
+                    except Exception as ex:
+                        summary += u"\nPipes and clearances could not be drawn: {0}".format(ex)
+                    try:
                         HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](ids))
                     except Exception:
                         pass
@@ -521,6 +715,7 @@ class CoolerWindow(forms.WPFWindow):
 
                 def done():
                     self.edit_ids, self.edit_name = ids, name
+                    self.check_ids = ids
                     self.btnNew.Visibility = Visibility.Visible if ids else Visibility.Collapsed
                     vm.StatusText = u"{0}: {1}. Change settings and click Update to rebuild it.".format(title, name)
                     self.render()
@@ -532,6 +727,14 @@ class CoolerWindow(forms.WPFWindow):
             self._set_busy(False)
 
     def _on_closed(self, sender, args):
+        self._closing = True
+        try:
+            if self._exec_id is not None and hasattr(events, "delayed_unregister_exec_handlers"):
+                events.delayed_unregister_exec_handlers(self._exec_id)
+            else:
+                events.stop_events()
+        except Exception:
+            pass
         try:
             self.timer.Stop()
         except Exception:
@@ -554,6 +757,10 @@ def launch(resources_dir):
         return win
     win = CoolerWindow(resources_dir)
     script.set_envvar(ENVVAR_KEY, win)
+    events.handle("doc-changed")(win.on_doc_changed)
+    events.handle("view-activated", "doc-closed")(win.on_context_changed)
+    if not HOST_APP.is_older_than(2023):
+        events.handle("selection-changed")(win.on_selection_changed)
     win.route()
     win.show(modal=False)
     return win

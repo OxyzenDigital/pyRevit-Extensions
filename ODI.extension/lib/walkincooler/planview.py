@@ -2,7 +2,7 @@
 """The cooler plan drawn on a WPF Canvas: seen from the sales floor, the display doors at the bottom.
 
 Walls, display doors, entry door, Camshelving, back-wall shelving, ceiling lights, the aisle and the proposed unit
-cooler with its air throw, plus overall dimensions. Click an item to select it (callback with its key).
+cooler with its air throw, plus overall dimensions; for a placed cooler also the condensing unit and the pipes. Click an item to select it (callback with its key).
 (WPF / IronPython; the geometry is layout.Plan.)"""
 
 import clr
@@ -36,8 +36,10 @@ STYLE = {   # kind: (fill, stroke, stroke width, dashed)
     "evap": ("#DCEBFF", "#1F6FD1", 1.5, True),
     "aisle": (None, "#3E9C5A", 1.0, True),
     "throw": ("#1F6FD1", None, 0.0, False),
+    "cu": (None, "#7A3E9D", 1.5, True),
 }
 SELECT = "#F28C28"
+PIPES = {"suction": "#1F6FD1", "liquid": "#B45309", "condensate": "#3E9C5A"}
 
 
 class PlanCanvas(object):
@@ -85,11 +87,13 @@ class PlanCanvas(object):
                 self._text(p.message, 12, 12, "#6B6B6B", 12)
             return
         self._fit()
-        order = ("aisle", "shelf", "light", "evap", "throw", "wall", "mullions", "door", "entry")
+        order = ("aisle", "shelf", "light", "evap", "throw", "wall", "mullions", "door", "entry", "cu")
         for kind in order:
             for it in p.items:
                 if it.kind == kind:
                     self._item(it)
+        for system, (u0, v0), (u1, v1) in p.pipes:
+            self._line(*(self._xy(u0, v0) + self._xy(u1, v1) + (PIPES[system], 2.0)))
         self._dims()
 
     def _item(self, it):
@@ -119,7 +123,7 @@ class PlanCanvas(object):
         if stroke or sel:
             rect.Stroke = _brush(SELECT if sel else stroke)
             rect.StrokeThickness = 2.5 if sel else sw
-        if dashed:
+        if dashed and not (it.kind == "evap" and it.extra.get("built")):
             rect.StrokeDashArray = DoubleCollection([4.0, 3.0])
         rect.ToolTip = it.label
         Canvas.SetLeft(rect, x0)
@@ -138,11 +142,11 @@ class PlanCanvas(object):
         self.cv.Children.Add(tb)
         return tb
 
-    def _line(self, x1, y1, x2, y2, color="#6B6B6B"):
+    def _line(self, x1, y1, x2, y2, color="#6B6B6B", width=1.0):
         ln = Line()
         ln.X1, ln.Y1, ln.X2, ln.Y2 = x1, y1, x2, y2
         ln.Stroke = _brush(color)
-        ln.StrokeThickness = 1.0
+        ln.StrokeThickness = width
         self.cv.Children.Add(ln)
 
     def _dims(self):

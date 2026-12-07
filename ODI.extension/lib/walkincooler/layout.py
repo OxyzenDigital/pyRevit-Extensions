@@ -9,6 +9,8 @@ Also the bridge to the engine: box_design(settings, plan) -> loadcalc.BoxDesign,
 Pure Python (IronPython 2.7 / CPython 3): settings is any object with the view model's attributes.
 """
 
+import re
+
 from walkincooler import catalog as C
 from walkincooler import loadcalc as LC
 from walkincooler import rules as R
@@ -19,6 +21,20 @@ BACK_SHELF_DEPTH_FT = 2.0         # EGL open wire shelving (typ.; the model meas
 BACK_SHELF_LEN_FT = 4.0
 BACK_SHELF_GAP_FT = 0.08
 CAMSHELF_BOTTOM_IN = 8.0          # camshelving_family default bottom shelf
+
+
+_ROOF_LEVEL = re.compile(r"(?i)\b(roof|rf)\b")
+_NOT_ROOF_LEVEL = re.compile(r"(?i)parapet|plenum|ceiling|clg|coping")
+
+
+def roof_level(levels, top_z):
+    """The level the roof reference aligns with, from [(name, z), ...], or None: the lowest level named as a roof
+    above the box top, else the highest level above it (parapet, ceiling and plenum levels never count)."""
+    above = [lv for lv in levels if lv[1] > top_z + 0.5 and not _NOT_ROOF_LEVEL.search(lv[0])]
+    named = [lv for lv in above if _ROOF_LEVEL.search(lv[0])]
+    if named:
+        return min(named, key=lambda lv: lv[1])
+    return max(above, key=lambda lv: lv[1]) if above else None
 
 
 class Rect(object):
@@ -55,6 +71,7 @@ class Plan(object):
         self.message = u""
         self.items = []
         self.lights = []                 # (u, v) ceiling light centres
+        self.pipes = []                  # (system, (u, v), (u, v)) of a placed cooler's pipes
         self.door_n = 0
         self.panel_t = self.clear_w = self.clear_d = self.ext_w = self.ext_d = self.height = 0.0
         self.bank_u0 = self.bank_w = 0.0

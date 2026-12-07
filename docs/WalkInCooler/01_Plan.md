@@ -1,6 +1,14 @@
 # Walk-In Cooler — Plan: ADA-style window, refrigeration equipment, loads, roof condenser
 
-Status: plan, nothing built yet. Date: 2026-12-05.
+Status: phases 1 to 4 built (phase 4 on 2026-12-06), phase 5 not started. Plan date: 2026-12-05.
+
+Phase 4 as built:
+- **Check** in the window header reads the placed cooler back (`reader.py`, `asbuilt.py`), follows the selection, and
+  reads it again after each change near the cooler. It checks the equipment that is installed, not the design.
+- The planned temporary overlay was replaced by the shared `ODI - Clearance Zone` family: aisle, air space behind each
+  unit cooler, service and airflow around the condensing unit. The Clearances button hides or shows them.
+- Suction, liquid and condensate pipes (`refrigerant.py`) use typical line sizes. They, and the zones, stay outside the
+  group and are redrawn by Place, Update and the Check button only when the cooler changed.
 Tool today: `ODI.tab/01_MODELING.panel/Coolers.pulldown/Cooler Doors.pushbutton` (modal `ui.xaml`, one
 2,750-line `script.py`, `data_model.py`, `camshelving_family.py`).
 
@@ -132,10 +140,12 @@ the palette shows which values are nameplate vs typical.
 - No clash with Camshelving tops, door lights, ceiling lights (moved if needed); drain toward the nearest wall.
 
 ### Condenser on the roof — the roof reference
-1. **Find a roof**: shoot a `ReferenceIntersector` ray up from the box centre (Roofs, and Floors on upper levels).
+1. **Find the height**, in this order: the "Roof elevation" field; the roof level (lowest level named *roof* above the
+   box, else the highest level; parapet, ceiling and plenum levels never count); a roof modelled above the box; else
+   10 ft above the box, left there for the user to align with the roof later.
 2. **Make the reference** (always, so behaviour is the same with or without a roof): a horizontal reference
-   plane named `ODI Cooler Roof Reference - <cooler>`, at the roof's top-face Z if found; otherwise at the
-   "Roof elevation" field (default: the next level above, else box top + 10 ft). It shows in elevations/sections.
+   plane named `ODI Cooler Roof Reference - <cooler>` at that height. It shows in elevations/sections. Update leaves it
+   where the user put it, unless the "Roof elevation" field was changed.
 3. **Host the condensing unit on that plane** (work-plane-based family). Moving the plane later — once the
    real roof exists — moves the unit with it. The window shows *Roof: found (Roof Type X)* or
    *Roof: reference only — move it when the roof is modelled*, and the Check tab reports the plane's Z vs any

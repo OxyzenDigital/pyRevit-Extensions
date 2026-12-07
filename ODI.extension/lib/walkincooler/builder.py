@@ -7,6 +7,7 @@ sensor, switch and power circuits. Driven by a viewmodel.WalkinCoolerViewModel; 
 API context after bind(). (Revit / IronPython; moved here from the button's script.py.)
 """
 
+import json
 import os
 import re
 import sys
@@ -32,6 +33,7 @@ from Autodesk.Revit.DB import (
     CurveLoop,
     ElementId,
     ElementIntersectsSolidFilter,
+    ElementParameterFilter,
     ElementTransformUtils,
     GeometryCreationUtilities,
     EndCapCondition,
@@ -61,6 +63,7 @@ from Autodesk.Revit.DB import (
     WallKind,
     WallType,
     XYZ,
+    ParameterFilterRuleFactory,
     ReferencePlane,
     ViewPlan,
     ViewType,
@@ -823,8 +826,9 @@ def _equipment_keys(vm, sel, plan):
 def build_signatures(vm, frame, level, door_n, dims, mullions, sel=None, eplan=None):
     """Signatures of the model inputs: 'all' (the whole cooler) and one per kept-on-update subsystem."""
     o = frame.origin
-    fkey = (_rnd(o.X), _rnd(o.Y), _rnd(o.Z), round(frame.right_vec.X, 4), round(frame.right_vec.Y, 4),
-            round(frame.back_vec.X, 4), round(frame.back_vec.Y, 4), get_id_val(level.Id))
+    # + 0.0 turns -0.0 into 0.0: a direction read back from the model must give the same signature
+    fkey = (_rnd(o.X), _rnd(o.Y), _rnd(o.Z), round(frame.right_vec.X, 4) + 0.0, round(frame.right_vec.Y, 4) + 0.0,
+            round(frame.back_vec.X, 4) + 0.0, round(frame.back_vec.Y, 4) + 0.0, get_id_val(level.Id))
     dkey = tuple(_rnd(dims[k]) for k in sorted(dims))
     door_w = vm.SelectedDoorSize.width_ft
     door_h = vm.SelectedDoorSize.height_ft
@@ -925,7 +929,7 @@ def _view3d():
 
 
 def find_roof_above(frame, ext_w, ext_d, top_z):
-    """(top-face z, element) of the nearest roof / upper floor above the box centre, or (None, None)."""
+    """(top-face z, element) of the highest roof above the box centre (the highest floor when there is no roof), or (None, None)."""
     v3 = _view3d()
     if v3 is None:
         return None, None
@@ -935,9 +939,15 @@ def find_roof_above(frame, ext_w, ext_d, top_z):
     try:
         ri = ReferenceIntersector(ElementMulticategoryFilter(cats), FindReferenceTarget.Element, v3)
         c = frame.to_world(0.5 * ext_w, 0.5 * ext_d, top_z + 0.05)
-        hit = ri.FindNearest(c, XYZ.BasisZ)
-        if hit is None:
+        hits = list(ri.Find(c, XYZ.BasisZ))
+        if not hits:
             return None, None
+        roof_cat = int(BuiltInCategory.OST_Roofs)
+
+        def rank(h):
+            cat = doc.GetElement(h.GetReference().ElementId).Category
+            return (cat is not None and get_id_val(cat.Id) == roof_cat, h.Proximity)
+        hit = max(hits, key=rank)
         el = doc.GetElement(hit.GetReference().ElementId)
         bb = el.get_BoundingBox(None)
         z = bb.Max.Z if bb is not None else hit.GetReference().GlobalPoint.Z
@@ -954,23 +964,22 @@ def find_roof_above(frame, ext_w, ext_d, top_z):
 
 
 def roof_reference_z(vm, frame, level, ext_w, ext_d, top_z):
-    """(z, note): the 'Roof elevation' field (above the level), else a roof / upper floor found above the box,
-    else the next level above the box, else box top + 10 ft."""
+    """(z, note): the 'Roof elevation' field (above the cooler's level), else the roof level (layout.roof_level),
+    else a roof modelled above the box, else 10 ft above the box for the user to align later."""
     txt = (getattr(vm, "RoofElevationFt", "") or "").strip()
     if txt:
         try:
             return level.Elevation + float(txt), "at the entered roof elevation ({0} ft)".format(txt)
         except ValueError:
             pass
+    lv = LY.roof_level([(x.Name, x.ProjectElevation) for x in FilteredElementCollector(doc).OfClass(Level)], top_z)
+    if lv is not None:
+        return lv[1], "aligned with level {0}".format(lv[0])
     z, el = find_roof_above(frame, ext_w, ext_d, top_z)
     if z is not None:
-        cat = el.Category.Name if el is not None and el.Category is not None else "element"
-        return z, "on the {0} found above the box ({1})".format(cat.lower().rstrip("s"), get_element_name(el))
-    above = [lv for lv in FilteredElementCollector(doc).OfClass(Level) if lv.Elevation > top_z + 0.5]
-    if above:
-        lv = min(above, key=lambda x: x.Elevation)
-        return lv.Elevation, "reference only, at level {0}: move it to the roof when it is modelled".format(lv.Name)
-    return top_z + DEFAULT_ROOF_ABOVE_BOX_FT, "reference only, 10 ft above the box: move it to the roof when it is modelled"
+        return z, "on the roof found above the box ({0})".format(get_element_name(el))
+    return (top_z + DEFAULT_ROOF_ABOVE_BOX_FT,
+            "no roof level or roof found, placed 10 ft above the box: align it with the roof later")
 
 
 def create_roof_plane(frame, ext_w, ext_d, z, cooler_id):
@@ -1560,9 +1569,57 @@ def describe_relocations(ctx):
     return notes
 
 
-def detect_existing_cooler_selection():
-    """Inspect current Revit selection for a cooler Group or Curtain Wall (grouped or ungrouped)."""
-    sel_ids = list(uidoc.Selection.GetElementIds())
+def tagged_elements(cooler_id):
+    """Every element whose Comments carry this cooler's tag (a parameter filter, so it stays quick in big models)."""
+    pid = ElementId(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+    text = "ODI_COOLER_ID={0}".format(cooler_id)
+    try:
+        rule = ParameterFilterRuleFactory.CreateContainsRule(pid, text)
+    except TypeError:                                   # before Revit 2023
+        rule = ParameterFilterRuleFactory.CreateContainsRule(pid, text, False)
+    col = FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(ElementParameterFilter(rule))
+    # a pipe's or fitting's centre line shows its owner's Comments too: it has a subcategory, and goes with its owner
+    return [el for el in col if _parse_cooler_tag(el)[0] == cooler_id
+            and not (el.Category is not None and el.Category.Parent is not None)]
+
+
+def _plan_point(el):
+    """Representative point of an element, reference plane or group (its middle), or None."""
+    if isinstance(el, ReferencePlane):
+        return (el.BubbleEnd + el.FreeEnd) * 0.5
+    bb = el.get_BoundingBox(None)
+    return (bb.Min + bb.Max) * 0.5 if bb is not None else None
+
+
+def _extras_of(group, cooler_id):
+    """Ids tagged with the cooler but outside its group: roof unit and plane, pipes, clearances. A copied cooler
+    carries the same id: the other copies' members are left alone, and each loose element goes with the nearest."""
+    groups, loose = {get_id_val(group.Id): group}, []
+    for el in tagged_elements(cooler_id):
+        gid = getattr(el, "GroupId", ElementId.InvalidElementId)
+        if gid is None or gid == ElementId.InvalidElementId:
+            loose.append(el)
+        elif isinstance(doc.GetElement(gid), Group):
+            groups[get_id_val(gid)] = doc.GetElement(gid)
+    loose += [rp for rp in FilteredElementCollector(doc).OfClass(ReferencePlane)
+              if rp.Name == roof_plane_name(cooler_id)]
+    if len(groups) == 1:
+        return [el.Id for el in loose]
+    centres = dict((k, _plan_point(g)) for k, g in groups.items())
+
+    def nearest(el):
+        p = _plan_point(el)
+        if p is None:
+            return None
+        return min((k for k in centres if centres[k] is not None),
+                   key=lambda k: math.hypot(centres[k].X - p.X, centres[k].Y - p.Y))
+    return [el.Id for el in loose if nearest(el) == get_id_val(group.Id)]
+
+
+def detect_existing_cooler_selection(sel_ids=None):
+    """The cooler Group or Curtain Wall (grouped or ungrouped) among sel_ids, by default the Revit selection."""
+    if sel_ids is None:
+        sel_ids = list(uidoc.Selection.GetElementIds())
     if not sel_ids:
         return None
 
@@ -1593,12 +1650,14 @@ def detect_existing_cooler_selection():
 
     if group is None and tagged_cid:
         # e.g. the condensing unit (kept outside the group) was selected: edit its cooler's group
-        for el in FilteredElementCollector(doc).WhereElementIsNotElementType():
-            if _parse_cooler_tag(el)[0] == tagged_cid:
-                gid = getattr(el, "GroupId", ElementId.InvalidElementId)
-                if gid is not None and gid != ElementId.InvalidElementId and isinstance(doc.GetElement(gid), Group):
-                    group = doc.GetElement(gid)
-                    break
+        near = _plan_point(doc.GetElement(sel_ids[0]))
+        found = {}
+        for el in tagged_elements(tagged_cid):
+            gid = getattr(el, "GroupId", ElementId.InvalidElementId)
+            if gid is not None and gid != ElementId.InvalidElementId and isinstance(doc.GetElement(gid), Group):
+                found[get_id_val(gid)] = doc.GetElement(gid)
+        if found:
+            group = min(found.values(), key=lambda g: _plan_point(g).DistanceTo(near) if near is not None else 0.0)
 
     delete_ids = []
     extra_ids = []
@@ -1622,24 +1681,17 @@ def detect_existing_cooler_selection():
                     back_wall_el = m_el
         # Roof equipment and its reference plane live outside the group (the plane is the user's to move)
         if tagged_cid:
-            member_vals = set(get_id_val(i) for i in group.GetMemberIds())
-            for el in FilteredElementCollector(doc).WhereElementIsNotElementType():
-                if _parse_cooler_tag(el)[0] == tagged_cid and get_id_val(el.Id) not in member_vals:
-                    extra_ids.append(el.Id)
-            for rp in FilteredElementCollector(doc).OfClass(ReferencePlane):
-                if rp.Name == roof_plane_name(tagged_cid):
-                    extra_ids.append(rp.Id)
+            extra_ids = _extras_of(group, tagged_cid)
     elif tagged_cid:
         # Collect all ungrouped elements across the model sharing this ODI_COOLER_ID
-        for el in FilteredElementCollector(doc).WhereElementIsNotElementType():
-            cid, role = _parse_cooler_tag(el)
-            if cid == tagged_cid:
-                delete_ids.append(el.Id)
-                if isinstance(el, Wall):
-                    if el.CurtainGrid is not None and (role == "DOOR_CW" or door_wall is None):
-                        door_wall = el
-                    elif role == "BACK_WALL":
-                        back_wall_el = el
+        for el in tagged_elements(tagged_cid):
+            role = _parse_cooler_tag(el)[1]
+            delete_ids.append(el.Id)
+            if isinstance(el, Wall):
+                if el.CurtainGrid is not None and (role == "DOOR_CW" or door_wall is None):
+                    door_wall = el
+                elif role == "BACK_WALL":
+                    back_wall_el = el
         # Door-light reference plane can't carry a comment tag; it is matched by name
         plane_names = (door_light_plane_name(tagged_cid), roof_plane_name(tagged_cid))
         for rp in FilteredElementCollector(doc).OfClass(ReferencePlane):
@@ -2388,6 +2440,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
     keep = {}           # role -> existing elements kept untouched (see plan_keep)
     old_equipment = {}  # role -> (circuit, ids) of circuited old unit coolers / condensing unit
     old_cu_point = None
+    old_roof_txt = _stored_roof_elevation(existing_ctx)
     old_systems = []    # every circuit the old cooler's fixtures were on: removed at the end if left empty
     evap_status = cu_status = roof_status = "Not requested"
     evap_circuit_status = cu_circuit_status = ""
@@ -3000,7 +3053,14 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
 
             roof_plane = keep["ROOF_PLANE"][0] if "ROOF_PLANE" in keep else None
             if roof_plane is not None:
-                roof_status = "kept where it is (z {0})".format(format_feet_inches(roof_plane.BubbleEnd.Z - z0))
+                if (getattr(vm, "RoofElevationFt", "") or "").strip() != old_roof_txt:
+                    # the field was changed: move the plane (the condensing unit follows)
+                    rz, note = roof_reference_z(vm, frame, level, ext_w, ext_d, z0 + ceil_h + panel_t)
+                    ElementTransformUtils.MoveElement(doc, roof_plane.Id, XYZ(0.0, 0.0, rz - roof_plane.BubbleEnd.Z))
+                    doc.Regenerate()
+                    roof_status = "moved, {0}, {1} above the level".format(note, format_feet_inches(rz - z0))
+                else:
+                    roof_status = "kept where it is (z {0})".format(format_feet_inches(roof_plane.BubbleEnd.Z - z0))
             else:
                 rz, note = roof_reference_z(vm, frame, level, ext_w, ext_d, z0 + ceil_h + panel_t)
                 roof_plane = create_roof_plane(frame, ext_w, ext_d, rz, cooler_id)
@@ -3277,7 +3337,6 @@ def new_viewmodel(existing_ctx=None):
         stored = read_design(existing_ctx)
         if stored:
             try:
-                import json
                 vm.apply_settings(json.loads(stored))
             except Exception:
                 pass
@@ -3483,6 +3542,14 @@ def read_design(existing_ctx):
         return ent.Get[System.String]("Data")
     except Exception:
         return None
+
+
+def _stored_roof_elevation(existing_ctx):
+    """The 'Roof elevation' text the cooler was last built with ("" when none is stored)."""
+    try:
+        return (json.loads(read_design(existing_ctx) or "{}").get("RoofElevationFt") or "").strip()
+    except Exception:
+        return ""
 
 
 def door_wall_of(ids):

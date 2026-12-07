@@ -23,6 +23,9 @@ REFS = {
     "off_floor": u"FDA Food Code 2022 3-305.11(A)(3)",
     "floors": u"FDA Food Code 2022 6-101.11, 6-201.11, 6-201.13",
     "indirect_waste": u"IPC 802.1.1, IMC 307.2",
+    "condensate": u"IMC 307.2 (3/4\" min., 1/8\" per ft min.)",
+    "line_set": u"typical line sizes; confirm with the condensing unit manufacturer",
+    "cu_clear": u"manufacturer clearance (typ.)",
     "wicf_insulation": u"10 CFR 431.306(a)(3)-(4)",
     "wicf_doors": u"10 CFR 431.306(a)(1)-(2), (b)",
     "wicf_fans": u"10 CFR 431.306(a)(5)-(6)",
@@ -369,6 +372,27 @@ CU_75C = [("14", 20), ("12", 25), ("10", 35), ("8", 50), ("6", 65), ("4", 85), (
           ("1", 130), ("1/0", 150), ("2/0", 175), ("3/0", 200), ("4/0", 230), ("250", 255), ("300", 285),
           ("350", 310), ("500", 380)]
 SMALL_CONDUCTOR_MAX_OCPD = {"14": 15, "12": 20, "10": 30}   # 240.4(D) (not for HACR circuits, 240.4(G))
+
+
+# Refrigerant line sizes, copper OD in inches: (up to Btu/h, OD). TYP, up to 75 ft; one size up beyond.
+SUCTION_OD = {
+    False: [(7000.0, 0.625), (16000.0, 0.875), (32000.0, 1.125), (54000.0, 1.375), (90000.0, 1.625)],     # cooler
+    True: [(5000.0, 0.625), (8000.0, 0.875), (15000.0, 1.125), (27000.0, 1.375), (45000.0, 1.625)],       # freezer
+}
+LIQUID_OD = [(18000.0, 0.375), (42000.0, 0.5), (90000.0, 0.625)]
+ACR_OD = [0.375, 0.5, 0.625, 0.875, 1.125, 1.375, 1.625, 2.125]
+LONG_RUN_FT = 75.0
+CONDENSATE_NOMINAL_IN = 0.75
+
+
+# Family type names of the equipment (equipment_family.py makes them, asbuilt.py reads them back)
+def unit_cooler_type_name(e):
+    return e.model.replace(u"(", u"").replace(u")", u"").strip()
+
+
+def condensing_unit_type_name(cu, voltage_key):
+    return u"{0} {1}".format(cu.model.replace(u"(", u"").replace(u")", u"").replace(u",", u"").strip(),
+                             voltage_key.replace(u"/", u"V-") + u"ph")
 
 
 def std_ocpd_down(amps):
