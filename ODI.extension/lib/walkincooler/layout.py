@@ -105,7 +105,7 @@ def _num(v, default=None):
 
 def plan_from(s, sel=None):
     """Plan for settings s (view model attributes). sel: loadcalc.Selection, for the proposed unit cooler."""
-    from walkincooler.viewmodel import compute_light_offsets, door_shelf_length_in   # light: no Revit needed
+    from walkincooler.viewmodel import compute_light_offsets   # light: no Revit needed
 
     p = Plan()
     door_n = s.get_parsed_door_count()

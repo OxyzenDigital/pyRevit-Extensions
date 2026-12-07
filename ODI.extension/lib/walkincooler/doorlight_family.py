@@ -31,10 +31,7 @@ from Autodesk.Revit.DB import (
     SpecTypeId,
     Transaction,
     TransactionStatus,
-    UnitTypeId,
-    UnitUtils,
 )
-from Autodesk.Revit.DB.Electrical import ElectricalSystemType
 
 from walkincooler import camshelving_family as _cf
 from walkincooler import equipment_family as _ef
@@ -63,10 +60,6 @@ def length_for_door(door_h_ft):
 
 def watts_for(length_in):
     return round(WATTS_PER_FT * length_in / 12.0, 1)
-
-
-def _internal(value, unit):
-    return UnitUtils.ConvertToInternalUnits(value, unit)
 
 
 def _back_face(elem):

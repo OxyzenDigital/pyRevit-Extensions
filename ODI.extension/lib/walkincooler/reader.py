@@ -327,7 +327,7 @@ def find(ids):
 def read(ctx):
     """Reading of the cooler in ctx (builder.detect_existing_cooler_selection)."""
     r = Reading(ctx)
-    r.vm, _n = B.new_viewmodel(ctx)
+    r.vm, _n = B.new_viewmodel(ctx, B.cached_family_options())
     r.vm.keep_door_layout = {"left": ctx.get("bank_left_jamb"), "old_clear_w": ctx.get("old_clear_w"),
                              "side_door_v": ctx.get("side_door_v")}
     r.level = B.doc.GetElement(ctx["door_wall"].LevelId) or B.get_active_level(B.doc.ActiveView)

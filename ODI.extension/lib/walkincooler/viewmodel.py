@@ -57,6 +57,12 @@ class CatalogOption(object):
         for key, value in kwargs.items():
             setattr(self, key, value)
 
+    @property
+    def available(self):
+        """A family type in the project, or one the tool loads or builds when the cooler is placed."""
+        return bool(getattr(self, "symbol_id", None) is not None or getattr(self, "builtin", False)
+                    or getattr(self, "resource", None))
+
     def __repr__(self):
         return "<CatalogOption {0}>".format(self.Label)
 
@@ -831,7 +837,7 @@ class WalkinCoolerViewModel(ViewModelBase):
         if self._add_lights:
             clear_w = self.get_bank_width_ft(door_count) + self._selected_hinge_side.left_ft + self._selected_hinge_side.right_ft
             pts = compute_light_offsets(clear_w, clear_d, self._selected_light_spacing.spacing_ft)
-            has_sym = self._selected_lighting_family is not None and getattr(self._selected_lighting_family, "symbol_id", None) is not None
+            has_sym = self._selected_lighting_family is not None and self._selected_lighting_family.available
             suffix = "" if has_sym else " (no family)"
             parts.append("{0} ceiling{1}".format(len(pts), suffix))
         else:
@@ -839,14 +845,12 @@ class WalkinCoolerViewModel(ViewModelBase):
 
         if self._add_door_lights:
             mullion_count = door_count + 1
-            has_door_sym = self._selected_door_lighting_family is not None and (
-                getattr(self._selected_door_lighting_family, "symbol_id", None) is not None
-                or getattr(self._selected_door_lighting_family, "builtin", False))
+            has_door_sym = self._selected_door_lighting_family is not None and self._selected_door_lighting_family.available
             suffix = "" if has_door_sym else " (no family)"
             parts.append("{0} door vertical{1}".format(mullion_count, suffix))
             if self._add_door_outlets:
                 n_out = outlet_count(mullion_count, self.get_parsed_lights_per_outlet())
-                has_rec = self._selected_receptacle_family is not None and getattr(self._selected_receptacle_family, "symbol_id", None) is not None
+                has_rec = self._selected_receptacle_family is not None and self._selected_receptacle_family.available
                 parts.append("{0} box-top outlet(s){1}".format(n_out, "" if has_rec else " (no family)"))
         else:
             parts.append("Doors: Off")

@@ -10,7 +10,7 @@ clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
 
-from System.Windows import Point, Thickness
+from System.Windows import Thickness
 from System.Windows.Controls import Canvas, TextBlock
 from System.Windows.Media import DoubleCollection, SolidColorBrush
 from System.Windows.Media import Color as WColor

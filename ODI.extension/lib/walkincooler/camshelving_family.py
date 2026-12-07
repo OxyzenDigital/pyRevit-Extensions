@@ -24,9 +24,7 @@ from Autodesk.Revit.DB import (
     Color,
     CurveArray,
     CurveArrArray,
-    ElementId,
-    FamilyPlacementType,
-    FamilySymbol,
+    Family,
     FilteredElementCollector,
     GroupTypeId,
     IFamilyLoadOptions,
@@ -94,8 +92,17 @@ def shelf_label_for(code):
     return code
 
 
+_templates = {}          # template folder -> path: the folder tree is searched once
+
+
 def find_template(app):
     root = app.FamilyTemplatePath
+    if not _templates.get(root):
+        _templates[root] = _search_template(root)
+    return _templates[root]
+
+
+def _search_template(root):
     wanted = ("generic model.rft", "metric generic model.rft")
     found = {}
     if root and os.path.isdir(root):
@@ -384,16 +391,13 @@ class _OverwriteLoadOptions(IFamilyLoadOptions):
 
 
 def find_loaded_family(doc):
-    for sym in FilteredElementCollector(doc).OfClass(FamilySymbol):
-        if sym.FamilyName == FAMILY_NAME:
-            return sym.Family
-    return None
+    return find_family_named(doc, FAMILY_NAME)
 
 
 def find_family_named(doc, name):
-    for sym in FilteredElementCollector(doc).OfClass(FamilySymbol):
-        if sym.FamilyName == name:
-            return sym.Family
+    for fam in FilteredElementCollector(doc).OfClass(Family):
+        if fam.Name == name:
+            return fam
     return None
 
 
@@ -444,7 +448,6 @@ def ensure_built_family(doc, app, resources_dir, family_name, build_fn):
     fam = find_family_named(doc, family_name)
     if fam is None:
         # An unsaved family loads under its document title (Family1...); rename it.
-        from Autodesk.Revit.DB import Family
         for f in FilteredElementCollector(doc).OfClass(Family):
             if f.Name == title:
                 t = Transaction(doc, "Name " + family_name)

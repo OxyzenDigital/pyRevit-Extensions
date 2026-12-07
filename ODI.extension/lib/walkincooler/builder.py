@@ -9,8 +9,6 @@ API context after bind(). (Revit / IronPython; moved here from the button's scri
 
 import json
 import os
-import re
-import sys
 import math
 import uuid
 import hashlib
@@ -82,7 +80,6 @@ from Autodesk.Revit.DB import (
 from Autodesk.Revit.DB.Electrical import ElectricalSystem, ElectricalSystemType
 from Autodesk.Revit.DB.Structure import StructuralType
 from Autodesk.Revit.Exceptions import OperationCanceledException
-from Autodesk.Revit.UI import TaskDialog
 
 from pyrevit import forms, HOST_APP
 
@@ -91,7 +88,7 @@ from walkincooler import doorlight_family
 from walkincooler import equipment_family
 from walkincooler import layout as LY
 from walkincooler import loadcalc as LC
-from walkincooler.viewmodel import CatalogOption, CoolerAppViewModel, HINGE_SIDE_OPTIONS, WalkinCoolerViewModel, compute_light_offsets, format_feet_inches, outlet_count
+from walkincooler.viewmodel import CatalogOption, CoolerAppViewModel, HINGE_SIDE_OPTIONS, compute_light_offsets, format_feet_inches, outlet_count
 
 # The active document, bound by bind() at the start of every call made in Revit's API context: the window is
 # modeless, so the document can change between calls.
@@ -256,124 +253,79 @@ _RESOURCES_DIR = None   # set by bind(): Coolers.pulldown/_Resources
 
 def _find_symbol_by_family(fam_name, type_name=None):
     """Find an already-loaded FamilySymbol matching fam_name (and optional type_name)."""
-    for sym in FilteredElementCollector(doc).OfClass(FamilySymbol):
-        if getattr(sym, "FamilyName", "") == fam_name:
-            if type_name is None or get_element_name(sym) == type_name:
-                return sym
+    fam = camshelving_family.find_family_named(doc, fam_name)
+    if fam is None:
+        return None
+    for sid in sorted(fam.GetFamilySymbolIds(), key=get_id_val):
+        sym = doc.GetElement(sid)
+        if type_name is None or get_element_name(sym) == type_name:
+            return sym
     return None
 
 
-def _read_catalog_types(txt_path):
-    """Parse type names from a Revit .txt type catalog (supports UTF-8/UTF-16 and comma/semicolon)."""
-    types = []
-    try:
-        with open(txt_path, "rb") as f:
-            raw = f.read()
-        if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff") or b"\x00" in raw[:64]:
-            text = raw.decode("utf-16", "ignore")
-        else:
-            text = raw.decode("utf-8-sig", "ignore")
-        lines = text.splitlines()
-        if not lines:
-            return types
-        header = lines[0]
-        delim = ";" if (";" in header and "," not in header) else ","
-        for line in lines[1:]:
-            stripped = line.strip()
-            if not stripped:
-                continue
-            tname = stripped.split(delim, 1)[0].strip().strip('"')
-            if tname:
-                types.append(tname)
-    except Exception:
-        pass
-    return types
+# Families in _Resources the window offers before they are loaded: (family, types, or None for the types in the file).
+# Only the ones a design uses are loaded, when it is placed (load_needed_families): some take many seconds.
+BACK_SHELF_FAMILY = "EGL_Open_Wire_Shelving"
+RESOURCE_LIGHTS = (("WTZ-Linear-Vapor-Tight", ("WTZ2-2L-U-50-SACL", "WTZ4-4L-U-50-SACL")),
+                   ("Lighting_Indoor_RAB-Lighting_FA-Strip-Light_C-STRIP-RV23", ("CS4 - 3500K - 36W",)))
+ENTRY_DOOR_TYPE = '36" x 78" Cooler, Jamb Frame'
+RESOURCE_SIDE_DOORS = (("Walk_in_Door-ELT_Custom_Coolers-Single_Swing-Left_Hinge", (ENTRY_DOOR_TYPE,)),
+                       ("Walk_in_Door-ELT_Custom_Coolers-Single_Swing-Right_Hinge", (ENTRY_DOOR_TYPE,)))
+RESOURCE_DISPLAY_DOORS = (("Door CW - Single - Cooler Door", None),)
 
 
-def preload_resource_families():
-    """Recursively preload all .rfa families in _Resources if not already present in the model."""
-    if not os.path.isdir(_RESOURCES_DIR):
+def _resource_path(fam_name):
+    """The family's file in _Resources or a folder in it, or None."""
+    for root, _dirs, files in os.walk(_RESOURCES_DIR or ""):
+        if fam_name + ".rfa" in files:
+            return os.path.join(root, fam_name + ".rfa")
+    return None
+
+
+def _load_resource(fam_name, type_name=None):
+    """The FamilySymbol, loaded from _Resources when the project does not have it, or None. Inside a transaction.
+    A family with a type catalog (.txt) loads only the type asked for, any other all its types."""
+    sym = _find_symbol_by_family(fam_name, type_name)
+    path = _resource_path(fam_name) if sym is None else None
+    if path:
+        try:
+            catalog = type_name is not None and os.path.isfile(os.path.splitext(path)[0] + ".txt")
+            if not (catalog and doc.LoadFamilySymbol(path, type_name)):
+                doc.LoadFamily(path)
+        except Exception:
+            pass
+        sym = _find_symbol_by_family(fam_name, type_name) or _find_symbol_by_family(fam_name)
+    return sym
+
+
+def load_needed_families(vm):
+    """Load the _Resources families this design uses and the project does not have. Opens its own transaction."""
+    opts = [vm.SelectedDisplayDoorFamily]
+    if vm.SelectedSideDoor is not None and vm.SelectedSideDoor.wall in ("Left", "Right"):
+        opts.append(vm.SelectedSideDoorFamily)
+    if vm.AddLights:
+        opts.append(vm.SelectedLightingFamily)
+    if vm.AddDoorLights:
+        opts.append(vm.SelectedDoorLightingFamily)
+    opts = [o for o in opts if o is not None and o.symbol_id is None and getattr(o, "resource", None)]
+    shelf = vm.AddBackShelving and _find_symbol_by_family(BACK_SHELF_FAMILY) is None
+    if not opts and not shelf:
         return
-
-    backup_re = re.compile(r"\.\d{4}\.rfa$", re.IGNORECASE)
-    preferred_wtz = ["WTZ4-4L-U-50-SACL", "WTZ2-2L-U-50-SACL"]
-
-    to_load_whole = []
-    to_load_symbols = []
-
-    for root, _dirs, files in os.walk(_RESOURCES_DIR):
-        for fname in sorted(files):
-            if not fname.lower().endswith(".rfa") or backup_re.search(fname):
-                continue
-            rfa_path = os.path.join(root, fname)
-            fam_name = os.path.splitext(fname)[0]
-            txt_path = os.path.splitext(rfa_path)[0] + ".txt"
-
-            if os.path.isfile(txt_path):
-                if fam_name == "WTZ-Linear-Vapor-Tight":
-                    missing_types = [
-                        tn for tn in preferred_wtz
-                        if _find_symbol_by_family(fam_name, tn) is None
-                    ]
-                    if missing_types:
-                        to_load_symbols.append((fam_name, rfa_path, missing_types))
-                elif _find_symbol_by_family(fam_name) is None:
-                    catalog_types = _read_catalog_types(txt_path)
-                    if catalog_types:
-                        to_load_symbols.append((fam_name, rfa_path, [catalog_types[0]]))
-                    else:
-                        to_load_whole.append((fam_name, rfa_path))
-            else:
-                if _find_symbol_by_family(fam_name) is None:
-                    to_load_whole.append((fam_name, rfa_path))
-
-    if not to_load_whole and not to_load_symbols:
-        return
-
-    with Transaction(doc, "Preload Walk-In Cooler Families") as t:
+    with Transaction(doc, "Load Walk-In Cooler Families") as t:
         t.Start()
-        for fam_name, rfa_path in to_load_whole:
-            try:
-                doc.LoadFamily(rfa_path)
-            except Exception:
-                pass
-
-        for fam_name, rfa_path, type_names in to_load_symbols:
-            loaded_any = False
-            for tname in type_names:
-                try:
-                    if doc.LoadFamilySymbol(rfa_path, tname):
-                        loaded_any = True
-                except Exception:
-                    pass
-            if not loaded_any and _find_symbol_by_family(fam_name) is None:
-                try:
-                    doc.LoadFamily(rfa_path)
-                except Exception:
-                    pass
+        for o in opts:
+            sym = _load_resource(*o.resource)
+            if sym is not None:
+                o.symbol_id, o.Label = sym.Id, _symbol_label(sym)      # the label a later Update reads back
+        if shelf:
+            _load_resource(BACK_SHELF_FAMILY)
         t.Commit()
 
 
 def ensure_cooler_door_panel_symbol():
     """Find or load 'Door CW - Single - Cooler Door.rfa' from _Resources and return its FamilySymbol Id."""
-    fam_name = "Door CW - Single - Cooler Door"
-    sym = _find_symbol_by_family(fam_name)
-    if sym is None:
-        rfa_path = os.path.join(_RESOURCES_DIR, fam_name + ".rfa")
-        if os.path.exists(rfa_path):
-            try:
-                if doc.LoadFamily(rfa_path):
-                    doc.Regenerate()
-                    sym = _find_symbol_by_family(fam_name)
-            except Exception:
-                pass
-
-    if sym is not None:
-        if not sym.IsActive:
-            sym.Activate()
-            doc.Regenerate()
-        return sym.Id
-    return None
+    sym = _load_resource(RESOURCE_DISPLAY_DOORS[0][0])
+    return sym.Id if sym is not None else None
 
 
 DEFAULT_MULLION_WIDTH_FT = 2.5 / 12.0  # Revit's default 2.5" x 5" rectangular mullion
@@ -1312,87 +1264,67 @@ def _create_power_circuit(fixture_ids, enabled):
         return "Skipped ({0})".format(str(ex))
 
 
-def _collect_symbol_options(category):
-    """Collect FamilySymbols in a BuiltInCategory."""
-    return list(
-        FilteredElementCollector(doc)
-        .OfCategory(category)
-        .OfClass(FamilySymbol)
-        .ToElements()
-    )
+def _symbol_label(sym):
+    return "{0} : {1}".format(sym.FamilyName, get_element_name(sym)) if sym.FamilyName else get_element_name(sym)
 
 
-def get_lighting_family_options():
-    """Collect all Lighting Fixture FamilySymbols in the active document."""
-    options = []
-    for sym in _collect_symbol_options(BuiltInCategory.OST_LightingFixtures):
-        fam_name = sym.FamilyName if hasattr(sym, "FamilyName") else ""
-        type_name = get_element_name(sym)
-        label = "{0} : {1}".format(fam_name, type_name) if fam_name else type_name
-        options.append(CatalogOption(label, symbol_id=sym.Id))
+def _symbol_options(category, keep=None):
+    """[CatalogOption] of the category's loaded FamilySymbols. keep(family name in lower case) -> bool."""
+    out = []
+    for sym in FilteredElementCollector(doc).OfCategory(category).OfClass(FamilySymbol):
+        if keep is None or keep((sym.FamilyName or "").lower()):
+            out.append(CatalogOption(_symbol_label(sym), symbol_id=sym.Id))
+    return out
 
-    options.sort(key=lambda o: o.Label.lower())
+
+def _with_resources(options, resources):
+    """options plus the _Resources families (or types) the project does not have yet."""
+    have = set(o.Label for o in options)
+    fams = set(label.split(" : ")[0] for label in have)
+    for fam, types in resources:
+        if types is None:
+            missing = [(fam, None)] if fam not in fams else []
+        else:
+            missing = [("{0} : {1}".format(fam, tn), tn) for tn in types if "{0} : {1}".format(fam, tn) not in have]
+        if missing and _resource_path(fam):
+            options += [CatalogOption(label, symbol_id=None, resource=(fam, tn)) for label, tn in missing]
     return options
 
 
-def get_receptacle_family_options():
-    """Collect receptacle/outlet FamilySymbols (Electrical Fixtures) for the box-top door-light outlets."""
-    options = []
-    for sym in _collect_symbol_options(BuiltInCategory.OST_ElectricalFixtures):
-        fam_name = sym.FamilyName if hasattr(sym, "FamilyName") else ""
-        type_name = get_element_name(sym)
-        label = "{0} : {1}".format(fam_name, type_name) if fam_name else type_name
-        low = label.lower()
-        if "receptacle" in low or "outlet" in low or "duplex" in low:
-            options.append(CatalogOption(label, symbol_id=sym.Id, family_name=fam_name))
-    options.sort(key=lambda o: (0 if "duplex" in o.Label.lower() else 1, o.Label.lower()))
-    return options
+def _sorted_options(options, first=None):
+    """By label; those with `first` in the label come first."""
+    return sorted(options, key=lambda o: (0 if first is None or first in o.Label.lower() else 1, o.Label.lower()))
 
 
-def get_side_door_family_options():
-    """Collect regular Door FamilySymbols (excluding curtain wall panels)."""
-    options = []
-    for sym in _collect_symbol_options(BuiltInCategory.OST_Doors):
-        fam_name = sym.FamilyName if hasattr(sym, "FamilyName") else ""
-        fam_lower = fam_name.lower()
-        if "cw" in fam_lower or "curtain" in fam_lower:
-            continue
-        type_name = get_element_name(sym)
-        label = "{0} : {1}".format(fam_name, type_name) if fam_name else type_name
-        options.append(CatalogOption(label, symbol_id=sym.Id, family_name=fam_name))
-
-    options.sort(key=lambda o: (0 if "walk_in_door" in o.Label.lower() else 1, o.Label.lower()))
-    return options
+def _is_curtain_family(fam):
+    return "cw" in fam or "curtain" in fam
 
 
-def get_display_door_family_options():
-    """Collect Curtain Wall Panel and CW Door FamilySymbols for cooler display doors."""
-    options = []
-    seen_ids = set()
-    for sym in _collect_symbol_options(BuiltInCategory.OST_CurtainWallPanels):
-        eid_val = get_id_val(sym.Id)
-        if eid_val in seen_ids:
-            continue
-        seen_ids.add(eid_val)
-        fam_name = sym.FamilyName if hasattr(sym, "FamilyName") else ""
-        type_name = get_element_name(sym)
-        label = "{0} : {1}".format(fam_name, type_name) if fam_name else type_name
-        options.append(CatalogOption(label, symbol_id=sym.Id, family_name=fam_name))
+def family_options():
+    """The window's family lists, as CoolerAppViewModel arguments."""
+    C = BuiltInCategory
+    lights = _with_resources(_symbol_options(C.OST_LightingFixtures), RESOURCE_LIGHTS)
+    side = _with_resources(_symbol_options(C.OST_Doors, lambda f: not _is_curtain_family(f)), RESOURCE_SIDE_DOORS)
+    display = _symbol_options(C.OST_CurtainWallPanels) + _symbol_options(
+        C.OST_Doors, lambda f: _is_curtain_family(f) or "cooler door" in f)
+    receptacles = [o for o in _symbol_options(C.OST_ElectricalFixtures)
+                   if any(w in o.Label.lower() for w in ("receptacle", "outlet", "duplex"))]
+    return dict(lighting_families=_sorted_options(lights),
+                side_door_families=_sorted_options(side, "walk_in_door"),
+                display_door_families=_sorted_options(_with_resources(display, RESOURCE_DISPLAY_DOORS), "cooler door"),
+                receptacle_families=_sorted_options(receptacles, "duplex"))
 
-    for sym in _collect_symbol_options(BuiltInCategory.OST_Doors):
-        fam_name = sym.FamilyName if hasattr(sym, "FamilyName") else ""
-        fam_lower = fam_name.lower()
-        if "cw" in fam_lower or "curtain" in fam_lower or "cooler door" in fam_lower:
-            eid_val = get_id_val(sym.Id)
-            if eid_val in seen_ids:
-                continue
-            seen_ids.add(eid_val)
-            type_name = get_element_name(sym)
-            label = "{0} : {1}".format(fam_name, type_name) if fam_name else type_name
-            options.append(CatalogOption(label, symbol_id=sym.Id, family_name=fam_name))
 
-    options.sort(key=lambda o: (0 if "cooler door" in o.Label.lower() else 1, o.Label.lower()))
-    return options
+_options_cache = [None, 0, None]      # document, number of family types, family_options()
+
+
+def cached_family_options():
+    """family_options(), kept until types are added or removed: for reading a cooler back after every change."""
+    n = FilteredElementCollector(doc).OfClass(FamilySymbol).GetElementCount()
+    d = _options_cache[0]
+    if d is None or not d.IsValidObject or not d.Equals(doc) or _options_cache[1] != n:
+        _options_cache[:] = [doc, n, family_options()]
+    return _options_cache[2]
 
 
 def _project_bbox_uv(elem, frame):
@@ -2313,7 +2245,7 @@ def _place_hosted(symbol, host, want_normal, target_pt, ref_dir, level, fallback
 def _find_device_symbol(keywords):
     """Find a Lighting Device / Electrical Fixture symbol whose name matches any keyword."""
     for cat in (BuiltInCategory.OST_LightingDevices, BuiltInCategory.OST_ElectricalFixtures):
-        for sym in _collect_symbol_options(cat):
+        for sym in FilteredElementCollector(doc).OfCategory(cat).OfClass(FamilySymbol):
             label = (getattr(sym, "FamilyName", "") + " " + get_element_name(sym)).lower()
             for kw in keywords:
                 if kw in label:
@@ -2552,13 +2484,10 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                 existing_ceil_sys = None
             if "DOOR_LIGHT" in keep:
                 existing_door_sys = None
-            for sys_name in ("existing_ceil_sys", "existing_door_sys"):
-                es_ = locals()[sys_name]
-                if es_ is not None and not es_.IsValidObject:
-                    if sys_name == "existing_ceil_sys":
-                        existing_ceil_sys = None
-                    else:
-                        existing_door_sys = None
+            if existing_ceil_sys is not None and not existing_ceil_sys.IsValidObject:
+                existing_ceil_sys = None
+            if existing_door_sys is not None and not existing_door_sys.IsValidObject:
+                existing_door_sys = None
 
         # 1. Cooler Door Panel Family & Types
         door_panel_symbol_id = None
@@ -2649,7 +2578,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
             if vm.SelectedSideDoorFamily is not None and getattr(vm.SelectedSideDoorFamily, "symbol_id", None) is not None:
                 side_sym = doc.GetElement(vm.SelectedSideDoorFamily.symbol_id)
             if side_sym is None:
-                side_sym = _find_symbol_by_family("Walk_in_Door-ELT_Custom_Coolers-Single_Swing-Left_Hinge")
+                side_sym = _load_resource(RESOURCE_SIDE_DOORS[0][0], ENTRY_DOOR_TYPE)
 
             if side_sym is not None:
                 if not side_sym.IsActive:
@@ -2701,7 +2630,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
 
         # 8. Back Wall Open Wire Shelving Arrangement (BoundingBox-aligned, edge-to-edge, centered between Left & Right walls)
         if vm.AddBackShelving:
-            shelf_sym = _find_symbol_by_family("EGL_Open_Wire_Shelving")
+            shelf_sym = _find_symbol_by_family(BACK_SHELF_FAMILY)
             if shelf_sym is not None:
                 if not shelf_sym.IsActive:
                     shelf_sym.Activate()
@@ -3313,15 +3242,10 @@ def resolve_door_count_fit(vm, frame, level, existing_ctx=None):
 # ---------------------------------------------------------------------------------------------------------------------
 # Entry points for the window (all in Revit's API context, after bind())
 # ---------------------------------------------------------------------------------------------------------------------
-def new_viewmodel(existing_ctx=None):
+def new_viewmodel(existing_ctx=None, options=None):
     """(vm, relocation_notes): a view model with the project's family options; prefilled from existing_ctx."""
     level_ok = get_active_level(doc.ActiveView) is not None
-    kw = dict(
-        lighting_families=get_lighting_family_options(),
-        side_door_families=get_side_door_family_options(),
-        display_door_families=get_display_door_family_options(),
-        receptacle_families=get_receptacle_family_options(),
-    )
+    kw = options or family_options()
     if existing_ctx is not None:
         mode_desc = "grouped" if existing_ctx["is_grouped"] else "ungrouped ({0} element(s))".format(
             len(existing_ctx["delete_ids"]))
@@ -3388,7 +3312,6 @@ def place(vm, existing_ctx=None, relocation_notes=None):
     if level is None:
         forms.alert("No Level found in the project.")
         return None
-    preload_resource_families()
 
     relocation_status = "None detected"
     if relocation_notes:
@@ -3452,7 +3375,8 @@ def place(vm, existing_ctx=None, relocation_notes=None):
                 "created_ids": [wall.Id] if wall is not None else [],
             }, UNCHANGED_SUMMARY
 
-    # LoadFamily can't run inside a transaction: load / generate the shelving family first.
+    # Families are loaded / generated before the build's own transaction.
+    load_needed_families(vm)
     shelf_family_note = ""
     if getattr(vm, "AddEquipment", True):
         try:
