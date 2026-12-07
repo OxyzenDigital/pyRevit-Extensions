@@ -1,55 +1,28 @@
 # -*- coding: utf-8 -*-
 __title__ = "Manage Sheets"
-__version__ = "4.2"
-__doc__ = """A WPF Window to align active Revit sheets against dynamically generated AIA UDS schemas using a Card-Style Tree Grid UI."""
+__version__ = "5.0"
+__doc__ = """Modeless NCS / AIA Deterministic Sheet Alignment workbench grouped by Sheet Collection."""
 
 import traceback
-from pyrevit import forms
+from pyrevit import forms, script
+from pyrevit.revit import events
 from System.Windows import MessageBox
 
-if __name__ == '__main__':
-    try:
-        from managesheets.panel import ManageSheetsPanel
-        from managesheets import project_settings
-        from managesheets import classification
-        
-        doc = __revit__.ActiveUIDocument.Document
-        
-        # Check if custom parameters exist
-        from Autodesk.Revit.DB import FilteredElementCollector, BuiltInCategory, Transaction
-        sheets = FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Sheets).WhereElementIsNotElementType().ToElements()
-        param_exists = False
-        if sheets:
-            for test_sheet in sheets:
-                if test_sheet.LookupParameter("Sheet Series"):
-                    param_exists = True
-                break
-        else:
-            # No sheets in project, assume true or safe to skip
-            param_exists = True
-            
-        if not param_exists:
-            res = forms.alert("The 'Sheet Series' parameter is missing from your project.\n\nThis parameter is required to persist custom Series assignments for your sheets. Would you like to automatically create it now?", options=["Yes", "No"])
-            if res == "Yes":
-                from managesheets.panel import ensure_sheet_parameter
-                with Transaction(doc, "Add Manage Sheets Parameters") as t:
-                    t.Start()
-                    ensure_sheet_parameter(doc, "Sheet Series")
-                    ensure_sheet_parameter(doc, "Discipline")
-                    ensure_sheet_parameter(doc, "Content Group")
-                    t.Commit()
-                forms.alert("Parameters created successfully!\n\nPlease run the Manage Sheets tool again to continue.")
-        else:
-            window = ManageSheetsPanel()
-            window.show_dialog() # Opens as a true modal window, blocking Revit until closed
-            
-            # After window closes, execute any pending saves synchronously
-            if getattr(window, 'classification_needs_saving', False):
-                project_settings.save_classification_dict_sync(doc, classification.CLASSIFICATION_DICT)
-            
-            if getattr(window, 'setup_needs_saving', False):
-                project_settings.save_project_setup_sync(doc, window.pending_setup_dict)
 
-    except Exception as e:
+ENVVAR_KEY = "ODI_MANAGESHEETS_WINDOW"
+
+
+if __name__ == "__main__":
+    try:
+        if forms.activate_open_window(ENVVAR_KEY):
+            pass
+        else:
+            from managesheets.panel import ManageSheetsPanel
+
+            window = ManageSheetsPanel()
+            script.set_envvar(ENVVAR_KEY, window)
+            events.handle("view-activated", "doc-closed")(window.on_revit_context_changed)
+            window.show(modal=False)
+    except Exception:
         error_msg = traceback.format_exc()
-        MessageBox.Show("Error initializing Manage Sheets:\n\n" + error_msg, "Crash Dump")
+        MessageBox.Show("Error initializing Manage Sheets:\n\n" + error_msg, "Manage Sheets Error")

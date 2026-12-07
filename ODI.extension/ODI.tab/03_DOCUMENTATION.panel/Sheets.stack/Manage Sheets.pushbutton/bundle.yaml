@@ -1,11 +1,5 @@
 title:
-  fr_fr: Créer des boutons
   en_us: Manage Sheets
-  ru: Создать кнопки
-  es_es: Creador de botones
 tooltip:
-  fr_fr: Créer des boutons
-  en_us: Create Buttons
-  ru: Создает кнопки.
-  es_es: Creador de botones
-context: zero-doc
+  en_us: Modeless NCS / AIA Sheet Alignment workbench grouped by Sheet Collection with non-destructive validation and safe placed-view synchronization.
+context: doc-project
