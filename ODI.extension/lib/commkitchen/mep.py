@@ -1,0 +1,1967 @@
+# -*- coding: utf-8 -*-
+"""MEP networks of the kitchen: where every pipe and duct runs, its size, what it connects to. Pure Python
+(inches, room frame u / v / z), so the same plan is checked here and built in Revit by mepbuild.py.
+
+A network is a graph: nodes are points, edges are straight pipe / duct runs with a size. A node with one edge
+ends at a connector (a fixture's or a device's) or is an open end (to the sewer, a vent through the roof, an
+indirect waste line over its receptor, a cleanout to be capped). Two edges at a node make an elbow (or, in line,
+a transition where the size changes); three a tee.
+
+Systems
+    grease    grease waste below the slab: floor sinks (each with a P-trap) and the mop sink on a 4" combination
+              waste and vent pipe (IPC 912) to the gravity grease interceptor outside, then to the sewer
+    san       hand sinks: trap arm into the wall, sanitary tee (vent up, waste down), 2" below the slab to a 3"
+              drain that joins the interceptor's outlet line outside (non-grease waste bypasses the GGI)
+    indirect  3-comp bowls (each on its own), dump / prep sink, ice bin: down to 2x pipe dia above the floor
+              sink rim (IPC 802.3.1); water heater relief and condensate to the mop sink
+    vent      CWV dry vents at the upstream ends, hand sink vents, a header above the ceiling, one VTR
+    cw / hw   from the water service and the tankless heater above the mop sink: mains above the ceiling
+              around the room, drops in the walls to every fixture
+    gas       from the meter: main above the ceiling (or below the slab), riser in the wall with a sediment trap, manifold behind
+              the cook line, the water heater (IFGC 402.4 sizing, 408.4 sediment traps)
+    exhaust   hood collar straight up to the upblast fan (grease duct, no traps, IMC 506.3)
+    mua       makeup air unit to the hood's front-face supply plenum (or ceiling diffusers)
+    cool_sup / cool_ret   kitchen rooftop unit supply to the diffusers, return from the grilles
+"""
+
+import math
+import time
+
+from commkitchen import catalog as C
+from commkitchen import famspecs as FS
+from commkitchen import sprites as S
+
+PIPE, DUCT = "pipe", "duct"
+SLOPE = 0.25 / 12.0          # 1/4" per ft (IPC 704.1; the CWV pipe 1/2" per ft max)
+# layers above the ceiling (centrelines, for a 72" plenum; scaled down in a lower one): ducts low, pipes high
+DUCT_Z = {"cool_sup": 9.0, "cool_ret": 27.0, "mua": 47.0}
+PIPE_Z = {"vent": 60.0, "cw": 63.0, "hw": 66.0, "gas": 69.0}
+PLENUM = 72.0
+SIDE_IN = 18.0               # a vertical drop enters a sloped drain from the side, this far off it (a tee takes a
+                             # branch square to the run only: a drop straight into the top of a sloped pipe is not)
+RING = {"cw": 4.0, "hw": 8.0, "gas": 12.0, "vent": 16.0}          # main offset from the wall faces
+TOL = 0.05
+
+
+class Net(object):
+    def __init__(self, key, system, kind, label):
+        self.key, self.system, self.kind, self.label = key, system, kind, label
+        self.pts = []
+        self.edges = []             # [a, b, dia, role]
+        self.attach = {}            # node -> [("port", inst_index, conn_index) | ("dev", dev_index, conn_index)]
+        self.ends = {}              # node -> "open" | "cap" | "air gap"  (+ label)
+        self.labels = {}
+
+    def node(self, p):
+        x, y, z = p
+        i = 0
+        for q in self.pts:
+            if -TOL < x - q[0] < TOL and -TOL < y - q[1] < TOL and -TOL < z - q[2] < TOL:
+                return i
+            i += 1
+        self.pts.append((float(x), float(y), float(z)))
+        return i
+
+    def path(self, pts, dia, role=""):
+        idx = [self.node(p) for p in pts]
+        for a, b in zip(idx, idx[1:]):
+            if a != b:
+                self.edges.append([a, b, float(dia), role])
+        return idx
+
+    def attach_to(self, p, ref):
+        n = self.node(p)
+        self.attach.setdefault(n, []).append(ref)
+        return n
+
+    def end(self, p, kind, label=u""):
+        n = self.node(p)
+        self.ends[n] = kind
+        if label:
+            self.labels[n] = label
+        return n
+
+    def length(self):
+        return sum([_dist(self.pts[a], self.pts[b]) for a, b, _d, _r in self.edges])
+
+class Device(object):
+    """A family the network runs through (P-trap). origin / facing as sprites.base_of gives them."""
+
+    def __init__(self, family, base, ports, label=u""):
+        self.family, self.base, self.ports, self.label = family, base, ports, label
+
+
+class MepPlan(object):
+    def __init__(self):
+        self.nets = []
+        self.devices = []
+        self.moves = {}             # inst index -> z offset (grease interceptor depth)
+        self.notes = []
+        self.slots = {}             # wall -> [(along, radius)] of vertical pipes in the wall
+        self.fixed = {}             # (inst index, system) -> along of its riser, reserved first
+        self.jogs = {}              # wall -> [(a0, a1, z, radius)] riser jogs in the wall
+        self.bands = {}             # wall -> [(a0, a1)] kept free of risers (the gas manifold behind the line)
+        self.data = {}              # numbers the rules check
+
+    def net(self, key):
+        for n in self.nets:
+            if n.key == key:
+                return n
+        return None
+
+
+def _dist(p, q):
+    x, y = p[0] - q[0], p[1] - q[1]
+    z = p[2] - q[2] if len(p) > 2 and len(q) > 2 else 0.0          # (u, v): in plan
+    return math.sqrt(x * x + y * y + z * z)
+
+
+# ---------------------------------------------------------------------------
+# Ports: every connector of every placed family, in room coordinates
+# ---------------------------------------------------------------------------
+def inst_ports(sc, cfg, specs=None, t_wall=6.0, roof=None):
+    """{inst index: [(system, dia, (u, v, z), (du, dv, dz), conn index)]}"""
+    specs = specs or FS.cached_specs()
+    out = {}
+    for k, it in enumerate(sc.insts):
+        sp = specs.get(it.family)
+        if sp is None:
+            continue
+        real = getattr(it, "ports", None)            # read from the model: where its connectors really are
+        if real and not getattr(it, "changed", False) and it.eq.mount != C.BURIED:
+            out[k] = list(real)
+            continue
+        base = S.base_of(it, sc.W, sc.D, cfg.ceiling_h, roof, t_wall)
+        lst = []
+        for ci, (system, dia, pos, nrm) in enumerate(FS.spec_ports(sp)):
+            lst.append((system, dia, S.local_to_room(base, pos[0], pos[1], pos[2]), S.local_dir(base, nrm), ci))
+        out[k] = lst
+    return out
+
+
+def _wall_xy(wall, u, v, W, D):
+    """Room (u, v) -> (along, depth from the face of `wall`)."""
+    if wall == "back":
+        return u, v
+    if wall == "front":
+        return u, D - v
+    if wall == "left":
+        return v, u
+    return v, W - u
+
+
+def _wp(wall, a, y, W, D):
+    return S.wall_point(wall, a, y, W, D)
+
+
+# ---------------------------------------------------------------------------
+# Ring mains above the ceiling (water, gas, vent)
+# ---------------------------------------------------------------------------
+class Ring(object):
+    """A rectangle inside the wall faces (offset per wall: back, right, front, left), walked back -> right ->
+    front -> left from the back-left corner. s = distance along it."""
+
+    def __init__(self, W, D, offs):
+        self.W, self.D = W, D
+        self.ob, self.orr, self.of, self.ol = offs["back"], offs["right"], offs["front"], offs["left"]
+        self.lb = W - self.ol - self.orr
+        self.lr = D - self.ob - self.of
+        self.P = 2 * (self.lb + self.lr)
+
+    def off(self, wall):
+        return {"back": self.ob, "right": self.orr, "front": self.of, "left": self.ol}[wall]
+
+    def s_of(self, wall, a):
+        W, D = self.W, self.D
+        if wall == "back":
+            return min(max(a, self.ol), W - self.orr) - self.ol
+        if wall == "right":
+            return self.lb + min(max(a, self.ob), D - self.of) - self.ob
+        if wall == "front":
+            return self.lb + self.lr + (W - self.orr - min(max(a, self.ol), W - self.orr))
+        return 2 * self.lb + self.lr + (D - self.of - min(max(a, self.ob), D - self.of))
+
+    def line_pt(self, wall, a):
+        """The ring's line along `wall` at `along` a (may lie past a corner)."""
+        if wall == "back":
+            return (a, self.ob)
+        if wall == "front":
+            return (a, self.D - self.of)
+        if wall == "left":
+            return (self.ol, a)
+        return (self.W - self.orr, a)
+
+    def pt(self, s):
+        s %= self.P
+        W, D = self.W, self.D
+        if s <= self.lb:
+            return (self.ol + s, self.ob)
+        s -= self.lb
+        if s <= self.lr:
+            return (W - self.orr, self.ob + s)
+        s -= self.lr
+        if s <= self.lb:
+            return (W - self.orr - s, D - self.of)
+        s -= self.lb
+        return (self.ol, D - self.of - s)
+
+    def corners(self):
+        return [0.0, self.lb, self.lb + self.lr, 2 * self.lb + self.lr]
+
+    def tree(self, s0, targets):
+        """Paths from s0 to every target s along the shorter way: [(direction, [s values])]."""
+        cw, ccw = [], []
+        for t in targets:
+            d = (t - s0) % self.P
+            if d <= self.P - d:
+                cw.append(d)
+            else:
+                ccw.append(self.P - d)
+        out = []
+        for sign, ds in ((1, cw), (-1, ccw)):
+            if not ds or max(ds) < 1e-6:
+                continue
+            ext = max(ds)
+            stops = set([0.0] + ds)
+            for c in self.corners():
+                d = ((c - s0) * sign) % self.P
+                if 1e-6 < d < ext - 1e-6:
+                    stops.add(d)
+            out.append((sign, sorted(stops)))
+        return out
+
+
+def ring_offsets(sc, key, obstacles, t_wall=6.0):
+    """Per-wall offset of a ring main: RING[key] from the wall face, pushed into the room past vertical
+    obstacles (the grease duct) that stand within its band, keeping the rings' order."""
+    base = RING[key] + sc._tweak.get("ring_" + key, 0)
+    out = {}
+    for wall in S.WALLS:
+        o = base
+        for (u, v, r) in obstacles:
+            a, y = _wall_xy(wall, u, v, sc.W, sc.D)
+            if 0.0 <= a <= S.wall_len(wall, sc.W, sc.D) and y - r < RING["vent"] + 6.0:
+                o = max(o, y + r + 3.0 + (base - RING["cw"]))
+        out[wall] = o
+    return out
+
+
+def ring_offsets_for(sc, sys_key, obstacles, items, main_dia):
+    """ring_offsets, then: a riser just past (or just short of) a corner of the ring would get a link from the
+    corner too short for two fittings, so the ring's run along the side wall moves to meet it or out of its way
+    (each layer sits at its own height). items: [(wall, along, dia)]."""
+    W, D = sc.W, sc.D
+    offs = ring_offsets(sc, sys_key, obstacles)
+    for wall, a, dia in items:
+        need = fit_len(main_dia) + fit_len(dia) + 1.0
+        L = S.wall_len(wall, W, D)
+        lo_w, hi_w = ("left", "right") if wall in ("back", "front") else ("back", "front")
+        for side, o in ((lo_w, offs[lo_w] - a), (hi_w, a - (L - offs[hi_w]))):
+            if TOL < o < need:
+                offs[side] += need - o              # past the corner: the run moves out of its way
+            elif -need < o < -TOL:
+                offs[side] += -o                    # just short of it: the run meets it at the corner
+    return offs
+
+
+def ring_net(net, sc, sys_key, z, source_pts, source_wall, source_a, drops, main_dia, obstacles=(), slots=None):
+    """Main around the ring from the source to each drop; drops: [(wall, a, path, dia[, role])], each path starting
+    in the wall plane at height z and going to the consumer. The ring point is joined square to the drop: past a
+    corner, the ring line runs on to it."""
+    W, D = sc.W, sc.D
+    rg = Ring(W, D, ring_offsets_for(sc, sys_key, obstacles, [(source_wall, source_a, main_dia)] +
+                                     [(d[0], d[1], d[3]) for d in drops], main_dia))
+
+    def link(wall, a, start):
+        s = rg.s_of(wall, a)
+        lu, lv = rg.line_pt(wall, a)
+        ru, rv = rg.pt(s)
+        pts = [(ru, rv, z)]
+        if abs(lu - ru) > TOL or abs(lv - rv) > TOL:
+            pts.append((lu, lv, z))
+        if _dist(pts[-1], start) > TOL:
+            pts.append(start)
+        return s, pts
+    s0, lead = link(source_wall, source_a, source_pts[-1])
+    net.path(source_pts + list(reversed(lead)), main_dia, "main")
+    links = _spread_links(rg, s0, [link(d[0], d[1], d[2][0]) for d in drops], z, 2.0 * fit_len(main_dia),
+                          drops, slots)
+    for sign, stops in rg.tree(s0, [s for s, _p in links]):
+        pts = [rg.pt(s0 + sign * d) for d in stops]
+        net.path([(p[0], p[1], z) for p in pts], main_dia, "main")
+    for d, (s, pts) in zip(drops, links):
+        net.path(pts + d[2][1:], d[3], d[4] if len(d) > 4 else "branch")
+    return rg
+
+
+def _spread_links(rg, s0, links, z, gap, drops=(), slots=None):
+    """Junctions on the ring at least `gap` apart and off the corners: a crowded one moves along the ring and
+    its link turns square to reach the drop."""
+    used = [s0] + list(rg.corners())
+    out = []
+    for n_l, (s, pts) in enumerate(links):
+        start = pts[-1]
+        corner = [c for c in rg.corners() if min(abs(s - c), rg.P - abs(s - c)) < 1e-6]
+        if corner and corner[0] in used:
+            # a drop past (or at) the corner: the ring runs straight on to it (a tee at the corner)
+            used.remove(corner[0])
+        ok = all(min(abs(s - u), rg.P - abs(s - u)) >= gap for u in used)
+        if ok:
+            used.append(s)
+            out.append((s, pts))
+            continue
+        best = None
+        wall, a = (drops[n_l][0], drops[n_l][1]) if n_l < len(drops) else (None, None)
+        for k in range(1, 40):
+            for sg in (1, -1):
+                c = (s + sg * k * gap / 2.0) % rg.P
+                if not all(min(abs(c - u), rg.P - abs(c - u)) >= gap for u in used):
+                    continue
+                if wall is not None and slots is not None:
+                    ac = _wall_xy(wall, rg.pt(c)[0], rg.pt(c)[1], rg.W, rg.D)[0]
+                    if 0.0 < abs(ac - a) < gap:
+                        continue                   # the jog in the wall too short for its elbows
+                    lo, hi = min(a, ac) - 2.0, max(a, ac) + 2.0
+                    if any(lo < b < hi and abs(b - a) > 0.5 for b, _r, _z in slots.get(wall, [])):
+                        continue                   # the jog would cross another riser in the wall
+                best = c
+                break
+            if best is not None:
+                break
+        if best is None:
+            used.append(s)
+            out.append((s, pts))
+            continue
+        ru, rv = rg.pt(best)
+        horiz = abs(rg.pt(best + 0.5)[1] - rv) < 1e-6        # the ring runs along u here
+        mid = (ru, start[1], z) if horiz else (start[0], rv, z)
+        p2 = [(ru, rv, z)]
+        if _dist(mid, p2[0]) > TOL and _dist(mid, start) > TOL:
+            p2.append(mid)
+        p2.append(start)
+        used.append(best)
+        out.append((best, p2))
+    return out
+
+
+def slot(mp, wall, a, r, fixed=False, zlo=-1e9, jog_z=None):
+    """Reserve a vertical pipe's place in a wall: `a`, or the nearest place clear of the pipes already there and of
+    the bands kept free. The pipe runs from zlo up; when it moves, a jog in the wall at jog_z joins it back to `a`,
+    which must not cross another riser."""
+    got = mp.slots.setdefault(wall, [])
+    bands = mp.bands.get(wall, [])
+    a0 = a
+    if not fixed:
+        steps = [0.0]
+        for k in range(1, 31):
+            steps += [2.0 * k, -2.0 * k] if not mp.tweak.get("slot") else [-2.0 * k, 2.0 * k]
+        for d in steps:
+            if 0.0 < abs(d) < max(3.0 * r, 2.0 * fit_len(2.0 * r - 0.5) + 0.5):
+                continue                           # a jog too short for its two elbows
+            c = a0 + d
+            lo, hi = min(a0, c), max(a0, c)
+            ok = True
+            for b, rb, zb in got:
+                if abs(c - b) < r + rb + 2.0:
+                    ok = False
+                elif d and jog_z is not None and lo - r - rb - 1.0 < b < hi + r + rb + 1.0 and jog_z > zb - r - rb:
+                    ok = False
+                if not ok:
+                    break
+            if ok and any(b0 - r - 1.0 < c < b1 + r + 1.0 for b0, b1 in bands):
+                ok = False
+            if ok:
+                for j0, j1, jz, jr in mp.jogs.get(wall, []):     # another riser's jog crossing this one
+                    if j0 - r - jr - 1.0 < c < j1 + r + jr + 1.0 and zlo < jz + r + jr:
+                        ok = False
+                        break
+            if ok:
+                a = c
+                break
+        else:
+            mp.notes.append(u"No clear place in the {0} wall for a riser at {1:.0f}\"".format(wall, a0))
+    got.append((a, r, zlo))
+    if jog_z is not None and abs(a - a0) > TOL:
+        mp.jogs.setdefault(wall, []).append((min(a, a0), max(a, a0), jog_z, r))
+    return a
+
+
+def slot_drop(mp, wall, port, z_top, sc, t_wall, under=4.0, fixed=False, key=None, below=0.0):
+    """wall_drop with the riser at a free place in the wall (or the place reserved for `key`); `below`: the riser
+    runs on that far under its turn (a drip leg)."""
+    a, _y = _wall_xy(wall, port[2][0], port[2][1], sc.W, sc.D)
+    if key in mp.fixed:
+        a2 = mp.fixed[key]
+    else:
+        jz = port[2][2] - (under if port[3][2] < -0.7 else 0.0)
+        a2 = slot(mp, wall, a, port[1] / 2.0 + 0.25, fixed, zlo=jz - below, jog_z=jz)
+    return wall_drop(wall, port, z_top, sc.W, sc.D, t_wall, under, a2 - a)
+
+
+def wall_drop(wall, port, z_top, W, D, t_wall, under=4.0, shift=0.0):
+    """From the wall plane at z_top down to a fixture port: in the wall, then out to the port. A port facing down
+    (water heater) is reached from `under` inches below it. shift: move the riser along the wall (two risers at one
+    spot)."""
+    pu, pv, pz = port[2]
+    du, dv, dz = port[3]
+    a, _y = _wall_xy(wall, pu, pv, W, D)
+    wu, wv = _wp(wall, a, -t_wall / 2.0, W, D)
+    su, sv = _wp(wall, a + shift, -t_wall / 2.0, W, D)
+    if dz < -0.7:                                  # connector faces down: come up into it
+        zz = pz - under
+        pts = [(su, sv, z_top), (su, sv, zz)]
+        if shift:
+            pts.append((wu, wv, zz))
+        return pts + [(pu, pv, zz), (pu, pv, pz)]
+    pts = [(su, sv, z_top), (su, sv, pz)]
+    if shift:
+        pts.append((wu, wv, pz))
+    return pts + [(pu, pv, pz)]
+
+
+# ---------------------------------------------------------------------------
+# Plan
+# ---------------------------------------------------------------------------
+def level(mp, key):
+    """z of a layer above the ceiling."""
+    z = DUCT_Z.get(key, PIPE_Z.get(key))
+    return mp.ceiling + z * mp.scale
+
+
+MAX_TRIES = 60
+MIN_TRIES = 24
+BUDGET = 20.0                # seconds spent looking for a cleaner route before the best one so far is used
+
+
+GAS_FLOOR_Z = -7.5           # gas main below the slab, sleeved and vented (IFGC 404.8, 404.11), above the drains
+
+
+def gas_floor(cfg):
+    return getattr(cfg, "gas_route", "ceiling") == "floor"
+
+
+def plan(sc, cfg, t_wall=6.0, specs=None):
+    """The networks. The first routing is usually clean; when pipes clash or a piece is too short for its fittings,
+    other lines for the drains, risers, mains and services are tried one choice at a time, keeping what helps."""
+    tw = {}
+    t0 = time.time()
+    stop = getattr(cfg, "_stop", None)               # the window: a newer change came in
+
+    def late(n=0):
+        """Out of time - but the first tries always run: a slow computer gets the same kitchen."""
+        return (n >= MIN_TRIES and time.time() - t0 > BUDGET) or (stop is not None and stop())
+    best = _plan_once(sc, cfg, t_wall, specs, tw)
+    tries = 0
+    bad = problems(best, kinds=(DUCT,))
+    for key in ("rtu", "mua_unit"):                  # ducts that cross: the unit stands elsewhere on the roof
+        unit = sc.get(key)
+        if not bad or unit is None or unit.source != "plan":
+            continue
+        home = (unit.centre(), len(bad))
+        keep = home[0]
+        for at in getattr(unit, "alts", [])[:8]:
+            if late(tries + MIN_TRIES - 4):
+                break
+            _stand(unit, at, sc)
+            tries += 1
+            b2 = problems(_plan_once(sc, cfg, t_wall, specs, tw, pipes=False), kinds=(DUCT,))
+            if len(b2) < len(bad):
+                bad, keep = b2, at
+            if not bad:
+                break
+        _stand(unit, keep, sc)
+    if tries:
+        best = _plan_once(sc, cfg, t_wall, specs, tw)
+    first = best
+    bad = pipe_problems(best)
+    tries = 0
+    for _round in range(3):
+        improved = False
+        for knob in _knobs(bad):
+            for val in KNOBS[knob]:
+                if not bad or tries >= MAX_TRIES or late(tries):
+                    break
+                if tw.get(knob, 0) == val:
+                    continue
+                t2 = dict(tw)
+                t2[knob] = val
+                tries += 1
+                mp = _plan_once(sc, cfg, t_wall, specs, t2, ducts=False)
+                b2 = pipe_problems(mp, len(bad))
+                if len(b2) < len(bad):
+                    best, bad, tw, improved = mp, b2, t2, True
+        if not bad or not improved or tries >= MAX_TRIES:
+            break
+    if tries:                                        # the winner again, with the ducts found above
+        air = first
+        best = _plan_once(sc, cfg, t_wall, specs, tw, ducts=False)
+        best.nets += [n for n in air.nets if n.kind == DUCT]
+        best.notes += [n for n in air.notes if n not in best.notes and n in air.data.get("duct_notes", [])]
+        if "exhaust_len" in air.data:
+            best.data["exhaust_len"] = air.data["exhaust_len"]
+    best.data["tries"] = tries
+    best.t_wall = t_wall
+    return best
+
+
+def sizes(sc, cfg):
+    """The numbers of the first pipe routing (main sizes): no search for a cleaner one, no ducts."""
+    return _plan_once(sc, cfg, getattr(sc, "t_wall", None) or 6.0, None, {}, ducts=False).data
+
+
+KNOBS = {"spine": (1, 2, 3, 4, 5, 6, 8, 10, 12), "san": (1, 2, 3, 4, 6, 8, 12, 16), "slot": (1,), "cw_src": (1, -1, 2, -2, 3, -3),
+         "gas_src": (1, -1, 2, -2, 3, -3), "vtr": (3, 6, 10, 15, 20), "ring_cw": (3, 6, 9), "ring_hw": (3, 6, 9), "ring_gas": (3, 6, 9),
+         "ring_vent": (3, 6, 9, 14), "exit": (1, -1, 2, -2, 3, -3), "gi": (3, 6, 10, 15, 20)}
+
+
+def _knobs(bad):
+    """The choices worth changing for these problems, most direct first."""
+    txt = u" ".join(bad)
+    out = []
+    for word, ks in ((u"interceptor outlet", ("gi",)), (u"grease", ("spine", "exit", "san")), (u"san ", ("san", "spine", "exit")), (u"hw ", ("ring_hw", "slot")),
+                     (u"cw ", ("cw_src", "ring_cw", "slot")), (u"gas ", ("gas_src", "ring_gas", "slot")),
+                     (u"vent ", ("ring_vent", "vtr", "spine", "slot"))):
+        if word in txt:
+            out += [k for k in ks if k not in out]
+    return out or ["slot"]
+
+
+def _stand(unit, at, sc):
+    unit.y0 = at[1] - unit.d / 2.0
+    unit.relocate("back", at[0], sc.W, sc.D)
+
+
+def pipe_problems(mp, limit=None):
+    return problems(mp, kinds=(PIPE,), limit=limit) + mp.data.get("low", [])
+
+
+def _plan_once(sc, cfg, t_wall, specs, tweak, ducts=True, pipes=True):
+    from commkitchen import rules as R
+    mp = MepPlan()
+    mp.tweak = sc._tweak = tweak
+    W, D = sc.W, sc.D
+    roof = R.roof_h(cfg)
+    mp.ceiling, mp.roof = float(cfg.ceiling_h), roof
+    for it in sc.insts:
+        if it.eq.mount == C.BURIED:
+            it.zoff = 0.0
+    mp.scale = min(1.0, (roof - mp.ceiling) / PLENUM)
+    if mp.scale < 1.0:
+        mp.notes.append(u"Roof {0:.0f} in above the ceiling: ducts and pipes need about {1:.0f} in - check for "
+                        u"clashes".format(roof - mp.ceiling, PLENUM))
+    ports = inst_ports(sc, cfg, specs, t_wall, roof)
+    mp.data["ports"] = ports
+    obs = []
+    for k, it in enumerate(sc.insts):              # the grease duct stands in the plenum
+        if it.key == "hood":
+            for p in ports.get(k, []):
+                if p[0] == "ExhaustAir":
+                    obs.append((p[2][0], p[2][1], p[1] / 2.0))
+    mp.obstacles = obs
+    cook = [(k, it) for k, it in enumerate(sc.insts) if it.key in C.HOT_KEYS and it.eq.gas]
+    if cook:
+        w0 = cook[0][1].wall
+        al = [_wall_xy(w0, p[2][0], p[2][1], W, D)[0] for k, _i in cook for p in ports.get(k, []) if p[0] == FS.GAS]
+        if al:
+            mp.bands[w0] = [(min(al) - 2.0, max(al) + 8.0)]       # the manifold and its riser
+    # risers that cannot move (hand sink drain and supplies, the water heater's pipes) are reserved first
+    for k, it in enumerate(sc.insts):
+        if it.key not in ("hand_sink", "water_heater"):
+            continue
+        for p in ports.get(k, []):
+            if p[0] in ("DomesticColdWater", "DomesticHotWater", FS.GAS) or (p[0] == "Sanitary" and
+                                                                             it.key == "hand_sink"):
+                a, _y = _wall_xy(it.wall, p[2][0], p[2][1], W, D)
+                r = 1.25 if p[0] == "Sanitary" else p[1] / 2.0 + 0.25
+                zlo = -C.SAN_COVER - 3.0 if p[0] == "Sanitary" else p[2][2] - (9.5 if p[0] == FS.GAS else 6.0)
+                mp.fixed[(k, p[0])] = slot(mp, it.wall, a, r, fixed=True, zlo=zlo)
+    idx = dict((id(it), k) for k, it in enumerate(sc.insts))
+
+    def of(*keys):
+        return [(idx[id(i)], i) for i in sc.insts if i.key in keys]
+
+    def port(k, system, n=0):
+        got = [p for p in ports.get(k, []) if p[0] == system]
+        return got[n] if len(got) > n else None
+
+    if pipes and getattr(cfg, "plumbing", True):
+        _drains(mp, sc, cfg, of, port, t_wall)
+        _water(mp, sc, cfg, of, port, t_wall)
+    if pipes and getattr(cfg, "gas_pipe", True):
+        _gas(mp, sc, cfg, of, port, t_wall)
+    if ducts:
+        _ducts(mp, sc, cfg, of, port, roof)
+    for k, dz in mp.moves.items():
+        sc.insts[k].zoff = dz
+    return mp
+
+
+def get(sc, t_wall=None):
+    """The plan of a planned scene, made once (rules, the window and the builder share it); again for walls of
+    another thickness."""
+    got = getattr(sc, "_mep", None)
+    if got is None or (t_wall and abs(got.t_wall - t_wall) > 0.01):
+        got = plan(sc, sc.cfg, t_wall or getattr(sc, "t_wall", None) or 6.0)
+        sc._mep = got
+    return got
+
+
+# ---------------------------------------------------------------------------
+# Drains: indirect waste, grease (CWV) and sanitary below the slab, vents
+# ---------------------------------------------------------------------------
+def _drains(mp, sc, cfg, of, port, t_wall):
+    W, D = sc.W, sc.D
+    ind = Net("indirect", "san", PIPE, u"Indirect waste (air gap)")
+    mp.nets.append(ind)
+    gaps = []
+    # receptor slots over each floor sink's open half (several lines per sink)
+    slots = {}
+    for k, fs in of("floor_sink"):
+        cu, cv = fs.centre()
+        by = [i for i in sc.insts if i.key in fs.serves and i.eq.indirect]      # lined up with what drains into it
+        near_ = min(by, key=lambda i: _dist(i.centre(), (cu, cv))) if by else fs
+        nu, nv = S.wall_normal(near_.wall)
+        xu, xv = -nv, nu
+        sl = []
+        for row in (2.0, -1.5):
+            for x in (0.0, -3.0, 3.0):
+                sl.append((cu + x * xu + row * nu, cv + x * xv + row * nv))
+        slots[k] = sl
+    fs_of = {}
+    for k, fs in of("floor_sink"):
+        for key in fs.serves:
+            fs_of.setdefault(key, []).append(k)
+    lines = []
+    for k, it in of("three_comp", "prep_sink", "dump_sink", "ice"):
+        targets = fs_of.get(it.key) or []
+        if not targets:
+            continue
+        fk = min(targets, key=lambda f: _dist(sc.insts[f].centre(), it.centre()))
+        for p in sorted([p for p in mp.data["ports"].get(k, []) if p[0] == "Sanitary"],
+                        key=lambda p: (round(p[2][0], 1), round(p[2][1], 1))):
+            if not slots[fk]:
+                mp.notes.append(u"No room over the floor sink for the {0} drain".format(it.name))
+                break
+            # the free slot nearest this drain
+            jog = 2.0 * fit_len(p[1]) + 0.5              # a turn shorter than its two elbows cannot be made
+            short = lambda t: sum([1 for r in (abs(p[2][0] - t[0]), abs(p[2][1] - t[1])) if TOL < r < jog])
+            sl = min(slots[fk], key=lambda t: (short(t), _dist(t, p[2][:2])))
+            slots[fk].remove(sl)
+            lines.append({"k": k, "it": it, "p": p, "slot": sl, "gap": max(C.AIR_GAP_MIN, 2.0 * p[1]),
+                          "ice": it.key == "ice"})
+    _indirect_levels(lines)
+    for ln in lines:
+        k, it, p = ln["k"], ln["it"], ln["p"]
+        tu, tv = ln["slot"]
+        pu, pv, pz = p[2]
+        rz = ln["z"]
+        # the run falls 1/4" per ft to the receptor (IPC 704.1): level ln["z"] at its far end
+        r1, r2 = abs(pv - tv), abs(pu - tu)
+        top = rz + SLOPE * (r1 + r2)
+        if top > pz - 2.0:
+            rz -= top - (pz - 2.0)
+            top = pz - 2.0
+        pts = [(pu, pv, pz), (pu, pv, top)]
+        if r1 > TOL:
+            pts.append((pu, tv, rz + SLOPE * r2))
+        if r2 > TOL:
+            pts.append((tu, tv, rz))
+        if ln["ice"]:
+            gap = rz - p[1] / 2.0                  # open end over the sink, horizontal
+        else:
+            gap = ln["gap"]
+            pts.append((tu, tv, gap))
+        ind.path(pts, p[1], "indirect " + it.key)
+        ind.attach_to((pu, pv, pz), ("port", k, p[4]))
+        ind.end(pts[-1], "air gap", u"Air gap {0:.1f}\" over the floor sink".format(gap))
+        horiz = sum(_dist(a[:2], b[:2]) for a, b in zip(pts, pts[1:]))
+        gaps.append((it.name, gap, p[1], horiz, sum(_dist(a, b) for a, b in zip(pts, pts[1:]))))
+    # water heater relief + condensate into the mop sink (IPC 504.6, IMC 307.2)
+    for k, wh in of("water_heater"):
+        mops = of("mop_sink")
+        if not mops:
+            break
+        mk, mop = mops[0]
+        rim = mop.z1
+        for n, p in enumerate([p for p in mp.data["ports"].get(k, []) if p[0] == "Sanitary"]):
+            pu, pv, pz = p[2]
+            endz = rim + max(2.0 * p[1], C.AIR_GAP_MIN) + 1.0
+            ind.path([(pu, pv, pz), (pu, pv, endz)], p[1], "relief" if n == 0 else "condensate")
+            ind.attach_to((pu, pv, pz), ("port", k, p[4]))
+            inside = L_inside((pu, pv), mop.body)
+            ind.end((pu, pv, endz), "air gap", u"{0} over the mop sink".format(u"Relief" if n == 0 else u"Condensate"))
+            gaps.append((u"Water heater " + (u"relief" if n == 0 else u"condensate"), endz - rim, p[1], 0.0,
+                         pz - endz))
+            mp.data.setdefault("relief_over_mop", []).append(inside)
+    mp.data["indirect"] = gaps
+
+    # --- below the slab ---------------------------------------------------------------------------
+    wall = cfg.sewer_wall if cfg.sewer_wall in S.WALLS else "back"
+    gi = of("grease_int")
+    grease = Net("grease", "san", PIPE, u"Grease waste (CWV) to the interceptor")
+    san = Net("san", "san", PIPE, u"Sanitary (hand sinks)")
+    vent = Net("vent", "vent", PIPE, u"Vent")
+    mp.nets += [grease, san, vent]
+    a_exit = gi[0][1].along if gi else S.wall_len(wall, W, D) / 2.0
+    vent_risers = []                                 # (wall, a, z_from, dia) in the wall plane
+
+    # grease receptors: (plan point of the drop, z where the trap arm / tailpiece reaches it, dia, label)
+    rec = []
+    for k, fs in of("floor_sink", "mop_sink"):
+        p = port(k, "Sanitary")
+        if p is None:
+            continue
+        rec.append((k, fs, p))
+    trap_out = []
+    for k, it, p in rec:
+        pu, pv, pz = p[2]
+        a, y = _wall_xy(wall, pu, pv, W, D)
+        # trap arm toward the spine (decided below): store the trap; direction set after the spine depth
+        trap_out.append((k, it, p, a, y))
+    y_s = _spine_depth([t[4] for t in trap_out], _depth(wall, W, D), mp.tweak.get("spine", 0))
+    if mp.tweak.get("exit"):
+        Lx = S.wall_len(wall, W, D)
+        a_exit = min(max(a_exit + 24.0 * mp.tweak["exit"], 30.0), Lx - 30.0)
+    has_hs = bool(of("hand_sink"))
+    junctions = []
+    for k, it, p, a, y in trap_out:
+        pu, pv, pz = p[2]
+        sgn = 1.0 if y_s >= y else -1.0
+        # trap: inlet at the port, outlet TRAP_REACH toward the spine (perpendicular to the sewer wall)
+        nu, nv = _dir_toward(wall, sgn)
+        base = (pu, pv, pz, nu, nv)
+        mp.devices.append(Device(FS.TRAP_FAMILY, base, FS.spec_ports(trap_spec_cached()),
+                                 u"P-trap 3\" ({0})".format(it.name)))
+        di = len(mp.devices) - 1
+        grease.attach_to((pu, pv, pz), ("port", k, p[4]))
+        grease.attach_to((pu, pv, pz), ("dev", di, 0))
+        ou, ov, oz = S.local_to_room(base, 0.0, -FS.TRAP_REACH, -FS.TRAP_DROP)
+        grease.attach_to((ou, ov, oz), ("dev", di, 1))
+        oa, oy = _wall_xy(wall, ou, ov, W, D)
+        junctions.append({"k": k, "a": oa, "y": oy, "z_out": oz, "pt": (ou, ov, oz), "dia": 3.0, "name": it.name})
+    if junctions:
+        _slab_spine(mp, grease, sc, cfg, wall, y_s, a_exit, junctions, 4.0, 3.0, t_wall, vent_risers, cwv=True,
+                    gi=gi[0] if gi else None, port=port, top_margin=7.5 if has_hs else 0.0)
+
+    # hand sinks: trap arm into the wall, sanitary tee: vent up, waste down below the slab
+    hs = []
+    for k, h in of("hand_sink"):
+        p = port(k, "Sanitary")
+        if p is None:
+            continue
+        pu, pv, pz = p[2]
+        a, _y = _wall_xy(h.wall, pu, pv, W, D)
+        wu, wv = _wp(h.wall, a, -(t_wall / 2.0 + 1.0), W, D)
+        zt = pz                                       # a 3" trap arm, level: its tee takes it square
+        san.path([(pu, pv, pz), (wu, wv, zt)], p[1], "trap arm")
+        san.attach_to((pu, pv, pz), ("port", k, p[4]))
+        vent_risers.append((h.wall, a, (wu, wv, zt), 1.5, san))
+        ea, ey = _wall_xy(wall, wu, wv, W, D)
+        hs.append({"k": k, "a": ea, "y": ey, "z_out": zt, "pt": (wu, wv, zt), "dia": 2.0, "name": h.name,
+                   "drop_in_wall": True, "trap_arm": _dist((pu, pv), (wu, wv))})
+    if hs:
+        y2 = _san_depth(hs, junctions, y_s, _depth(wall, W, D), wall, mp.tweak.get("san", 0))
+        _slab_spine(mp, san, sc, cfg, wall, y2, a_exit, hs, 3.0, 2.0, t_wall, vent_risers, cwv=False,
+                    gi=gi[0] if gi else None, port=port, join=grease)
+    mp.data["hand_trap_arms"] = [(h["name"], h["trap_arm"]) for h in hs]
+    _vents(mp, vent, sc, cfg, vent_risers, t_wall)
+
+
+def _san_depth(hs, junctions, y_s, depth, wall, nth=0):
+    """Sanitary spine depth: near the hand sinks, 12"+ from the grease spine, outside the band the grease branches
+    cross (trap outlet to grease spine), and not on the line a side-wall hand sink's drain comes in on."""
+    y0 = sorted([h["y"] for h in hs])[len(hs) // 2]
+    side = [h["y"] for h in hs if h["y"] > 0.0]                 # drains coming in from a side wall
+    got = []
+    c = 8.0
+    while c <= depth - 8.0:
+        ok = not junctions or abs(c - y_s) >= 12.0
+        for j in junctions:
+            lo, hi = min(j["y"], y_s) - 4.0, max(j["y"], y_s) + 4.0
+            if lo < c < hi:
+                ok = False
+        if ok and any([abs(c - y) < 2.0 * fit_len(3.0) + 1.0 for y in side]):
+            ok = False
+        if ok or nth:                                # another try: any line, the good ones first
+            got.append((not ok, abs(c - y0), c))
+        c += 0.5
+    if got:
+        got.sort()
+        best = got[min(nth * 4, len(got) - 1)][2]
+    else:
+        best = y0
+        if junctions and abs(best - y_s) < 12.0:
+            best = y_s + 12.0 if y_s + 12.0 < depth - 6.0 else y_s - 12.0
+        best = min(max(best, 8.0), depth - 8.0)
+    return best
+
+
+def _indirect_levels(lines):
+    """Height of each indirect line's horizontal run, so no run crosses another line's drop: a line whose run passes
+    over another's air-gap drop runs above it; one passing under another's tailpiece runs below it."""
+    def route(ln):
+        pu, pv = ln["p"][2][0], ln["p"][2][1]
+        tu, tv = ln["slot"]
+        return [(pu, pv), (pu, tv), (tu, tv)]
+
+    def near(path, q, r):
+        for a, b in zip(path, path[1:]):
+            if _seg_dist(a + (0.0,), b + (0.0,), q + (0.0,), q + (0.0,)) < r:
+                return True
+        return False
+    below = dict((i, set()) for i in range(len(lines)))       # i must run above every line in below[i]
+    above = dict((i, set()) for i in range(len(lines)))
+    for i, a in enumerate(lines):
+        ra = route(a)
+        for j, b in enumerate(lines):
+            if i == j:
+                continue
+            r = (a["p"][1] + b["p"][1]) / 2.0 + 0.75
+            if near(ra[1:], b["slot"], r):
+                below[i].add(j)                             # a passes over b's drop to its sink
+            if near(ra[1:], b["p"][2][:2], r):
+                above[i].add(j)                             # a passes under b's tailpiece
+    for i in below:
+        for j in above[i]:
+            below[j].add(i)
+    done = {}
+    todo = list(range(len(lines)))
+    base = {}
+    for i, ln in enumerate(lines):
+        base[i] = 4.0 if ln["ice"] else ln["gap"] + 3.0
+    while todo:
+        ready = [i for i in todo if below[i] <= set(done)] or [todo[0]]
+        i = min(ready, key=lambda i: (not lines[i]["ice"], base[i]))
+        z = max([base[i]] + [done[j] + 3.0 for j in below[i] if j in done])
+        done[i] = z
+        todo.remove(i)
+    for i, ln in enumerate(lines):
+        ln["z"] = min(done[i], ln["p"][2][2] - 2.0)
+
+
+_TRAP = []
+
+
+def trap_spec_cached():
+    if not _TRAP:
+        _TRAP.append(FS.trap_spec(3.0))
+    return _TRAP[0]
+
+
+def L_inside(p, r):
+    return r[0] - TOL <= p[0] <= r[2] + TOL and r[1] - TOL <= p[1] <= r[3] + TOL
+
+
+def _depth(wall, W, D):
+    return D if wall in ("back", "front") else W
+
+
+def _dir_toward(wall, sgn):
+    """Room direction of increasing depth from `wall` (sgn +1) or toward it (-1)."""
+    nu, nv = S.wall_normal(wall)
+    return nu * sgn, nv * sgn
+
+
+def _spine_depth(ys, depth, nth=0):
+    """Spine depth from the sewer wall: short branches, and no trap outlet (9" toward the spine) ending beside it."""
+    reach = FS.TRAP_REACH
+    cands = set()
+    for y in ys:
+        for d in (SIDE_IN, SIDE_IN + 10.0, SIDE_IN + 14.0, SIDE_IN + 18.0, SIDE_IN + 24.0):
+            cands.add(y + reach + d)
+            cands.add(y - reach - d)
+    cands = [c for c in cands if 12.0 <= c <= depth - 12.0] or [min(max(sorted(ys)[len(ys) // 2], 12.0),
+                                                                     depth - 12.0)]
+    got = []
+    for c in sorted(cands):
+        cost = 0.0
+        for y in ys:
+            sgn = 1.0 if c >= y else -1.0
+            off = abs(c - (y + sgn * reach))
+            cost += off
+            if not (abs(off - SIDE_IN) < 0.01 or off >= SIDE_IN + 2.0 * fit_len(3.0) + 1.0):
+                cost += 1000.0                    # the drop lands SIDE_IN beside the spine
+        got.append((round(cost, 6), c))
+    got.sort()
+    return got[min(nth, len(got) - 1)][1]
+
+
+def frange(a, b, step):
+    n = int(abs(b - a) / step) + 1
+    return [a + (b - a) * t / float(n) for t in range(n + 1)]
+
+
+DWV = ("grease", "san", "vent")
+
+
+def fit_len(dia, kind=PIPE):
+    """Length a tee or elbow takes from the pipe at one end (Revit trims the pipe back by this)."""
+    return 1.25 * dia + 0.5 if kind == PIPE else 1.0 * dia + 1.0
+
+
+def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wall, vent_risers, cwv, gi, port,
+                join=None, top_margin=0.0):
+    """Below-slab drain: a spine parallel to the sewer wall at depth y_s falling one way (1/4" per ft) to its exit
+    end, branches into its side, the exit leg to the wall and outside to the interceptor (grease) or into the
+    interceptor's outlet line (sanitary). The upstream end: a floor cleanout straight on, and (CWV, IPC 912.3) the
+    dry vent off its side to the nearest side wall."""
+    W, D = sc.W, sc.D
+    L = S.wall_len(wall, W, D)
+    s = SLOPE
+    fm, fb = fit_len(main_dia), fit_len(br_dia)
+    gw = gi[1].w if gi else 0.0
+    if join is None:
+        a_out = a_exit
+    else:
+        # beside the interceptor, clear of the grease drops its line passes
+        drops_ = mp.data.get("grease_pts", [])
+        a_out = None
+        for k in range(0, 12):
+            for side in (1.0, -1.0) if a_exit < L / 2.0 else (-1.0, 1.0):
+                c = a_exit + side * (gw / 2.0 + 18.0 + 6.0 * k)
+                if 6.0 <= c <= L - 6.0 and all([abs(c - q[0]) >= 8.0 or q[1] > y_s + 6.0 for q in drops_]):
+                    a_out = c
+                    break
+            if a_out is not None:
+                break
+        if a_out is None:
+            a_out = min(max(a_exit + gw / 2.0 + 18.0, 6.0), L - 6.0)
+    js.sort(key=lambda j: j["a"])
+    gap = 2.0 * fm + 1.0                            # tee to tee
+    jog = 2.0 * fb + 1.0                            # elbow to elbow
+    # junctions inside the wall's length: the exit end needs room for its elbow, the upstream end for the cleanout
+    exit_lo = a_out <= sum([j["a"] for j in js]) / float(len(js))
+    b_ex = fm + 1.0 + gap
+    b_up = (gap + 2.0 * fit_len(2.0) + 2.0 if cwv else fm + 1.0) + gap     # cleanout run, the vent's wall turn
+    lo_b, hi_b = (b_ex, L - b_up) if exit_lo else (b_up, L - b_ex)
+    prev = None
+    for j in js:
+        ja = min(max(j["a"], lo_b), hi_b)
+        if prev is not None and ja - prev < gap:
+            ja = prev + gap
+        if 0.0 < abs(ja - j["a"]) < jog:
+            ja = j["a"] + (jog if ja > j["a"] else -jog)
+        j["ja"] = ja
+        prev = ja
+    nxt = None
+    for j in reversed(js):                          # back inside the far end, keeping the spacing
+        lim = hi_b if nxt is None else nxt - gap
+        if j["ja"] > lim:
+            j["ja"] = lim
+            if 0.0 < abs(j["ja"] - j["a"]) < jog and j["a"] - jog <= lim:
+                j["ja"] = min(j["a"] - jog, lim) if j["ja"] < j["a"] else j["ja"]
+        nxt = j["ja"]
+    if js[0]["ja"] < lo_b - 0.5 or (len(js) > 1 and min([b["ja"] - a["ja"] for a, b in zip(js, js[1:])]) < gap - 0.5):
+        mp.notes.append(u"{0}: {1} branches crowd a {2:.0f}\" spine - check the fittings".format(net.label, len(js), L))
+    alongs = [j["ja"] for j in js]
+    lo_e = min(alongs) - gap
+    hi_e = max(alongs) + gap
+
+    def z_for(e_x, e_up):
+        """Invert at the wall face for an exit at e_x: every branch falls to the spine, and the far end has cover."""
+        def run(a, y=None):
+            return abs(a - e_x) + y_s + (abs(y - y_s) if y is not None else 0.0)
+        need = []
+        for j in js:
+            n = j["z_out"] - s * (run(j["ja"], j["y"]) + abs(j["ja"] - j["a"]))
+            if not j.get("drop_in_wall"):
+                n -= 2.0 * fb + 1.0 + s * SIDE_IN     # room for the drop between its elbow and its side entry
+            need.append(n)
+        return clear_branches(min(need + [-C.SAN_COVER - main_dia / 2.0 - top_margin - s * (run(e_up) + SIDE_IN)]), e_x)
+
+    cb = br_dia / 2.0 + 2.0 + 1.5
+    over = []                                       # (junction, length past it, grease pipe) where a branch passes one
+
+    def find_over():
+        grz = [q for q in mp.data.get("grease_pts", []) if len(q) > 3]
+        for j in js:
+            if not j.get("drop_in_wall"):
+                continue
+            side = abs(j["y"] - y_s)
+            pts = [(j["ja"], yy, abs(yy - y_s)) for yy in frange(j["y"], y_s, 2.0)]
+            pts += [(aa, j["y"], side + abs(aa - j["ja"])) for aa in frange(j["a"], j["ja"], 2.0)]
+            for pa, py, ex in pts:
+                for q in grz:
+                    if -5.0 < q[0] - pa < 5.0 and -5.0 < q[1] - py < 5.0:
+                        over.append((j["ja"], ex, q[2] - cb, q[3] + cb))
+    if join is not None:
+        find_over()
+        over = list(set(over))
+
+    def clear_branches(zw, e_x):
+        """Side-wall branches under the slab cross the grease pipes over them with room, or pass under them."""
+        for _it in range(4):
+            low = zw
+            for ja, ex, q2, q3 in over:
+                fall = s * (abs(ja - e_x) + y_s + ex)
+                if q2 < zw + fall < q3 and q2 - fall < low:
+                    low = q2 - fall
+            if low >= zw - 1e-6:
+                break
+            zw = low
+        return zw
+    clr = main_dia / 2.0 + 2.0 + 1.0            # pipe radii (grease up to 4 in.) and a gap
+    busy = []
+    if join is not None:
+        busy = [q for q in mp.data.get("grease_pts", []) if len(q) > 3]
+        for j in js:                                # its own branches coming in from a side wall
+            if j.get("drop_in_wall") and j["y"] < y_s:
+                busy += [(a, j["y"], -1e9, 1e9) for a in frange(j["a"], j["ja"], 4.0)]
+        busy = list(set([(q[0], s * q[1], q[2] - clr, q[3] + clr) for q in busy if q[1] <= y_s + 6.0]))
+
+    def hits(e_x, zw, near=None):
+        """What the exit leg at e_x, invert zw at the wall, would run into, of the grease pipes and its own branches:
+        [(along, fall to the wall, lowest, highest clear centreline)]."""
+        return [q for q in (busy if near is None else near) if -8.0 < q[0] - e_x < 8.0 and q[2] < zw + q[1] < q[3]]
+
+    def settle(e, zw):
+        """The highest invert at the wall, at or below zw, whose exit leg at e passes clear of the grease pipes."""
+        near = [q for q in busy if -8.0 < q[0] - e < 8.0]
+        for _it in range(30):
+            hs_ = hits(e, zw, near)
+            if not hs_:
+                break
+            if min([q[2] for q in hs_]) < -1e8:
+                return zw - 1000.0                  # its own branch is in the way at any depth: not this exit
+            zw = min([q[2] - q[1] for q in hs_])
+        return zw
+    pick = None
+    if join is not None:
+        # the exit leg runs from the spine to the wall and outside: between, over or under the grease pipes - the
+        # exit that needs the least lowering, then the nearest
+        cands = []
+        ga_j = mp.data["ggi_join"][1] if "ggi_join" in mp.data else None
+        two = 2.0 * (1.36 * main_dia + 0.5) + 6.0      # the last turn to the outlet line: an elbow and a reducing tee
+        for k in range(0, 40):
+            for e, up in ((lo_e - 4.0 * k, hi_e), (hi_e + 4.0 * k, lo_e)):
+                if fm + 1.0 <= e <= L - fm - 1.0:
+                    z0 = z_for(e, up)
+                    z1 = settle(e, z0)
+                    if z1 < z0 - 500.0:
+                        continue
+                    tight = ga_j is not None and TOL < abs(e - ga_j) < two
+                    cands.append((round((z0 - z1) / 2.0) + (4 if tight else 0), k, abs(e - a_out), e, z1, z0 - z1 > 1.0))
+        if cands:
+            best = min(cands)
+            e = best[3]
+            if e <= lo_e + TOL:
+                lo_e = e
+            else:
+                hi_e = e
+            a_out = e
+            pick = best
+    if (exit_lo if join is None else abs(lo_e - a_out) <= abs(hi_e - a_out)):
+        e_x, e_up, dirn = lo_e, hi_e, 1.0
+    else:
+        e_x, e_up, dirn = hi_e, lo_e, -1.0
+
+    def run(a, y=None):                             # pipe length from (a, y) to the wall face at the exit
+        return abs(a - e_x) + y_s + (abs(y - y_s) if y is not None else 0.0)
+    z_wall = z_for(e_x, e_up)
+    low = False
+    if pick is not None and pick[3] == e_x and pick[4] < z_wall - 0.01:
+        z_wall = pick[4]
+        low = pick[5]
+    elif hits(e_x, z_wall):
+        z_low = settle(e_x, z_wall)
+        low = z_low > z_wall - 500.0
+        z_wall = z_low if low else z_wall
+    if low:
+        z_wall = clear_branches(z_wall, e_x)
+        mp.notes.append(u"{0}: the drain runs under the grease piping - check the depth".format(net.label))
+
+    def zs(a):
+        return z_wall + s * run(a)
+
+    def P(a, y, z):
+        u, v = _wp(wall, a, y, W, D)
+        return (u, v, z)
+    stops = sorted(set([e_x, e_up] + alongs))
+    net.path([P(a, y_s, zs(a)) for a in stops], main_dia, "spine")
+    if join is None:
+        mp.data.setdefault("grease_pts", []).extend([(a, y_s, zs(a), zs(a)) for a in frange(stops[0], stops[-1], 4.0)])
+    drops = []
+    # jogs along the spine at the drop line: one whose jog passes over another's branch runs on a line further out
+    lvl = 2.0 * fb + 1.0
+    for j in js:
+        j["k"] = 0
+    trap = [j for j in js if not j.get("drop_in_wall")]
+    for j in trap:
+        # the side of the spine its drop stands on: its own, unless its trap sits too close to the spine for the
+        # drop's elbows - then the trap arm crosses over the spine and drops on the far side
+        off = abs(j["y"] - y_s)
+        own = -1.0 if j["y"] < y_s else 1.0
+        close = not (abs(off - SIDE_IN) < 0.01 or off >= SIDE_IN + 2.0 * fb + 1.0)
+        j["side"] = -own if close else own
+        j["flip"] = close
+    for _it in range(len(trap)):
+        for i in trap:
+            for j in trap:
+                if i is j or i["side"] != j["side"] or abs(j["ja"] - j["a"]) < TOL:
+                    continue
+                if min(j["a"], j["ja"]) - fb <= i["a"] <= max(j["a"], j["ja"]) + fb and j["k"] <= i["k"]:
+                    j["k"] = i["k"] + 1
+    for j in trap:
+        while j["k"] and not j["flip"] and SIDE_IN + j["k"] * lvl > abs(j["y"] - y_s) - TOL:
+            j["k"] -= 1                             # no room before its trap: stays on the drop line
+    for j in js:
+        zj = zs(j["ja"])
+        dy = j["y"] - y_s
+        ou, ov, oz = j["pt"]
+        pts = [(ou, ov, oz)]
+        if j.get("drop_in_wall"):
+            zb = zj + s * (abs(dy) + abs(j["ja"] - j["a"]))
+            if oz - zb > 0.25:
+                pts.append((ou, ov, zb))               # down in the wall, then out under the slab
+            if abs(j["ja"] - j["a"]) > TOL:
+                pts.append(P(j["ja"], j["y"], zj + s * abs(dy)))
+            pts.append(P(j["ja"], y_s, zj))
+            drop = oz - zb
+        else:
+            # trap arm (1/4" per ft) to beside the spine, a vertical drop (CWV: IPC 912.2.1), into its side
+            yd = y_s + j["side"] * (SIDE_IN + j["k"] * lvl)
+            z1 = oz
+            if abs(yd - j["y"]) > TOL:
+                z1 = oz - s * abs(yd - j["y"])
+                pts.append(P(j["a"], yd, z1))
+            if abs(j["ja"] - j["a"]) > TOL:
+                z1 -= s * abs(j["ja"] - j["a"])
+                pts.append(P(j["ja"], yd, z1))
+            zl = zj + s * abs(yd - y_s)
+            pts.append(P(j["ja"], yd, zl))
+            pts.append(P(j["ja"], y_s, zj))
+            drop = z1 - zl
+            busy = mp.data.setdefault("grease_pts", [])
+            for q0, q1 in zip(pts, pts[1:]):           # the branch in plan, every 4"
+                a0, y0 = _wall_xy(wall, q0[0], q0[1], W, D)
+                a1, y1 = _wall_xy(wall, q1[0], q1[1], W, D)
+                n = int(max(abs(a1 - a0), abs(y1 - y0)) / 4.0) + 1
+                busy += [(a0 + (a1 - a0) * t / float(n), y0 + (y1 - y0) * t / float(n),
+                          min(q0[2], q1[2]), max(q0[2], q1[2])) for t in range(n + 1)]
+        net.path(pts, br_dia, "branch")
+        drops.append((j["name"], drop))
+    mp.data.setdefault("drops", []).extend([(net.key,) + d for d in drops])
+    # upstream end
+    depth = _depth(wall, W, D)
+    ze = zs(e_up)
+    ce = e_up + dirn * (2.0 * fm + 1.0)
+    if cwv:
+        # the cleanout runs straight on and up to the floor; the dry vent leaves the side (a branch of the tee)
+        net.path([P(e_up, y_s, ze), P(ce, y_s, ze + s * abs(ce - e_up)), P(ce, y_s, -0.5)], main_dia, "cleanout")
+        net.end(P(ce, y_s, -0.5), "cap", u"Floor cleanout (IPC 708.1.1)")
+        mp.data.setdefault("grease_pts", []).extend([(a, y_s, ze, ze) for a in frange(e_up, ce, 4.0)])
+        mp.data["grease_pts"].append((ce, y_s, ze, -0.5))
+        sd = 1.0 if y_s < depth / 2.0 else -1.0
+        yc = y_s + sd * SIDE_IN
+        lo_end = dirn > 0 and False or e_up < e_x
+        ea = -t_wall / 2.0 if lo_end else L + t_wall / 2.0
+        if wall in ("back", "front"):
+            side = "left" if lo_end else "right"
+        else:
+            side = "back" if lo_end else "front"
+        z1 = ze + s * SIDE_IN
+        z_end = z1 + s * abs(ea - e_up)
+        pts = [P(e_up, y_s, ze), P(e_up, yc, z1), P(ea, yc, z_end)]
+        vu, vv, _z = pts[-1]
+        sa, _sy = _wall_xy(side, vu, vv, W, D)
+        sa2 = slot(mp, side, sa, 1.25, jog_z=z_end)
+        if abs(sa2 - sa) > TOL:
+            z_end += s * abs(sa2 - sa)
+            vu, vv = _wp(side, sa2, -t_wall / 2.0, W, D)
+            pts.append((vu, vv, z_end))
+        net.path(pts, 2.0, "cwv vent")
+        for q0, q1 in zip(pts, pts[1:]):
+            a0, y0 = _wall_xy(wall, q0[0], q0[1], W, D)
+            a1, y1 = _wall_xy(wall, q1[0], q1[1], W, D)
+            n = int(max(abs(a1 - a0), abs(y1 - y0)) / 4.0) + 1
+            mp.data.setdefault("grease_pts", []).extend([
+                (a0 + (a1 - a0) * t / float(n), y0 + (y1 - y0) * t / float(n), min(q0[2], q1[2]), max(q0[2], q1[2]))
+                for t in range(n + 1)])
+        vent_risers.append((side, sa2, (vu, vv, z_end), 2.0, net))
+    else:
+        net.path([P(e_up, y_s, ze), P(e_up, y_s, -0.5)], main_dia, "cleanout")
+        net.end(P(e_up, y_s, -0.5), "cap", u"Floor cleanout (IPC 708.1.1)")
+    mp.data.setdefault("spines", []).append((net.key, main_dia, y_s, z_wall, s, len(js)))
+    # exit leg to the wall and outside
+    zo = z_wall - s * t_wall
+    out0 = P(e_x, -t_wall, zo)
+    if join is None or "ggi_join" not in mp.data:
+        net.path([P(e_x, y_s, zs(e_x)), out0], main_dia, "building drain")
+        if join is None:
+            mp.data.setdefault("grease_pts", []).extend([(e_x, y, zs(e_x) - s * (y_s - y), zs(e_x) - s * (y_s - y))
+                                                         for y in frange(y_s, 0.0, 4.0)])
+    if join is None and gi is not None:
+        gk, g = gi
+        gp = port(gk, "Sanitary", 0)
+        gq = port(gk, "Sanitary", 1)
+        if gp is None:
+            return
+        ga_in, gy_in = _wall_xy(wall, gp[2][0], gp[2][1], W, D)
+        co_y = -(t_wall + 24.0)
+        mp.data["ggi_co_y"] = co_y
+        zco = zo - s * 24.0
+        far = abs(gy_in - co_y) + abs(ga_in - e_x)
+        sg = s + mp.tweak.get("gi", 0) / max(far, 1.0)    # steeper: the tank sits deeper, under the sanitary drain
+        z_in = zco - sg * far
+        dz = z_in - gp[2][2]                           # interceptor depth: its inlet at the drain invert
+        mp.moves[gk] = dz
+        gin = (gp[2][0], gp[2][1], z_in)
+        co = P(e_x, co_y, zco)
+        pts = [out0, co]
+        if abs(ga_in - e_x) > TOL:
+            pts.append(P(ga_in, co_y, zco - sg * abs(ga_in - e_x)))
+        pts.append(gin)
+        net.path(pts, main_dia, "building drain")
+        # two-way cleanout: straight on from the jog's run, up to grade
+        cl = max(SIDE_IN, 2.0 * fm + 1.0)
+        ca = e_x - cl if ga_in >= e_x else e_x + cl
+        cg = P(ca, co_y, -1.0)
+        net.path([co, P(ca, co_y, zco + sg * cl), cg], main_dia, "cleanout")
+        busy = mp.data.setdefault("grease_pts", [])
+        for a0, a1 in ((e_x, ca), (e_x, ga_in)):
+            n = int(abs(a1 - a0) / 4.0) + 1
+            busy += [(a0 + (a1 - a0) * t / float(n), co_y, min(zco, z_in), max(zco, z_in)) for t in range(n + 1)]
+        net.end(cg, "cap", u"Two-way cleanout at grade (IPC 708.1.11)")
+        net.attach_to(gin, ("port", gk, gp[4]))
+        mp.data["ggi_inlet_z"] = z_in
+        mp.data["ggi_depth"] = -dz
+        if gq is not None:
+            gout = (gq[2][0], gq[2][1], gq[2][2] + dz)
+            net.attach_to(gout, ("port", gk, gq[4]))
+            ga, gy = _wall_xy(wall, gout[0], gout[1], W, D)
+            jpt = P(ga, gy - 24.0, gout[2] - s * 24.0)
+            end = P(ga, gy - 72.0, gout[2] - s * 72.0)
+            net.path([gout, jpt, end], main_dia, "building sewer")
+            net.end(end, "open", u"To the building sewer / public main")
+            mp.data["ggi_join"] = (jpt, ga, gy - 24.0)
+    elif join is not None and "ggi_join" in mp.data:
+        jpt, ga, gy = mp.data["ggi_join"]
+        z1 = jpt[2] + s * abs(e_x - ga)
+        if z1 > zo - s * (abs(gy) - t_wall):
+            z1 = zo - s * (abs(gy) - t_wall)
+            mp.notes.append(u"Sanitary drain meets the interceptor outlet line lower than it: check the inverts")
+            mp.data["low"] = [u"san drain below the interceptor outlet"]
+        # down to the outlet line: a vertical drop outside the wall, or one straight fall when the drop is too short
+        # for its two elbows (a bend in slope alone makes no fitting)
+        yq = mp.data.get("ggi_co_y", -t_wall) - 14.0     # past the grease line outside the wall, then down
+        zq = z_wall + s * yq
+        zq2 = z1 + s * (abs(gy) + yq)
+        if zq - zq2 >= 2.0 * fm + 0.5 and abs(gy) > abs(yq) + 2.0 * fm:
+            net.path([P(e_x, y_s, zs(e_x)), P(e_x, yq, zq), P(e_x, yq, zq2), P(e_x, gy, z1), jpt], main_dia,
+                     "building drain")
+        else:
+            net.path([P(e_x, y_s, zs(e_x)), P(e_x, gy, z1), jpt], main_dia, "building drain")
+        mp.data.setdefault("joins", []).append((net.key, join.key, jpt))
+    else:
+        end = P(e_x, -(t_wall + 60.0), zo - s * 60.0)
+        net.path([out0, end], main_dia, "building drain")
+        net.end(end, "open", u"To the building sewer")
+
+
+def _vents(mp, vent, sc, cfg, risers, t_wall):
+    """Vent risers in the walls up to the header above the ceiling, header around the ring to one VTR."""
+    if not risers:
+        return
+    W, D = sc.W, sc.D
+    z = level(mp, "vent")
+    drops = []
+    for (wall, a, pt, dia, net) in risers:
+        u, v, zf = pt
+        if a is None:
+            a, _y = _wall_xy(wall, u, v, W, D)
+        # the riser belongs to the vent net: start at the drain's tee / turn-up point
+        drops.append((wall, a, [(u, v, z), (u, v, zf)], dia))
+    # VTR: on the ring, 10 ft+ from roof air intakes, nearest the risers' middle
+    rg = Ring(W, D, ring_offsets_for(sc, "vent", mp.obstacles, [(d[0], d[1], d[3]) for d in drops], 2.0))
+    intakes = [i.body for i in sc.insts if i.key in ("mua_unit", "rtu")]
+    got = []
+    s = 0.0
+    while s < rg.P:
+        p = rg.pt(s)
+        if any(min(abs(s - c), rg.P - abs(s - c)) < 12.0 for c in rg.corners()) or any(
+                min(abs(s - j), rg.P - abs(s - j)) < 2.0 * fit_len(2.0) + 1.0
+                for j in [rg.s_of(d[0], d[1]) for d in drops]):
+            s += 6.0
+            continue
+        dmin = min([_rect_pt(r, p) for r in intakes] or [999.0])
+        tot = sum(abs(((rg.s_of(w, a) - s + rg.P / 2.0) % rg.P) - rg.P / 2.0) for (w, a, _p, _d) in drops)
+        c = tot + (0.0 if dmin >= C.INTAKE_SEP else 10000.0 - dmin)
+        got.append((c, s))
+        s += 6.0
+    got.sort()
+    best = got[min(mp.tweak.get("vtr", 0), len(got) - 1)][1] if got else rg.P / 8.0
+    vu, vv = rg.pt(best)
+    roof = mp.roof
+    top = (vu, vv, roof + 12.0)
+    # source = VTR; ring_net draws source -> ring then the tree; the VTR riser is the "source path"
+    w_src = "left"                                     # the wall whose run of the ring the VTR stands on
+    for wall, lim in zip(("back", "right", "front"), (rg.lb, rg.lb + rg.lr, 2 * rg.lb + rg.lr)):
+        if best <= lim + 1e-6:
+            w_src = wall
+            break
+    a_src, _ = _wall_xy(w_src, vu, vv, W, D)
+    ring_net(vent, sc, "vent", z, [top, (vu, vv, z)], w_src, a_src, drops, 2.0, mp.obstacles, mp.slots)
+    vent.end(top, "open", u"Vent through roof, 12\" above (IPC 903.1); 3\" min through the roof")
+    mp.data["vtr"] = (vu, vv, min([_rect_pt(r, (vu, vv)) for r in intakes] or [999.0]))
+
+
+def _rect_pt(r, p):
+    du = max(r[0] - p[0], 0.0, p[0] - r[2])
+    dv = max(r[1] - p[1], 0.0, p[1] - r[3])
+    return math.sqrt(du * du + dv * dv)
+
+
+# ---------------------------------------------------------------------------
+# Domestic water
+# ---------------------------------------------------------------------------
+def _water(mp, sc, cfg, of, port, t_wall):
+    W, D = sc.W, sc.D
+    cw = Net("cw", "cw", PIPE, u"Domestic cold water")
+    hw = Net("hw", "hw", PIPE, u"Domestic hot water")
+    mp.nets += [cw, hw]
+    zc = level(mp, "cw")
+    zh = level(mp, "hw")
+    cdrops, hdrops = [], []
+    cload, hload = 0.0, 0.0
+    rows = []
+    heater_drop = {}
+    for k, wh in of("water_heater"):                     # the heater's pipes first: they sit tight under it
+        for system, z in (("DomesticHotWater", zh), ("DomesticColdWater", zc), (FS.GAS, level(mp, "gas"))):
+            p = port(k, system)
+            if p is not None:
+                heater_drop[system] = slot_drop(mp, wh.wall, p, z, sc, t_wall, 6.0 if system == FS.GAS else 4.0,
+                                                key=(k, system), below=3.5 if system == FS.GAS else 0.0)
+    for k, it in of("water_heater", "three_comp", "prep_sink", "dump_sink", "hand_sink", "mop_sink", "ice"):
+        for system, lst, z, net in (("DomesticColdWater", cdrops, zc, cw), ("DomesticHotWater", hdrops, zh, hw)):
+            p = port(k, system)
+            if p is None:
+                continue
+            if it.key == "water_heater" and system == "DomesticHotWater":
+                continue                                  # the heater's outlet is the hot main's source
+            wall = it.wall
+            path = heater_drop[system] if it.key == "water_heater" else slot_drop(mp, wall, p, z, sc, t_wall,
+                                                                                  key=(k, system))
+            a, _y = _wall_xy(wall, path[0][0], path[0][1], W, D)
+            lst.append((wall, a, path, max(p[1], 0.5) if it.key != "ice" else p[1]))
+            net.attach_to(p[2], ("port", k, p[4]))
+        f = C.WSFU.get(it.key)
+        if f:
+            cload += f[0]
+            hload += f[1]
+            rows.append((it.name, f))
+    # the heater's cold inlet carries the hot load
+    hgpm = C.wsfu_gpm(hload)
+    cgpm = C.wsfu_gpm(cload + hload)
+    c_main = C.copper_size(cgpm, C.V_COLD, 0.75)
+    h_main = C.copper_size(hgpm, C.V_HOT, 0.75)
+    if FS.GAS in heater_drop:
+        mp.data["heater_gas_drop"] = heater_drop[FS.GAS]
+    mp.data["water"] = {"cw_wsfu": cload, "hw_wsfu": hload, "cw_gpm": cgpm, "hw_gpm": hgpm, "cw_main": c_main,
+                        "hw_main": h_main, "rows": rows}
+    if cdrops:
+        wall = cfg.sewer_wall if cfg.sewer_wall in S.WALLS else "back"
+        gi = of("grease_int")
+        L = S.wall_len(wall, W, D)
+        a = (gi[0][1].along - gi[0][1].w / 2.0 - 30.0) if gi else L / 2.0
+        a = min(max(a + 24.0 * mp.tweak.get("cw_src", 0), 30.0), L - 30.0)
+        wu, wv = _wp(wall, a, -(t_wall + 12.0), W, D)
+        iu, iv = _wp(wall, a, 0.0, W, D)
+        src = [(wu, wv, zc), (iu, iv, zc)]
+        ring_net(cw, sc, "cw", zc, src, wall, a, cdrops, c_main, mp.obstacles, mp.slots)
+        cw.end((wu, wv, zc), "open", u"From the water service: meter, RPZ backflow preventer, main shutoff")
+    whs = of("water_heater")
+    if whs and hdrops:
+        k, wh = whs[0]
+        p = port(k, "DomesticHotWater")
+        if p is not None:
+            up = list(reversed(heater_drop["DomesticHotWater"]))     # port -> wall -> up
+            a, _y = _wall_xy(wh.wall, up[-1][0], up[-1][1], W, D)
+            ring_net(hw, sc, "hw", zh, up, wh.wall, a, hdrops, h_main, mp.obstacles, mp.slots)
+            hw.attach_to(p[2], ("port", k, p[4]))
+
+
+# ---------------------------------------------------------------------------
+# Gas
+# ---------------------------------------------------------------------------
+def _gas(mp, sc, cfg, of, port, t_wall):
+    W, D = sc.W, sc.D
+    gas = Net("gas", "gas", PIPE, u"Natural gas")
+    mp.nets.append(gas)
+    z = level(mp, "gas")
+    hood = sc.hood
+    cook = [(k, i) for k, i in of(*C.HOT_KEYS) if i.eq.gas and port(k, FS.GAS) is not None]
+    drops = []
+    loads = []
+    zman = 24.0
+    under = gas_floor(cfg) and bool(cook)            # the main comes up from below the slab behind the cook line
+    if cook:
+        wall = cook[0][1].wall
+        pp = []
+        for k, it in cook:
+            p = port(k, FS.GAS)
+            a, _y = _wall_xy(wall, p[2][0], p[2][1], W, D)
+            pp.append((a, k, it, p))
+            loads.append((it.name, it.eq.gas))
+        pp.sort(key=lambda t: t[0])
+        a_hi = pp[-1][0] + 6.0
+        a_hi = slot(mp, wall, min(a_hi, S.wall_len(wall, W, D) - 4.0), 0.75, fixed=True, zlo=GAS_FLOOR_Z - 1.0 if under else 16.0)
+        y = -t_wall / 2.0
+        # riser down the wall to the manifold, sediment trap (drip leg) below the manifold tee
+        man = [_wp(wall, a, y, W, D) for a, _k, _i, _p in pp]
+        ru, rv = _wp(wall, a_hi, y, W, D)
+        path = [(ru, rv, z), (ru, rv, zman)]
+        mains = [(ru, rv, zman)] + [(m[0], m[1], zman) for m in reversed(man)]
+        if not under:
+            drops.append((wall, a_hi, path, 1.0, "cook riser"))
+        gas.path(mains, 1.0, "manifold")
+        if not under:
+            gas.path([(ru, rv, zman), (ru, rv, zman - 6.0)], 1.0, "cook riser")
+            gas.end((ru, rv, zman - 6.0), "cap", u"Sediment trap (IFGC 408.4)")
+        for (a, k, it, p), m in zip(pp, man):
+            gas.path([(m[0], m[1], zman), (m[0], m[1], p[2][2]), p[2]], p[1], "appliance")
+            gas.attach_to(p[2], ("port", k, p[4]))
+            if under:                                 # fed from below: the trap is at each appliance's turn
+                gas.path([(m[0], m[1], p[2][2]), (m[0], m[1], p[2][2] - 3.0)], p[1], "appliance")
+                gas.end((m[0], m[1], p[2][2] - 3.0), "cap", u"Sediment trap (IFGC 408.4)")
+    for k, wh in of("water_heater"):
+        p = port(k, FS.GAS)
+        if p is None:
+            continue
+        path = mp.data.get("heater_gas_drop") or slot_drop(mp, wh.wall, p, z, sc, t_wall, 6.0, key=(k, FS.GAS),
+                                                           below=3.5)
+        a, _y = _wall_xy(wh.wall, path[0][0], path[0][1], W, D)
+        # drip leg: the riser goes 3" past the turn toward the heater (IFGC 408.4 minimum), capped
+        wu, wv = path[0][0], path[0][1]
+        zt = path[1][2]
+        gas.path([(wu, wv, zt), (wu, wv, zt - 3.0)], p[1], "heater riser")
+        gas.end((wu, wv, zt - 3.0), "cap", u"Sediment trap (IFGC 408.4)")
+        drops.append((wh.wall, a, path[:2], p[1], "heater riser"))
+        gas.path(path[1:], p[1], "appliance")
+        gas.attach_to(p[2], ("port", k, p[4]))
+        loads.append((wh.name, wh.eq.gas))
+    if not loads:
+        return
+    total = sum(b for _n, b in loads)
+    cfh = total / C.GAS_BTU_PER_CF
+    if under:
+        w0 = cook[0][1].wall
+        wu, wv = _wp(w0, a_hi, -(t_wall + 12.0), W, D)
+        z = GAS_FLOOR_Z
+        gas.path([(wu, wv, z), (ru, rv, z), (ru, rv, zman)], 1.5, "main")
+        gas.end((wu, wv, z), "open", u"From the gas meter below the slab, in a vented sleeve (IFGC 404.8, 404.11)")
+        if drops:                                     # the heater's line runs on up behind the hood and over the ceiling
+            zc = level(mp, "gas")
+            n0 = len(gas.edges)
+            ring_net(gas, sc, "gas", zc, [(ru, rv, zman), (ru, rv, zc)], w0, a_hi, drops, 1.0, mp.obstacles, mp.slots)
+            for e in gas.edges[n0:]:
+                if e[3] == "main":
+                    e[3] = "heater riser"             # it carries the heater only
+    else:
+        wall = "back" if hood is not None else (cfg.sewer_wall if cfg.sewer_wall in S.WALLS else "back")
+        L = S.wall_len(wall, W, D)
+        a = (hood.hi + 18.0) if hood is not None else L - 18.0
+        a = min(max(a + 24.0 * mp.tweak.get("gas_src", 0), 30.0), L - 30.0)
+        wu, wv = _wp(wall, a, -(t_wall + 12.0), W, D)
+        iu, iv = _wp(wall, a, 0.0, W, D)
+        # routed at a provisional 1-1/2" (sized below, after the longest run is known): room for its fittings
+        ring_net(gas, sc, "gas", z, [(wu, wv, z), (iu, iv, z)], wall, a, drops, 1.5, mp.obstacles, mp.slots)
+        gas.end((wu, wv, z), "open", u"From the gas meter (regulator, main shutoff)")
+    longest = cfg.gas_meter_ft * 12.0 + _longest(gas, gas.node((wu, wv, z)))
+    main = C.gas_size(cfh, longest / 12.0, 0.75)
+    cook = C.gas_size(_load_cook(loads), longest / 12.0, 0.75) if cook else 0.0
+    wh_cfh = sum(b for n, b in loads) / C.GAS_BTU_PER_CF - _load_cook(loads)
+    whs = C.gas_size(wh_cfh, longest / 12.0, 0.5) if wh_cfh > 0 else 0.0
+    for e in gas.edges:
+        if e[3] == "main":
+            e[2] = main
+        elif e[3] in ("manifold", "cook riser"):
+            e[2] = cook
+        elif e[3] == "heater riser":
+            e[2] = max(e[2], whs)
+    mp.data["gas"] = {"btu": total, "cfh": cfh, "longest_ft": longest / 12.0, "main": main, "loads": loads,
+                      "cook_cfh": _load_cook(loads), "cook": cook, "heater": whs}
+
+
+def _load_cook(loads):
+    return sum(b for n, b in loads if not n.lower().startswith(u"tankless")) / C.GAS_BTU_PER_CF
+
+
+def _longest(net, start):
+    adj = {}
+    for a, b, _d, _r in net.edges:
+        w = _dist(net.pts[a], net.pts[b])
+        adj.setdefault(a, []).append((b, w))
+        adj.setdefault(b, []).append((a, w))
+    best = {start: 0.0}
+    todo = [start]
+    while todo:
+        n = todo.pop()
+        for m, w in adj.get(n, []):
+            if m not in best:
+                best[m] = best[n] + w
+                todo.append(m)
+    return max(best.values()) if best else 0.0
+
+
+# ---------------------------------------------------------------------------
+# Ducts
+# ---------------------------------------------------------------------------
+def _ducts(mp, sc, cfg, of, port, roof):
+    hood = of("hood")
+    fan = of("exh_fan")
+    if hood and fan:
+        hk, h = hood[0]
+        fk, f = fan[0]
+        hp = port(hk, "ExhaustAir")
+        fp = port(fk, "ExhaustAir")
+        if hp and fp:
+            ex = Net("exhaust", "exh", DUCT, u"Grease exhaust duct (welded, IMC 506.3)")
+            ex.path([hp[2], (hp[2][0], hp[2][1], fp[2][2])], hp[1], "grease duct")
+            if _dist(hp[2][:2], fp[2][:2]) > TOL:
+                ex.path([(hp[2][0], hp[2][1], fp[2][2]), fp[2]], hp[1], "grease duct")
+            ex.attach_to(hp[2], ("port", hk, hp[4]))
+            ex.attach_to(fp[2], ("port", fk, fp[4]))
+            mp.nets.append(ex)
+            mp.data["exhaust_len"] = ex.length()
+    mau = of("mua_unit")
+    if mau:
+        mk, m = mau[0]
+        mpt = port(mk, "SupplyAir")
+        terms = []
+        if cfg.mua_mode == "hood" and hood:
+            hp = port(hood[0][0], "SupplyAir")
+            if hp:
+                terms.append((hood[0][0], hp))
+        else:
+            for k, d in of("mua"):
+                p = port(k, "SupplyAir")
+                if p:
+                    terms.append((k, p))
+        if mpt and terms:
+            net = _duct_tree(mp, "mua", "sup", u"Makeup air supply", sc, mpt, mk, terms, level(mp, "mua"),
+                             FS.MAU_NECK, mp.obstacles)
+            if net is not None:
+                mp.nets.append(net)
+    vert = []                                       # the makeup air drop into the hood stands in both layers
+    for n in mp.nets:
+        if n.key == "mua":
+            for a, b, d, r in n.edges:
+                pa, pb = n.pts[a], n.pts[b]
+                if abs(pa[0] - pb[0]) < TOL and abs(pa[1] - pb[1]) < TOL:
+                    vert.append((pa[0], pa[1], d / 2.0))
+    rtu = of("rtu")
+    if rtu:
+        rk, r = rtu[0]
+        flexes = []
+        for key, system, tkey, z, dia, label in (
+                ("cool_ret", "ReturnAir", "ret_grille", DUCT_Z["cool_ret"], FS.RTU_RET, u"Cooling return"),
+                ("cool_sup", "SupplyAir", "sup_diff", DUCT_Z["cool_sup"], FS.RTU_SUP, u"Cooling supply")):
+            rp = port(rk, system)
+            terms = [(k, port(k, system)) for k, _t in of(tkey) if port(k, system)]
+            if rp and terms:
+                avoid = list(mp.obstacles) + vert
+                other = port(rk, "SupplyAir") if system == "ReturnAir" else None
+                if other:                          # the supply riser passes down through the return's layer
+                    avoid.append((other[2][0], other[2][1], other[1] / 2.0))
+                avoid += flexes                    # the return's flex drops pass down through the supply layer
+                net = _duct_tree(mp, key, "sup" if system == "SupplyAir" else "ret", label, sc, rp, rk, terms,
+                                 level(mp, key), dia, avoid)
+                if net is None:
+                    continue
+                for a, b, d, r in net.edges:
+                    if r == "flex":
+                        pa, pb = net.pts[a], net.pts[b]
+                        for t in (0.0, 0.25, 0.5, 0.75, 1.0):
+                            flexes.append((pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, d / 2.0 + 0.5))
+                mp.nets.append(net)
+
+
+def _duct_route(net, sc, src, sk, terms, z, dia, along_u, c, e_a):
+    """One duct layout: unit riser, lead to the spine at e_a, spine on line c, a branch square off it toward each
+    terminal (one diameter long at least), flex down to the neck."""
+    su, sv, sz = src[2]
+    s_a = su if along_u else sv
+    s_b = sv if along_u else su
+
+    def P(a, b):
+        return (a, b, z) if along_u else (b, a, z)
+    first = (su, sv, z)
+    net.path([src[2], first], dia, "riser")
+    net.attach_to(src[2], ("port", sk, src[4]))
+    lead = [first]
+    if abs(e_a - s_a) > TOL:
+        lead.append(P(e_a, s_b))
+    if abs(s_b - c) > TOL:
+        lead.append(P(e_a, c))
+    if len(lead) > 1:
+        net.path(lead, dia, "main")
+    stops = [j[0] for j in _junctions(terms, along_u, dia)]
+    net.path([P(a, c) for a in sorted(set(stops + [e_a]))], dia, "main")
+    for ja, ta, tb, k, p in _junctions(terms, along_u, dia):
+        tu, tv, tz = p[2]
+        bl = fit_len(dia, DUCT) + 1.0               # room for the elbow at the main's end
+        if abs(tb - c) >= bl:
+            end = P(ja, tb)
+        else:                                       # the terminal close beside the main: the flex comes back to it
+            end = P(ja, c + (bl if tb >= c else -bl))
+        net.path([P(ja, c), end], dia, "branch")
+        net.path([end, (tu, tv, tz)], p[1], "flex")
+        net.attach_to((tu, tv, tz), ("port", k, p[4]))
+    return net
+
+
+def _route_len(jt, z, dia, s_a, s_b, c, e_a):
+    """Length of _duct_route's layout without building it (less the unit's riser, the same for all): good to an inch."""
+    stops = [j[0] for j in jt] + [e_a]
+    out = abs(e_a - s_a) + abs(s_b - c) + max(stops) - min(stops)
+    bl = fit_len(dia, DUCT) + 1.0
+    for ja, ta, tb, _k, p in jt:
+        b = tb if abs(tb - c) >= bl else c + (bl if tb >= c else -bl)
+        dz = p[2][2] - z
+        out += abs(b - c) + math.sqrt((ja - ta) ** 2 + (b - tb) ** 2 + dz * dz)
+    return out
+
+
+def _junctions(terms, along_u, dia):
+    gap = 1.6 * dia + 3.0                           # tee to tee (or tee to the elbow at the end)
+    jt = []
+    for k, p in sorted(terms, key=lambda t: t[1][2][0] if along_u else t[1][2][1]):
+        ta, tb = (p[2][0], p[2][1]) if along_u else (p[2][1], p[2][0])
+        ja = ta
+        if jt and ja - jt[-1][0] < gap:
+            ja = jt[-1][0] + gap
+        jt.append((ja, ta, tb, k, p))
+    return jt
+
+
+def _duct_tree(mp, key, system, label, sc, src, sk, terms, z, dia, avoid=()):
+    """Try spine directions, spine lines and entry points; keep the layout with the fewest clashes (against the
+    ducts already planned and the vertical risers in `avoid`), then the shortest."""
+    W, D = sc.W, sc.D
+    su, sv = src[2][0], src[2][1]
+    tries = []
+    for along_u in ((W >= D), (W < D)):
+        span = D if along_u else W
+        alen = W if along_u else D
+        s_a, s_b = (su, sv) if along_u else (sv, su)
+        jt = _junctions(terms, along_u, dia)
+        stops = [j[0] for j in jt]
+        tbs = [j[2] for j in jt]
+        gap = 1.6 * dia + 3.0
+        eas = []
+        for k in range(0, 40):
+            for sg in (1.0, -1.0):
+                ce = s_a + sg * k * gap / 4.0
+                if dia <= ce <= alen - dia and all(abs(ce - a) >= gap for a in stops) and ce not in eas:
+                    eas.append(ce)
+            if len(eas) >= 16:
+                break
+        cands = set([s_b])
+        for b in tbs + [s_b] + [(u if not along_u else v) for (u, v, _r) in avoid]:
+            for d in (0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0):
+                cands.add(b + d * gap)
+        st = sorted(set(tbs))
+        for b0, b1 in zip(st, st[1:]):              # between two rows of terminals
+            cands.add((b0 + b1) / 2.0)
+        cands = [c for c in sorted(cands) if dia <= c <= span - dia]
+        for c in cands:
+            for e_a in eas:
+                if 0.0 < abs(e_a - s_a) < dia + 1.0 or 0.0 < abs(s_b - c) < dia + 1.0:
+                    continue
+                tries.append((_route_len(jt, z, dia, s_a, s_b, c, e_a), len(tries), along_u, c, e_a))
+    planned = [(n.pts[a], n.pts[b], d, _box(n.pts[a], n.pts[b], d / 2.0)) for n in mp.nets if n.kind == DUCT
+               for a, b, d, _r in n.edges]
+    best = None                                     # ((clashes, length, order), net): shortest first, so the first
+    for about, order, along_u, c, e_a in sorted(tries):     # clean ones end the search
+        if best is not None and best[0][0] == 0 and about > best[0][1] + 1.0:
+            break
+        net = _duct_route(Net(key, system, DUCT, label), sc, src, sk, terms, z, dia, along_u, c, e_a)
+        ln = net.length()
+        lim = None if best is None else best[0][0] + (1 if (ln, order) < best[0][1:] else 0)
+        if lim == 0:
+            continue
+        score = (_duct_clashes(planned, net, avoid, lim), ln, order)
+        if best is None or score < best[0]:
+            best = (score, net)
+    if best is None:
+        return None
+    if best[0][0]:
+        mp.notes.append(u"{0}: {1} clash(es) left in the duct route - check it".format(label, best[0][0]))
+        mp.data.setdefault("duct_notes", []).append(mp.notes[-1])
+    return best[1]
+
+
+def _duct_clashes(planned, net, avoid, limit=None):
+    """Clashes of a candidate duct layout: with the ducts already planned [(p, q, dia, box)], with itself (away from
+    its fittings), with the vertical risers in `avoid`; and too-short pieces. Stops counting at `limit`."""
+    if limit is None:
+        limit = 1e9
+    pts = net.pts
+    mine = [(pts[a], pts[b], d, r, a, b, _box(pts[a], pts[b], d / 2.0)) for a, b, d, r in net.edges]
+    bad = 0
+    necks = [(pts[n], d) for n in net.attach for a, b, d, r in net.edges if r == "flex" and n in (a, b)]
+    for p, q, d, r, _a, _b, _bx in mine:
+        if r == "main":
+            for t, dn in necks:                     # a main over a terminal would sit on its neck
+                if min(p[2], q[2]) - d / 2.0 > t[2] + 4.0:
+                    continue                        # it passes well above
+                if _plan_dist(t[0], t[1], p, q) < (d + dn) / 2.0 - 1.0:       # flex gives an inch
+                    bad += 1
+    for i, (p, q, d, r, a, b, bx) in enumerate(mine):
+        if bad >= limit:
+            return bad
+        x0, y0, z0, x1, y1, z1 = bx[0] - 0.5, bx[1] - 0.5, bx[2] - 0.5, bx[3] + 0.5, bx[4] + 0.5, bx[5] + 0.5
+        for p2, q2, d2, o in planned:
+            if x0 <= o[3] and o[0] <= x1 and y0 <= o[4] and o[1] <= y1 and z0 <= o[5] and o[2] <= z1 and \
+                    _seg_dist(p, q, p2, q2) < (d + d2) / 2.0:
+                bad += 1
+        for p2, q2, d2, r2, a2, b2, o in mine[i + 1:]:
+            if x0 <= o[3] and o[0] <= x1 and y0 <= o[4] and o[1] <= y1 and z0 <= o[5] and o[2] <= z1 and \
+                    a2 != a and a2 != b and b2 != a and b2 != b and \
+                    _seg_dist(p, q, p2, q2) < (d + d2) / 2.0 - (1.0 if "flex" in (r, r2) else 0.5):
+                bad += 1
+        if r == "riser":
+            continue
+        for u, v, rr in avoid:
+            pad = rr + 1.0
+            if x0 - pad <= u <= x1 + pad and y0 - pad <= v <= y1 + pad and _plan_dist(u, v, p, q) < d / 2.0 + pad:
+                bad += 1
+    if bad >= limit:
+        return bad
+
+    class _One(object):
+        nets = [net]
+    return bad + 3 * len(problems(_One, clash=False, kinds=(DUCT,)))     # short pieces, crossings, >3 meeting
+
+
+def _plan_dist(u, v, p, q):
+    """Distance in plan from (u, v) to the segment pq."""
+    dx, dy = q[0] - p[0], q[1] - p[1]
+    e = dx * dx + dy * dy
+    t = max(0.0, min(1.0, ((u - p[0]) * dx + (v - p[1]) * dy) / e)) if e > 1e-12 else 0.0
+    x, y = p[0] + dx * t - u, p[1] + dy * t - v
+    return math.sqrt(x * x + y * y)
+
+
+# ---------------------------------------------------------------------------
+# Geometry check (offline tests and the builder's notes)
+# ---------------------------------------------------------------------------
+def merged(mp, kind):
+    """All nets of a kind as one graph by point: [(p)], [(a, b, dia, role, net_key)] - pipes of different systems
+    meet (a vent on a drain, the hand sink drain on the interceptor outlet)."""
+    pts, edges = [], []
+    look, cells = {}, {}
+    tol = TOL * 2
+
+    def node(p):
+        x, y, z = p
+        key = (int(round(x * 4)), int(round(y * 4)), int(round(z * 4)))
+        got = look.get(key)
+        if got is not None:
+            return got
+        near = []                                   # points in the 1" cells it touches
+        for cx in set((math.floor(x - tol), math.floor(x + tol))):
+            for cy in set((math.floor(y - tol), math.floor(y + tol))):
+                for cz in set((math.floor(z - tol), math.floor(z + tol))):
+                    near += cells.get((cx, cy, cz), ())
+        near = [i for i in near if _dist(p, pts[i]) < tol]
+        if near:
+            i = min(near)
+        else:
+            i = len(pts)
+            pts.append(p)
+            cells.setdefault((math.floor(x), math.floor(y), math.floor(z)), []).append(i)
+        look[key] = i
+        return i
+    for n in mp.nets:
+        if n.kind != kind:
+            continue
+        for a, b, d, r in n.edges:
+            edges.append((node(n.pts[a]), node(n.pts[b]), d, r, n.key))
+    return pts, edges
+
+
+def _unit(p, q):
+    x, y, z = q[0] - p[0], q[1] - p[1], q[2] - p[2]
+    L = math.sqrt(x * x + y * y + z * z) or 1.0
+    return (x / L, y / L, z / L)
+
+
+def _dot(a, b):
+    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+
+
+def _seg_dist(p1, q1, p2, q2):
+    """Smallest distance between segments p1q1 and p2q2 (3D)."""
+    d1 = (q1[0] - p1[0], q1[1] - p1[1], q1[2] - p1[2])
+    d2 = (q2[0] - p2[0], q2[1] - p2[1], q2[2] - p2[2])
+    r = (p1[0] - p2[0], p1[1] - p2[1], p1[2] - p2[2])
+    a = d1[0] * d1[0] + d1[1] * d1[1] + d1[2] * d1[2]
+    e = d2[0] * d2[0] + d2[1] * d2[1] + d2[2] * d2[2]
+    f = d2[0] * r[0] + d2[1] * r[1] + d2[2] * r[2]
+    eps = 1e-12
+    if a <= eps and e <= eps:
+        s = t = 0.0
+    elif a <= eps:
+        s, t = 0.0, max(0.0, min(1.0, f / e))
+    else:
+        c = d1[0] * r[0] + d1[1] * r[1] + d1[2] * r[2]
+        if e <= eps:
+            t, s = 0.0, max(0.0, min(1.0, -c / a))
+        else:
+            b = d1[0] * d2[0] + d1[1] * d2[1] + d1[2] * d2[2]
+            den = a * e - b * b
+            s = max(0.0, min(1.0, (b * f - c * e) / den)) if den > eps else 0.0
+            t = (b * s + f) / e
+            if t < 0.0:
+                t, s = 0.0, max(0.0, min(1.0, -c / a))
+            elif t > 1.0:
+                t, s = 1.0, max(0.0, min(1.0, (b - c) / a))
+    x = (p1[0] + d1[0] * s - p2[0] - d2[0] * t, p1[1] + d1[1] * s - p2[1] - d2[1] * t,
+         p1[2] + d1[2] * s - p2[2] - d2[2] * t)
+    return math.sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2])
+
+
+def _box(p, q, pad):
+    return (min(p[0], q[0]) - pad, min(p[1], q[1]) - pad, min(p[2], q[2]) - pad,
+            max(p[0], q[0]) + pad, max(p[1], q[1]) + pad, max(p[2], q[2]) + pad)
+
+
+def _meeting(boxes):
+    """Pairs (i, j), i < j, of boxes that meet, in order (swept along u)."""
+    out, live = [], []
+    for i in sorted(range(len(boxes)), key=lambda k: boxes[k][0]):
+        a = boxes[i]
+        x0, y0, z0, y1, z1 = a[0], a[1], a[2], a[4], a[5]
+        live = [j for j in live if boxes[j][3] >= x0]
+        for j in live:
+            b = boxes[j]
+            if y0 <= b[4] and b[1] <= y1 and z0 <= b[5] and b[2] <= z1:
+                out.append((i, j) if i < j else (j, i))
+        live.append(i)
+    out.sort()
+    return out
+
+
+def short_edges(pts, edges, kind):
+    """Edges (a, b, dia, role) shorter than the fittings at their ends take: [(index, length, needed)]. An elbow
+    takes fit_len, a tee fit_len (pipe) or 0.6 dia (duct), a reducer half to three quarters of a diameter; a flex
+    duct joins a duct end with no fitting."""
+    adj = {}
+    for i, e in enumerate(edges):
+        a, b, d, r = e[:4]
+        if a != b and r != "flex":
+            adj.setdefault(a, []).append(i)
+            adj.setdefault(b, []).append(i)
+
+    def dwv(i):
+        return kind == PIPE and len(edges[i]) > 4 and edges[i][4] in DWV
+
+    def reach(d, i):
+        return 1.36 * d + 0.5 if dwv(i) else fit_len(d, kind)               # as Revit's PVC DWV fittings measure
+
+    def alloc(n, i):
+        es = adj.get(n, [])
+        d = edges[i][2]
+        if len(es) < 2:
+            return 0.0
+        if len(es) == 2:
+            o = edges[es[0] if es[1] == i else es[1]]
+            u1 = _unit(pts[n], pts[edges[i][1] if edges[i][0] == n else edges[i][0]])
+            u2 = _unit(pts[n], pts[o[1] if o[0] == n else o[0]])
+            if _dot(u1, u2) < -0.97:              # straight: a union or a transition
+                return 0.0 if abs(o[2] - d) < 0.01 else (0.5 * d if kind == PIPE else 0.75 * max(d, o[2]))
+            return reach(d, i)                                              # elbow
+        if kind != PIPE:
+            return 0.6 * d + 1.0                                            # tee
+        run = max([edges[j][2] for j in es])
+        if d < run - 0.01 and dwv(i) and run < 4.0:
+            return reach(run, i) + 1.05 * run                               # a smaller leg of a tee: tee + reducer
+        return reach(d, i)                                                  # tee
+    out = []
+    for i, e in enumerate(edges):
+        a, b, d, r = e[:4]
+        if r == "flex" or a == b:
+            continue
+        need = alloc(a, i) + alloc(b, i)
+        L = _dist(pts[a], pts[b])
+        if need > 0 and L < need - 0.1:                                     # ends that just touch are joined (heal)
+            out.append((i, L, need))
+    return out
+
+
+def problems(mp, clash=True, kinds=(PIPE, DUCT), limit=None):
+    """What the builder could not make or what runs into something, as text. Stops once `limit` are found."""
+    out = []
+    for kind in kinds:
+        pts, edges = merged(mp, kind)
+        adj = {}
+        for i, (a, b, d, r, k) in enumerate(edges):
+            if a == b:
+                out.append(u"%s %s: zero-length %s" % (kind, k, r))
+                continue
+            adj.setdefault(a, []).append(i)
+            adj.setdefault(b, []).append(i)
+        for n, es in adj.items():
+            dirs = []
+            for i in es:
+                a, b = edges[i][0], edges[i][1]
+                dirs.append(_unit(pts[n], pts[b if a == n else a]))
+            if len(es) > 3:
+                out.append(u"%s: %d pipes meet at %s (%s)" % (kind, len(es), _fmt(pts[n]),
+                                                              sorted(set(edges[i][4] for i in es))))
+            elif len(es) == 3:
+                pairs = [(i, j) for i in range(3) for j in range(i + 1, 3)
+                         if _dot(dirs[i], dirs[j]) < -0.97]
+                if not pairs:
+                    out.append(u"%s: tee without a straight run at %s (%s)" % (kind, _fmt(pts[n]),
+                                                                             [edges[i][3] for i in es]))
+            elif len(es) == 2 and not any(edges[i][3] == "flex" for i in es):
+                if _dot(dirs[0], dirs[1]) > 0.5:
+                    out.append(u"%s: pipe doubles back at %s (%s)" % (kind, _fmt(pts[n]), [edges[i][3] for i in es]))
+        # a node in the middle of another edge (should be split into a tee)
+        for i, (a, b, d, r, k) in enumerate(edges):
+            if a == b or r == "flex":
+                continue
+            x0, y0, z0, x1, y1, z1 = _box(pts[a], pts[b], 0.2)
+            for n in adj:
+                q = pts[n]
+                if x0 <= q[0] <= x1 and y0 <= q[1] <= y1 and z0 <= q[2] <= z1 and n != a and n != b and \
+                        _seg_dist(q, q, pts[a], pts[b]) < 0.1:
+                    out.append(u"%s: %s %s passes through a joint at %s" % (kind, k, r, _fmt(pts[n])))
+        # room for the fittings at both ends
+        for i, L, need in short_edges(pts, edges, kind):
+            a, b, d, r, k = edges[i]
+            out.append(u"%s: %s %s only %.1f\" between fittings at %s" % (kind, k, r, L, _fmt(pts[a])))
+        if not clash:
+            continue
+        if limit is not None and len(out) >= limit:
+            return out
+        near = {}
+
+        def joined(i, j):
+            """Edge j meets edge i, or one piece lies between them."""
+            if i not in near:
+                n1 = set(adj.get(edges[i][0], []) + adj.get(edges[i][1], []))
+                n2 = set(n1)
+                for m in n1:
+                    n2.update(adj.get(edges[m][0], ()))
+                    n2.update(adj.get(edges[m][1], ()))
+                near[i] = n2
+            return j in near[i]
+        boxes = [_box(pts[e[0]], pts[e[1]], e[2] / 2.0 + 0.5) for e in edges]
+        for i, j in _meeting(boxes):
+            a1, b1, d1, r1, k1 = edges[i]
+            a2, b2, d2, r2, k2 = edges[j]
+            if a1 == b1 or a2 == b2 or joined(i, j):
+                continue
+            gap = _seg_dist(pts[a1], pts[b1], pts[a2], pts[b2]) - (d1 + d2) / 2.0 - (0.5 if kind == PIPE else 0)
+            if gap < 0:
+                out.append(u"%s clash: %s %s / %s %s at %s (%.1f\")" % (kind, k1, r1, k2, r2, _fmt(pts[a1]), gap))
+                if limit is not None and len(out) >= limit:
+                    return out
+    return out
+
+
+def _fmt(p):
+    return u"(%.1f, %.1f, %.1f)" % tuple(p)

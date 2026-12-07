@@ -1,0 +1,221 @@
+# Commercial Kitchen — Changelog
+
+## 1.3.0 — 2026-12-06
+
+### Added
+- **New window, like ADA Restroom.** One window stays open while you work in Revit, with two tabs.
+  - **Create new**
+    - Ten numbered steps in placement order: hood and cook line, prep, cleaning, hand sinks, access, refrigerator and
+      freezer, fire protection, power, gas / water / drains, finishes. Each shows what the layout made of it.
+    - Chips compare the layouts (rectangle, L, galley, hood left or right) by area.
+    - When a check fails, **How to pass** lists changes that were tested.
+    - The plan zooms and pans. Click an item to move it to another wall, add or remove one, or wire it direct.
+  - **Check room**
+    - Follows the room and every change you make in Revit.
+    - Lists the missing equipment and what an update would change. Switch the plan between **As built** and
+      **After update**.
+- **Update model.** Move, add or delete equipment in Revit, then click Update model. One undo step:
+  - the hood takes the next stock size over the cook line;
+  - outlets, switches, fire devices, floor sinks and stainless follow;
+  - items required by code are added;
+  - the tool's pipes, gas, ducts and circuits are drawn again from the connectors.
+  Your own equipment is not moved. The design settings are stored with the room.
+- **Hood length: Auto.** Cook line plus 6" each side, next stock size (4 to 16 ft). New 36" six-burner range, in the
+  default line.
+- **Layouts.** L (hood wall and one side wall) and galley, besides the rectangle. Each side can be a wall, open, or a
+  counter with food display. Open sides get room separation lines.
+- **Power.**
+  - Every powered item has a GFCI outlet, or a disconnect when wired direct, on its own circuit.
+  - Volts, poles, load and breaker are scheduled and made as Revit circuits on the panel you pick.
+  - GFCI outlets over tables, a light switch at the door and a hood switch.
+- **Gas.** Each unit has its own regulator and shutoff. The main runs above the ceiling or under the floor, sized from
+  the meter.
+- **Fire.** Suppression size (flow points and tanks); fuel and power shutoff with reset by the hood.
+- **Finishes.** Stainless wall at the hood, 18" past each end; 6x6 red quarry tile floor.
+
+### Changed
+- Required items now include a refrigerator (by code) and a freezer, the shutoff, switches, lights, and an outlet or
+  disconnect for each powered item.
+- Hand sinks are moved or added when a station is out of reach.
+- Pipe and duct routing tries other lines when the first one clashes.
+- The equipment is no longer grouped by default, so items can be moved on their own.
+- Routing is 4 to 7 times faster, with the same results. Place builds the routes the window shows, planned for the
+  wall type picked. Check room reads only what is near the room.
+
+### Fixed
+- Circuits go on the panel with their volts, poles and load. Families made by an older version are made again.
+- Update keeps circuits that did not change and clears the spare breakers it leaves, so new circuits find a slot.
+- Drain fittings are spaced by the size Revit makes them, so short pieces no longer leave open ends.
+- Check room works in a room with no hood.
+- The water heater stays above the mop sink when a hand sink stands beside it.
+
+## 1.2.0 — 2026-12-06
+
+### Added
+- **3D clearance zones.**
+  - Clearances are now `ODI - Clearance Zone` instances, a Generic Model shared with the other ODI tools, instead
+    of dashed detail lines.
+  - Each zone has a name, a kind, the item it belongs to, the code section, a status (Clear, or what stands in
+    it), its size and its area.
+  - Zones are numbered CL-###, tagged in the plan, and listed in the `ODI Clearances` schedule.
+  - Kitchen Check replaces the zones it placed in the room before.
+  - Zones are transparent solids in 3D and dashed outlines in plan, and report their volume.
+  - Each zone is linked to its item. **Clearances > Update Clearances** moves it after the item moves; zones you
+    moved or resized yourself are kept.
+  - **Clearances > Show / Hide Clearances** turns them off in the active view (Shift+Click: every plan and 3D view).
+  - The dashed-line fallback is gone; if the family cannot be made, the notes say so.
+- **Identification parameters.**
+  - The build writes `ODI Item Key` (what the item is) and `ODI Item Source` on everything it places.
+  - Kitchen Check reads the key first, so a renamed or replaced family is still recognized. Type the key on your
+    own families to have them checked.
+- **Assemblies.**
+  - Companions are linked to the item they belong with: the suppression cabinet, pull station and Class K
+    extinguisher to the hood; the water heater to the mop sink; each floor sink to what drains into it.
+  - Each link is stored as `ODI Item Parent` and `ODI Item Offset`.
+  - Kitchen Check lists companions left behind when their parent was moved, and **Bring companions back** moves
+    them back beside it.
+- **Required items.**
+  - Kitchen Check lists what the room needs and does not have:
+    - by code: hand sink, 3-compartment sink, service sink;
+    - by what is in it: the hood's suppression, pull station and Class K extinguisher; floor sinks for indirect
+      waste; the mop sink's water heater; a hood over grease-producing cooking;
+    - by its design: items in the line that are no longer there.
+  - Each missing item gets a suggested spot. Spots follow the build's own placement rules and order: floor items
+    first, wall devices around them. A suggested sink brings its floor sink.
+  - Suggested spots show violet in the Kitchen Check plan. **Show suggested spots** places them in the model as
+    Information zones.
+
+- **Built MEP checks.** Kitchen Check now reads the pipes and ducts actually modeled. It follows the connectors from
+  the kitchen's items and from pipes and ducts over the room, out to the interceptor and the roof units. It checks
+  them in a new **Built MEP** group:
+  - equipment connectors left unconnected and pipe ends left open (vents through the roof, indirect waste over a
+    receptor, and service connections outside the room are recognized);
+  - drain slope (IPC 704.1);
+  - traps at floor sinks and the mop sink;
+  - indirect-waste air gaps (no direct connection);
+  - grease receptors draining to the interceptor, and hand sinks not draining to it;
+  - venting to a vent through the roof;
+  - pipe sizes against the connectors and the planned gas and water mains;
+  - hood to exhaust fan and makeup-air unit;
+  - cooling terminals;
+  - clashes.
+  The Kitchen Check plan draws the networks as built. If nothing has been modeled yet, it draws the planned ones.
+
+### Fixed
+- The P-traps set straight on a floor sink or mop sink outlet are now connected to it. They were placed in line
+  but left unjoined.
+- Kitchen Check reads the buried grease interceptor and the roof units outside the room. It no longer reports
+  the interceptor as not placed.
+
+### Changed
+- Indirect waste lines from the 3-compartment sink and the ice machine now fall 1/4" per ft to their floor sinks.
+  They were level.
+- The companion steps of the layout (water heater, floor sinks, suppression, pull station, Class K
+  extinguisher) are separate functions, shared by the build and the suggestions. Layouts are unchanged.
+- MEP P-traps are no longer listed as "not recognized" in Kitchen Check.
+
+## 1.1.0 — 2026-12-05
+
+### Added
+- **Piping, modeled as connected Revit pipe networks.**
+  - **Grease waste.** Every grease receptor (floor sinks, mop sink) has its own 3" P-trap. The receptors drain
+    through a 4" combination waste-and-vent line below the slab at 1/4" per ft. Branches enter the side of
+    the line. It has a floor cleanout and a 2" dry vent at the upper end, and a two-way cleanout outside.
+  - **3-compartment sink.** Each bowl drains separately, through its own air gap, into a floor sink.
+  - **Hand sinks.** They drain to a separate sanitary line that does not pass through the interceptor. It joins
+    the interceptor's outlet line outside.
+  - **Venting.** Vent risers run in the walls to a vent header above the ceiling and up to one vent through the
+    roof, at least 10 ft from the air intakes.
+  - **Water.** Cold and hot mains are sized by fixture units (WSFU). The hot main starts at the tankless water
+    heater above the mop sink. Its T&P relief and condensate drain to the mop sink.
+  - **Gas.** The gas main, a manifold behind the cook line and the water-heater line are sized from IFGC
+    Table 402.4(2). Every connection has a 3" sediment trap.
+- **Grease interceptor.** A precast concrete gravity unit, buried outside the building; it is never placed
+  inside. Its size comes from the DFU of everything that drains to it (IPC 709.1, 709.2 and 709.4), looked up in
+  UPC Table 1014.3.6. The minimum is 500 gal and can be changed, or the size can be set directly. The unit is set
+  deep enough that its inlet sits at the invert of the building drain.
+- **Exhaust and makeup air.**
+  - An upblast exhaust fan on the roof is connected to the hood collar by a welded grease duct. The fan's cfm,
+    static pressure and duct velocity are calculated and checked.
+  - A rooftop makeup-air unit is ducted to the hood's supply plenum, or to ceiling diffusers.
+  - Both roof units are kept at least 10 ft from the exhaust fan.
+- **Kitchen cooling.** The cooling load is calculated to size a rooftop unit. The unit has its own supply and
+  return duct networks, with flex connections to the diffusers and grilles.
+- **Ceiling.** A dedicated 2x4 washable ceiling, with sealed 2x4 LED troffers sized by the lumen method for
+  50 fc (FDA 6-303.11).
+- **Kitchen Check.** New checks cover:
+  - the fan's cfm and static pressure, and the duct velocity;
+  - 10 ft separation between the exhaust fan and the intakes, and between the vent through the roof and the
+    intakes;
+  - trap arms and combination-waste drops;
+  - gas and water sizes;
+  - the cooling unit and its terminals;
+  - light levels;
+  - clashes and pieces too short for their fittings.
+- **Dialog.**
+  - New options: cooling, lights, receptacles, the building-sewer side, roof height, the interceptor minimum
+    and a forced interceptor size.
+  - The model options now include **Piping and ducts** and **Kitchen ceiling**.
+  - The plan view draws every network, and the outside interceptor and roof units.
+
+## 1.0.0 — 2026-12-05
+
+### Added
+- **Kitchens pulldown with two buttons.**
+  - **Commercial Kitchen** lays out a compact convenience-store kitchen (7-Eleven / QuikTrip scale) and models it.
+  - **Kitchen Check** reads a Room that already exists and checks it against the same rules.
+- **Layout engine (sprites + rules), the same approach as ADA Restroom.** Every item has a footprint, heights,
+  a mount type (floor, wall, high wall, ceiling, under-counter, in-floor, exterior, on the hood) and the clear
+  zones it carries. The layout steps are:
+  1. Place the door.
+  2. Place the hood and the cooking line centred under it.
+  3. Pack the floor items along the walls.
+  4. Add the plumbing items: grease interceptor, tankless water heater near the mop sink, floor sinks shared
+     within 48", a floor drain in front of the hood, and a receptor for the water heater relief line.
+  5. Add the fire devices: hood suppression pull station, Class K extinguisher, horn/strobe, heat detector.
+  6. Add makeup-air diffusers.
+- **Smallest room.** With **Optimize**, the engine finds the smallest room within a maximum length:width ratio
+  that still passes every check. It also tries each door position when the door is set to **Auto**. With
+  **Fixed size** it lays the items out in your room and reports anything that does not fit.
+- **Default kit.** Includes:
+  - an 8 ft Type I wall canopy hood over 2 fryers and a 36" griddle;
+  - a prep table and a ventless oven;
+  - a 3-compartment sink, 2 hand sinks, a dump sink and a mop sink;
+  - a 1-door reach-in refrigerator, a 1-door reach-in freezer and an ice machine;
+  - floor sinks (pan type), a grease interceptor and a tankless water heater;
+  - hood suppression with a manual pull, a Class K extinguisher, a horn/strobe and a heat detector;
+  - makeup air.
+  Every item can be added, removed or swapped in the dialog.
+- **Code checks.** Each check is listed with its section. Check the requirements of your jurisdiction; local
+  amendments and health departments vary.
+
+  | Area | Checks |
+  |---|---|
+  | Hood | IMC 507.12 6" overhang; IMC 507.13 exhaust cfm per ft by duty; IMC 506.3.4 duct velocity ≥ 500 fpm; IMC 508.1 makeup air (85 % by default). |
+  | Cooking line | NFPA 96 12.1.2.3 fryer 16" from open flames, or a steel baffle (added automatically). |
+  | Hand sinks | FDA Food Code 5-203.11 / 5-204.11 hand sinks within reach of each station (20 ft by default, editable). Splash guard when a sink is within 18" of food prep or a ware sink. |
+  | Indirect waste | IPC 802 indirect waste to a floor sink within 48". |
+  | Water heater | IPC 504.6 relief to a receptor; 30" access in front. |
+  | Fire alarm | IFC 904.13.1.1 manual pull 10–20 ft from the hood on the egress path; NFPA 10 Class K extinguisher within 30 ft; horn/strobe; heat detector. |
+  | Aisles | 36" minimum, 42" work aisle and 48" between opposed lines; the door keeps its egress clearance. |
+- **Calculations** shown beside the plan:
+  - hood exhaust cfm, duct size (round and rectangular) and velocity;
+  - makeup air, transfer air and number of diffusers;
+  - tankless water heater peak gpm and number of units, using use temperatures and diversity;
+  - grease interceptor size (PDI G101);
+  - plumbing fixture units and gas / electric load totals.
+- **Modelling.** The tool places the following into the model and groups them:
+  - walls (exterior face out);
+  - the door, with its swing and hand;
+  - a KITCHEN room;
+  - every item as an **ODI - CK ...** family, generated from the Generic Model template on first use and
+    saved to `_Resources`, with pipe connectors;
+  - the hood, sized by instance parameters;
+  - an exhaust duct riser;
+  - dashed clearance lines in an "ODI Kitchen Clearance" line style.
+
+  Lay out the kitchen either in a selected Room or at three picked points.
+- **Kitchen Check.** Reads the Room's walls, door and the families inside it, including your own families
+  recognised by name (fryer, 3-compartment sink, hand sink, floor sink …). It turns the plan so the hood is on
+  the back wall, then runs the same rules. Click a check or an item in the plan to select the element in
+  Revit. Pull stations just outside the room are read as well.

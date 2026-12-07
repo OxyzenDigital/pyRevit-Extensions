@@ -1,0 +1,6 @@
+title: "Kitchen\nCheck"
+tooltip: "Check a kitchen as it stands in the model and update what follows from it. Select the kitchen room, or anything in it: missing equipment and code checks are listed, and follow every change you make in Revit. Update model then resizes the hood, places the devices and draws the pipes, gas, ducts and circuits again around the equipment."
+author: Oxyzen Digital Inc
+highlight: new
+engine:
+  clean: false

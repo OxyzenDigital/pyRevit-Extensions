@@ -1,0 +1,6 @@
+title: "Commercial\nKitchen"
+tooltip: "Lay out a commercial kitchen and keep its MEP in step with it. Choose in order: hood and cook line (the hood takes the next stock size), prep, 3-comp and dump sinks, hand sinks in reach, aisles, refrigerator and freezer, fire protection, power, gas / water / drains, finishes. Rectangle, L or galley, with walls, open sides or food display counters. Places the equipment with piping, gas, ducts, outlets and power circuits. Select an empty room first to lay the kitchen out in it; select a kitchen to check and update it."
+author: Oxyzen Digital Inc
+highlight: new
+engine:
+  clean: false
