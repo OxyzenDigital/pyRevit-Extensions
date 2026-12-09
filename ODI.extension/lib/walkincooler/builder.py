@@ -87,6 +87,7 @@ from odishared import params as PM
 from odishared import placing
 
 from walkincooler import camshelving_family
+from walkincooler import device_family
 from walkincooler import doorlight_family
 from walkincooler import equipment_family
 from walkincooler import layout as LY
@@ -842,11 +843,11 @@ def ensure_unit_params():
 # back there while that place is still in the box. The numbers of parts built are stored with the design, so a part
 # that was deleted shows as missing and Update makes it again.
 # ---------------------------------------------------------------------------------------------------------------------
-MOVABLE = ("EVAP", "CEIL_LIGHT", "OCC_SENSOR", "SHELVING", "DOOR_SHELF", "DOOR_OUTLET", "SWITCH")
+MOVABLE = ("EVAP", "CEIL_LIGHT", "OCC_SENSOR", "SHELVING", "DOOR_SHELF", "DOOR_OUTLET", "SWITCH", "THERMOMETER")
 COUNTED = MOVABLE + ("COND_UNIT", "DOOR_LIGHT", "SIDE_DOOR")
 ROLE_NAMES = {"EVAP": u"unit cooler", "CEIL_LIGHT": u"ceiling light", "OCC_SENSOR": u"occupancy sensor",
               "SHELVING": u"wire shelving unit", "DOOR_SHELF": u"shelving unit behind the doors",
-              "DOOR_OUTLET": u"box-top outlet", "SWITCH": u"light switch", "COND_UNIT": u"condensing unit",
+              "DOOR_OUTLET": u"box-top outlet", "SWITCH": u"light switch", "THERMOMETER": u"thermometer", "COND_UNIT": u"condensing unit",
               "DOOR_LIGHT": u"door light", "SIDE_DOOR": u"entry door"}
 
 
@@ -2904,6 +2905,66 @@ def _place_hosted(symbol, host, want_normal, target_pt, ref_dir, level, fallback
     return inst
 
 
+def _place_device(symbol, face_pt, facing, level, aff_ft):
+    """A device family that stands against a wall (device_family: +y away from the wall): at the wall face point,
+    aff_ft above the level, looking along facing."""
+    if not symbol.IsActive:
+        symbol.Activate()
+        doc.Regenerate()
+    pt = XYZ(face_pt.X, face_pt.Y, level.Elevation)
+    inst = doc.Create.NewFamilyInstance(pt, symbol, level, StructuralType.NonStructural)
+    p = inst.get_Parameter(BuiltInParameter.INSTANCE_ELEVATION_PARAM)
+    if p and not p.IsReadOnly:
+        p.Set(face_pt.Z - level.Elevation + aff_ft)
+    angle = math.atan2(facing.Y, facing.X) - 0.5 * math.pi
+    if abs(angle) > 1e-9:
+        ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(pt, pt + XYZ.BasisZ), angle)
+    return inst
+
+
+def _long_side_is_y(inst):
+    """A placed fixture is longer along its own y than its x (a linear light drawn across the family's front)."""
+    tr = inst.GetTransform()
+    inv = tr.Inverse
+    lo, hi = [1e9, 1e9], [-1e9, -1e9]
+
+    def walk(geom):
+        for g in geom:
+            if isinstance(g, GeometryInstance):
+                walk(g.GetInstanceGeometry())
+            elif isinstance(g, Solid) and g.Volume > 1e-9:
+                for e in g.Edges:
+                    for p in e.Tessellate():
+                        q = inv.OfPoint(p)
+                        lo[0], hi[0], lo[1], hi[1] = min(lo[0], q.X), max(hi[0], q.X), min(lo[1], q.Y), max(hi[1], q.Y)
+    try:
+        walk(inst.get_Geometry(Options()))
+    except Exception:
+        return False
+    return hi[0] > lo[0] and (hi[1] - lo[1]) > (hi[0] - lo[0]) * 1.2
+
+
+def align_linear_lights(insts):
+    """Turn linear fixtures placed with their x along the aisle so that their length runs along it: a row of
+    vapor-tight fixtures down a cooler's aisle is mounted end to end, never across it."""
+    turned, long_y = 0, {}
+    if not insts:
+        return 0
+    doc.Regenerate()
+    for inst in insts:
+        key = get_id_val(inst.GetTypeId())
+        if key not in long_y:
+            long_y[key] = _long_side_is_y(inst)
+        if long_y[key]:
+            try:
+                pt = inst.Location.Point
+                ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(pt, pt + XYZ.BasisZ), 0.5 * math.pi)
+                turned += 1
+            except Exception:
+                pass
+    return turned
+
+
 def _find_device_symbol(keywords):
     """Find a Lighting Device / Electrical Fixture symbol whose name matches any keyword."""
     for cat in (BuiltInCategory.OST_LightingDevices, BuiltInCategory.OST_ElectricalFixtures):
@@ -3455,6 +3516,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                             placed_light_ids.Add(light_inst.Id)
                     except Exception:
                         pass
+                align_linear_lights([doc.GetElement(i) for i in placed_light_ids])
 
         # 10. Vertical door strip lights, one per mullion (between doors + ends), hosted on a
         # reference plane against the interior face of the mullions. Mullion faces don't
@@ -3679,48 +3741,52 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
             else:
                 sensor_status = "Skipped (no occupancy sensor family in project)"
 
-        # 10d. Light Switch on exterior face of the entry-door wall, beside the latch side at 48" AFF
-        switch_status = "Not placed"
+        # 10d. Light switch outside beside the door at 48" AFF, and the ambient thermometer inside beside it at 60":
+        # by the entry door, or on the front beside the 36" access door when there is none.
+        switch_status, thermo_status = "Not placed", "Not placed"
+        spot = None                             # (wall, wing frame, (u, v) on the outside face, outward, same inside)
         if side_door_info is not None:
-            sw_sym = _find_device_symbol(("switch",))
-            if sw_sym is not None:
-                sd_wall, w, wf, sd_sym = side_door_info
-                sd_w = _read_symbol_dim(sd_sym, ("Width",), 4.0)
-                p_w = sd_sym.get_Parameter(BuiltInParameter.DOOR_WIDTH)
-                if p_w and p_w.HasValue and p_w.AsDouble() > 0.5:
-                    sd_w = p_w.AsDouble()
-                sw_u = half_t if w.entry == "Left" else (w.length - half_t)
-                sw_v = max(panel_t + 0.5, 0.5 * w.depth - (0.5 * sd_w + 0.5))
-                out_n = wf.vec((-1.0, 0.0)) if w.entry == "Left" else wf.right_vec
-                sw_pt = wf.to_world(sw_u, sw_v, z0 + 4.0)
-                try:
-                    sw = _place_hosted(sw_sym, sd_wall, out_n, sw_pt, XYZ.BasisZ, level, 4.0, frame=wf)
-                    if sw is not None:
-                        _tag_element(sw, cooler_id, "SWITCH")
-                        created_model_ids.Add(sw.Id)
-                        switch_status = getattr(sw_sym, "FamilyName", "Switch")
-                except Exception as ex:
-                    switch_status = "Skipped ({0})".format(str(ex))
-            else:
-                switch_status = "Skipped (no switch family in project)"
+            sd_wall, w, wf, sd_sym = side_door_info
+            sd_w = _read_symbol_dim(sd_sym, ("Width",), 4.0)
+            p_w = sd_sym.get_Parameter(BuiltInParameter.DOOR_WIDTH)
+            if p_w and p_w.HasValue and p_w.AsDouble() > 0.5:
+                sd_w = p_w.AsDouble()
+            sw_v = max(panel_t + 0.5, 0.5 * w.depth - (0.5 * sd_w + 0.5))
+            left = w.entry == "Left"
+            spot = (sd_wall, wf, (0.0 if left else w.length, sw_v), wf.vec((-1.0, 0.0)) if left else wf.right_vec,
+                    (panel_t if left else w.length - panel_t, sw_v))
         elif access_front is not None:
-            # no entry door: on the front, on the jamb beside the 36" access door
-            sw_sym = _find_device_symbol(("switch",))
-            if sw_sym is None:
-                switch_status = "Skipped (no switch family in project)"
-            else:
-                fw, w, wf = access_front
-                f0, f1 = w.front_line()
-                sw_u = 0.5 * (f0 + w.bank0) if w.access == "Left" else 0.5 * (w.bank1 + f1)
-                try:
-                    sw = _place_hosted(sw_sym, fw, wf.outward_vec, wf.to_world(sw_u, half_t, z0 + 4.0), XYZ.BasisZ,
-                                       level, 4.0, frame=wf)
-                    if sw is not None:
-                        _tag_element(sw, cooler_id, "SWITCH")
-                        created_model_ids.Add(sw.Id)
-                        switch_status = u"{0}, beside the access door".format(getattr(sw_sym, "FamilyName", "Switch"))
-                except Exception as ex:
-                    switch_status = "Skipped ({0})".format(str(ex))
+            fw, w, wf = access_front
+            f0, f1 = w.front_line()
+            sw_u = 0.5 * (f0 + w.bank0) if w.access == "Left" else 0.5 * (w.bank1 + f1)
+            spot = (fw, wf, (sw_u, 0.0), wf.outward_vec, (sw_u, panel_t))
+        if spot is not None:
+            host, wf, (ou, ov), out_n, (iu, iv) = spot
+            mid = (0.5 * (ou + iu), 0.5 * (ov + iv))
+            for role, sym, uv, facing, aff in (
+                    ("SWITCH", _find_device_symbol(("switch",)), (ou, ov), out_n, device_family.SWITCH_AFF_FT),
+                    ("THERMOMETER", _find_symbol_by_family(device_family.THERMOMETER_FAMILY), (iu, iv),
+                     XYZ(-out_n.X, -out_n.Y, 0.0), device_family.THERMOMETER_AFF_FT)):
+                if sym is None:
+                    status = "Skipped (no family)"
+                else:
+                    try:
+                        if sym.Family.FamilyPlacementType == FamilyPlacementType.OneLevelBased:
+                            dev = _place_device(sym, wf.to_world(uv[0], uv[1], z0), facing, level, aff)
+                        else:
+                            dev = _place_hosted(sym, host, facing, wf.to_world(mid[0], mid[1], z0 + aff), XYZ.BasisZ,
+                                                level, aff, frame=wf)
+                        _tag_element(dev, cooler_id, role)
+                        created_model_ids.Add(dev.Id)
+                        status = getattr(sym, "FamilyName", role.lower())
+                        if side_door_info is None:
+                            status += u", beside the access door"
+                    except Exception as ex:
+                        status = "Skipped ({0})".format(str(ex))
+                if role == "SWITCH":
+                    switch_status = status
+                else:
+                    thermo_status = status
 
         # 10e. Refrigeration equipment: unit cooler(s) under the ceiling (loadcalc selection, layout position),
         # condensing unit on the roof reference plane. The plane and the condensing unit stay outside the group:
@@ -3955,6 +4021,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         "outlet_status": outlet_status,
         "sensor_status": sensor_status,
         "switch_status": switch_status,
+        "thermo_status": thermo_status,
         "is_update": existing_ctx is not None,
         "group_id": group.Id if group else None,
         "kept": sorted(r for r in keep if r not in ("PLANE", "ROOF_PLANE")),
@@ -4107,6 +4174,7 @@ SUMMARY = (
     "Box-Top Door Light Outlets: {outlet_status}\n"
     "Occupancy Sensor: {sensor_status}\n"
     "Door Switch: {switch_status}\n"
+    "Thermometer: {thermo_status}\n"
     "Unit Coolers: {evap_status}\n"
     "Condensing Unit: {cu_status}\n"
     "Roof Reference Plane: {roof_status}\n"
@@ -4273,6 +4341,12 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None):
             equipment_family.ensure_families(doc, HOST_APP.app, _RESOURCES_DIR)
         except Exception as ex:
             shelf_family_note += " (equipment families could not be built: {0})".format(ex)
+    for fam_name in [device_family.THERMOMETER_FAMILY] + (
+            [] if _find_device_symbol(("switch",)) is not None else [device_family.SWITCH_FAMILY]):
+        try:
+            device_family.ensure(doc, HOST_APP.app, _RESOURCES_DIR, fam_name)
+        except Exception as ex:
+            shelf_family_note += " ({0} could not be built: {1})".format(fam_name, ex)
     if vm.AddDoorLights and getattr(vm.SelectedDoorLightingFamily, "builtin", False):
         try:
             doorlight_family.ensure_family(doc, HOST_APP.app, _RESOURCES_DIR)

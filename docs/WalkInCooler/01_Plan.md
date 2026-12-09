@@ -245,8 +245,12 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - **Ceiling lights:** the count is the lumen method for the chosen level (4,000 lm fixture, CU 0.60, LLF 0.80). The
   4 ft fixtures run end to end along the door wall, in as few rows as hold them (4 ft 6 in per fixture), and the rows
   are spread over the aisle between the door shelving and the back shelving, not over the shelves.
-- **Light switch:** outside beside the entry door at 48 in; with no entry door, on the front beside the 36" access
-  door. Only when the project has a switch family.
+- **Light alignment:** a linear fixture is mounted with its length along the aisle. A family drawn with its length
+  along its own y (the WTZ vapor-tight) is measured after placing and turned a quarter (`align_linear_lights`).
+- **Light switch and thermometer** (`device_family.py`): the switch outside beside the entry door at 48 in, the
+  ambient thermometer inside the same panel at 60 in; with no entry door both are on the front beside the 36" access
+  door. The thermometer family (`ODI - Cooler Thermometer`) is always built; the switch family
+  (`ODI - Cooler Light Switch`) only when the project has no switch family.
 - **Safety notes (Check, not modelled):** inside release on the door, pilot light on the switch, high-temperature
   alarm, one light on emergency power; for a freezer also the alarm button inside, the heated pressure-relief port
   and the heated door frame and threshold.
