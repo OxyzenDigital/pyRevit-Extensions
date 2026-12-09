@@ -260,8 +260,9 @@ def findings(r, ctx):
     if passed:
         out.append(R.Finding("clash_passed", R.INFO,
                              u"Pipes pass through {0} building element{1}".format(passed, u"" if passed == 1 else u"s"),
-                             u"Roof, floor, ceiling or wall: sleeve and seal each one; a roof opening gets a pipe curb "
-                             u"or boot.", None))
+                             u"Roof, floor, ceiling or wall: a sleeve is drawn at each one with the pipes (seal it; a "
+                             u"roof opening gets a pipe curb or boot). Where one is missing, use \"Update pipes and "
+                             u"clearances\".", None))
     if not clashes and not out:
         out.append(R.Finding("clash_none", R.PASS, u"No clash with the elements around the cooler",
                              u"Every part the tool placed was tested against the model elements that overlap it.",

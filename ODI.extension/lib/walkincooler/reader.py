@@ -42,6 +42,7 @@ from Autodesk.Revit.DB.Plumbing import Pipe, PipeInsulation, PipeInsulationType,
 
 from odishared import clearance as CL
 from odishared import mepkit as MK
+from odishared import sleeves as SL
 
 from walkincooler import asbuilt as AB
 from walkincooler import builder as B
@@ -692,6 +693,17 @@ def sync(r):
                         made += part
                 except Exception as ex:
                     out.append(u"Pipes not drawn: {0}.".format(ex))
+                try:                                        # a sleeve wherever a pipe passes through a panel
+                    doc.Regenerate()
+                    slv, count = SL.place(doc, [e for e in made if isinstance(e, Pipe)])
+                    for ds, text in slv:
+                        B.PM.stamp_unit(ds, B.unit_id(r.ctx["cooler_id"]), B._unit_names.get(r.ctx["cooler_id"]))
+                        made.append(ds)
+                    if slv:
+                        out.append(u"Pipe sleeves: {0} ({1}).".format(len(slv), u", ".join(
+                            u"{0} {1}".format(n, k) for k, n in sorted(count.items()))))
+                except Exception as ex:
+                    out.append(u"Pipe sleeves not placed: {0}.".format(ex))
                 _tag_all(made, r, LINE_ROLE)
             t.Commit()
         if made:

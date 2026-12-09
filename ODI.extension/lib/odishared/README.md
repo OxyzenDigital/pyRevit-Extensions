@@ -133,3 +133,18 @@ Used by the Commercial Kitchen and the Walk-In Cooler, inside the caller's trans
 - `pick(types, words, need)` and `copy_type(doc, src, name)` choose a type that has fittings and copy it under an ODI name.
 - `connectors(elem)`, `nearest(elem, point)` and `join(doc, connectors, directions)` connect pipe ends with an elbow or tee.
 - `quiet(transaction)` commits without dialogs. A piece too short for its fittings is removed and listed in `DROPPED`.
+
+## Pipe sleeves (`sleeves.py`)
+
+Where a pipe passes through a wall, roof, floor or ceiling, a sleeve is modelled round it. For any tool that draws
+pipes:
+
+```python
+from odishared import sleeves
+made, count = sleeves.place(doc, pipes)          # inside your transaction
+# made: [(element, description)], count: {"wall": 2, "roof": 1}
+```
+
+The bore is the pipe with its insulation plus 1 in, up to the next 1/2 in; the sleeve reaches 1 in past each face and
+8 in above a roof. It is a DirectShape in Pipe Accessories marked `SLV <bore>"` and does not cut the host. The caller
+marks the sleeves as its own and deletes them with its pipes.
