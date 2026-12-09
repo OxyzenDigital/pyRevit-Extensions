@@ -202,32 +202,35 @@ def format_feet_inches(feet_val):
 FIXTURE_RUN_FT = 4.5        # a 4 ft fixture and the gap to the next one in its row
 
 
-def compute_light_offsets(interior_width_ft, interior_depth_ft, spacing_ft, band=None, run_ft=FIXTURE_RUN_FT):
+def compute_light_offsets(interior_width_ft, interior_depth_ft, spacing_ft, band=None, run_ft=FIXTURE_RUN_FT,
+                          span=None):
     """
     Vapor-tight fixture (x, y) offsets from the interior box corner (0, 0).
     As many fixtures as light the floor to the chosen level (one per spacing_ft x spacing_ft of floor). They run end to
     end along the width (the door wall), in as few rows as hold them, and the rows are over the aisle: band is the
-    aisle's (y0, y1), the whole depth when there is none. The count does not depend on the band.
+    aisle's (y0, y1), the whole depth when there is none. span: the (x0, x1) of the width the rows may use (the
+    end where a unit cooler hangs is left free). The count is for the whole floor.
     """
     if interior_width_ft <= 0.5 or interior_depth_ft <= 0.5 or spacing_ft <= 0.5:
         return []
 
     n = max(1, int(math.ceil(interior_width_ft * interior_depth_ft / (spacing_ft * spacing_ft) - 1e-6)))
-    per_row = max(1, int(interior_width_ft // run_ft))
+    x0, x1 = span if span and span[1] - span[0] > run_ft else (0.0, interior_width_ft)
+    per_row = max(1, int((x1 - x0) // run_ft))
     ny = max(1, int(math.ceil(n / float(per_row))))
     nx = max(1, int(math.ceil(n / float(ny))))
     y0, y1 = band if band and band[1] - band[0] > 0.5 else (0.0, interior_depth_ft)
     if ny * 1.0 > y1 - y0:                              # more rows than the aisle holds a foot apart: the whole depth
         y0, y1 = 0.0, interior_depth_ft
 
-    step_x = interior_width_ft / float(nx)
+    step_x = (x1 - x0) / float(nx)
     step_y = (y1 - y0) / float(ny)
 
     points = []
     for iy in range(ny):
         py = y0 + (iy + 0.5) * step_y
         for ix in range(nx):
-            px = (ix + 0.5) * step_x
+            px = x0 + (ix + 0.5) * step_x
             points.append((px, py))
     return points
 

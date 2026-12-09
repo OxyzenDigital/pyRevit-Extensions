@@ -396,6 +396,8 @@ def read(ctx):
             u"5 ft turning space inside, lighted, the partition panels keep customers out of the stock side."
             + (u"" if cooled else u" Move a unit cooler into the cave or leave an air opening in a partition."), None))
     _changed_by_hand(r, ctx)
+    from walkincooler import clash
+    b.findings.extend(clash.findings(r, ctx))
     r.missing = B.missing_items(ctx)
     for role, have, want in r.missing:
         n = want - have
@@ -432,6 +434,7 @@ def _changed_by_hand(r, ctx):
             u"shelves. Recommended: turn them. Leave them only where a fixture has to clear something on the ceiling.",
             "light_rows", (u"Turn along the aisle", {"turn_lights": True}),
             None if left else (u"Leave them", {"accept": "lights_across"})))
+        b.findings[-1].left = left
     try:
         moved = B.moved_now(ctx, fr)
     except Exception:
@@ -463,6 +466,7 @@ def _changed_by_hand(r, ctx):
             + u" Put back returns every moved part to where the layout had it.", None,
             (u"Put back as designed", {"reset_moves": True}),
             (u"Leave them", {"accept": "moved"}) if bad and not left else None))
+        b.findings[-1].left = left and bool(bad)
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -578,10 +582,26 @@ def _draw_net(doc, r, net, ptype, system, notes):
             notes.append(u"{0} line: {1} of {2} ends connected to the equipment.".format(net.system.capitalize(), n, want))
     doc.Regenerate()
     _insulate(doc, r, net, list(made), notes)
+    have = set(B.get_id_val(e.Id) for e in made if e is not None)
+    made += [e for e in _pipe_network(doc, [e for e in made if e is not None], _unit_equipment(doc, r))
+             if B.get_id_val(e.Id) not in have and _of_net(e, made)]
     if missed:
         notes.append(u"{0} line: {1} fitting(s) not made; the pipe ends meet there.".format(
             net.system.capitalize(), missed))
     return made
+
+
+def _of_net(el, made):
+    """el is joined to this net (not to another line of the same unit that ends on the same equipment)."""
+    mine = set(B.get_id_val(e.Id) for e in made if e is not None)
+    for c in MK.connectors(el):
+        try:
+            for ref in c.AllRefs:
+                if B.get_id_val(ref.Owner.Id) in mine:
+                    return True
+        except Exception:
+            pass
+    return False
 
 
 def _tag_all(els, r, role):
@@ -599,8 +619,52 @@ def _cl_zone(r, z):
                    source=SOURCE, status=z.status, offset=z.z0 * 12.0)
 
 
+def _pipe_network(doc, seeds, equipment):
+    """The seeds and the fittings joined straight to them or to the equipment's pipe connections: the ones Revit adds
+    by itself (a reducer beside an elbow) are not in what the tool made. One step only, so a pipe somebody else
+    connected to the unit is never taken."""
+    C = BuiltInCategory
+    pipe_cats = set(B.get_id_val(ElementId(c)) for c in (C.OST_PipeFitting,))
+    stop = set(B.get_id_val(e.Id) for e in equipment)
+    seen, todo = {}, []
+
+    def reach(owner_el):
+        for c in MK.connectors(owner_el):
+            try:
+                if c.Domain != Domain.DomainPiping:
+                    continue
+                for ref in c.AllRefs:
+                    o = ref.Owner
+                    k = B.get_id_val(o.Id)
+                    if (k in seen or k in stop or o.Category is None
+                            or B.get_id_val(o.Category.Id) not in pipe_cats):
+                        continue
+                    seen[k] = o
+            except Exception:
+                pass
+    for e in seeds:
+        if e is not None and e.IsValidObject:
+            seen[B.get_id_val(e.Id)] = e
+            todo.append(e)
+    for e in equipment + todo:
+        reach(e)
+    return list(seen.values())
+
+
+def _unit_equipment(doc, r):
+    return [e for e in (doc.GetElement(ElementId(f.id)) for f in r.found if f.role in ("EVAP", "COND_UNIT"))
+            if e is not None]
+
+
 def _replace(doc, r, role):
-    old = List[ElementId]([e.Id for e in r.drawn[role] if e.IsValidObject])
+    els = [e for e in r.drawn[role] if e.IsValidObject]
+    if role == LINE_ROLE:                       # with what is joined to them and to the unit's equipment
+        own = [e for e in els if isinstance(e, Pipe) or (e.Category is not None and B.get_id_val(e.Category.Id) ==
+                                                        B.get_id_val(ElementId(BuiltInCategory.OST_PipeFitting)))]
+        if own or els:
+            have = set(B.get_id_val(e.Id) for e in els)
+            els += [e for e in _pipe_network(doc, own, _unit_equipment(doc, r)) if B.get_id_val(e.Id) not in have]
+    old = List[ElementId]([e.Id for e in els])
     if old.Count:
         doc.Delete(old)
 

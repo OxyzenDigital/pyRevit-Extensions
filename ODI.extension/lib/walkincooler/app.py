@@ -64,6 +64,7 @@ from walkincooler import reader as RD
 from walkincooler import roomfit as RO
 from walkincooler import roomread as RR
 from walkincooler import shape as SH
+from walkincooler import clash as CX
 from walkincooler import rules as R
 from walkincooler.viewmodel import format_feet_inches
 
@@ -82,9 +83,9 @@ LEGEND = {False: u"Plan, seen from the sales floor. Click an item for its proper
 FIX_KEYS = ("panel_in", "refrigerant", "safety", "max_evaporators", "floor_insulated", "box_lights",
             "move_walls", "fit_room", "front_in", "entry_in", "minimums", "entry_side", "ref", "doors", "depth",
             "turn", "entry_end", "doors2", "depth2", "add_missing", "share", "enter", "turn_lights", "reset_moves",
-            "accept")
+            "accept", "clash_fix", "show")
 # The fixes that change the placed cooler itself: the only ones offered while checking one.
-MODEL_FIX_KEYS = ("add_missing", "share", "enter", "turn_lights", "reset_moves", "accept")
+MODEL_FIX_KEYS = ("add_missing", "share", "enter", "turn_lights", "reset_moves", "accept", "clash_fix", "show")
 SIZE_KEYS = ("Shape", "Turn", "DoorsFace", "EntryEnd", "DoorCount", "DoorCount2", "ClearDepthFt", "ClearDepth2Ft")
 
 
@@ -369,6 +370,25 @@ class CoolerWindow(forms.WPFWindow):
                     n = B.reset_moves(ctx, r.frame)
                     B.accept_finding(ctx, "moved", False)
                     self._say(u"Put {0} part{1} back as designed.".format(n, u"" if n == 1 else u"s"))
+                elif fix.get("clash_fix") == "slide_light":
+                    ok = CX.slide_light(r, fix["ids"][0], fix["ids"][1])
+                    self._say(u"The light is clear of the unit cooler." if ok else
+                              u"No clear place for the light in its row: move it by hand.")
+                elif fix.get("clash_fix") == "remove_shelf":
+                    n = CX.remove_shelving(ctx, fix["ids"])
+                    self._say(u"Removed {0} shelving unit{1}.".format(n, u"" if n == 1 else u"s"))
+                elif fix.get("clash_fix") == "drain_other":
+                    label = CX.other_drain_end(ctx, r.vm)
+                    RD.sync(RD.read(RD.find(self.check_ids)))
+                    self._say(u"Drain: {0}. The pipes were drawn again.".format(label))
+                elif fix.get("clash_fix") == "move_cu":
+                    vm, _n = B.new_viewmodel(ctx)
+                    out = B.place(vm, ctx, None, None, ("COND_UNIT",))
+                    if out is not None:
+                        ids, _drawn = self._after_build(vm, out[0])
+                        if ids:
+                            self.check_ids = ids
+                    self._say(u"The condensing unit was placed again.")
                 else:
                     B.accept_finding(ctx, fix["accept"])
                     if self.vm is not None and self.edit_ids and self.edit_ids == self.check_ids:
@@ -697,8 +717,13 @@ class CoolerWindow(forms.WPFWindow):
     def _render_summary(self, findings, valid=u""):
         n = R.summary(findings)
         parts = []
+        left = len([f for f in findings if getattr(f, "left", False)])
         if valid:
             parts.append(valid)
+        elif self.checking and not n[R.FAIL] and not n[R.WARN]:
+            parts.append(u"Correct")
+        if left:
+            parts.append(u"{0} left by choice".format(left))
         if n[R.FAIL]:
             parts.append(u"{0} to fix".format(n[R.FAIL]))
         if n[R.WARN]:
@@ -814,7 +839,7 @@ class CoolerWindow(forms.WPFWindow):
         row = StackPanel()
         row.Orientation = Orientation.Horizontal
         allowed = FIX_KEYS if with_fix is True else (with_fix or ())
-        for choice in (f.fix, getattr(f, "alt", None)):
+        for choice in (f.fix, getattr(f, "alt", None), getattr(f, "show", None)):
             if choice is None or not any(k in allowed for k in choice[1]):
                 continue
             btn = Button()
@@ -918,7 +943,11 @@ class CoolerWindow(forms.WPFWindow):
         if "share" in fix or "enter" in fix:
             self._beside(fix)
             return
-        if "turn_lights" in fix or "reset_moves" in fix or "accept" in fix:
+        if "show" in fix:
+            ids = fix["show"]
+            self.run_in_revit(lambda: HOST_APP.uidoc.Selection.SetElementIds(CX.points_for_show(ids)))
+            return
+        if "turn_lights" in fix or "reset_moves" in fix or "accept" in fix or "clash_fix" in fix:
             self._model_fix(fix)
             return
         for k, v in fix.items():

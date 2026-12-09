@@ -152,6 +152,9 @@ def back_row(w, s):
     return w.back_inside(BACK_SHELF_CORNER_FT if s.AddBackShelving else 0.0)
 
 
+EVAP_RESERVE_FT = 2.5       # of the aisle's length at the end wall a unit cooler hangs on: the unit and a gap
+
+
 def aisle_band(w, s):
     """(b0, b1) of wing w's aisle as designed: from the door shelving to the back shelving."""
     b0 = w.t
@@ -168,12 +171,16 @@ def light_points(w, spacing, s=None):
     without one); the corner square is lit by wing 1."""
     from walkincooler.viewmodel import compute_light_offsets   # light: no Revit needed
     r = w.beyond()
-    band, run = None, 4.5
+    band, run, span = None, 4.5, None
     if s is not None:
         from walkincooler.viewmodel import light_length
         b0, b1 = aisle_band(w, s)
         band, run = (b0 - r.v0, b1 - r.v0), light_length(s) + 0.5
-    return [(r.u0 + x, r.v0 + y) for x, y in compute_light_offsets(round(r.w, 7), round(r.d, 7), spacing, band, run)]
+        side = evap_side(w) if getattr(s, "AddEquipment", True) else None
+        if side:                                # the row stops short of the unit cooler on that end wall
+            span = (EVAP_RESERVE_FT, r.w) if side == "Left" else (0.0, r.w - EVAP_RESERVE_FT)
+    return [(r.u0 + x, r.v0 + y)
+            for x, y in compute_light_offsets(round(r.w, 7), round(r.d, 7), spacing, band, run, span)]
 
 
 def evap_side(w):

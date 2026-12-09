@@ -769,7 +769,11 @@ def test_light_rows():
         pts = LY.light_points(w, o.spacing_ft, vm)
         b0, b1 = LY.aisle_band(w, vm)
         rows = sorted(set(round(y, 6) for _x, y in pts))
-        check(len(pts) == len(LY.light_points(w, o.spacing_ft)), "lights: the aisle does not change the count ({0})".format(o.Label))
+        side = LY.evap_side(w)
+        r = w.beyond()
+        free = (r.u0, r.u0 + LY.EVAP_RESERVE_FT) if side == "Left" else (r.u1 - LY.EVAP_RESERVE_FT, r.u1)
+        check(all(x + 2.0 <= free[0] + 1e-6 or x - 2.0 >= free[1] - 1e-6 for x, _y in pts),
+              "lights: the row stops short of the unit cooler ({0})".format(o.Label))
         check(all(b0 < y < b1 for y in rows), "lights: every row is over the aisle ({0})".format(o.Label))
         xs = sorted(x for x, y in pts if round(y, 6) == rows[0])
         check(all(b - a >= 4.0 for a, b in zip(xs, xs[1:])), "lights: 4 ft fixtures in a row do not overlap ({0})".format(o.Label))

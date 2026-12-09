@@ -256,6 +256,17 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
   shelving, equipment, switch and thermometer, everything) makes that part again as designed with
   `place(..., redo=roles)`; the rest keeps the parts the user moved. Update (top right) brings the whole cooler up
   to date: it also turns lights lying across the aisle, unless the user chose to leave them, and keeps moved parts.
+- **Clash check (Check, `clash.py`):** every part the tool placed is tested against the model elements that overlap
+  it (bounding box, then solid, then shared volume: touching faces and hosts do not count; 0.01 ft3, less for pipes
+  and wire shelving). One finding per group of parts (box panels, shelving, lights and devices, unit cooler,
+  condensing unit, pipes) and other element, each with "Show both", "Leave it" and, where the tool can act, a fix:
+  remove the shelving unit, drain at the other end, condensing unit to a clear spot, slide a ceiling light clear of
+  the unit cooler. Box panels against structure or ducts are a recommendation only. Pipes through roof, floor,
+  ceiling and walls are one note (sleeve and seal). Linked models are not tested. The headline reads "Correct" when
+  nothing is left to fix or warn about, with how many findings were left by choice.
+- **Lights and unit cooler:** the light row stops 2 ft 6 in short of the end wall a unit cooler hangs on.
+- **Pipes drawn again:** the fittings Revit adds by itself at a joint or a connection are deleted with the old pipes,
+  so the new ones connect to the equipment again.
 - **Light alignment:** a linear fixture is mounted with its length along the aisle. A family drawn with its length
   along its own y (the WTZ vapor-tight) is measured after placing and turned a quarter (`align_linear_lights`).
 - **Light switch and thermometer** (`device_family.py`): the switch outside beside the entry door at 48 in, the
