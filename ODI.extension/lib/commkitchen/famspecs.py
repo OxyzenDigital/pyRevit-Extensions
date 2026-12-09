@@ -15,7 +15,7 @@ Connectors: (system, dia_in, prim_index, face_normal)
 
 from commkitchen import catalog as C
 
-FAMILY_VERSION = "5"
+FAMILY_VERSION = "6"
 VERSION_PARAM = "ODI Family Version"
 GENERATED_MAKER = "ODI Generic"
 DUCT_SYSTEMS = ("SupplyAir", "ReturnAir", "ExhaustAir")
@@ -144,6 +144,15 @@ def _cabinet(eq, mat="steel", door_mat="blue", doors=1):
     return _spec(eq, p, [(POWER, None, n, (0, 1, 0))])
 
 
+GUARDS = [("Splash Guard Left", "yesno", True, 0, None), ("Splash Guard Right", "yesno", True, 0, None)]
+
+
+def _guards(w, d, z0, z1):
+    """Splash guards at both ends, shown when ticked."""
+    return [("box", -w, -w + 0.25, -d, 0.0, z0, z1, "steel", "Splash Guard Left"),
+            ("box", w - 0.25, w, -d, 0.0, z0, z1, "steel", "Splash Guard Right")]
+
+
 def _sink(eq):
     """Sink on legs: bowls (lowered boxes), drainboards, 8\" backsplash; drain under the first bowl."""
     w, d = eq.w / 2.0, eq.d
@@ -165,12 +174,13 @@ def _sink(eq):
     p.append(_stub(-2.0, 40.0, y=-1.0, s=0.5))       # HW
     p.append(_stub(2.0, 40.0, y=-1.0, s=0.5))        # CW
     n = len(p)
+    p += _guards(w, d, 36.0, 36.0 + C.SPLASH_HEIGHT)
     if eq.key == "three_comp":                        # every bowl drains on its own to the floor sink
         drains = [("Sanitary", eq.bowl_drain, i, (0, 0, -1)) for i in bowls]
     else:
         drains = [("Sanitary", eq.drain, bowls[0], (0, 0, -1))]
     return _spec(eq, p, drains + [("DomesticHotWater", eq.hw, n - 2, (0, 1, 0)),
-                                  ("DomesticColdWater", eq.cw, n - 1, (0, 1, 0))])
+                                  ("DomesticColdWater", eq.cw, n - 1, (0, 1, 0))], GUARDS)
 
 
 # duct connector sizes (in): a duct joins a connector of the same size
@@ -351,6 +361,14 @@ def build_specs():
     p += [("box", -w, w, -eq.d, 0.0, z, z + 1.0, "wood", None) for z in (6.0, 24.0, 42.0, 60.0, 73.0)]
     specs[eq.family] = _spec(eq, p)
 
+    eq = E["dry_shelf"]                                  # slatted shelf on three brackets
+    w = eq.w / 2.0
+    p = [("box", -w, w, -eq.d + 2.0 * i, -eq.d + 2.0 * i + 1.25, 60.0, 61.0, "steel", None) for i in range(7)]
+    p += [("box", x - 0.5, x + 0.5, -eq.d, 0.0, 58.5, 60.0, "steel", None) for x in (-w + 4.0, 0.0, w - 4.0)]
+    p += [("box", x - 0.5, x + 0.5, -1.0, 0.0, eq.z0, 58.5, "steel", None) for x in (-w + 4.0, 0.0, w - 4.0)]
+    p.append(("box", -w, w, -0.5, 0.0, 61.0, eq.h, "steel", None))
+    specs[eq.family] = _spec(eq, p)
+
     for k in ("three_comp", "prep_sink", "dump_sink"):
         specs[E[k].family] = _sink(E[k])
 
@@ -372,8 +390,7 @@ def build_specs():
          ("box", -0.75, 0.75, -6.0, -4.5, 14.5, 18.75, "steel", None)]        # trap outlet leg (2" seal)
     specs[eq.family] = _spec(eq, p, [("Sanitary", eq.drain, 7, (0, 1, 0)), ("DomesticHotWater", eq.hw, 8, (0, 1, 0)),
                                      ("DomesticColdWater", eq.cw, 9, (0, 1, 0))],
-                             [("Splash Guard Left", "yesno", True, 0, None),
-                              ("Splash Guard Right", "yesno", True, 0, None)])
+                             GUARDS)
 
     eq = E["mop_sink"]
     w = eq.w / 2.0
@@ -381,9 +398,9 @@ def build_specs():
          ("box", -w + 2.0, w - 2.0, -eq.d + 2.0, -2.0, eq.h, eq.h + 0.25, "water", None),
          ("box", -4.0, 4.0, -4.0, 0.0, 36.0, 48.0, "steel", None),             # service faucet + vacuum breaker
          ("cylz", 0.0, -eq.d / 2.0, 1.5, -0.5, 0.0, "steel", None),
-         _stub(-2.0, 42.0, s=0.5), _stub(2.0, 42.0, s=0.5)]
+         _stub(-2.0, 42.0, s=0.5), _stub(2.0, 42.0, s=0.5)] + _guards(w, eq.d, eq.h, 36.0 + C.SPLASH_HEIGHT)
     specs[eq.family] = _spec(eq, p, [("Sanitary", eq.drain, 3, (0, 0, -1)), ("DomesticHotWater", eq.hw, 4, (0, 1, 0)),
-                                     ("DomesticColdWater", eq.cw, 5, (0, 1, 0))])
+                                     ("DomesticColdWater", eq.cw, 5, (0, 1, 0))], GUARDS)
 
     eq = E["water_heater"]
     w = eq.w / 2.0

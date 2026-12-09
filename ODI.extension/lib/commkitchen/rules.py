@@ -173,7 +173,7 @@ def san_calc(sc_or_insts):
 
 def light_calc(cfg, W, D):
     """Lumen method: troffers for FOOD_FC average maintained (FDA 6-303.11 50 fc where food is prepared)."""
-    area = W * D / 144.0
+    area = L.area(cfg, W, D) / 144.0
     per = C.TROFFER_LM * C.LIGHT_CU * C.LIGHT_LLF
     n = int(math.ceil(C.FOOD_FC * area / per - 1e-9)) if area else 0
     return {"n": max(n, 1), "fc": max(n, 1) * per / area if area else 0.0, "area": area, "per": per}
@@ -229,7 +229,7 @@ def cooling_calc(cfg, sc_or_insts, W, D, n_lights=None):
     qp = staff * C.PEOPLE_GAIN[0]
     lat = staff * C.PEOPLE_GAIN[1]
     rows.append((u"People", qp, u"{0} x {1:g} S + {2:g} L".format(staff, C.PEOPLE_GAIN[0], C.PEOPLE_GAIN[1])))
-    area = W * D / 144.0
+    area = L.area(cfg, W, D) / 144.0
     qe = area * C.ENVELOPE_BTU_SF
     rows.append((u"Roof / walls", qe, u"{0:.0f} sf x {1:g}".format(area, C.ENVELOPE_BTU_SF)))
     S_ += ql + qp + qe
@@ -262,7 +262,13 @@ def clear_depth(sc, it):
     """How deep the aisle in front of `it` is (at least WORK_WIDTH, or the item width, of it free)."""
     others = [o.body for o in sc.solids() if o is not it]
     need = L.need_width(it)
-    room = {"back": sc.D, "front": sc.D, "left": sc.W, "right": sc.W}[it.wall] - it.y0 - it.d
+    room = (sc.D if S.horiz(it.wall) else sc.W) - it.y0 - it.d
+    if type(it.wall) is S.Wall:
+        b = S.base(it.wall)
+        room = (sc.D - it.wall.at if b == "back" else sc.W - it.wall.at if b == "left" else it.wall.at) - it.y0 - it.d
+    out = L.notch(sc.cfg, sc.W, sc.D)
+    if out is not None:
+        others.append(out)
     lo, hi = 0.0, max(room, 0.0)
 
     def ok(t):
@@ -318,6 +324,15 @@ def r_aisles(sc):
     if worst is not None and not out:
         out.append(Check(True, "aisle", u"Work aisles {0}+ clear in front of every item (narrowest {1})".format(
             ft(want), ft(worst[0])), group=u"Layout"))
+    if L.notch(sc.cfg, sc.W, sc.D) is not None:
+        for wall, inner, w, n in zip(("back", L.outer_side(sc.cfg)), ("front", L.inner_side(sc.cfg)), L.wings(sc.cfg),
+                                     (u"hood", u"side")):
+            if sc.cfg.stands(inner):
+                continue                              # measured between the equipment above
+            need = max([i.y0 + i.d for i in sc.solids() if i.wall == wall] or [0.0]) + C.AISLE_MIN
+            if w < need - 0.5:
+                out.append(Check(False, "aisle", u"The {0} wing is {1} deep: its 36\" aisle reaches {2} past the open edge into "
+                                 u"the store".format(n, ft(w), ft(need - w)), "warn", group=u"Layout"))
     d = sc.door
     if d is not None:
         zs = d.zones(sc.W, sc.D, C.AISLE_MIN)
@@ -460,6 +475,30 @@ def r_handsinks(sc):
                              keys=(h.key,), group=G))
     out.append(Check(True, "FDA 5-202.12 / 6-301", u"Hand sinks: 100 F min tempered water (ASSE 1070, 110 F max), "
                      u"soap, paper towels, handwashing sign, waste can; used for handwashing only", "info", group=G))
+    return out
+
+
+def r_splash(sc):
+    """Cleaning sinks 12" from cooking, prep and refrigeration, or a splash guard on that side."""
+    out, G = [], u"Cleaning"
+    sinks = [i for i in sc.insts if i.key in C.CLEAN_KEYS]
+    gap = getattr(sc.cfg, "splash_gap", C.SINK_GAP)
+    for s in sinks:
+        near = [o for o in sc.solids() if L.dry(o.eq) and L.rect_dist(s.body, o.body) < gap - TOL]
+        if near:
+            ok = not [x for x in L.wash_needs(s, sc.insts, gap) if x not in s.guards]
+            out.append(Check(ok, "FDA 3-305.11", u"{0}: {1} from {2}, splash guard {3}".format(
+                _name(s), ft(min([L.rect_dist(s.body, o.body) for o in near])), u", ".join([_name(o) for o in near]),
+                u"fitted" if ok else u"needed (or {0:g}\")".format(gap)), "ok" if ok else "warn", keys=(s.key, near[0].key),
+                group=G))
+    if sinks and not out:
+        out.append(Check(True, "FDA 3-305.11", u"Cleaning sinks {0:g}\" or more from cooking, prep and refrigeration".format(gap),
+                         group=G))
+    tc = sc.of("three_comp")
+    if tc and getattr(sc.cfg, "dry_shelf", True):
+        up = sc.of("dry_shelf")
+        out.append(Check(bool(up), "FDA 4-901.11", u"Utensils dry on the wall shelf above the 3-compartment sink" if up else
+                         u"No drying shelf above the 3-compartment sink", "ok" if up else "warn", keys=("three_comp",), group=G))
     return out
 
 
@@ -686,8 +725,9 @@ def r_mep(sc):
                                  u"Exhaust fan {0} from the {1} intake (10 ft min)".format(ft(dist), what),
                                  keys=("exh_fan", k), group=GX))
         if "vtr" in d:
-            out.append(Check(d["vtr"][2] >= C.INTAKE_SEP - TOL, "IPC 903.5", u"Vent through roof {0} from the "
-                             u"air intakes (10 ft min, or 3 ft above)".format(ft(d["vtr"][2])), "warn", group=GP))
+            far = d["vtr"][2] >= C.INTAKE_SEP - TOL
+            out.append(Check(True, "IPC 903.5", u"Vent through roof {0} from the air intakes{1}".format(
+                ft(d["vtr"][2]), u"" if far else u": carried up {0}, 3 ft above them".format(ft(d["vtr"][3]))), group=GP))
     if sc.of("mua_unit"):
         h = hood_calc(sc.cfg, sc)
         if h:
@@ -802,7 +842,7 @@ def r_built(sc):
         return [Check(False, "MEP", u"Built piping not checked: {0}".format(ex), "warn", group=u"Built MEP")]
 
 
-RULES = [r_required, r_fit, r_aisles, r_hood, r_flame, r_exhaust, r_handsinks, r_plumbing, r_fire, r_loads, r_power, r_mep,
+RULES = [r_required, r_fit, r_aisles, r_hood, r_flame, r_exhaust, r_handsinks, r_splash, r_plumbing, r_fire, r_loads, r_power, r_mep,
          r_built]
 
 

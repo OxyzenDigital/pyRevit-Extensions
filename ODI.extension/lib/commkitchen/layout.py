@@ -1,22 +1,22 @@
 # -*- coding: utf-8 -*-
-"""Kitchen layout engine: packs the items along the walls of a W x D room and finds the smallest room that
-works.
+"""Kitchen layout engine: packs the items along the walls of a W x D room and finds the smallest room that works.
+
+The room is a rectangle: the cook line on one side of the aisle, prep and cleaning on the other. An L is the same
+rectangle bent: both wings have equipment on both sides of their aisle, the outer side is longer by the corner.
 
 Order (each step sees everything placed before it):
-  1. door on the front wall (left / center / right of it), its egress approach kept clear
-  2. hot line: the Type I hood on the back wall (left / center / right) with the hood appliances centred under
-     it; a steel baffle wherever a fryer sits next to an open flame (NFPA 96 12.1.2.3)
-  3. floor items by wall - back (prep / cold line next to the hood), corner items (mop basin), left (wash
-     line), right (cold line), front (service / storage). An item goes to the first spot along its wall where
-     it fits, keeps a work aisle in front (at least WORK_WIDTH of it free), and does not close another item's
-     aisle, the door approach or a keep-clear zone. 'auto' items try the other walls when theirs is full.
-  4. under / in-floor: grease interceptor under the 3-compartment sink, pan-type floor sinks at the indirect
-     waste fixtures (shared when within reach), a floor drain in front of the cook line, a receptor for the
-     water heater relief
-  5. wall devices: suppression cabinet by the hood, water heater by the mop basin, pull station 10-20 ft from
-     the hood on the way out (outside the door when the room is too small), Class K extinguisher, horn/strobe
-  6. ceiling: makeup air diffusers 6 ft+ from the hood, heat detector
-  7. splash guards on hand sinks within 18" of food / warewashing surfaces
+  1. the way in, on the side the search finds best or the user picks; its approach kept clear
+  2. the Type I hood on the hood wall with its appliances centred under it (a steel baffle wherever a fryer sits next to an
+     open flame, NFPA 96 12.1.2.3). No appliance that needs one: no hood, and nothing that comes with it
+  3. the first prep table, opposite the cook line
+  4. cleaning as one group: the mop sink at the outer end, the 3-compartment sink, the dump sink. 12" from cooking, prep
+     and refrigeration; when the room given is too tight for that, splash guards on the sinks
+  5. the other equipment, beside the cook line first
+  6. one hand sink near the way in or the prep table; more only where a food station is over 20 ft from one
+     A floor item goes where it fits, keeps a work aisle in front (at least WORK_WIDTH of it free), and does not close
+     another item's aisle, the door approach or a keep-clear zone.
+  7. what follows from the equipment: drying shelf, floor sinks, floor drain, water heater, interceptor, fire protection,
+     switches, makeup air, lights, cooling, power, roof units, splash guards
 
 Pure Python (CPython-testable). Inches.
 """
@@ -37,8 +37,16 @@ class Config(object):
         self.D = None
         self.aisle = C.AISLE_WORK
         self.hood_len = None              # None: the next stock hood over the cook line; or a length in inches
-        self.shape = "rect"               # rect (all walls) | L-left | L-right | galley: the walls the line uses
-        self.sides = {}                   # {left / right / front: wall | open | counter}; missing = wall
+        self.hood_on = True               # False: no Type I hood, so no appliance that needs one
+        self.shape = "rect"               # rect | ell-left | ell-right: bent, the corner at the left / right of the hood
+        self.sides = {}                   # {wall: wall | part (behind equipment only) | open | counter}; missing = wall
+        self.wing_back = None             # ell: depth of the hood wing / width of the side wing; None: the
+        self.wing_side = None             #      deepest items and the aisle
+        self.splash_gap = C.SINK_GAP      # cleaning sinks to cooking, prep and refrigeration
+        self.splash_mode = "gap"          # gap (a guard only where a given room is too tight) | guard (no gap kept)
+        self.wash_wall = "auto"           # wall the cleaning group stands on
+        self.wash_end = "auto"            # lo | hi: the end of it the mop sink is at
+        self.dry_shelf = True             # wall shelf for drying above the 3-compartment sink
         self.hardwired = []               # item keys wired direct (a disconnect) instead of cord-and-plug
         self.service = "208Y/120"         # 208Y/120 (three phase) | 120/240 (single phase)
         self.gas_route = "ceiling"        # ceiling | floor: where the gas main runs from the meter
@@ -50,11 +58,15 @@ class Config(object):
         self.hood_pos = "left"            # left | center | right on the back wall
         self.hot = list(C.DEFAULT_HOT)
         self.line = list(C.DEFAULT_LINE)  # [(key, count, wall)]
+        self.arrange = None               # the user's own arrangement of it (arrange.py); None: automatic
         self.max_ratio = 2.5             # longest side / shortest side (optimiser)
         self.mua_mode = "hood"            # hood (front-face supply plenum on the hood) | ceiling diffusers
-        self.door_pos = "right"           # left | center | right on the front wall | auto
+        self.door_wall = "auto"           # any wall
+        self.door_pos = "auto"            # left | center | right along it (a side wall: hood side | aisle | far side)
         self.door_leaf = C.DOOR_LEAF
-        self.door_swing = "out"
+        self.door_leaves = 1              # 2: a pair
+        self.door_swing = "both"          # both ways | out | in
+        self.door_hinge = "lo"            # a door that is there (door_pos a number): the end its hinge is at
         self.auto_baffle = True
         self.suppression = True
         self.pull_station = True
@@ -77,7 +89,7 @@ class Config(object):
         # grease interceptor (outside), sewer, MEP networks, ceiling, roof
         self.gi_min_gal = C.GI_MIN_GAL
         self.gi_gal = None                # force a size (None: DFU table, not below gi_min_gal)
-        self.sewer_wall = "back"          # the building sewer / GGI side
+        self.sewer_wall = "auto"          # the building sewer / GGI side; auto: along the cleaning sinks
         self.roof_h = None                # roof deck height (None: ceiling + 6 ft, ROOF_ABOVE_CEILING)
         self.staff = 2
         self.gas_meter_ft = C.GAS_METER_FT
@@ -88,6 +100,21 @@ class Config(object):
         self.roof_units = True            # exhaust fan, makeup air unit, rooftop unit
         for k, v in kw.items():
             setattr(self, k, v)
+        self._upgrade(kw)
+
+    def _upgrade(self, got):
+        """Settings saved by earlier versions: the L of two facing sides and the galley are rectangles with open sides,
+        the door stood on the front wall."""
+        if self.shape in OLD_SHAPES:
+            if not self.sides:
+                self.sides = dict(SHAPE_SIDES[self.shape])
+            self.shape = "rect"
+        if self.shape.startswith("ell") and "end" not in (self.sides or {}) and is_ell(self) and \
+                self.side("front") == "open" and self.side(inner_side(self)) == "open":
+            self.sides = dict(self.sides, end="open", end2="open")
+        if "door_pos" in got and "door_wall" not in got and self.door_pos != "auto" and not is_ell(self) and \
+                self.side("front") == "wall":
+            self.door_wall = "front"
 
     def to_dict(self):
         return dict((k, v) for k, v in self.__dict__.items() if not k.startswith("_"))
@@ -100,30 +127,128 @@ class Config(object):
                 if k == "line":
                     v = [tuple(x) for x in v]
                 setattr(c, k, v)
+        c._upgrade(d or {})
         return c
 
     def side(self, wall):
-        """What stands on that side of the room: wall | open | counter. The hood wall is always a wall."""
+        """What stands on that side of the room: wall | part | open | counter. The hood wall is always a wall."""
         return "wall" if wall == "back" else (self.sides or {}).get(wall, "wall")
 
+    def stands(self, wall):
+        """Can equipment stand along that side?"""
+        return self.side(wall) in ("wall", "part")
 
-# the walls each layout puts equipment on
-SHAPE_WALLS = {"rect": ("back", "left", "right", "front"), "L-left": ("back", "left"), "L-right": ("back", "right"),
-               "galley": ("back", "front")}
-# the sides a layout starts with (the two line walls are full walls; the inside of the L / the galley ends are free)
-SHAPE_SIDES = {"rect": {}, "L-left": {"front": "counter", "right": "open"},
+
+OLD_SHAPES = ("L-left", "L-right", "galley")
+# the sides a layout starts with
+SHAPE_SIDES = {"rect": {}, "ell-left": {}, "ell-right": {}, "L-left": {"front": "counter", "right": "open"},
                "L-right": {"front": "counter", "left": "open"}, "galley": {"left": "open", "right": "open"}}
 
 
+# ---------------------------------------------------------------------------
+# The L: the rectangle bent. The outer walls are the hood wall and the side wall of the corner; the inner walls close the
+# wings toward the notch (the part of the W x D rectangle that is not kitchen), the ends close the wings themselves.
+# ---------------------------------------------------------------------------
+def is_ell(cfg):
+    return cfg.shape in ("ell-left", "ell-right")
+
+
+def outer_side(cfg):
+    return "left" if cfg.shape == "ell-left" else "right"
+
+
+def inner_side(cfg):
+    return "right" if cfg.shape == "ell-left" else "left"
+
+
+def wings(cfg):
+    """(depth of the hood wing, width of the side wing): an item, the aisle, an item (none where the inside is open)."""
+    if cfg.wing_back and cfg.wing_side:
+        return float(cfg.wing_back), float(cfg.wing_side)
+    line = [k for k, n, _w in cfg.line if n and k in C.EQUIP]
+    out = max([C.EQUIP[k].d for k in hot_keys(cfg) + line] + [30.0])
+    cook = max([C.EQUIP[k].d for k in hot_keys(cfg)] + [30.0])
+    b = (cook if cfg.stands("front") else out) + cfg.aisle + (30.0 if cfg.stands("front") else 0.0)
+    s = (30.0 if cfg.stands(inner_side(cfg)) else out) + cfg.aisle + (30.0 if cfg.stands(inner_side(cfg)) else 0.0)
+    return float(cfg.wing_back or b), float(cfg.wing_side or s)
+
+
+def notch(cfg, W, D):
+    """The part of the W x D rectangle that is not kitchen, or None."""
+    if not is_ell(cfg):
+        return None
+    b, s = wings(cfg)
+    if W - s < 12.0 or D - b < 12.0:
+        return None
+    return (s, b, W, D) if cfg.shape == "ell-left" else (0.0, b, W - s, D)
+
+
+def walls(cfg, W, D):
+    """The walls of the room in order round it."""
+    if notch(cfg, W, D) is None:
+        return S.WALLS
+    b, s = wings(cfg)
+    return S.ell_walls(cfg.shape == "ell-left", W, D, b, s)
+
+
+def wall(cfg, name, W, D):
+    """The wall of that name (an L knows where its walls stand)."""
+    ws = walls(cfg, W, D)
+    for w in ws:
+        if w == name:
+            return w
+    return {"end": inner_side(cfg), "end2": "front"}.get(name, name)      # an L's end, in a room without its notch
+
+
+def wall_names(cfg):
+    return S.WALLS if not is_ell(cfg) else ("back", "left", "right", "front", "end", "end2")
+
+
+def area(cfg, W, D):
+    """Floor area of the kitchen, square inches."""
+    n = notch(cfg, W, D)
+    return W * D - ((n[2] - n[0]) * (n[3] - n[1]) if n else 0.0)
+
+
+def outline(cfg, W, D):
+    """Corners of the kitchen floor in order, from the (0, 0) corner along the hood wall."""
+    n = notch(cfg, W, D)
+    if n is None:
+        return [(0.0, 0.0), (W, 0.0), (W, D), (0.0, D)]
+    if cfg.shape == "ell-left":
+        return [(0.0, 0.0), (W, 0.0), (W, n[1]), (n[0], n[1]), (n[0], D), (0.0, D)]
+    return [(0.0, 0.0), (W, 0.0), (W, D), (n[2], D), (n[2], n[1]), (0.0, n[1])]
+
+
+def sewer(cfg, W, D, insts=()):
+    """The wall the sewer leaves through (an L: one of the two outside walls). Auto: where the interceptor is, else the hood
+    wall, or a side wall when fewer of the floor and mop sinks stand behind each other from there."""
+    outer = [w for w in (("back", outer_side(cfg)) if is_ell(cfg) else S.WALLS)]
+    n = cfg.sewer_wall
+    if n not in S.WALLS:
+        n = next((i.wall for i in insts if i.key == "grease_int"), None)
+        if n is None:
+            rec = [i.centre() for i in insts if i.key in ("floor_sink", "mop_sink")]
+
+            def behind(w):
+                a = sorted([c[0 if S.horiz(w) else 1] for c in rec])
+                return len([1 for x, y in zip(a, a[1:]) if y - x < 14.0])
+            n = min([w for w in outer if w == "back" or w in ("left", "right") and cfg.stands(w)], key=behind)
+    return wall(cfg, n if n in outer else "back", W, D)
+
+
 def line_walls(cfg):
-    """Walls equipment stands against: the layout's, where they are real walls."""
-    return [w for w in SHAPE_WALLS.get(cfg.shape, S.WALLS) if cfg.side(w) == "wall"]
+    """Names of the walls equipment stands against."""
+    return [w for w in ("back", "left", "right", "front") + (("end", "end2") if is_ell(cfg) else ()) if cfg.stands(w)]
 
 
-def door_wall(cfg):
-    if cfg.shape == "galley":
-        return "left" if cfg.door_pos == "left" else "right"
-    return "front"
+def hot_keys(cfg):
+    """The appliances on the cook line: without a Type I hood none that needs one."""
+    return [k for k in cfg.hot if cfg.hood_on or C.EQUIP[k].hood != "required"]
+
+
+def has_hood(cfg):
+    return any([C.EQUIP[k].hood == "required" for k in hot_keys(cfg)])
 
 
 def hood_need(cfg):
@@ -132,15 +257,17 @@ def hood_need(cfg):
 
 
 def stock_hood(need):
-    """Next stock hood length that covers `need` (past the list: whole feet)."""
+    """Next stock hood length that covers `need` (2 ft steps)."""
     for s in C.HOOD_SIZES:
         if s >= need - TOL:
             return s
-    return math.ceil((need - TOL) / 12.0) * 12.0
+    return math.ceil((need - TOL) / 24.0) * 24.0
 
 
 def hood_len(cfg):
-    """The hood length used: the one set, else the next stock size over the cook line."""
+    """The hood length used: the one set, else the next stock size over the cook line. 0 without a hood."""
+    if not has_hood(cfg):
+        return 0.0
     return float(cfg.hood_len) if cfg.hood_len else stock_hood(hood_need(cfg))
 
 
@@ -178,7 +305,7 @@ def pt_rect_dist(p, r):
 
 def along_span(wall, r):
     """The rect's extent along the wall's direction."""
-    return (r[0], r[2]) if wall in ("back", "front") else (r[1], r[3])
+    return (r[0], r[2]) if S.horiz(wall) else (r[1], r[3])
 
 
 def free_width(zone, wall, blockers):
@@ -205,8 +332,22 @@ def need_width(inst):
 # ---------------------------------------------------------------------------
 # Packer
 # ---------------------------------------------------------------------------
-def make(key, wall, along, W, D, cfg, **kw):
-    return S.Inst(C.EQUIP[key], wall, along, W, D, aisle=cfg.aisle, **kw)
+def make(key, wall_, along, W, D, cfg, **kw):
+    return S.Inst(C.EQUIP[key], wall(cfg, wall_, W, D) if cfg.shape != "rect" else wall_, along, W, D, aisle=cfg.aisle, **kw)
+
+
+def dry(eq):
+    """Cooking, prep, refrigeration, storage: what a cleaning sink must not splash on."""
+    return eq.mount == C.FLOOR and eq.cat != "plumbing"
+
+
+def splashes(a, b):
+    """Is one of the two a cleaning sink and the other something to keep dry?"""
+    return (a.key in C.CLEAN_KEYS and dry(b)) or (b.key in C.CLEAN_KEYS and dry(a))
+
+
+def grow(r, d):
+    return (r[0] - d, r[1] - d, r[2] + d, r[3] + d)
 
 
 COUNTER_KEYS = ("food_display48",)           # what stands on a counter side
@@ -225,6 +366,9 @@ class Packer(object):
         self.door_keep = []
         self.failures = []
         self.notes = []
+        self.walls = walls(cfg, self.W, self.D)
+        self.out = notch(cfg, self.W, self.D)          # not kitchen
+        self.gap = float(cfg.splash_gap) if cfg.splash_mode == "gap" else 0.0
 
     # -- what blocks what (cached until something is added) ------------------------------
     def _refresh(self):
@@ -255,11 +399,13 @@ class Packer(object):
         """Can `it` (a floor / wall item) stand where it is?"""
         W, D = self.W, self.D
         b = it.body
-        if not inside(b, W, D):
+        if not inside(b, W, D) or (self.out is not None and overlaps(b, self.out)):
             return False
         sol = self.solid_insts()
         for o in sol:
             if overlaps(b, o.body):
+                return False
+            if self.gap and splashes(it.eq, o.eq) and rect_dist(b, o.body) < self.gap - TOL:
                 return False
         for k in self.keeps():
             if overlaps(b, k):
@@ -269,7 +415,7 @@ class Packer(object):
             return False                       # only hood appliances (or hood-ok items) under the hood
         wz = it.zones.get("work")
         if wz is not None:
-            if not inside(wz, W, D):
+            if not inside(wz, W, D) or (self.out is not None and overlaps(wz, self.out)):
                 return False
             if free_width(wz, it.wall, [o.body for o in sol]) < need_width(it) - TOL:
                 return False
@@ -294,8 +440,8 @@ class Packer(object):
 
     def candidates(self, wall, w, rects, lo=0.0, hi=None):
         """Centre positions along `wall` worth trying: the wall start, and against every rect's ends."""
-        L = S.wall_len(wall, self.W, self.D)
-        hi = L if hi is None else hi
+        a, b = S.span(wall, self.W, self.D)
+        lo, hi = max(lo, a), b if hi is None else hi
         out = set([lo + w / 2.0, hi - w / 2.0])
         for r in rects:
             a0, a1 = along_span(wall, r)
@@ -303,40 +449,66 @@ class Packer(object):
             out.add(a0 - w / 2.0)
         return sorted(x for x in out if lo + w / 2.0 - TOL <= x <= hi - w / 2.0 + TOL)
 
-    def place_floor(self, key, walls, label=None):
+    def spots(self, key, wall):
+        """Items of that kind at every place along the wall where one can stand, low end first."""
         eq = C.EQUIP[key]
         W, D = self.W, self.D
-        for wall in walls:
-            side = self.cfg.side(wall)
-            if side == "open" or (side == "counter" and key not in COUNTER_KEYS):
+        side = self.cfg.side(wall)
+        if side == "open" or (side == "counter" and key not in COUNTER_KEYS):
+            return []
+        sol = self.solid_insts()
+        blockers = [i.body for i in sol] + self.keeps()
+        rects = blockers + [i.zones["work"] for i in sol if "work" in i.zones]
+        if self.gap:
+            far = [grow(i.body, self.gap) for i in sol if splashes(eq, i.eq)]
+            rects = rects + far
+            if far and key not in C.CLEAN_KEYS:
+                blockers = blockers + [i.body for i in sol if splashes(eq, i.eq)]
+        if eq.hood == "no":
+            h = self.hood()
+            if h is not None:
+                blockers.append(h.body)        # only hood appliances (or hood-ok items) under the hood
+        out = []
+        for a in self.candidates(wall, eq.w, rects):
+            b = S.wall_rect(wall, a - eq.w / 2.0, a + eq.w / 2.0, 0.0, eq.d, W, D)
+            if not inside(b, W, D) or hits_any(b, blockers) or self.closes_aisle(b, sol):
                 continue
-            sol = self.solid_insts()
-            blockers = [i.body for i in sol] + self.keeps()
-            rects = blockers + [i.zones["work"] for i in sol if "work" in i.zones]
-            if eq.hood == "no":
-                h = self.hood()
-                if h is not None:
-                    blockers.append(h.body)    # only hood appliances (or hood-ok items) under the hood
-            for a in self.candidates(wall, eq.w, rects):
-                b = S.wall_rect(wall, a - eq.w / 2.0, a + eq.w / 2.0, 0.0, eq.d, W, D)
-                if not inside(b, W, D) or hits_any(b, blockers) or self.closes_aisle(b, sol):
-                    continue
-                it = make(key, wall, a, W, D, self.cfg)
-                if self.floor_ok(it):
-                    it.label = label
-                    self.insts.append(it)
-                    return it
+            it = make(key, wall, a, W, D, self.cfg)
+            if self.floor_ok(it):
+                out.append(it)
+        return out
+
+    def add(self, it, label=None):
+        it.label = label
+        self.insts.append(it)
+        return it
+
+    def place_floor(self, key, walls, label=None, best=None, ok=None):
+        """Stand one against the first of the walls that has room: its low end first, or the spot with the least
+        best(it). ok(it): which spots will do."""
+        for w in walls:
+            got = [i for i in self.spots(key, wall(self.cfg, w, self.W, self.D)) if ok is None or ok(i)]
+            if got:
+                return self.add(min(got, key=best) if best is not None else got[0], label)
         return None
+
+    def backed(self, wall, lo, hi):
+        """Is there a wall behind that stretch? (part: only behind the equipment)"""
+        side = self.cfg.side(wall)
+        if side != "part":
+            return side == "wall"
+        return any([a - TOL <= lo and hi <= b + TOL for a, b in wall_runs(self.cfg, self.insts, wall, self.W, self.D)])
 
     def high_ok(self, it, stacked=False):
         """Wall device: free wall (nothing on the wall reaching its height), access zone clear. stacked: two devices one
         above the other are fine (they are already there)."""
         W, D = self.W, self.D
-        if self.cfg.side(it.wall) != "wall":
-            return False                         # nothing to mount it on
-        if it.source != "exterior" and not inside(it.body, W, D):
-            return False
         lo, hi = it.lo, it.hi
+        if not self.backed(it.wall, lo, hi):
+            return False                         # nothing to mount it on
+        a0, a1 = S.span(it.wall, W, D)
+        if it.source != "exterior" and (not inside(it.body, W, D) or lo < a0 - TOL or hi > a1 + TOL):
+            return False
         for o in self.insts:
             if o is it or o.wall != it.wall or o.key == "ss_panel" or \
                     o.eq.mount in (C.CEILING, C.INFLOOR, C.UNDER, C.EXTERIOR, C.BURIED, C.ROOF):
@@ -355,7 +527,7 @@ class Packer(object):
             return False
         az = it.zones.get("access")
         if az is not None:
-            if not inside(az, W, D):
+            if not inside(az, W, D) or (self.out is not None and overlaps(az, self.out)):
                 return False
             low = access_low(it)
             for o in self.insts:
@@ -372,13 +544,13 @@ class Packer(object):
                 return it
         return None
 
-    def wall_spots(self, w, near=None, walls=S.WALLS, step=6.0):
+    def wall_spots(self, w, near=None, walls=None, step=6.0):
         """(wall, along) spots on the given walls, nearest to point `near` first."""
         spots = []
-        for wall in walls:
-            L = S.wall_len(wall, self.W, self.D)
-            a = w / 2.0 + 2.0
-            while a <= L - w / 2.0 - 2.0 + TOL:
+        for wall in walls or self.walls:
+            a, hi = S.span(wall, self.W, self.D)
+            a += w / 2.0 + 2.0
+            while a <= hi - w / 2.0 - 2.0 + TOL:
                 spots.append((wall, a))
                 a += step
         if near is not None:
@@ -389,36 +561,137 @@ class Packer(object):
         return spots
 
 
+def wall_runs(cfg, insts, wall_, W, D):
+    """[(lo, hi)] of the wall that is built on that side: all of it, the stretches behind the equipment, or none. Gaps too
+    small to walk through are closed."""
+    lo, hi = S.span(wall_, W, D)
+    side = cfg.side(wall_)
+    if side == "wall":
+        return [(lo, hi)]
+    if side != "part":
+        return []
+    got = []
+    for a, b in sorted([(i.lo, i.hi) for i in insts if i.solid and i.wall == wall_ and i.y0 < 6.0]):
+        a, b = (lo if a - lo < C.AISLE_MIN else a), (hi if hi - b < C.AISLE_MIN else b)
+        if got and a - got[-1][1] < C.AISLE_MIN:
+            got[-1][1] = max(got[-1][1], b)
+        else:
+            got.append([a, b])
+    return [tuple(x) for x in got]
+
+
+def wall_gaps(cfg, insts, wall_, W, D):
+    """[(lo, hi)] of that side with no wall."""
+    lo, hi = S.span(wall_, W, D)
+    out, x = [], lo
+    for a, b in wall_runs(cfg, insts, wall_, W, D) + [(hi, hi)]:
+        if a - x > 0.5:
+            out.append((x, a))
+        x = max(x, b)
+    return out
+
+
+def wall_lines(cfg, insts, W, D, t):
+    """[(wall, lo, hi, (u, v), (u, v))]: the centre lines of the walls to build, t thick, long enough to close the
+    outside corners."""
+    ws = walls(cfg, W, D)
+    runs = dict((w + "", wall_runs(cfg, insts, w, W, D)) for w in ws)
+    inner = [_bend(ws)] if len(ws) > 4 else []          # the L's inside corner: nothing to close
+    out = []
+    for w in ws:
+        lo, hi = S.span(w, W, D)
+        near0, near1 = corner_walls(ws, w)
+
+        def more(other, at):
+            """How far past its end: to the outside of the wall that meets it there."""
+            if (w + "", other + "") in inner or (other + "", w + "") in inner:
+                return 0.0
+            p = S.wall_point(w, at, 0.0, W, D)
+            q = p[0] if S.horiz(other) else p[1]
+            return t if any([r0 - 0.5 <= q <= r1 + 0.5 for r0, r1 in runs[other + ""]]) else 0.0
+        for a, b in runs[w + ""]:
+            x = a - (more(near0, lo) if a - lo < 0.5 else 0.0)
+            y = b + (more(near1, hi) if hi - b < 0.5 else 0.0)
+            out.append((w, a, b, S.wall_point(w, x, -t / 2.0, W, D), S.wall_point(w, y, -t / 2.0, W, D)))
+    return out
+
+
+def _bend(ws):
+    """The two walls that meet in the L's inside corner."""
+    names = [w + "" for w in ws]
+    k = names.index("front")
+    for j in (k - 1, (k + 1) % len(names)):
+        if names[j] in ("left", "right"):
+            return "front", names[j]
+    return None
+
+
+def door_width(cfg):
+    return float(cfg.door_leaf) * (2 if cfg.door_leaves == 2 else 1)
+
+
+def door_options(cfg):
+    """[(wall, position)] of the way in to try, when they are left to the search."""
+    if cfg.door_wall != "auto" and cfg.door_pos != "auto":
+        return [(cfg.door_wall, cfg.door_pos)]
+    free = [w for w in wall_names(cfg) if cfg.side(w) == "open"] or [w for w in wall_names(cfg) if cfg.side(w) == "counter"]
+    far, near = ("left", "right") if cfg.hood_pos == "right" else ("right", "left")
+    if cfg.door_wall != "auto":
+        side = cfg.door_wall in ("left", "right", "end")
+        return [(cfg.door_wall, p) for p in (("center", "right") if side else ("right", "left", "center"))]
+    if free:
+        if not is_ell(cfg) and "front" in free and len(free) == 1:
+            return [("front", p) for p in ("right", "left", "center")]
+        return [(w, "center") for w in free if w != "front" or len(free) == 1]
+    if is_ell(cfg):
+        return [("end", "center"), ("end2", "center")]
+    return [(far, "center"), (near, "center"), ("front", far), ("front", near)]
+
+
 def make_door(cfg, W, D):
-    """The way in: a door on the front wall (a galley: at the end), an opening where that side is not a wall."""
-    wall = door_wall(cfg)
-    pos = cfg.door_pos if cfg.door_pos in ("left", "center", "right") else "right"
-    if cfg.shape == "galley":
-        pos = "center"
-        a, hinge = D / 2.0, "lo"
+    """The way in: a door, or an opening where that side is not a wall."""
+    opts = door_options(cfg)
+    name, pos = opts[0]
+    w_ = wall(cfg, name, W, D)
+    lo, hi = S.span(w_, W, D)
+    leaf = door_width(cfg)
+    off = C.DOOR_JAMB + 2.0 + leaf / 2.0
+    hinge = "lo"
+    if isinstance(pos, (int, float)):                  # a door that is there
+        d = S.Door(w_, pos, leaf, cfg.door_swing, cfg.door_hinge, 2 if cfg.door_leaves == 2 else 1)
+        d.opening = cfg.side(name) != "wall"               # the wall goes away where people walk
+        return d
+    across = not S.horiz(w_) or name == "end2"        # it closes the aisle's end: in line with the aisle
+    if across and pos == "center":
+        row = max([C.EQUIP[k].d for k in hot_keys(cfg)] + [30.0]) if S.base(w_) in ("left", "right") else 30.0
+        if cfg.side(name) not in ("wall", "part"):
+            row = max((hi - lo - cfg.aisle) / 2.0, 0.0)
+        at0 = lo + row if name != "end2" or cfg.shape == "ell-left" else hi - row - cfg.aisle
+        a = at0 + cfg.aisle / 2.0
+        hood_end = cfg.hood_pos if cfg.hood_pos != "center" else "left"
+        if is_ell(cfg):
+            hood_end = {"ell-left": "right", "ell-right": "left"}[cfg.shape] if cfg.hood_pos != outer_side(cfg) else None
+            hinge = "lo" if name == "end" and hood_end else "hi"
+        else:
+            hinge = "lo" if name == hood_end else "hi"
+    elif pos == "center":
+        a = (lo + hi) / 2.0
+    elif pos == "left":
+        a = lo + off
     else:
-        a, hinge = _door_along(cfg, W, pos)
-    d = S.Door(wall, a, cfg.door_leaf, cfg.door_swing, hinge)
-    d.opening = cfg.side(wall) != "wall"
+        a, hinge = hi - off, "hi"
+    a = min(max(a, lo + off), max(hi - off, lo + off))
+    d = S.Door(w_, a, leaf, cfg.door_swing, hinge, 2 if cfg.door_leaves == 2 else 1)
+    d.opening = cfg.side(name) != "wall"               # the wall goes away where people walk
     if d.opening:
         d.swing = "out"
     return d
 
 
-def _door_along(cfg, W, pos):
-    leaf = cfg.door_leaf
-    off = C.DOOR_JAMB + 2.0 + leaf / 2.0
-    if pos == "left":
-        return off, "lo"
-    if pos == "center":
-        return W / 2.0, "lo"
-    return W - off, "hi"
-
-
 def hot_lineup(cfg):
     """Appliance keys under the hood, with baffles where a fryer meets an open flame."""
     out = []
-    for k in cfg.hot:
+    for k in hot_keys(cfg):
         if out and cfg.auto_baffle:
             a, b = C.EQUIP[out[-1]] if out[-1] != "baffle" else None, C.EQUIP[k]
             if a is not None and ((a.fryer and b.open_flame) or (a.open_flame and b.fryer)):
@@ -432,46 +705,240 @@ def lineup_width(cfg):
 
 
 def expand_line(cfg):
-    """[(key, walls to try, label)] in placing order."""
+    """[(key, names of the walls to try, label)] in placing order: prep, cleaning, the rest, hand sinks."""
     hs = 0
-    hs_walls = ["left", "front", "back", "right"]
     items = []
     lw = line_walls(cfg)
-    for key, count, wall in cfg.line:
+    wash = cfg.wash_wall if cfg.wash_wall in lw else None
+    for key, count, wall_ in cfg.line:
         if key not in C.EQUIP:
             continue
-        for n in range(int(count)):
+        for _n in range(int(count)):
             if key in COUNTER_KEYS:
-                walls = [w for w in S.WALLS if cfg.side(w) == "counter"] or lw
-            elif wall and wall != "auto":
-                walls = [wall]
-            elif key == "hand_sink":
-                first = hs_walls[hs % 4]
-                walls = [first] + [w for w in ("left", "back", "front", "right") if w != first]
-                walls = [w for w in walls if cfg.side(w) == "wall"]
+                ws = [w for w in wall_names(cfg) if cfg.side(w) == "counter"] or lw
+            elif wall_ and wall_ != "auto":
+                ws = [wall_]
             else:
-                first = C.DEFAULT_WALL.get(key, "front")
-                walls = [first] + [w for w in ("back", "left", "right", "front") if w != first]
-                walls = [w for w in walls if w in lw] or ["back"]
+                first = wash if wash and key in C.CLEAN_GROUP else C.DEFAULT_WALL.get(key, "front")
+                ws = [first] + [w for w in ("back", "right", "left", "front", "end", "end2") if w != first]
+                ws = [w for w in ws if w in lw] or ["back"]
             label = None
             if key == "hand_sink":
                 hs += 1
                 label = u"Hand sink {0}".format(hs)
-            items.append((key, walls, label))
-    order = {"back": 0, "left": 2, "right": 3, "front": 4}
+            items.append((key, ws, label))
 
     def rank(it):
-        key, walls, _l = it
-        if C.EQUIP[key].corner_ok:
-            return 1
-        return order.get(walls[0], 5)
-    items = sorted(items, key=rank)          # stable: list order kept inside a wall
-    return items
+        key = it[0]
+        if key in C.PREP_KEYS:
+            return 0
+        if key in C.CLEAN_GROUP:
+            return 1 + C.CLEAN_GROUP.index(key)
+        return 9 if key == "hand_sink" else 5
+    return sorted(items, key=rank)           # stable: list order kept inside a kind
+
+
+def wash_options(cfg):
+    """[(wall, end the mop sink is at)] of the cleaning group to try, when they are left to the search."""
+    if cfg.wash_wall != "auto" and cfg.wash_end != "auto":
+        return [(cfg.wash_wall, cfg.wash_end)]
+    set_ = [w for k, n, w in cfg.line if k in C.CLEAN_GROUP and n and w and w != "auto"]
+    lw = line_walls(cfg)
+    if set_ or cfg.wash_wall != "auto":
+        w = set_[0] if set_ else cfg.wash_wall
+        return [(w, e) for e in ("hi", "lo")]
+    left = cfg.hood_pos != "right"
+    far, end = ("right", "hi") if left else ("left", "lo")
+    if is_ell(cfg):
+        away = "hi" if cfg.shape == "ell-left" else "lo"
+        out = [(outer_side(cfg), "hi"), (inner_side(cfg), "hi"), ("front", away), ("back", away)]
+    else:
+        out = [("front", end), (far, "hi"), ("back", end), ("left" if left else "right", "hi")]
+        if cfg.hood_pos == "center":
+            out.append(("front", "lo"))
+    return [x for x in out if x[0] in lw] or [(w, "hi") for w in lw]
+
+
+def _hood_dist(P):
+    """Sort key: along the hood wall, the nearest to the hood."""
+    h = P.hood()
+    if h is None:
+        return lambda i: i.lo
+    return lambda i: abs(i.along - h.along) if i.wall == h.wall else i.lo
+
+
+def place_prep(P, cfg, key, walls_, label, strict):
+    """The first prep table: opposite the cook line, its centre in front of it, from the hood's end of the room on."""
+    h = P.hood()
+    if h is None or len(walls_) == 1:
+        return P.place_floor(key, walls_, label)
+    bent = is_ell(cfg)
+
+    def facing(i):
+        if i.wall != "front":
+            return False
+        return i.lo < h.hi and h.lo < i.hi if bent else h.lo - TOL <= i.along <= h.hi + TOL
+    if bent:                                          # the hood may stand in the corner, where nothing is opposite
+        lo, hi = S.span(wall(cfg, "front", P.W, P.D), P.W, P.D)
+        if min(hi, h.hi) - max(lo, h.lo) < 6.0:
+            return P.place_floor(key, walls_, label, _hood_dist(P))
+    order = {"left": lambda i: i.lo, "right": lambda i: -i.lo}.get(cfg.hood_pos, lambda i: abs(i.along - h.along))
+    if "front" in walls_:
+        got = P.place_floor(key, ["front"], label, order, facing)
+        if got is not None or strict:
+            return got
+        P.notes.append(u"The prep table is not opposite the cook line: no room there.")
+    return P.place_floor(key, walls_, label, _hood_dist(P))
+
+
+def place_wash(P, cfg, rows, strict):
+    """The cleaning sinks side by side, the mop sink at the outer end. Returns the rows with no place."""
+    W, D = P.W, P.D
+    name, end = wash_options(cfg)[0]
+    mine = [r for r in rows if r[1][0] == name or len(r[1]) > 1]
+    rest = [r for r in rows if r not in mine]
+    w_ = wall(cfg, name, W, D)
+
+    def group(rs):
+        keys = [r[0] for r in rs]
+        ws = [C.EQUIP[k].w for k in keys]
+        tot = sum(ws)
+        sol = P.solid_insts()
+        rects = P.solids() + P.keeps() + [i.zones["work"] for i in sol if "work" in i.zones]
+        h = P.hood()
+        if h is not None:
+            rects.append(h.body)
+        if P.gap:
+            rects += [grow(i.body, P.gap) for i in sol if dry(i.eq)]
+        if not cfg.stands(name):
+            return False
+        for a in sorted(P.candidates(w_, tot, rects), reverse=end == "hi"):
+            n0 = len(P.insts)
+            x = a + tot / 2.0 if end == "hi" else a - tot / 2.0
+            for r, w in zip(rs, ws):
+                c = x - w / 2.0 if end == "hi" else x + w / 2.0
+                it = make(r[0], w_, c, W, D, cfg)
+                if not P.floor_ok(it):
+                    break
+                P.add(it, r[2])
+                x += -w if end == "hi" else w
+            if len(P.insts) - n0 == len(rs):
+                return True
+            del P.insts[n0:]
+            P._n = -1
+        return False
+
+    if not mine:
+        left = []
+    elif group(mine):
+        left = []
+    else:                                      # the mop sink round the corner from the others
+        left = [r for r in mine if r[0] == "mop_sink"]
+        if len(left) == len(mine) or not group([r for r in mine if r not in left]):
+            left = mine
+    out = []
+    for r in left + rest:
+        near = [i for i in P.insts if i.key in C.CLEAN_GROUP]
+        if not near:
+            got = None if strict and r[0] == "three_comp" and r in mine else P.place_floor(r[0], r[1], r[2])
+        else:
+            by = [i for i in near if i.key == "three_comp"] or near
+            cand = [i for w in r[1] for i in P.spots(r[0], wall(cfg, w, W, D))]
+            far = lambda i: min([rect_dist(i.body, o.body) for o in by])
+            if strict and len(r[1]) > 1:
+                cand = [i for i in cand if min([rect_dist(i.body, o.body) for o in near]) <= 24.0]
+            got = P.add(min(cand, key=far), r[2]) if cand else None
+            if got is not None and far(got) > 24.0 + TOL and len(r[1]) > 1:
+                P.notes.append(u"{0}: apart from the other cleaning sinks, no room beside them.".format(got.eq.Label.split(
+                    u",")[0].split(u" (")[0]))
+        if got is None:
+            out.append(r)
+    return out
+
+
+def place_hand(P, cfg, walls_, label, strict):
+    """A hand sink by the way in, or by the prep table; a second one where it helps the stations farthest from one."""
+    W, D = P.W, P.D
+    door = _door_pt(P)
+    prep = [i.front_point(W, D) for i in P.insts if i.key in C.PREP_KEYS]
+    sts = [i for i in P.insts if i.solid and i.eq.station]
+    have = [i for i in P.insts if i.key == "hand_sink"]
+    lim = cfg.handsink_dist
+    cand = [i for w in walls_ if cfg.stands(w) for i in P.spots("hand_sink", wall(cfg, w, W, D))]
+
+    def reach(i, p):
+        q = i.front_point(W, D)
+        return abs(q[0] - p[0]) + abs(q[1] - p[1])
+
+    def cost(i):
+        far = [min([hand_reach(P, s, h) for h in have + [i]]) for s in sts]
+        out = sum([1 for x in far if x > lim + TOL])
+        if have:
+            return out, sum(far)
+        d = reach(i, door)
+        p = min([reach(i, q) for q in prep] or [d])
+        return out, 0 if min(d, p) <= C.ENTRY_REACH else 1, d
+    if strict and not have and len(walls_) > 1:
+        cand = [i for i in cand if cost(i)[1] == 0]
+    return P.add(min(cand, key=cost), label) if cand else None
+
+
+def place_line(P, cfg, full):
+    """Steps 3 to 6: everything that is not on the cook line. Stops at the first that has no place unless `full`."""
+    def miss(key, label):
+        P.failures.append((key, u"No wall space for {0}".format(label or C.EQUIP[key].Label)))
+    rows = expand_line(cfg)
+    wash = [r for r in rows if r[0] in C.CLEAN_GROUP]
+    done, prep = False, None
+    for r in rows:
+        key, ws, label = r
+        if r in wash:
+            if done:
+                continue
+            done = True
+            for q in place_wash(P, cfg, wash, not full):
+                miss(q[0], q[2])
+        elif key in C.PREP_KEYS and prep is None:
+            prep = place_prep(P, cfg, key, ws, label, not full)
+            if prep is None:
+                miss(key, label)
+        elif key in C.PREP_KEYS:
+            if P.place_floor(key, ws, label, lambda i: rect_dist(i.body, prep.body)) is None:
+                miss(key, label)
+        elif key == "hand_sink":
+            if place_hand(P, cfg, ws, label, not full) is None:
+                miss(key, label)
+        elif P.place_floor(key, ws, label, _hood_dist(P)) is None:
+            miss(key, label)
+        if P.failures and not full:
+            return
+
+
+def is_arranged(cfg):
+    if not cfg.arrange:
+        return False
+    from commkitchen import arrange as AR
+    return AR.active(cfg)
 
 
 def pack(cfg, W, D, full=True):
     """Place everything in a W x D room. Returns a Scene (scene.failures lists what did not fit).
-    full=False (size search): door, hood line and floor items only - the rest never decides the size."""
+    full=False (size search): door, hood line and floor items only - the rest never decides the size.
+    A room too tight for the 12\" between cleaning and the rest gets splash guards instead."""
+    sc = _pack(cfg, W, D, full)
+    if full and sc.failures and cfg.splash_mode == "gap" and cfg.splash_gap and not is_arranged(cfg):
+        c = Config.from_dict(cfg.to_dict())
+        c.splash_mode = "guard"
+        s2 = _pack(c, W, D, full)
+        if len(s2.failures) < len(sc.failures):
+            s2.cfg = cfg
+            s2.notes.append(u"Too tight for {0:g}\" between the cleaning sinks and the equipment: splash guards instead.".format(
+                cfg.splash_gap))
+            return s2
+    return sc
+
+
+def _pack(cfg, W, D, full=True):
     P = Packer(cfg, W, D)
     W, D = float(W), float(D)
 
@@ -481,7 +948,13 @@ def pack(cfg, W, D, full=True):
 
     # 2. hood + hot line
     L = hood_len(cfg)
-    if L > W + TOL:
+    mine = is_arranged(cfg)
+    if mine:                                   # 2 and 3: where the user put them
+        from commkitchen import arrange as AR
+        AR.place(P, cfg)
+    elif not has_hood(cfg):
+        pass
+    elif L > W + TOL:
         P.failures.append(("hood", u"The {0} hood is longer than the room is wide".format(C.fmt_ft_in(L))))
     else:
         ha = {"left": L / 2.0, "center": W / 2.0, "right": W - L / 2.0}.get(cfg.hood_pos, L / 2.0)
@@ -498,19 +971,18 @@ def pack(cfg, W, D, full=True):
                 P.failures.append((k, u"No room for {0} under the hood (aisle / door)".format(eq.Label)))
             P.insts.append(it)
 
-    # 3. floor items (the size search only needs to know whether all fit: stop at the first that does not)
-    if full or not P.failures:
-        for key, walls, label in expand_line(cfg):
-            if P.place_floor(key, walls, label) is None:
-                P.failures.append((key, u"No wall space for {0}".format(label or C.EQUIP[key].Label)))
-                if not full:
-                    break
+    # 3. - 6. (the size search only needs to know whether all fit: stop at the first that does not)
+    if not mine and (full or not P.failures):
+        for k in ([] if has_hood(cfg) else hot_keys(cfg)):          # no hood: what is left of the cook line
+            if P.place_floor(k, ["back"] + [w for w in line_walls(cfg) if w != "back"]) is None:
+                P.failures.append((k, u"No wall space for {0}".format(C.EQUIP[k].Label)))
+        place_line(P, cfg, full)
 
         if full or not P.failures:
             fill_counters(P, cfg, W, D, full)
 
         if full or not P.failures:
-            if not cover_stations(P, cfg, W, D) and not full:
+            if not cover_stations(P, cfg, W, D, move=False) and not full:
                 P.failures.append(("hand_sink", u"A food station is more than {0} from a hand sink".format(
                     C.fmt_ft_in(cfg.handsink_dist))))
 
@@ -551,8 +1023,8 @@ def cover_stations(P, cfg, W, D, move=True):
                 P.insts.remove(drop)
                 P._n = -1
             blockers = P.solids() + P.keeps()
-            for wall in S.WALLS:
-                if cfg.side(wall) != "wall":
+            for wall in P.walls:
+                if not cfg.stands(wall):
                     continue
                 for a in P.candidates(wall, eq.w, blockers + [i.zones["work"] for i in P.solid_insts()
                                                               if "work" in i.zones]):
@@ -587,7 +1059,7 @@ def cover_stations(P, cfg, W, D, move=True):
 
 def fill_counters(P, cfg, W, D, full=True):
     """Food display units on the counter sides: as many as fit, one at least."""
-    for wall in S.WALLS:
+    for wall in P.walls:
         if cfg.side(wall) != "counter":
             continue
         n = sum(1 for i in P.insts if i.key in COUNTER_KEYS and i.wall == wall)
@@ -604,7 +1076,9 @@ def add_companions(P, cfg, W, D):
     hood = P.hood()
     has = lambda k: any(i.key == k for i in P.insts)
 
-    # 4. in floor / water heater, 5. wall devices: each companion beside what it serves (assemblies)
+    if cfg.dry_shelf and not has("dry_shelf"):
+        add_dry_shelf(P, cfg, W, D)
+    # in floor / water heater, 5. wall devices: each companion beside what it serves (assemblies)
     if cfg.water_heater and not has("water_heater"):
         add_water_heater(P, cfg, W, D)
     if cfg.floor_sinks:
@@ -628,7 +1102,7 @@ def add_companions(P, cfg, W, D):
     if hood is not None and cfg.ss_finish and not has("ss_panel"):
         add_ss_panels(P, cfg, W, D)
 
-    # 6. ceiling (makeup air first; heat detector, cooling and lights in ceiling_layout)
+    # ceiling (makeup air first; heat detector, cooling and lights in ceiling_layout)
     if cfg.mua and cfg.mua_mode == "ceiling" and hood is not None and not has("mua"):
         for (u, v) in mua_spots(cfg, W, D, hood):
             P.insts.append(make("mua", "back", u, W, D, cfg, y0=v - 12.0))
@@ -640,7 +1114,7 @@ def add_companions(P, cfg, W, D):
     if cfg.roof_units:
         roof_layout(P, cfg, W, D, hood)
 
-    # 7. splash guards
+    # splash guards
     guard_check(P.insts, cfg, W, D)
 
 
@@ -652,6 +1126,15 @@ def _door_pt(P):
     if P.door is None:
         return (P.W / 2.0, P.D)
     return S.wall_point(P.door.wall, P.door.along, 0.0, P.W, P.D)
+
+
+def add_dry_shelf(P, cfg, W, D):
+    """Utensil drying on the wall above each 3-compartment sink: no floor space."""
+    for t in [i for i in P.insts if i.key == "three_comp"]:
+        if t.y0 < 1.0 and P.backed(t.wall, t.lo, t.hi):
+            it = make("dry_shelf", t.wall, t.along, W, D, cfg)
+            it.of = t
+            P.insts.append(it)
 
 
 def add_water_heater(P, cfg, W, D):
@@ -689,11 +1172,13 @@ def add_floor_sinks(P, cfg, W, D, drain=True, relief=True):
             added.append(got)
         if it.key not in got.serves:
             got.serves.append(it.key)
-    if drain and cfg.floor_drain and hood is not None and \
-            not any(i.key == "floor_sink" and i.role == "floor drain" for i in P.insts):
-        hot = [i for i in P.insts if i.wall == hood.wall and i.eq.hood == "required"]
-        dd = max([i.d for i in hot] or [30.0])
-        fd = make("floor_sink", hood.wall, hood.along, W, D, cfg, y0=dd + 6.0, role="floor drain")
+    if drain and cfg.floor_drain and not any(i.key == "floor_sink" and i.role == "floor drain" for i in P.insts):
+        if hood is not None:
+            hot = [i for i in P.insts if i.wall == hood.wall and i.eq.hood == "required"]
+            dd = max([i.d for i in hot] or [30.0])
+            fd = make("floor_sink", hood.wall, hood.along, W, D, cfg, y0=dd + 6.0, role="floor drain")
+        else:                                    # no cook line: in the aisle, off the hood wall's equipment
+            fd = make("floor_sink", "back", W / 2.0, W, D, cfg, y0=36.0, role="floor drain")
         fd.serves.append("floor")
         P.insts.append(fd)
         added.append(fd)
@@ -715,7 +1200,7 @@ def add_suppression(P, cfg, W, D):
     if hood is None:
         return None
     w = hood.wall
-    side = [("left", 10.0), ("right", 10.0)] if w == "back" else [(x, 10.0) for x in S.WALLS if x != w]
+    side = [(x, S.span(x, W, D)[0] + 10.0) for x in P.walls if x != w]
     ends = [(w, hood.lo - 10.0), (w, hood.hi + 10.0)] + side
     spots = P.wall_spots(C.EQUIP["ansul"].w, hood.centre())
     it = P.place_high("ansul", ends + spots, lambda it: rect_dist(it.body, hood.body) <= 72.0)
@@ -753,7 +1238,7 @@ def add_light_switch(P, cfg, W, D):
     """Inside, on the latch side of the door; by an opening, on the nearest wall."""
     d = P.door
     spots = []
-    if d is not None and cfg.side(d.wall) == "wall":
+    if d is not None and not d.opening:
         latch = d.hi + C.DOOR_JAMB + 4.0 if d.hinge == "lo" else d.lo - C.DOOR_JAMB - 4.0
         other = d.lo - C.DOOR_JAMB - 4.0 if d.hinge == "lo" else d.hi + C.DOOR_JAMB + 4.0
         spots = [(d.wall, latch), (d.wall, other)]
@@ -770,15 +1255,22 @@ def add_strobe(P, cfg, W, D):
         P.place_high("horn_strobe", spots)
 
 
+def corner_walls(ws, w):
+    """The walls at the low and the high end of w."""
+    n, k = len(ws), list(ws).index(w)
+    a, b = ws[(k - 1) % n], ws[(k + 1) % n]            # they go round from the back wall along +u
+    return (a, b) if S.base(w) in ("back", "right") else (b, a)
+
+
 def add_ss_panels(P, cfg, W, D):
     """Stainless wall finish behind the hood, 18\" past each end; at a corner it returns along the side wall
     (hood depth + 18\")."""
     hood = P.hood()
-    wall, L = hood.wall, S.wall_len(hood.wall, W, D)
+    wall_, L = hood.wall, S.wall_len(hood.wall, W, D)
     x = C.HOOD_FINISH_EXT
     lo, hi = max(hood.lo - x, 0.0), min(hood.hi + x, L)
-    out = [make("ss_panel", wall, (lo + hi) / 2.0, W, D, cfg, w=hi - lo)]
-    near0, near1 = (("left", "right") if wall in ("back", "front") else ("back", "front"))
+    out = [make("ss_panel", wall_, (lo + hi) / 2.0, W, D, cfg, w=hi - lo)]
+    near0, near1 = corner_walls(P.walls, wall_)
     run = hood.d + x
     for side, gap in ((near0, hood.lo), (near1, L - hood.hi)):
         if gap >= x - TOL or cfg.side(side) != "wall":
@@ -786,7 +1278,7 @@ def add_ss_panels(P, cfg, W, D):
         Ls = S.wall_len(side, W, D)
         r = min(run, Ls)
         d = P.door
-        at0 = wall in ("back", "left")           # the side wall's start is the hood wall's corner
+        at0 = S.base(wall_) in ("back", "left")  # the side wall's start is the hood wall's corner
         if d is not None and d.wall == side:
             r = min(r, d.lo - C.DOOR_JAMB if at0 else Ls - d.hi - C.DOOR_JAMB)
         if r > 6.0:
@@ -813,7 +1305,7 @@ def add_pull_station(P, cfg, W, D):
     if got is not None or P.door is None:
         return got
     d = P.door
-    if cfg.side(d.wall) != "wall":            # the way out is an open side: any wall in range, then over a counter
+    if d.opening:                             # the way out is an open side: any wall in range, then over a counter
         spots = P.wall_spots(C.EQUIP["pull_station"].w, door_pt, step=3.0)
         got = P.place_high("pull_station", spots, in_range)
         if got is not None:
@@ -835,10 +1327,10 @@ def add_pull_station(P, cfg, W, D):
                                        u"path in the store.")
                     return it
         return None
-    L = S.wall_len(d.wall, W, D)
+    a0, a1 = S.span(d.wall, W, D)
     outs = sorted([d.hi + 12.0 + 6.0 * k for k in range(60)] + [d.lo - 12.0 - 6.0 * k for k in range(60)],
                   key=lambda a: abs(a - d.along))
-    outs = [a for a in outs if 3.0 <= a <= L - 3.0]
+    outs = [a for a in outs if a0 + 3.0 <= a <= a1 - 3.0]
     for a in outs:
         it = make("pull_station", d.wall, a, W, D, cfg, source="exterior")
         if in_range(it):
@@ -874,10 +1366,10 @@ def add_k_ext(P, cfg, W, D):
         if P.high_ok(it) and near(it):
             P.insts.append(it)
             return it
-    if P.door is None or cfg.side(P.door.wall) != "wall":
+    if P.door is None or P.door.opening:
         return None
     d = P.door
-    it = make("k_ext", d.wall, d.lo - 12.0 if d.lo - 12.0 > 6.0 else d.hi + 24.0, W, D, cfg, source="exterior")
+    it = make("k_ext", d.wall, d.lo - 12.0 if d.lo - 12.0 > S.span(d.wall, W, D)[0] + 6.0 else d.hi + 24.0, W, D, cfg, source="exterior")
     P.notes.append(u"Class K extinguisher outside the kitchen door: no free wall inside.")
     P.insts.append(it)
     return it
@@ -895,14 +1387,14 @@ def place_ggi(P, cfg, W, D):
     g = R.gi_calc(cfg, P.insts)
     if not g["rows"]:
         return None
-    wall = cfg.sewer_wall if cfg.sewer_wall in S.WALLS else "back"
+    wall = sewer(cfg, W, D, P.insts)
     gw, gl, _gh = g["dims"]
     rec = [i for i in P.insts if i.key in ("floor_sink", "mop_sink")]
     al = [along_span(wall, i.body) for i in rec]
     a = sum((x0 + x1) / 2.0 for x0, x1 in al) / len(al)
     Lw = S.wall_len(wall, W, D)
     d = P.door
-    if wall == "front" and d is not None and d.lo - gw / 2.0 - 24.0 < a < d.hi + gw / 2.0 + 24.0:
+    if d is not None and wall == d.wall and d.lo - gw / 2.0 - 24.0 < a < d.hi + gw / 2.0 + 24.0:
         a = d.lo - gw / 2.0 - 24.0 if d.lo - gw / 2.0 - 24.0 > gw / 2.0 else d.hi + gw / 2.0 + 24.0
     a = min(max(a, gw / 2.0), max(Lw - gw / 2.0, gw / 2.0))
     it = make("grease_int", wall, a, W, D, cfg, w=gw, d=gl)
@@ -950,6 +1442,9 @@ def ceiling_layout(P, cfg, W, D, hood):
     return grille - clear of the hood, the makeup air diffusers and each other (adjacent ceiling tiles allowed)."""
     from commkitchen import rules as R
     blocked = [i.body for i in P.insts if i.eq.mount == C.CEILING]
+    out = notch(cfg, W, D)
+    if out is not None:
+        blocked.append(out)                    # the store's ceiling
     if hood is not None:
         h = hood.body
         blocked.append((h[0] - 6.0, h[1], h[2] + 6.0, h[3] + 6.0))
@@ -969,7 +1464,10 @@ def ceiling_layout(P, cfg, W, D, hood):
         if sp:
             add("heat_det", min(sp, key=lambda c: (c[0] - hc[0]) ** 2 + (c[1] - hc[1]) ** 2))
     lc = R.light_calc(cfg, W, D)
-    if cfg.lights and not have("light"):
+    cool = R.cooling_calc(cfg, P.insts, W, D, None if have("light") or not cfg.lights else lc["n"])
+    lit, cooled = not cfg.lights or have("light"), not cfg.cooling or have("sup_diff") or have("ret_grille")
+
+    def lights():
         sp = _free_spots(W, D, 48.0, 24.0, blocked, margin=6.0, gap=0.5)
         best = []
         for apart in (72.0, 54.0, 36.0, 24.0):
@@ -983,16 +1481,19 @@ def ceiling_layout(P, cfg, W, D, hood):
         if len(best) < lc["n"]:
             P.notes.append(u"Lights: {0} of {1} troffers fit on the ceiling clear of the hood and diffusers.".format(
                 len(best), lc["n"]))
-    if cfg.cooling and not (have("sup_diff") or have("ret_grille")):
-        cool = R.cooling_calc(cfg, P.insts, W, D)
+        return lc["n"] - len(best)
+
+    def cooling():
         # the return grilles first (any free tile away from the hood), then the supplies spread over the rest
         sp = _free_spots(W, D, 24.0, 24.0, blocked, margin=3.0, gap=0.5)
+        short = cool["returns"]
         if sp:
             hc = ((hood.body[0] + hood.body[2]) / 2.0, 0.0) if hood is not None else (0.0, 0.0)
             ret = sorted(sp, key=lambda c: -((c[0] - hc[0]) ** 2 + (c[1] - hc[1]) ** 2))
             got = _spread(ret, cool["returns"], ret[0], 48.0)
             for uv in got:
                 add("ret_grille", uv)
+            short -= len(got)
             if len(got) < cool["returns"]:
                 P.notes.append(u"Cooling: {0} of {1} return grilles fit.".format(len(got), cool["returns"]))
         far = [hood.body] if hood is not None else []
@@ -1013,6 +1514,19 @@ def ceiling_layout(P, cfg, W, D, hood):
             add("sup_diff", uv)
         if len(sd) < n:
             P.notes.append(u"Cooling: {0} of {1} supply diffusers fit on the ceiling.".format(len(sd), n))
+        return short + n - len(sd)
+
+    steps = ([] if lit else [lights]) + ([] if cooled else [cooling])
+    ni, nn, nb, tries = len(P.insts), len(P.notes), len(blocked), []
+    for order in (steps, steps[::-1]):         # the lights first; the diffusers first when they do not all fit then
+        short = sum([fn() for fn in order])
+        tries.append((short, len(tries), P.insts[ni:], P.notes[nn:]))
+        del P.insts[ni:], P.notes[nn:], blocked[nb:]
+        if not short:
+            break
+    best = min(tries, key=lambda t: t[:2])
+    P.insts += best[2]
+    P.notes += best[3]
 
 
 def hard_wired(cfg, key):
@@ -1036,7 +1550,7 @@ def place_receptacles(P, cfg, W, D):
                 if system != FS.POWER:
                     continue
                 u, v, z = S.local_to_room(base, pos[0], pos[1], pos[2])
-                a = u if it.wall in ("back", "front") else v
+                a = u if S.horiz(it.wall) else v
                 if hard_wired(cfg, it.key):
                     z0 = max(it.z1 + 4.0, C.EQUIP["disconnect"].z0)
                     if z0 + 10.0 > cfg.ceiling_h - 4.0:
@@ -1051,7 +1565,7 @@ def place_receptacles(P, cfg, W, D):
                 r.of = it
                 P.insts.append(r)
                 break
-        if cfg.counter_outlets and it.key in ("worktable48", "prep_table48") and cfg.side(it.wall) == "wall":
+        if cfg.counter_outlets and it.key in ("worktable48", "prep_table48") and P.backed(it.wall, it.lo, it.hi):
             z0 = max(it.z1 + 3.0, 43.0)
             r = make("recept", it.wall, it.along, W, D, cfg, z0=z0, z1=z0 + 4.5, role="counter")
             r.label = u"GFCI outlet over the {0}".format(it.name)
@@ -1166,7 +1680,25 @@ def splash_needs(hs, insts, trigger):
     return need
 
 
+def wash_needs(it, insts, gap):
+    """Sides of a cleaning sink where cooking, prep or refrigeration is closer than the gap."""
+    need = []
+    for o in insts:
+        if not o.solid or not dry(o.eq) or rect_dist(it.body, o.body) >= gap - TOL:
+            continue
+        oc, hc = o.centre(), it.centre()
+        du, dv = S.wall_dir(it.wall)
+        side = "hi" if (oc[0] - hc[0]) * du + (oc[1] - hc[1]) * dv > 0 else "lo"
+        if side not in need:
+            need.append(side)
+    return need
+
+
 def guard_check(insts, cfg, W, D):
+    for it in [i for i in insts if i.key in C.CLEAN_KEYS]:
+        it.guard_need = wash_needs(it, insts, cfg.splash_gap)
+        if cfg.auto_guard and it.source == "plan":
+            it.guards = list(it.guard_need)
     for hs in [i for i in insts if i.key == "hand_sink"]:
         hs.guard_need = splash_needs(hs, insts, cfg.splash_trigger)
         if cfg.auto_guard and hs.source == "plan":
@@ -1185,13 +1717,14 @@ def mua_spots(cfg, W, D, hood):
     calc = R.hood_calc_len(cfg, hood.w)
     n = max(1, int(math.ceil(calc["mua_cfm"] / C.MUA_DIFFUSER_CFM - 1e-9)))
     cands = []
+    gone = notch(cfg, W, D)
     v = 12.0
     while v <= D - 12.0 + TOL:
         u = 12.0
         while u <= W - 12.0 + TOL:
             r = (u - 12.0, v - 12.0, u + 12.0, v + 12.0)
             d = rect_dist(r, hood.body)
-            if d >= C.MUA_MIN_FROM_HOOD - TOL:
+            if d >= C.MUA_MIN_FROM_HOOD - TOL and not (gone and overlaps(r, gone)):
                 cands.append((d, abs(u - hood.along), u, v))
             u += 6.0
         v += 6.0
@@ -1261,52 +1794,55 @@ def _min_d(cfg, W, lo, hi, stats, hint=None):
     return lo if ok(lo) else hi
 
 
-def optimize(cfg, max_w=480.0, max_d=420.0):
-    """Smallest W x D that fits (fixed cfg.W / cfg.D honoured; sides within cfg.max_ratio).
-    Returns (scene, info)."""
+def optimize(cfg, max_w=480.0, max_d=420.0, cap=None):
+    """Smallest W x D that fits (fixed cfg.W / cfg.D honoured; sides within cfg.max_ratio); cap: only one with less than
+    that many square inches. Returns (W, D, evals) or None and evals."""
     stats = {"n": 0}
-    hot_d = max([C.EQUIP[k].d for k in cfg.hot] or [30.0])
+    hot_d = max([C.EQUIP[k].d for k in hot_keys(cfg)] or [30.0])
     d_lo = float(cfg.D) if cfg.D else hot_d + cfg.aisle
     d_hi = float(cfg.D) if cfg.D else max_d
     w_lo = max(hood_len(cfg), 96.0)
+    ell = is_ell(cfg)
+    wb, ws_ = wings(cfg)
+    if ell:
+        w_lo = max(w_lo, math.ceil((ws_ + C.ELL_LEG) / 6.0) * 6.0)
     ws = [float(cfg.W)] if cfg.W else [w_lo + 6.0 * i for i in range(int((max_w - w_lo) / 6.0) + 1)]
     ratio = float(cfg.max_ratio or 99.0)
-    box = {"best": None, "hint": None}
+    box = {"best": None if cap is None else (cap - 1.0, 0.0, 0.0), "hint": None}
 
     def consider(W):
         best = box["best"]
         lo, cap = d_lo, d_hi
+        if ell:
+            lo = max(lo, wb + C.ELL_LEG) if not cfg.D else lo
         if not cfg.D:
             lo, cap = max(lo, W / ratio), min(cap, W * ratio)
         if best is not None:
-            cap = min(cap, best[0] / W)
+            cap = min(cap, (wb + (best[0] - wb * W) / ws_) if ell else best[0] / W)
         if cap < lo:
             return
         D = _min_d(cfg, W, lo, cap, stats, box["hint"])
         if D is None:
             return
         box["hint"] = D
-        a = W * D
+        a = area(cfg, W, D)
         if best is None or a < best[0] - 1e-6 or (abs(a - best[0]) < 1e-6 and abs(W - D) < abs(best[1] - best[2])):
             box["best"] = (a, W, D)
 
     for W in ws:
         best = box["best"]
-        if best is not None and W * max(d_lo, W / ratio if not cfg.D else d_lo) >= best[0]:
+        if best is not None and area(cfg, W, max(d_lo, W / ratio if not cfg.D else d_lo)) >= best[0]:
             break
         consider(W)
-    if box["best"] is not None and not cfg.W:
-        W0 = box["best"][1]
+    best = box["best"]
+    if best is not None and best[1] and not cfg.W:
+        W0 = best[1]
         for dw in (-4, -2, 2, 4):
             if W0 + dw >= w_lo:
                 box["hint"] = box["best"][2]
                 consider(float(W0 + dw))
     best = box["best"]
-    if best is None:
-        sc = pack(cfg, float(cfg.W or max_w), float(cfg.D or max_d))
-        return sc, {"ok": False, "evals": stats["n"], "why": {}}
-    sc = pack(cfg, best[1], best[2])
-    return sc, {"ok": True, "evals": stats["n"], "why": binding(cfg, best[1], best[2])}
+    return (best[1], best[2]) if best is not None and best[1] else None, stats["n"]
 
 
 def binding(cfg, W, D):
@@ -1321,19 +1857,60 @@ def binding(cfg, W, D):
     return out
 
 
+def choose(cfg, door, wash):
+    """cfg with the way in and the cleaning group's place settled."""
+    c = Config.from_dict(cfg.to_dict())
+    c.door_wall, c.door_pos = door
+    c.wash_wall, c.wash_end = wash
+    return c
+
+
+def by_hood(cfg, W, D):
+    """Is the way in at the hood? Then the pull station on the way out cannot be 10 ft from the hood."""
+    L = hood_len(cfg)
+    if not L:
+        return False
+    a = {"left": L / 2.0, "center": W / 2.0, "right": W - L / 2.0}.get(cfg.hood_pos, L / 2.0)
+    d = make_door(cfg, W, D)
+    return pt_rect_dist(S.wall_point(d.wall, d.along, 0.0, W, D), (a - L / 2.0, 0.0, a + L / 2.0, C.HOOD_DEPTH)) < C.PULL_MIN / 2.0
+
+
 def plan(cfg):
-    """Layout for the config: optimised, or packed in the fixed W x D. Tries every door position on 'auto'."""
-    if cfg.door_pos == "auto":
-        res = None
-        for pos in (("right", "left") if cfg.shape == "galley" else ("right", "left", "center")):
-            c = Config.from_dict(cfg.to_dict())
-            c.door_pos = pos
-            sc, info = plan(c)
-            info["door_pos"] = pos
-            if res is None or (fits(sc) and (not fits(res[0]) or sc.W * sc.D < res[0].W * res[0].D - 1e-6)):
-                res = (sc, info)
-        return res
+    """Layout for the config: the smallest room, or packed in the fixed W x D. Where the way in and the cleaning group go
+    is searched too, unless set. The Scene's cfg has what was chosen."""
+    if is_arranged(cfg):                       # the room it was arranged in: nothing to search
+        from commkitchen import arrange as AR
+        c = AR.settled(cfg)
+        c.W, c.D = AR.size(cfg)
+        sc = pack(c, c.W, c.D)
+        return sc, {"ok": fits(sc), "evals": 1, "why": {}, "door_pos": c.door_pos}
+    tries = [choose(cfg, d, w) for d in door_options(cfg) for w in wash_options(cfg)]
+    n = 0
     if cfg.W and cfg.D:
-        sc = pack(cfg, cfg.W, cfg.D)
-        return sc, {"ok": fits(sc), "evals": 1, "why": {}}
-    return optimize(cfg)
+        best = None
+        for c in tries:
+            s = _pack(c, cfg.W, cfg.D, False)
+            n += 1
+            if fits(s):
+                best = c
+                break
+        if best is None:                       # nothing fits: the one that places the most
+            got = [pack(c, cfg.W, cfg.D) for c in tries]
+            sc = min(got, key=lambda s: len(s.failures))
+            return sc, {"ok": fits(sc), "evals": n + len(got), "why": {}, "door_pos": sc.cfg.door_pos}
+        sc = pack(best, cfg.W, cfg.D)
+        return sc, {"ok": fits(sc), "evals": n, "why": {}, "door_pos": best.door_pos}
+    best = None
+    for c in tries:
+        got, k = optimize(c, cap=best[0] if best else None)
+        n += k
+        if got is not None:
+            a = area(c, *got) * (1.04 if by_hood(c, *got) else 1.0)
+            if best is None or a < best[0] - 1e-6:
+                best = (a, c, got)
+    if best is None:
+        sc = pack(tries[0], float(cfg.W or 480.0), float(cfg.D or 420.0))
+        return sc, {"ok": False, "evals": n, "why": {}}
+    _a, c, (W, D) = best
+    sc = pack(c, W, D)
+    return sc, {"ok": True, "evals": n, "why": binding(c, sc.W, sc.D), "door_pos": c.door_pos}

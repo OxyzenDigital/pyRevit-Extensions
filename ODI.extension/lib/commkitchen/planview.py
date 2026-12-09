@@ -15,12 +15,13 @@ clr.AddReference("WindowsBase")
 
 from System.Windows import FontWeights, Point, Size
 from System.Windows.Controls import Canvas, TextBlock
-from System.Windows.Input import Cursors, Mouse, MouseButton, MouseButtonState
+from System.Windows.Input import Cursors, Key, Keyboard, ModifierKeys, Mouse, MouseButton, MouseButtonState
 from System.Windows.Media import DoubleCollection, PointCollection, SolidColorBrush
 from System.Windows.Media import Color as WColor
 from System.Windows.Shapes import Ellipse, Line as WLine, Polyline, Rectangle
 
 from commkitchen import catalog as C
+from commkitchen import layout as L
 from commkitchen import sprites as S
 
 WALL_T = 6.0
@@ -51,14 +52,25 @@ NET_RGB = {"grease": (146, 64, 14), "san": (21, 128, 61), "vent": (100, 116, 139
            "mua": (8, 145, 178), "cool_sup": (96, 165, 250), "cool_ret": (147, 51, 234)}
 
 
+ARROWS = {Key.Left: ("u", -1), Key.Right: ("u", 1), Key.Up: ("v", 1), Key.Down: ("v", -1)}
+
+
 class PlanCanvas(object):
-    def __init__(self, canvas, on_click=None):
+    def __init__(self, canvas, on_click=None, on_move=None, can_move=None):
+        """on_move(d, inch): an arrow beside the selected item (can_move(inst)) or an arrow key; d = -1 / +1 along its wall,
+        inch: Shift held, 1\" instead of changing places."""
         self.cv = canvas
         self.on_click = on_click
+        self.on_move, self.can_move = on_move, can_move
+        if on_move is not None:
+            canvas.Focusable = True
+            canvas.FocusVisualStyle = None
+            canvas.KeyDown += self._key
         self.sc = None
         self.checks = []
         self.selected = None
         self.wall_t = WALL_T
+        self._mates = set()                           # what moves as one with the selected item
         self.show_mep = True
         self.show_top = False                         # ceiling and roof items over the plan
         self.zoom, self.pan, self._drag = 1.0, (0.0, 0.0), None
@@ -85,6 +97,54 @@ class PlanCanvas(object):
     def _wheel(self, s, e):
         self.zoom_by(1.2 if e.Delta > 0 else 1.0 / 1.2, e.GetPosition(self.cv))
         e.Handled = True
+
+    def mates(self, insts):
+        """Outline what moves as one with the selected item."""
+        m = set([(i.key, i.wall, round(i.along, 1)) for i in insts])
+        if m != self._mates:
+            self._mates = m
+            self.draw()
+
+    def _movable(self):
+        return self.on_move is not None and self.selected is not None and self.can_move(self.selected)
+
+    def _key(self, s, e):
+        a = ARROWS.get(e.Key)
+        if a is None or not self._movable():
+            return
+        e.Handled = True
+        if (a[0] == "u") == (S.horiz(self.selected.wall)):
+            self.on_move(a[1], (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
+
+    def _arrows(self, it):
+        """The two round buttons in front of the selected item."""
+        side = S.horiz(it.wall)
+        for d, t in ((-1, u"\u25C0" if side else u"\u25BC"), (1, u"\u25B6" if side else u"\u25B2")):
+            u, v = S.wall_point(it.wall, it.along, it.y0 + it.d, self.sc.W, self.sc.D)
+            nu, nv = S.wall_normal(it.wall)
+            du, dv = S.wall_dir(it.wall)
+            x = self.ox + u * self.k + nu * 17.0 + du * d * 15.0
+            y = self.oy - v * self.k - nv * 17.0 - dv * d * 15.0
+            s = Ellipse()
+            s.Width = s.Height = 24.0
+            s.Fill, s.Stroke, s.StrokeThickness = brush((255, 255, 255)), brush(SEL), 1.5
+            s.Cursor = Cursors.Hand
+            s.ToolTip = u"Change places with the next item (arrow key). Shift: move 1\""
+
+            def go(_s, e, d=d):
+                e.Handled = True
+                self.cv.Focus()
+                self.on_move(d, (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
+            s.MouseLeftButtonDown += go
+            Canvas.SetLeft(s, x - 12.0)
+            Canvas.SetTop(s, y - 12.0)
+            self.cv.Children.Add(s)
+            tb = TextBlock()
+            tb.Text, tb.FontSize, tb.Foreground, tb.IsHitTestVisible = t, 10.0, brush(SEL), False
+            tb.Measure(Size(50.0, 50.0))
+            Canvas.SetLeft(tb, x - tb.DesiredSize.Width / 2.0)
+            Canvas.SetTop(tb, y - tb.DesiredSize.Height / 2.0)
+            self.cv.Children.Add(tb)
 
     def _down(self, s, e):
         if e.ChangedButton in (MouseButton.Right, MouseButton.Middle):
@@ -128,6 +188,8 @@ class PlanCanvas(object):
     # ------------------------------------------------------------------
     def _clicked(self, sender, args):
         if sender.Tag is not None and self.on_click is not None:
+            if self.on_move is not None:
+                self.cv.Focus()
             self.on_click(sender.Tag)
             args.Handled = True
 
@@ -141,21 +203,15 @@ class PlanCanvas(object):
         # fitted to the room and the door swing; the interceptor and the roof units: zoom out
         u0, v0, u1, v1 = -t - 16.0, -t - 16.0, sc.W + t + 16.0, sc.D + t + 16.0
         if sc.door is not None and not sc.door.opening and sc.door.swing != "in":
-            if sc.door.wall == "front":
-                v1 = sc.D + t + sc.door.leaf + 4.0
-            elif sc.door.wall == "right":
-                u1 = sc.W + t + sc.door.leaf + 4.0
-            elif sc.door.wall == "left":
-                u0 = -t - sc.door.leaf - 4.0
+            d = sc.door
+            r = S.wall_rect(d.wall, d.lo, d.hi, -t - d.leaf / d.leaves - 4.0, 0.0, sc.W, sc.D)
+            u0, v0, u1, v1 = min(u0, r[0]), min(v0, r[1]), max(u1, r[2]), max(v1, r[3])
         span_u, span_v = u1 - u0, v1 - v0
         z = self.zoom
         k = min((cv.ActualWidth - 20.0) / span_u, (cv.ActualHeight - 20.0) / span_v) * z
         ox = cv.ActualWidth / 2.0 + self.pan[0] - (u0 + u1) / 2.0 * k
-        oy = cv.ActualHeight / 2.0 + self.pan[1] - (v0 + v1) / 2.0 * k
-        self.k, self.ox, self.oy = k, ox, oy
-
-        def P(u, v):
-            return Point(ox + u * k, oy + v * k)
+        oy = cv.ActualHeight / 2.0 + self.pan[1] + (v0 + v1) / 2.0 * k
+        self.k, self.ox, self.oy = k, ox, oy          # v goes up, as in a Revit plan: downwards would be a mirror image
 
         bad = set()
         for c in self.checks:
@@ -164,22 +220,28 @@ class PlanCanvas(object):
 
         # walls + room
         W, D = sc.W, sc.D
-        is_w = dict((w, sc.cfg.side(w) == "wall") for w in S.WALLS)
-        tl, tr = (t if is_w["left"] else 0.0), (t if is_w["right"] else 0.0)
-        strips = {"back": (-tl, -t, W + tr, 0.0), "front": (-tl, D, W + tr, D + t), "left": (-t, 0.0, 0.0, D),
-                  "right": (W, 0.0, W + t, D)}
+        n = L.notch(sc.cfg, W, D)
         self._rect((0, 0, W, D), fill=(255, 255, 255))
-        ends = {"back": ((0, 0), (W, 0)), "front": ((0, D), (W, D)), "left": ((0, 0), (0, D)), "right": ((W, 0), (W, D))}
-        for w in S.WALLS:
-            if is_w[w]:
-                self._rect(strips[w], fill=(148, 163, 184))
-                self._line(ends[w][0], ends[w][1], INK, 1.0)
-            else:
-                a, b = ends[w]
-                self._line(a, b, (100, 116, 139), 1.2, dash=True)
-                nu, nv = S.wall_normal(w)
-                m = ((a[0] + b[0]) / 2.0 - nu * 9.0, (a[1] + b[1]) / 2.0 - nv * 9.0)
-                self._text(u"OPEN" if sc.cfg.side(w) == "open" else u"COUNTER", m, (100, 116, 139), 9, centre=True)
+        if n is not None:
+            self._rect(n, fill=(241, 245, 249))
+            self._text(u"STORE", ((n[0] + n[2]) / 2.0, (n[1] + n[3]) / 2.0), (148, 163, 184), 11, centre=True)
+        for w, a, b, p, q in L.wall_lines(sc.cfg, sc.insts, W, D, t):
+            h = t / 2.0
+            r = (min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1]))
+            self._rect((r[0], r[1] - h, r[2], r[3] + h) if S.horiz(w) else (r[0] - h, r[1], r[2] + h, r[3]),
+                       fill=(148, 163, 184))
+            self._line(S.wall_point(w, a, 0.0, W, D), S.wall_point(w, b, 0.0, W, D), INK, 1.0)
+        for w in L.walls(sc.cfg, W, D):               # where there is no wall: its reference plane
+            side = sc.cfg.side(w)
+            if side == "wall":
+                continue
+            lo, hi = S.span(w, W, D)
+            self._line(S.wall_point(w, lo - 14.0, 0.0, W, D), S.wall_point(w, hi + 14.0, 0.0, W, D), (22, 163, 74), 1.3,
+                       dash=True)
+            for a, b in L.wall_gaps(sc.cfg, sc.insts, w, W, D):
+                if b - a >= 24.0:
+                    self._text(u"COUNTER" if side == "counter" else u"OPEN", S.wall_point(w, (a + b) / 2.0, -9.0, W, D),
+                               (100, 116, 139), 9, centre=True)
         d = sc.door
         if d is not None and d.opening:
             for _n, z in d.zones(sc.W, sc.D, C.AISLE_MIN):
@@ -188,21 +250,19 @@ class PlanCanvas(object):
             a0, a1 = d.lo, d.hi
             r = S.wall_rect(d.wall, a0, a1, -t - 0.5, 0.5, sc.W, sc.D)
             self._rect(r, fill=(255, 255, 255), stroke=None)
-            # leaf + swing arc
-            hinge_a = a0 if d.hinge == "lo" else a1
-            other = a1 if d.hinge == "lo" else a0
-            sgn = 1.0 if d.swing == "in" else -1.0
-            hp = S.wall_point(d.wall, hinge_a, 0.0 if d.swing == "in" else -t, sc.W, sc.D)
-            lp = S.wall_point(d.wall, hinge_a, sgn * d.leaf + (0.0 if d.swing == "in" else -t), sc.W, sc.D)
-            self._line(hp, lp, INK, 1.5)
-            pts = []
-            base = 0.0 if d.swing == "in" else -t
-            for i in range(13):
-                th = math.pi / 2.0 * i / 12.0
-                al = hinge_a + (other - hinge_a) * math.sin(th)
-                y = base + sgn * d.leaf * math.cos(th)
-                pts.append(S.wall_point(d.wall, al, y, sc.W, sc.D))
-            self._poly(pts, (100, 116, 139), 0.8, dash=True)
+            # leaf and swing arc: a leaf that swings both ways hangs in the middle of the wall
+            leaf = d.leaf / d.leaves
+            hung = [(a0, a0 + leaf), (a1, a1 - leaf)] if d.leaves == 2 else [(a0, a1) if d.hinge == "lo" else (a1, a0)]
+            for h, o in hung:
+                for sgn in {"in": (1.0,), "out": (-1.0,)}.get(d.swing, (1.0, -1.0)):
+                    y0 = {"in": 0.0, "out": -t}.get(d.swing, -t / 2.0)
+                    self._line(S.wall_point(d.wall, h, y0, sc.W, sc.D), S.wall_point(d.wall, h, y0 + sgn * leaf, sc.W, sc.D),
+                               INK, 1.5)
+                    pts = []
+                    for i in range(13):
+                        th = math.pi / 2.0 * i / 12.0
+                        pts.append(S.wall_point(d.wall, h + (o - h) * math.sin(th), y0 + sgn * leaf * math.cos(th), sc.W, sc.D))
+                    self._poly(pts, (100, 116, 139), 0.8, dash=True)
             for _n, z in d.zones(sc.W, sc.D, C.AISLE_MIN):
                 self._rect(z, fill=None, stroke=(239, 68, 68), w=0.8, dash=True)
 
@@ -221,6 +281,8 @@ class PlanCanvas(object):
                 elif z.kind == S.WORK and it is sel:
                     self._rect(r, fill=light(SEL, 0.85), stroke=SEL, w=1.0, dash=True)
             self._item(it, it.key in bad, it is sel)
+            if self._mates and it is not sel and (it.key, it.wall, round(it.along, 1)) in self._mates:
+                self._rect(it.body, stroke=SEL, w=2.2, dash=True)
         # suggested spots of missing items (Kitchen Check): violet, dashed, with the item's short name
         for nd in getattr(sc, "needs", []) or []:
             for sp in (getattr(nd, "spots", None) or ([nd.spot] if nd.spot is not None else [])):
@@ -230,6 +292,8 @@ class PlanCanvas(object):
                            (91, 33, 182), size=10)
         if self.show_mep:
             self._mep(sc)
+        if self._movable():
+            self._arrows(self.selected)
 
     def _mep(self, sc):
         """The piping and ducts, thin lines by system: as planned, or as built (a scene read from a model)."""
@@ -269,7 +333,7 @@ class PlanCanvas(object):
         if m == C.HOOD:
             self._rect(b, fill=None, stroke=RED if bad else (NEW if fresh else (51, 65, 85)), w=2.5 if not sel else 3.0,
                                dash=True, tag=it)
-            self._text(u"TYPE I HOOD {0}".format(C.fmt_ft_in(it.w)), (b[0] + 2.0, b[3] - 9.0), (51, 65, 85), 10)
+            self._text(u"TYPE I HOOD {0}".format(C.fmt_ft_in(it.w)), (b[0] + 2.0, b[3] - 1.0), (51, 65, 85), 10)
             return
         if m == C.CEILING:
             cu, cv = it.centre()
@@ -306,7 +370,7 @@ class PlanCanvas(object):
 
     def _rect(self, r, fill=None, stroke=None, w=1.0, dash=False, tag=None):
         k, ox, oy = self.k, self.ox, self.oy
-        x0, y0 = ox + min(r[0], r[2]) * k, oy + min(r[1], r[3]) * k
+        x0, y0 = ox + min(r[0], r[2]) * k, oy - max(r[1], r[3]) * k
         rw, rh = max(abs(r[2] - r[0]) * k, 1.0), max(abs(r[3] - r[1]) * k, 1.0)
         s = Rectangle()
         s.Width, s.Height = rw, rh
@@ -332,13 +396,13 @@ class PlanCanvas(object):
         s.StrokeThickness = w
         s.StrokeDashArray = dashes(3, 2)
         Canvas.SetLeft(s, self.ox + cu * k - s.Width / 2.0)
-        Canvas.SetTop(s, self.oy + cv * k - s.Height / 2.0)
+        Canvas.SetTop(s, self.oy - cv * k - s.Height / 2.0)
         return self._tagged(s, tag)
 
     def _line(self, a, b, rgb, w=1.0, dash=False):
         k, ox, oy = self.k, self.ox, self.oy
         s = WLine()
-        s.X1, s.Y1, s.X2, s.Y2 = ox + a[0] * k, oy + a[1] * k, ox + b[0] * k, oy + b[1] * k
+        s.X1, s.Y1, s.X2, s.Y2 = ox + a[0] * k, oy - a[1] * k, ox + b[0] * k, oy - b[1] * k
         s.Stroke = brush(rgb)
         s.StrokeThickness = w
         if dash:
@@ -351,7 +415,7 @@ class PlanCanvas(object):
         s = Polyline()
         pc = PointCollection()
         for p in pts:
-            pc.Add(Point(ox + p[0] * k, oy + p[1] * k))
+            pc.Add(Point(ox + p[0] * k, oy - p[1] * k))
         s.Points = pc
         s.Stroke = brush(rgb)
         s.StrokeThickness = w
@@ -371,7 +435,7 @@ class PlanCanvas(object):
             tb.Measure(Size(1e4, 1e4))
             dx, dy = tb.DesiredSize.Width / 2.0, tb.DesiredSize.Height / 2.0
         Canvas.SetLeft(tb, self.ox + at[0] * self.k - dx)
-        Canvas.SetTop(tb, self.oy + at[1] * self.k - dy)
+        Canvas.SetTop(tb, self.oy - at[1] * self.k - dy)
         self.cv.Children.Add(tb)
 
     def _label(self, it, cu, cv, small=False):
@@ -383,5 +447,5 @@ class PlanCanvas(object):
         tb.IsHitTestVisible = False
         tb.Measure(Size(1e4, 1e4))
         Canvas.SetLeft(tb, self.ox + cu * self.k - tb.DesiredSize.Width / 2.0)
-        Canvas.SetTop(tb, self.oy + cv * self.k - tb.DesiredSize.Height / 2.0)
+        Canvas.SetTop(tb, self.oy - cv * self.k - tb.DesiredSize.Height / 2.0)
         self.cv.Children.Add(tb)

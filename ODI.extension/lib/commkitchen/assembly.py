@@ -58,6 +58,7 @@ COMPANIONS = [
     ("exh_fan", "hood", "roof_units", "IMC 506.5", u"exhaust fan for the hood"),
     ("mua_unit", "hood", "mua", "IMC 508.1", u"makeup air for the hood"),
     ("ss_panel", "hood", "ss_finish", "FDA 6-201.11", u"stainless wall finish behind the hood, 18\" past each end"),
+    ("dry_shelf", "three_comp", "dry_shelf", "FDA 4-901.11", u"wall shelf for utensil drying"),
     ("grease_int", "three_comp", "grease_int", "IPC 1003.3", u"grease interceptor"),
     ("floor_sink", "indirect", "floor_sinks", "IPC 802.1", u"indirect waste receptor (air gap)"),
 ]
@@ -74,12 +75,12 @@ ANY_OF = [
     (u"refrigerator", ("reachin_ref1", "reachin_ref2"), "reachin_ref1", "FDA 4-301.11", u"refrigerated storage (41 F)"),
     (u"freezer", ("reachin_frz1", "reachin_frz2"), "reachin_frz1", "FDA 4-301.11 / 3-501.11", u"frozen storage"),
 ]
-SOFT = ("hood_switch", "ss_panel", "heat_det", "horn_strobe", "mua_unit", "exh_fan", "grease_int", "light_switch", "reachin_frz1",
+SOFT = ("hood_switch", "ss_panel", "heat_det", "horn_strobe", "dry_shelf", "mua_unit", "exh_fan", "grease_int", "light_switch", "reachin_frz1",
         "recept", "disconnect", "light")     # reported as warnings: may be there under another name or outside the room
 
 # companion -> parent key, for the ODI Item Parent link the build writes
 PARENT_KEY = {"ansul": "hood", "pull_station": "hood", "k_ext": "hood", "mua": "hood", "heat_det": "hood",
-              "fuel_shutoff": "hood", "hood_switch": "hood", "horn_strobe": "hood", "ss_panel": "hood",
+              "fuel_shutoff": "hood", "hood_switch": "hood", "horn_strobe": "hood", "ss_panel": "hood", "dry_shelf": "three_comp",
               "water_heater": "mop_sink", "baffle": "fryer"}
 
 
@@ -184,7 +185,7 @@ def needs(sc):
                             parent=it, required=False))
     # the design: items in the line / hot line the room no longer has
     want = {}
-    for k in list(cfg.hot or []):
+    for k in L.hot_keys(cfg):
         want[k] = want.get(k, 0) + 1
     for row in cfg.line or []:
         k, n = row[0], (row[1] if len(row) > 1 else 1)
@@ -225,7 +226,7 @@ def suggest(sc, needs_):
     for nd in floor:
         before = len(PF.insts)
         for _n in range(nd.count):
-            PF.place_floor(nd.key, list(S.WALLS))
+            PF.place_floor(nd.key, list(PF.walls))
         mine = [i for i in PF.insts[before:] if i.key == nd.key]
         nd.spot = mine[0] if mine else None
         nd.spots = mine
@@ -258,6 +259,8 @@ def suggest(sc, needs_):
                 L.add_water_heater(P, cfg, W, D)
             elif k in ("fuel_shutoff", "hood_switch"):
                 L.add_by_hood(P, cfg, W, D, k)
+            elif k == "dry_shelf":
+                L.add_dry_shelf(P, cfg, W, D)
             elif k == "light_switch":
                 L.add_light_switch(P, cfg, W, D)
             elif k == "horn_strobe":
@@ -274,15 +277,13 @@ def suggest(sc, needs_):
             elif k == "hood":
                 cook = [i for i in P.insts if i.eq.hood == "required"]
                 if cook:
-                    wall = max(S.WALLS, key=lambda w: sum(1 for i in cook if i.wall == w))
+                    wall = max(P.walls, key=lambda w: sum(1 for i in cook if i.wall == w))
                     on = [i for i in cook if i.wall == wall]
-                    lo = min(i.lo for i in on) - C.HOOD_OVERHANG if hasattr(C, "HOOD_OVERHANG") else \
-                        min(i.lo for i in on) - 6.0
-                    hi = max(i.hi for i in on) + (C.HOOD_OVERHANG if hasattr(C, "HOOD_OVERHANG") else 6.0)
-                    lo, hi = max(lo, 0.0), min(hi, S.wall_len(wall, W, D))
-                    Lw = S.wall_len(wall, W, D)
-                    w = min(L.stock_hood(hi - lo), Lw)
-                    a = min(max((lo + hi) / 2.0, w / 2.0), Lw - w / 2.0)
+                    s0, s1 = S.span(wall, W, D)
+                    lo = max(min(i.lo for i in on) - C.HOOD_OVERHANG, s0)
+                    hi = min(max(i.hi for i in on) + C.HOOD_OVERHANG, s1)
+                    w = min(L.stock_hood(hi - lo), s1 - s0)
+                    a = min(max((lo + hi) / 2.0, s0 + w / 2.0), s1 - w / 2.0)
                     P.insts.append(L.make("hood", wall, a, W, D, cfg, w=w))
             elif k in C.EQUIP and C.EQUIP[k].mount == C.WALLHIGH:
                 P.place_high(k, P.wall_spots(C.EQUIP[k].w))
@@ -309,10 +310,10 @@ def where(it, W, D):
     wall = it.wall
     if it.source == "exterior":
         return u"outside the kitchen, on the {0} wall by the door".format(wall)
-    lo, hi = it.lo, it.hi
-    Lw = S.wall_len(wall, W, D)
-    names = {"back": (u"left", u"right"), "front": (u"left", u"right"), "left": (u"back", u"front"),
-             "right": (u"back", u"front")}[wall]
+    s0, s1 = S.span(wall, W, D)
+    lo, hi, Lw = it.lo - s0, it.hi - s0, s1 - s0
+    names = (u"left", u"right") if S.horiz(wall) else (u"back", u"front")
+    wall = {"end": u"hood wing end", "end2": u"side wing end"}.get(wall, wall)
     if lo <= Lw - hi:
         ref = u"{0} from the {1} corner".format(C.fmt_ft_in(max(lo, 0.0)), names[0])
     else:

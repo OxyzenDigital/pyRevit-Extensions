@@ -1,5 +1,74 @@
 # Commercial Kitchen — Changelog
 
+## 1.5.0 — 2026-12-07
+
+### Added
+- **Unit marker.** Everything of a kitchen carries `ODI Unit ID` and `ODI Unit`, like the restrooms and coolers: walls the
+  tool drew, finishes, door, Room, equipment, pipes, ducts and clearances. The **Select Unit** button selects all of it or
+  one part. A copied kitchen gets an ID of its own when it is updated.
+- **Equipment list.** Untick an item to leave it out, pick another kind to swap it, or add one. In a kitchen you arranged,
+  what does not fit says why and offers the larger room that would do.
+- **No Type I hood.** The hood, its fire suppression, exhaust and makeup air and the appliances that need them go away.
+- **12" between cleaning sinks and cooking, prep or refrigeration.** A splash guard where the 12" cannot be had, or
+  everywhere if you choose it. The distance can be set.
+- **Drying shelf** above the 3-compartment sink.
+- **The way in.** One 36" leaf swinging both ways, on any side, or a pair.
+- **Walls, side by side.** Wall, wall behind the equipment only, food display counter, or open. The hood wall stays.
+- **Layouts with these choices**: straight and L, hood at either end, each with its area. Presets: No hood, Open front
+  counter, Galley, L-shaped.
+- **In a room that is there**: its own door is read, the hood goes on the best wall, and its area is compared with the
+  smallest that would do.
+
+### Changed
+- The kitchen starts as a rectangle. The steps are hood and cook line, prep, cleaning, hand sinks, cold, aisle, the way in,
+  walls, and the bend last.
+- The L is the rectangle bent: equipment on both sides of both wings, the longer outer side included in the size.
+- Hoods come in 4, 6, 8, 10 and 12 ft and on in steps of 2 ft. Prep goes opposite the cook line first; the cleaning sinks
+  stay together, the mop basin at the edge.
+- The default kitchen is 171 sf (was 190).
+- **Place** without a room: pick the insertion point, a second point along the hood wall, then the side, all with snaps.
+  The line follows a wall it is on. Walls already there are used. The picking is in `odishared/placing.py`, for the other layout tools to use too.
+
+### Fixed
+- Updating a copied kitchen no longer leaves the copied pipes and ducts under the new ones.
+- An error while the piping is drawn no longer deletes the fixture it names, and a failed update takes itself back whole.
+- Update no longer takes a nearby kitchen's grease interceptor or roof units for its own.
+- The hinge side of an existing door is read correctly.
+
+### Known
+- A few layouts keep a duct or pipe clash warning (Galley, some L and open-front kitchens). The largest cook line with open
+  ends or a counter cannot always be planned.
+
+## 1.4.0 — 2026-12-07
+
+### Added
+- **Arrange it yourself.** Click an item in the plan, then its arrows (or the arrow keys).
+  - **Move left / right** changes places with the next item. At the end of the wall it goes round to the other end and
+    the others close up. Under the hood, appliances change places inside the cook line.
+  - **1"** moves it an inch (Shift + arrow key) and pushes what it touches.
+  - **Wall** sends that one item to another wall; the items there make room.
+  - **Keep together with** makes neighbours move as one. The hood and its cook line always do.
+  - Every move is checked first: work aisles, door, hood, corners. Without clearance the item goes on to the next place
+    that has it, or nothing moves and the reason is shown, with the larger room that would do.
+  - The room keeps its size while you arrange. Outlets, floor sinks, fire devices, pipes, ducts and circuits follow.
+  - **Undo**, and **Arrange automatically** to give your arrangement up.
+- **Open L.** Two walls in a corner and no other wall: the kitchen is the two wings along them.
+  - Floor tile, ceiling, lights, cooling and area cover the L only. Both hands, hood at either end.
+  - The four open edges stand on named reference planes, with room separation lines on them. Move a plane and the room
+    follows; Update then redraws the floor, ceiling and devices.
+  - *Its two walls are there*: Place asks for the hood wall, the other wall and a point inside, and makes no walls.
+  - L-shaped rooms are read as an L, in Create new and in Check room.
+
+### Changed
+- The wall under Selection now moves the selected item only. The walls under Properties still apply to all of a kind.
+- The plan has the hood wall at the bottom, left and right as in a Revit plan. It was drawn as a mirror image of what was
+  built.
+
+### Fixed
+- Placing from the other end of the hood wall built the mirror image, and gas and drain lines missed their appliances.
+  Pick either end now. Two existing walls that make the other corner get a message naming the layout to choose.
+- Water risers beside the water heater use narrow gaps in the wall they used to pass over.
+
 ## 1.3.0 — 2026-12-06
 
 ### Added

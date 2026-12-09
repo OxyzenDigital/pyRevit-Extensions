@@ -96,7 +96,8 @@ def tile_floor(doc, sc, fr, notes):
         notes.append(u"No floor type in the project: tile floor skipped.")
         return None
     z = fr.level.Elevation
-    ps = [fr.pt(u, v) for u, v in ((0.0, 0.0), (sc.W, 0.0), (sc.W, sc.D), (0.0, sc.D))]
+    from commkitchen import layout as L
+    ps = [fr.pt(u, v) for u, v in L.outline(sc.cfg, sc.W, sc.D)]
     loop = CurveLoop()
     for a, b in zip(ps, ps[1:] + ps[:1]):
         loop.Append(Line.CreateBound(XYZ(a.X, a.Y, z), XYZ(b.X, b.Y, z)))

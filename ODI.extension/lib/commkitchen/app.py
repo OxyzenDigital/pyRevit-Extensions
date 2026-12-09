@@ -169,12 +169,18 @@ class KitchenApp(forms.WPFWindow):
     def _room_info(self, doc, room):
         try:
             fr, W, D = RD._frame(room, doc.GetElement(room.LevelId))
-            frames, t = [], 6.0
+            frames, t, ell, dd = [], 6.0, [], []
+            doors = RD.doors_of(doc, room)
             for q in range(4):
                 f2, w, d = RD._turn(fr, W, D, q)
-                sd, t = RD.sides(doc, room, f2, w, d)
+                e = RD.ell_of(room, f2, w, d)
+                ws = L.walls(RD.with_ell(L.Config(), e or None), w, d)
+                sd, t = RD.sides(doc, room, f2, w, d, ws)
+                x = RD.door_at(doc, doors[0], f2, w, d, room, ws) if doors else None
+                dd.append(x and (x.wall + "", x.along, x.leaf / x.leaves, x.leaves, x.swing, x.hinge))
                 frames.append((f2, w, d, sd))
-            return {"name": RD.room_name(room), "frames": frames, "t_wall": t, "id": B.eid_val(room.Id)}
+                ell.append(e)
+            return {"name": RD.room_name(room), "frames": frames, "ell": ell, "doors": dd, "t_wall": t, "id": B.eid_val(room.Id)}
         except Exception:
             return None
 

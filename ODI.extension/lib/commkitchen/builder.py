@@ -14,6 +14,8 @@ room. Everything is placed relative to it, so the kitchen can go anywhere, at an
     MEP (opt.)             the planned pipes, ducts, gas, traps (mepbuild.py) and power circuits (elecbuild.py)
     clearances (opt.)      shared 'ODI - Clearance Zone' instances (odishared.clearance): work aisles, keep-clear
                            zones, door approach, hood outline, each linked to its item
+    unit                   ODI Unit ID / ODI Unit on all of it (odishared.units: the Select Unit button); the Room keeps
+                           the ID, so an update keeps it too
     group (opt.)           equipment + devices in one model group (walls, door and room stay outside)
 
 update() does the same on a kitchen already in the model (replan.py): your equipment stays, what follows from it is
@@ -21,6 +23,7 @@ made again.
 """
 
 import math
+import uuid
 
 import clr
 clr.AddReference("System")
@@ -39,6 +42,7 @@ from Autodesk.Revit.DB import (
     Line,
     Outline,
     Plane,
+    ReferencePlane,
     SketchPlane,
     Transaction,
     TransactionGroup,
@@ -52,16 +56,19 @@ from Autodesk.Revit.DB import (
 from Autodesk.Revit.DB.Structure import StructuralType
 
 from commkitchen import catalog as C
+from commkitchen import layout as L
 from commkitchen import rules as R
 from commkitchen import sprites as S
 from odishared import clearance as CL
 from odishared import follow as FW
 from odishared import params as OP
+from odishared import units as OU
 
 IN = 1.0 / 12.0
 GROUP_PREFIX = "ODI Kitchen"
 
 
+UNIT = u"CK-"                                        # ODI Unit ID of a kitchen: CK-1A2B3C
 SOURCE = u"Commercial Kitchen"
 SUGGEST_SOURCE = u"Commercial Kitchen - suggestion"
 
@@ -231,56 +238,144 @@ def rotate_to(doc, inst, pt, n_world):
 # ---------------------------------------------------------------------------
 def _walls(doc, sc, fr, opts, notes):
     """Walls on the sides that are walls; room separation lines on the open and counter sides.
-    Returns ({side: wall}, thickness)."""
+    Returns ({side: wall}, thickness, [what was made])."""
     wt = doc.GetElement(opts.wall_type_id) if opts.wall_type_id is not None else None
     if wt is None:
         wt = default_wall(wall_types(doc))
     if wt is None:
         notes.append(u"No basic wall type - walls skipped.")
-        return {}, 0.0
+        return {}, 0.0, []
     t = wt.Width / IN
     h = opts.wall_height or R.roof_h(sc.cfg)          # to the roof deck: ducts and pipes run above the ceiling
-    W, D, o = sc.W, sc.D, t / 2.0
-    is_w = dict((w, sc.cfg.side(w) == "wall") for w in S.WALLS)
-    ext = dict((w, t if is_w[w] else 0.0) for w in S.WALLS)
-    segs = {"back": ((-ext["left"], -o), (W + ext["right"], -o)),
-            "front": ((W + ext["right"], D + o), (-ext["left"], D + o)),
-            "left": ((-o, D + ext["front"]), (-o, -t)), "right": ((W + o, -t), (W + o, D + ext["front"]))}
-    made = {}
-    for name, (a, b) in segs.items():
-        if not is_w[name]:
+    W, D = sc.W, sc.D
+    there = _straight_walls(doc, fr.level)
+    made, new, kept = {}, [], []
+    for name, lo, hi, a, b in L.wall_lines(sc.cfg, sc.insts, W, D, t):
+        p, q = fr.pt(*S.wall_point(name, lo, 0.0, W, D)), fr.pt(*S.wall_point(name, hi, 0.0, W, D))
+        old = _wall_on(there, p, q, fr.vec(*S.wall_normal(name)))
+        if old is not None:                           # one stands there: it is used
+            made.setdefault(name + "", []).append((lo, hi, old))
+            kept.append(old)
             continue
-        made[name] = Wall.Create(doc, Line.CreateBound(fr.pt(a[0], a[1]), fr.pt(b[0], b[1])), wt.Id, fr.level.Id,
-                                 h * IN, 0.0, False, False)
+        w = Wall.Create(doc, Line.CreateBound(fr.pt(a[0], a[1]), fr.pt(b[0], b[1])), wt.Id, fr.level.Id, h * IN, 0.0, False,
+                        False)
+        made.setdefault(name + "", []).append((lo, hi, w))
+        new.append((name, w))
+    if kept:
+        notes.append(u"{0} wall(s) already there are used, not drawn again.".format(len(kept)))
     # the wall's exterior face: Revit puts it on the left of the line; flip when it faces the room
     doc.Regenerate()
-    for name, w in made.items():
+    for name, w in new:
         try:
-            n = w.Orientation
-            nu, nv = S.wall_normal(name)
-            inward = fr.vec(nu, nv)
-            if n.DotProduct(inward) > 0.0:
+            if w.Orientation.DotProduct(fr.vec(*S.wall_normal(name))) > 0.0:
                 w.Flip()
         except Exception:
             pass
-    lines = {"front": ((-o if is_w["left"] else 0.0, D), (W + o if is_w["right"] else W, D)),
-             "left": ((0.0, -o), (0.0, D + o if is_w["front"] else D)),
-             "right": ((W, -o), (W, D + o if is_w["front"] else D))}
-    need = [lines[w] for w in ("front", "left", "right") if not is_w[w]]
-    if need:
-        _separators(doc, fr, need, notes)
-    return made, t
+    edges = _open_edges(doc, sc, fr, t / 2.0, notes)
+    return made, (kept[0].Width / IN if kept and not new else t), [w for _n, w in new] + edges
+
+
+def _straight_walls(doc, level):
+    out = []
+    for w in FilteredElementCollector(doc).OfClass(Wall).WhereElementIsNotElementType():
+        c = getattr(w.Location, "Curve", None)
+        try:
+            if isinstance(c, Line) and w.LevelId == level.Id:
+                out.append((w, c.GetEndPoint(0), c.GetEndPoint(1), w.Width / 2.0))
+        except Exception:
+            continue
+    return out
+
+
+def _wall_on(there, p, q, inward):
+    """A wall that is there with its face along p-q (feet), the room on its `inward` side."""
+    d = (q - p).Normalize()
+    for w, a, b, half in there:
+        e = (b - a).Normalize()
+        if abs(e.X * d.Y - e.Y * d.X) > 0.005:
+            continue
+        off = (a.X - p.X) * inward.X + (a.Y - p.Y) * inward.Y
+        if abs(off + half) > 1.0 * IN:
+            continue
+        s = sorted([(x.X - p.X) * d.X + (x.Y - p.Y) * d.Y for x in (a, b)])
+        if s[0] <= 0.75 and s[1] >= p.DistanceTo(q) - 0.75:
+            return w
+    return None
+
+
+PLANE = u"ODI Kitchen {0} - {1}"
+
+
+def _open_edges(doc, sc, fr, o, notes):
+    """Where there is no wall: a reference plane on that side's line and room separation lines on it. A side with no wall
+    at all has its line locked to the plane: move the plane and the room follows; Check room reads it and Update redraws
+    the kitchen to it. Returns the lines and planes."""
+    W, D = sc.W, sc.D
+    ws = L.walls(sc.cfg, W, D)
+    segs, locks, edges = [], [], []
+    for w in ws:
+        if sc.cfg.side(w) == "wall":
+            continue
+        lo, hi = S.span(w, W, D)
+        edges.append((w, S.wall_point(w, lo, 0.0, W, D), S.wall_point(w, hi, 0.0, W, D)))
+        ends = [sc.cfg.side(x) == "wall" for x in L.corner_walls(ws, w)]
+        for a, b in L.wall_gaps(sc.cfg, sc.insts, w, W, D):
+            whole = a - lo < 0.5 and hi - b < 0.5
+            a = a - (o if a - lo < 0.5 and ends[0] else 0.0)      # into the wall beside it, so the room closes
+            b = b + (o if hi - b < 0.5 and ends[1] else 0.0)
+            segs.append((S.wall_point(w, a, 0.0, W, D), S.wall_point(w, b, 0.0, W, D)))
+            locks.append(len(edges) - 1 if whole else None)
+    if not edges:
+        return []
+    made = (_separators(doc, fr, segs, notes) if segs else None) or []
+    view = plan_view(doc, fr.level)
+    if view is None:
+        return made
+    names = set([e.Name for e in FilteredElementCollector(doc).OfClass(ReferencePlane)])
+    label = lambda w: {"end": u"hood wing end", "end2": u"side wing end"}.get(w + "", u"{0} side".format(w))
+    n = 1
+    while any([PLANE.format(n, label(x[0])) in names for x in edges]):
+        n += 1
+    z = fr.level.Elevation
+    planes = []
+    for w, a, b in edges:
+        L_ = math.hypot(b[0] - a[0], b[1] - a[1])
+        du, dv = (b[0] - a[0]) / L_ * 18.0, (b[1] - a[1]) / L_ * 18.0
+        p, q = fr.pt(a[0] - du, a[1] - dv), fr.pt(b[0] + du, b[1] + dv)
+        try:
+            rp = doc.Create.NewReferencePlane(XYZ(p.X, p.Y, z), XYZ(q.X, q.Y, z), XYZ.BasisZ, view)
+            rp.Name = PLANE.format(n, label(w))
+            planes.append(rp)
+        except Exception as ex:
+            planes.append(None)
+            notes.append(u"Reference plane at the {0} not made: {1}".format(label(w), ex))
+    doc.Regenerate()
+    loose = []
+    for k, ln in zip(locks, made):
+        if k is None:
+            continue
+        try:
+            doc.Create.NewAlignment(view, planes[k].GetReference(), ln.GeometryCurve.Reference).IsLocked = True
+        except Exception:
+            loose.append(label(edges[k][0]))
+    if loose:
+        notes.append(u"Not locked to its reference plane (move the room separation line with it): {0}.".format(
+            u", ".join(loose)))
+    return made + [p for p in planes if p is not None]
+
+
+def plan_view(doc, level):
+    for v in [doc.ActiveView] + list(FilteredElementCollector(doc).OfClass(ViewPlan)):
+        try:
+            if isinstance(v, ViewPlan) and not v.IsTemplate and v.GenLevel is not None and v.GenLevel.Id == level.Id:
+                return v
+        except Exception:
+            continue
+    return None
 
 
 def _separators(doc, fr, lines, notes):
-    view = None
-    for v in [doc.ActiveView] + list(FilteredElementCollector(doc).OfClass(ViewPlan)):
-        try:
-            if isinstance(v, ViewPlan) and not v.IsTemplate and v.GenLevel is not None and v.GenLevel.Id == fr.level.Id:
-                view = v
-                break
-        except Exception:
-            continue
+    view = plan_view(doc, fr.level)
     if view is None:
         notes.append(u"No floor plan of {0}: draw room separation lines on the open sides yourself.".format(
             elem_name(fr.level)))
@@ -292,14 +387,17 @@ def _separators(doc, fr, lines, notes):
         arr.Append(Line.CreateBound(XYZ(p.X, p.Y, z), XYZ(q.X, q.Y, z)))
     try:
         sp = SketchPlane.Create(doc, Plane.CreateByNormalAndOrigin(XYZ.BasisZ, XYZ(0.0, 0.0, z)))
-        doc.Create.NewRoomBoundaryLines(sp, arr, view)
+        return list(doc.Create.NewRoomBoundaryLines(sp, arr, view))
     except Exception as ex:
         notes.append(u"Room separation lines on the open sides not drawn: {0}".format(ex))
 
 
 def _door(doc, sc, fr, opts, walls, t, notes):
     d = sc.door
-    if opts.door_symbol_id is None or d is None or d.opening or walls.get(d.wall) is None:
+    if opts.door_symbol_id is None or d is None or d.opening:
+        return None
+    host = [w for a, b, w in walls.get(d.wall + "", []) if a - 0.5 <= d.lo and d.hi <= b + 0.5]
+    if not host:                                      # part of that wall is left out: the way in is there
         return None
     sym = doc.GetElement(opts.door_symbol_id)
     if sym is None:
@@ -308,7 +406,7 @@ def _door(doc, sc, fr, opts, walls, t, notes):
         sym.Activate()
         doc.Regenerate()
     u, v = S.wall_point(d.wall, d.along, -t / 2.0, sc.W, sc.D)
-    inst = doc.Create.NewFamilyInstance(fr.pt(u, v), sym, walls[d.wall], fr.level, StructuralType.NonStructural)
+    inst = doc.Create.NewFamilyInstance(fr.pt(u, v), sym, host[0], fr.level, StructuralType.NonStructural)
     doc.Regenerate()
     try:
         want_out = d.swing != "in"
@@ -332,9 +430,15 @@ def _door(doc, sc, fr, opts, walls, t, notes):
     return inst
 
 
+def _middle(sc):
+    """A point of the kitchen floor: the middle, or the middle of the L's hood wing."""
+    n = L.notch(sc.cfg, sc.W, sc.D)
+    return (sc.W / 2.0, sc.D / 2.0 if n is None else n[1] / 2.0)
+
+
 def _room(doc, sc, fr, notes):
     try:
-        c = fr.pt(sc.W / 2.0, sc.D / 2.0)
+        c = fr.pt(*_middle(sc))
         room = doc.Create.NewRoom(fr.level, UV(c.X, c.Y))
         room.get_Parameter(BuiltInParameter.ROOM_NAME).Set("KITCHEN")
         return room
@@ -376,7 +480,7 @@ def _sizes(inst, it):
 
 
 def _guards(inst, it, fr, ang):
-    if it.key == "hand_sink":
+    if it.key in C.CLEAN_KEYS + ("hand_sink",):
         # 'hi' (along the wall) is the family's +X side when +X turned with the instance points along the wall
         du, dv = S.wall_dir(it.wall)
         dw = fr.vec(du, dv)
@@ -521,6 +625,84 @@ def _tag(room):
     return u" [room {0}]".format(eid_val(room.Id)) if room is not None else u""
 
 
+def _drop_lost(sc, by_index, notes):
+    """Items Revit deleted since they were placed (an error while the piping was drawn): said, and left out of what
+    follows."""
+    lost = sorted([k for k, e in by_index.items() if not e.IsValidObject])
+    if lost:
+        notes.append(u"Revit deleted while the piping was drawn - place again or undo: {0}.".format(
+            u", ".join([sc.insts[k].name for k in lost])))
+    for k in lost:
+        del by_index[k]
+
+
+def _unit(doc, room):
+    """(ID of the kitchen in this Room, the one it had). The Room keeps it; a copied kitchen gets one of its own."""
+    from Autodesk.Revit.DB.Architecture import Room
+    old = OP.get_text(room, OP.UNIT_ID) if room is not None else None
+    if old and old.startswith(UNIT):
+        rooms = FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms)
+        if not [r for r in rooms if isinstance(r, Room) and r.Id != room.Id and OP.get_text(r, OP.UNIT_ID) == old]:
+            return old, old
+    else:
+        old = None
+    return UNIT + uuid.uuid4().hex[:6].upper(), old
+
+
+def _params(doc, notes):
+    try:
+        OP.ensure_item_params(doc, doc.Application)
+        OP.ensure_unit_params(doc, doc.Application)
+    except Exception as ex:
+        notes.append(u"ODI Item and Unit parameters not bound: {0}".format(ex))
+
+
+def _mark(doc, unit, elems, notes, room=None):
+    """Mark the elements as parts of the kitchen; what belongs to another unit (a cooler beside it) stays that unit's.
+    room: a copied kitchen got an ID of its own, so everything of the copy gets it. Own transaction."""
+    uid, old = unit
+    elems = [e for e in elems if e is not None and e.IsValidObject]
+    if room is not None and old not in (None, uid):
+        for u in OU.containing([u for u in OU.read(doc) if u.uid == old], [room.Id]):
+            elems += [doc.GetElement(i) for i in u.ids()]
+    t = Transaction(doc, "Kitchen unit")
+    t.Start()
+    bad = 0
+    for e in elems:
+        try:
+            if OU.of(e) in (None, uid, old):
+                OU.mark(e, uid, OU.default_name(uid))
+        except Exception:
+            bad += 1
+    t.Commit()
+    if bad:
+        notes.append(u"{0} element(s) could not be marked as part of the kitchen.".format(bad))
+
+
+def _mark_zones(unit, zones):
+    for z in zones:
+        OP.stamp_unit(z, unit, OU.default_name(unit))
+
+
+def _finishes_of(doc, fr, sc):
+    """The floor, ceiling and open-side reference planes the tool made for this kitchen."""
+    from Autodesk.Revit.DB import Ceiling, Floor
+    out, m = [], fr.pt(*_middle(sc))
+    for cls in (Floor, Ceiling):
+        for e in FilteredElementCollector(doc).OfClass(cls):
+            bb = e.get_BoundingBox(None)
+            p = e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+            if bb is not None and p is not None and (p.AsString() or u"").startswith(u"ODI Kitchen: ") and \
+                    e.LevelId == fr.level.Id and bb.Min.X <= m.X <= bb.Max.X and bb.Min.Y <= m.Y <= bb.Max.Y:
+                out.append(e)
+    for e in FilteredElementCollector(doc).OfClass(ReferencePlane):
+        if e.Name.startswith(PLANE.split(u"{")[0]) and abs(e.BubbleEnd.Z - fr.level.Elevation) < 1.0:
+            u, v = fr.to_uv((e.BubbleEnd + e.FreeEnd) * 0.5)
+            if -12.0 <= u <= sc.W + 12.0 and -12.0 <= v <= sc.D + 12.0:
+                out.append(e)
+    return out
+
+
 def _save(doc, room, sc, opts, res):
     if room is None:
         return
@@ -545,20 +727,17 @@ def build(doc, sc, origin, u_vec, v_vec, level, opts, fams):
     kit = None
     if opts.clearances:
         kit = CL.get_kit(doc, notes)
-    else:
-        try:
-            OP.ensure_item_params(doc, doc.Application)
-        except Exception as ex:
-            notes.append(u"ODI Item parameters not bound: {0}".format(ex))
+    _params(doc, notes)
+    t = None
     tg = TransactionGroup(doc, "ODI Commercial Kitchen")
     tg.Start()
     try:
         t = Transaction(doc, "Kitchen walls and door")
         t.Start()
         t_wall = opts.t_wall or 6.0
-        walls, door = {}, None
+        walls, door, made = {}, None, []
         if opts.walls:
-            walls, t_wall = _walls(doc, sc, fr, opts, notes)
+            walls, t_wall, made = _walls(doc, sc, fr, opts, notes)
             t_wall = t_wall or 6.0
             door = _door(doc, sc, fr, opts, walls, t_wall, notes)
         t.Commit()
@@ -577,6 +756,7 @@ def build(doc, sc, origin, u_vec, v_vec, level, opts, fams):
         t.Start()
         by_index = _place_all(doc, sc, fr, fams, t_wall, res)
         ids = [e.Id for e in by_index.values()]
+        made += [door, room] + list(by_index.values())
         t.Commit()
 
         t = Transaction(doc, "Kitchen finishes")
@@ -586,29 +766,41 @@ def build(doc, sc, origin, u_vec, v_vec, level, opts, fams):
             c = MB.build_ceiling(doc, sc, fr, notes)
             if c is not None:
                 res["ceiling"] = c.Id
+                made.append(c)
         if sc.cfg.tile_floor:
             from commkitchen import finishes as FN
             f = FN.tile_floor(doc, sc, fr, notes)
             if f is not None:
                 res["floor"] = f.Id
+                made.append(f)
         t.Commit()
         if mp is not None:
-            ids.extend(_mep(doc, mp, sc, fr, by_index, fams, res, _tag(room)))
+            pipes = _mep(doc, mp, sc, fr, by_index, fams, res, _tag(room))
+            ids.extend(pipes)
+            made += _with_fittings(doc, pipes)
         if opts.circuits:
             _circuits(doc, sc, by_index, opts, res)
+        _drop_lost(sc, by_index, notes)
+        ids = [i for i in ids if doc.GetElement(i) is not None]
+        unit = _unit(doc, room)
+        _mark(doc, unit, made, notes)
         if opts.group and ids:
             _group(doc, sc, ids, res)
         if kit is not None:
             t = Transaction(doc, "Kitchen clearances")
             t.Start()
             owners = dict((k, eid_val(v.Id)) for k, v in by_index.items())
+            zones = []
             res["zones"] = CL.place_all(doc, kit, fr.level, zone_list(
-                sc, fr, owners, eid_val(door.Id) if door is not None else None), notes)
+                sc, fr, owners, eid_val(door.Id) if door is not None else None), notes, zones)
+            _mark_zones(unit[0], zones)
             t.Commit()
         _save(doc, room, sc, opts, res)
         tg.Assimilate()
     except Exception:
-        if tg.HasStarted():
+        if t is not None and t.HasStarted() and not t.HasEnded():
+            t.RollBack()                             # the group cannot be taken back while one is open
+        if tg.HasStarted() and not tg.HasEnded():
             tg.RollBack()
         raise
     return res
@@ -617,12 +809,11 @@ def build(doc, sc, origin, u_vec, v_vec, level, opts, fams):
 # ---------------------------------------------------------------------------
 # Update: the kitchen as it stands in the model, with what follows from it made again
 # ---------------------------------------------------------------------------
-def old_mep(doc, fr, sc, room):
-    """Ids of the pipes, ducts, traps and fittings the tool drew for this kitchen: by the room in their comments
-    (older builds: the tool's comments near the room), and the fittings joined to them."""
-    from Autodesk.Revit.DB import BuiltInCategory as BIC, FamilyInstance, MEPCurve
+def old_mep(doc, fr, sc, room, uid=None):
+    """Ids of the pipes, ducts, traps and fittings the tool drew for this kitchen: by its unit ID, else by the room
+    in their comments (older builds: the tool's comments near the room), and the fittings joined to them."""
+    from Autodesk.Revit.DB import FamilyInstance, MEPCurve
     tag = _tag(room).strip()
-    fit = set(int(getattr(BIC, n)) for n in ("OST_PipeFitting", "OST_DuctFitting"))
     trap_ids, curves = [], []
 
     def ours(e):
@@ -630,6 +821,9 @@ def old_mep(doc, fr, sc, room):
         c = (p.AsString() or u"") if p is not None else u""
         if not c.startswith(u"ODI Kitchen: "):
             return False
+        mine = OP.get_text(e, OP.UNIT_ID) or u""
+        if uid and mine.startswith(UNIT):
+            return mine == uid                        # a copied kitchen's pipes still name the first one's room
         if u"[room " in c:
             return tag and tag in c
         return near(e)
@@ -645,19 +839,24 @@ def old_mep(doc, fr, sc, room):
             curves.append(e)
     for e in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_PipeAccessory).OfClass(FamilyInstance):
         try:
-            if e.Symbol.FamilyName.startswith(u"ODI - CK P-Trap") and (ours(e) or near(e)):
+            if e.Symbol.FamilyName.startswith(u"ODI - CK P-Trap") and (ours(e) or near(e)) and                     (not uid or OU.of(e) in (None, uid)):
                 trap_ids.append(e.Id)
         except Exception:
             pass
-    seen = set(eid_val(c.Id) for c in curves)
-    fits = {}
-    todo = list(curves)
+    fits = []
     for bic in (BuiltInCategory.OST_PipeFitting, BuiltInCategory.OST_DuctFitting):
         for e in FilteredElementCollector(doc).OfCategory(bic).OfClass(FamilyInstance):
             if ours(e):                               # also one that lost its pipes
-                seen.add(eid_val(e.Id))
-                fits[eid_val(e.Id)] = e.Id
-                todo.append(e)
+                fits.append(e)
+    return [e.Id for e in _with_fittings(doc, [x.Id for x in curves + fits])] + trap_ids
+
+
+def _with_fittings(doc, ids):
+    """These pipes, ducts and devices, and the pipe and duct fittings joined to them (caps and unions too)."""
+    from Autodesk.Revit.DB import BuiltInCategory as BIC, FamilyInstance, MEPCurve
+    fit = set(int(getattr(BIC, n)) for n in ("OST_PipeFitting", "OST_DuctFitting"))
+    out = [doc.GetElement(i) for i in ids]
+    todo, seen = list(out), set(eid_val(i) for i in ids)
     while todo:
         e = todo.pop()
         try:
@@ -676,9 +875,9 @@ def old_mep(doc, fr, sc, room):
                     continue
                 if o.Category is not None and eid_val(o.Category.Id) in fit:
                     seen.add(eid_val(o.Id))
-                    fits[eid_val(o.Id)] = o.Id
+                    out.append(o)
                     todo.append(o)                    # a union or cap on a fitting
-    return [c.Id for c in curves] + list(fits.values()) + trap_ids
+    return out
 
 
 def _ungroup(doc, sc):
@@ -714,12 +913,9 @@ def update(doc, sc, fr, room, opts, fams, door_id=None):
     notes = []
     res = {"notes": notes, "placed": 0, "missing": [], "group": None, "room": room, "removed": 0}
     kit = CL.get_kit(doc, notes) if opts.clearances else None
-    if kit is None:
-        try:
-            OP.ensure_item_params(doc, doc.Application)
-        except Exception as ex:
-            notes.append(u"ODI Item parameters not bound: {0}".format(ex))
+    _params(doc, notes)
     t_wall = getattr(sc, "t_wall", None) or 6.0
+    t = None
     tg = TransactionGroup(doc, "Update ODI Commercial Kitchen")
     tg.Start()
     try:
@@ -728,12 +924,16 @@ def update(doc, sc, fr, room, opts, fams, door_id=None):
         if opts.duct:
             from commkitchen import mep as M
             mp = M.get(sc, t_wall)
+        unit = _unit(doc, room)
+        if unit[1] not in (None, unit[0]):
+            _mark(doc, unit, [room], notes, room)        # a copy: its own ID first, on all of it
+        unit = (unit[0], unit[0])
         t = Transaction(doc, "Kitchen: take out what changes")
         t.Start()
         MB.quiet(t)
         was_group = _ungroup(doc, sc)
         if mp is not None:
-            res["removed"] += _delete(doc, old_mep(doc, fr, sc, room), notes, u"Old piping")
+            res["removed"] += _delete(doc, old_mep(doc, fr, sc, room, unit[0]), notes, u"Old piping")
         from commkitchen import elecbuild as EB
         had = EB.spares(doc)
         res["removed"] += _delete(doc, [eid(i) for i in getattr(sc, "removed", [])], notes, u"Old devices")
@@ -750,14 +950,23 @@ def update(doc, sc, fr, room, opts, fams, door_id=None):
 
         t = Transaction(doc, "Kitchen finishes")
         t.Start()
+        _refit(doc, sc, fr, notes)
         if sc.cfg.tile_floor and not _has_floor(doc, fr, sc):
             from commkitchen import finishes as FN
             FN.tile_floor(doc, sc, fr, notes)
         t.Commit()
         if mp is not None:
-            ids.extend(_mep(doc, mp, sc, fr, by_index, fams, res, _tag(room)))
+            pipes = _mep(doc, mp, sc, fr, by_index, fams, res, _tag(room))
+            ids.extend(pipes)
+            pipes = _with_fittings(doc, pipes)
+        else:
+            pipes = [doc.GetElement(i) for i in old_mep(doc, fr, sc, room, unit[0])]
         if opts.circuits:
             _circuits(doc, sc, by_index, opts, res)
+        _drop_lost(sc, by_index, notes)
+        ids = [i for i in ids if doc.GetElement(i) is not None]
+        _mark(doc, unit, [room, doc.GetElement(eid(door_id)) if door_id is not None else None] + list(by_index.values()) +
+              pipes + _finishes_of(doc, fr, sc), notes)
         if (was_group or opts.group) and ids:
             _group(doc, sc, ids, res)
         if kit is not None:
@@ -765,21 +974,51 @@ def update(doc, sc, fr, room, opts, fams, door_id=None):
             t.Start()
             _remove_zones(doc, SOURCE, room)
             owners = dict((k, eid_val(v.Id)) for k, v in by_index.items())
-            res["zones"] = CL.place_all(doc, kit, fr.level, zone_list(sc, fr, owners, door_id), notes)
+            zones = []
+            res["zones"] = CL.place_all(doc, kit, fr.level, zone_list(sc, fr, owners, door_id), notes, zones)
+            _mark_zones(unit[0], zones)
             t.Commit()
         _save(doc, room, sc, opts, res)
         tg.Assimilate()
     except Exception:
-        if tg.HasStarted():
+        if t is not None and t.HasStarted() and not t.HasEnded():
+            t.RollBack()                             # the group cannot be taken back while one is open
+        if tg.HasStarted() and not tg.HasEnded():
             tg.RollBack()
         raise
     return res
 
 
+def _refit(doc, sc, fr, notes):
+    """Open L: its tile floor and ceiling made again when the reference planes were moved."""
+    from Autodesk.Revit.DB import Ceiling, Floor
+    from commkitchen import finishes as FN
+    from commkitchen import layout as L
+    from commkitchen import mepbuild as MB
+    if not L.is_ell(sc.cfg):
+        return
+    want = sc.area_sf()
+    m = fr.pt(*_middle(sc))
+    for cls, again in ((Floor, None), (Ceiling, MB.build_ceiling)):
+        for e in list(FilteredElementCollector(doc).OfClass(cls)):
+            bb = e.get_BoundingBox(None)
+            p = e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+            if bb is None or p is None or not (p.AsString() or u"").startswith(u"ODI Kitchen: ") or \
+                    e.LevelId != fr.level.Id or not (bb.Min.X <= m.X <= bb.Max.X and bb.Min.Y <= m.Y <= bb.Max.Y):
+                continue
+            a = e.get_Parameter(BuiltInParameter.HOST_AREA_COMPUTED)
+            if a is not None and abs(a.AsDouble() - want) < 1.0:
+                continue
+            doc.Delete(e.Id)
+            (again or FN.tile_floor)(doc, sc, fr, notes)
+            break
+    doc.Regenerate()                                 # _has_floor looks for the new one
+
+
 def _has_floor(doc, fr, sc):
     """Is there a tile floor of the tool (or any finish floor of yours) under the middle of the room?"""
     from Autodesk.Revit.DB import Floor
-    c = fr.pt(sc.W / 2.0, sc.D / 2.0)
+    c = fr.pt(*_middle(sc))
     for f in FilteredElementCollector(doc).OfClass(Floor):
         bb = f.get_BoundingBox(None)
         if bb is None or not (bb.Min.X <= c.X <= bb.Max.X and bb.Min.Y <= c.Y <= bb.Max.Y and
@@ -803,7 +1042,11 @@ def draw_clearances(doc, sc, fr, room=None, door_id=None):
     try:
         _remove_zones(doc, SOURCE, room)
         owners = dict((k, it.elem_id) for k, it in enumerate(sc.insts) if it.elem_id is not None)
-        n = CL.place_all(doc, kit, fr.level, zone_list(sc, fr, owners, door_id), notes)
+        zones = []
+        n = CL.place_all(doc, kit, fr.level, zone_list(sc, fr, owners, door_id), notes, zones)
+        unit = OP.get_text(room, OP.UNIT_ID) if room is not None else None
+        if unit and unit.startswith(UNIT):
+            _mark_zones(unit, zones)
         t.Commit()
     except Exception:
         t.RollBack()

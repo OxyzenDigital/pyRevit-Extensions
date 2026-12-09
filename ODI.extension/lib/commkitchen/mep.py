@@ -29,6 +29,7 @@ import time
 
 from commkitchen import catalog as C
 from commkitchen import famspecs as FS
+from commkitchen import layout as LY
 from commkitchen import sprites as S
 
 PIPE, DUCT = "pipe", "duct"
@@ -141,13 +142,7 @@ def inst_ports(sc, cfg, specs=None, t_wall=6.0, roof=None):
 
 def _wall_xy(wall, u, v, W, D):
     """Room (u, v) -> (along, depth from the face of `wall`)."""
-    if wall == "back":
-        return u, v
-    if wall == "front":
-        return u, D - v
-    if wall == "left":
-        return v, u
-    return v, W - u
+    return S.wall_xy(wall, u, v, W, D)
 
 
 def _wp(wall, a, y, W, D):
@@ -158,55 +153,57 @@ def _wp(wall, a, y, W, D):
 # Ring mains above the ceiling (water, gas, vent)
 # ---------------------------------------------------------------------------
 class Ring(object):
-    """A rectangle inside the wall faces (offset per wall: back, right, front, left), walked back -> right ->
-    front -> left from the back-left corner. s = distance along it."""
+    """A line inside the wall faces all round the room (offset per wall), walked from the back-left corner along the hood
+    wall. s = distance along it."""
 
-    def __init__(self, W, D, offs):
-        self.W, self.D = W, D
-        self.ob, self.orr, self.of, self.ol = offs["back"], offs["right"], offs["front"], offs["left"]
-        self.lb = W - self.ol - self.orr
-        self.lr = D - self.ob - self.of
-        self.P = 2 * (self.lb + self.lr)
+    def __init__(self, W, D, offs, ws=S.WALLS):
+        self.W, self.D, self.ws, self.offs = W, D, ws, offs
+        n = len(ws)
+        self.at = [S.wall_point(w, 0.0, offs[w], W, D)[1 if S.horiz(w) else 0] for w in ws]      # each run's v or u
+        self.pts = []                                  # the corner before each wall's run
+        for k in range(n):
+            a, b = (k - 1) % n, k
+            self.pts.append((self.at[a], self.at[b]) if S.horiz(ws[b]) else (self.at[b], self.at[a]))
+        self.start, s = [], 0.0
+        for k in range(n):
+            self.start.append(s)
+            p, q = self.pts[k], self.pts[(k + 1) % n]
+            s += abs(p[0] - q[0]) + abs(p[1] - q[1])
+        self.P = s
 
     def off(self, wall):
-        return {"back": self.ob, "right": self.orr, "front": self.of, "left": self.ol}[wall]
+        return self.offs[wall]
+
+    def _run(self, wall):
+        """(index, along at its start, along at its end) of the wall's run."""
+        k = list(self.ws).index(wall)
+        i = 0 if S.horiz(wall) else 1
+        return k, self.pts[k][i], self.pts[(k + 1) % len(self.ws)][i]
 
     def s_of(self, wall, a):
-        W, D = self.W, self.D
-        if wall == "back":
-            return min(max(a, self.ol), W - self.orr) - self.ol
-        if wall == "right":
-            return self.lb + min(max(a, self.ob), D - self.of) - self.ob
-        if wall == "front":
-            return self.lb + self.lr + (W - self.orr - min(max(a, self.ol), W - self.orr))
-        return 2 * self.lb + self.lr + (D - self.of - min(max(a, self.ob), D - self.of))
+        k, a0, a1 = self._run(wall)
+        return self.start[k] + abs(min(max(a, min(a0, a1)), max(a0, a1)) - a0)
 
     def line_pt(self, wall, a):
         """The ring's line along `wall` at `along` a (may lie past a corner)."""
-        if wall == "back":
-            return (a, self.ob)
-        if wall == "front":
-            return (a, self.D - self.of)
-        if wall == "left":
-            return (self.ol, a)
-        return (self.W - self.orr, a)
+        k = list(self.ws).index(wall)
+        return (a, self.at[k]) if S.horiz(wall) else (self.at[k], a)
+
+    def wall_at(self, s):
+        s %= self.P
+        for k in range(len(self.ws) - 1, -1, -1):
+            if s > self.start[k] + 1e-6 or k == 0:
+                return self.ws[k]
 
     def pt(self, s):
         s %= self.P
-        W, D = self.W, self.D
-        if s <= self.lb:
-            return (self.ol + s, self.ob)
-        s -= self.lb
-        if s <= self.lr:
-            return (W - self.orr, self.ob + s)
-        s -= self.lr
-        if s <= self.lb:
-            return (W - self.orr - s, D - self.of)
-        s -= self.lb
-        return (self.ol, D - self.of - s)
+        wall = self.wall_at(s)
+        k, a0, a1 = self._run(wall)
+        x = s - self.start[k]
+        return self.line_pt(wall, a0 + (x if a1 >= a0 else -x))
 
     def corners(self):
-        return [0.0, self.lb, self.lb + self.lr, 2 * self.lb + self.lr]
+        return list(self.start)
 
     def tree(self, s0, targets):
         """Paths from s0 to every target s along the shorter way: [(direction, [s values])]."""
@@ -236,11 +233,12 @@ def ring_offsets(sc, key, obstacles, t_wall=6.0):
     obstacles (the grease duct) that stand within its band, keeping the rings' order."""
     base = RING[key] + sc._tweak.get("ring_" + key, 0)
     out = {}
-    for wall in S.WALLS:
+    for wall in LY.walls(sc.cfg, sc.W, sc.D):
         o = base
         for (u, v, r) in obstacles:
             a, y = _wall_xy(wall, u, v, sc.W, sc.D)
-            if 0.0 <= a <= S.wall_len(wall, sc.W, sc.D) and y - r < RING["vent"] + 6.0:
+            lo, hi = S.span(wall, sc.W, sc.D)
+            if lo <= a <= hi and 0.0 < y and y - r < RING["vent"] + 6.0:
                 o = max(o, y + r + 3.0 + (base - RING["cw"]))
         out[wall] = o
     return out
@@ -252,11 +250,15 @@ def ring_offsets_for(sc, sys_key, obstacles, items, main_dia):
     (each layer sits at its own height). items: [(wall, along, dia)]."""
     W, D = sc.W, sc.D
     offs = ring_offsets(sc, sys_key, obstacles)
+    ws = LY.walls(sc.cfg, W, D)
     for wall, a, dia in items:
         need = fit_len(main_dia) + fit_len(dia) + 1.0
-        L = S.wall_len(wall, W, D)
-        lo_w, hi_w = ("left", "right") if wall in ("back", "front") else ("back", "front")
-        for side, o in ((lo_w, offs[lo_w] - a), (hi_w, a - (L - offs[hi_w]))):
+        lo, hi = S.span(wall, W, D)
+        lo_w, hi_w = LY.corner_walls(ws, wall)
+        for side, o, end in ((lo_w, lo + offs[lo_w] - a, lo), (hi_w, a - (hi - offs[hi_w]), hi)):
+            p = S.wall_xy(side, *(S.wall_point(wall, (lo + hi) / 2.0, 0.0, W, D) + (W, D)))[1]
+            if p < 0.0:
+                continue                            # round the inside corner of an L the run goes on past it
             if TOL < o < need:
                 offs[side] += need - o              # past the corner: the run moves out of its way
             elif -need < o < -TOL:
@@ -270,7 +272,7 @@ def ring_net(net, sc, sys_key, z, source_pts, source_wall, source_a, drops, main
     corner, the ring line runs on to it."""
     W, D = sc.W, sc.D
     rg = Ring(W, D, ring_offsets_for(sc, sys_key, obstacles, [(source_wall, source_a, main_dia)] +
-                                     [(d[0], d[1], d[3]) for d in drops], main_dia))
+                                     [(d[0], d[1], d[3]) for d in drops], main_dia), LY.walls(sc.cfg, W, D))
 
     def link(wall, a, start):
         s = rg.s_of(wall, a)
@@ -353,8 +355,9 @@ def slot(mp, wall, a, r, fixed=False, zlo=-1e9, jog_z=None):
     a0 = a
     if not fixed:
         steps = [0.0]
-        for k in range(1, 31):
-            steps += [2.0 * k, -2.0 * k] if not mp.tweak.get("slot") else [-2.0 * k, 2.0 * k]
+        sg = -1.0 if mp.tweak.get("slot") else 1.0
+        for k in [2.0 * i for i in range(1, 31)] + [0.5 * i for i in range(3, 60)]:     # last: the narrow gaps between
+            steps += [sg * k, -sg * k]
         for d in steps:
             if 0.0 < abs(d) < max(3.0 * r, 2.0 * fit_len(2.0 * r - 0.5) + 0.5):
                 continue                           # a jog too short for its two elbows
@@ -473,6 +476,21 @@ def plan(sc, cfg, t_wall=6.0, specs=None):
     if tries:
         best = _plan_once(sc, cfg, t_wall, specs, tw)
     first = best
+    best, bad, tw, tries = _search(sc, cfg, t_wall, specs, best, tw, late)
+    if tries:                                        # the winner again, with the ducts found above
+        air = first
+        best = _plan_once(sc, cfg, t_wall, specs, tw, ducts=False)
+        best.nets += [n for n in air.nets if n.kind == DUCT]
+        best.notes += [n for n in air.notes if n not in best.notes and n in air.data.get("duct_notes", [])]
+        if "exhaust_len" in air.data:
+            best.data["exhaust_len"] = air.data["exhaust_len"]
+    best.data["tries"] = tries
+    best.t_wall = t_wall
+    return best
+
+
+def _search(sc, cfg, t_wall, specs, best, tw, late):
+    """(plan, its problems, its choices, tries): `best`, or one with fewer pipe problems."""
     bad = pipe_problems(best)
     tries = 0
     for _round in range(3):
@@ -492,16 +510,7 @@ def plan(sc, cfg, t_wall=6.0, specs=None):
                     best, bad, tw, improved = mp, b2, t2, True
         if not bad or not improved or tries >= MAX_TRIES:
             break
-    if tries:                                        # the winner again, with the ducts found above
-        air = first
-        best = _plan_once(sc, cfg, t_wall, specs, tw, ducts=False)
-        best.nets += [n for n in air.nets if n.kind == DUCT]
-        best.notes += [n for n in air.notes if n not in best.notes and n in air.data.get("duct_notes", [])]
-        if "exhaust_len" in air.data:
-            best.data["exhaust_len"] = air.data["exhaust_len"]
-    best.data["tries"] = tries
-    best.t_wall = t_wall
-    return best
+    return best, bad, tw, tries
 
 
 def sizes(sc, cfg):
@@ -509,7 +518,7 @@ def sizes(sc, cfg):
     return _plan_once(sc, cfg, getattr(sc, "t_wall", None) or 6.0, None, {}, ducts=False).data
 
 
-KNOBS = {"spine": (1, 2, 3, 4, 5, 6, 8, 10, 12), "san": (1, 2, 3, 4, 6, 8, 12, 16), "slot": (1,), "cw_src": (1, -1, 2, -2, 3, -3),
+KNOBS = {"spine": (1, 2, 3, 4, 5, 6, 8, 10, 12), "san": (1, 2, 3, 4, 6, 8, 12, 16), "slot": (1,), "mop": (1,), "cw_src": (1, -1, 2, -2, 3, -3),
          "gas_src": (1, -1, 2, -2, 3, -3), "vtr": (3, 6, 10, 15, 20), "ring_cw": (3, 6, 9), "ring_hw": (3, 6, 9), "ring_gas": (3, 6, 9),
          "ring_vent": (3, 6, 9, 14), "exit": (1, -1, 2, -2, 3, -3), "gi": (3, 6, 10, 15, 20)}
 
@@ -518,8 +527,8 @@ def _knobs(bad):
     """The choices worth changing for these problems, most direct first."""
     txt = u" ".join(bad)
     out = []
-    for word, ks in ((u"interceptor outlet", ("gi",)), (u"grease", ("spine", "exit", "san")), (u"san ", ("san", "spine", "exit")), (u"hw ", ("ring_hw", "slot")),
-                     (u"cw ", ("cw_src", "ring_cw", "slot")), (u"gas ", ("gas_src", "ring_gas", "slot")),
+    for word, ks in ((u"interceptor outlet", ("gi",)), (u"grease", ("spine", "exit", "san")), (u"san ", ("san", "spine", "exit")), (u"hw ", ("ring_hw", "slot", "mop")),
+                     (u"cw ", ("cw_src", "ring_cw", "slot", "mop")), (u"gas ", ("gas_src", "ring_gas", "slot")),
                      (u"vent ", ("ring_vent", "vtr", "spine", "slot"))):
         if word in txt:
             out += [k for k in ks if k not in out]
@@ -575,6 +584,12 @@ def _plan_once(sc, cfg, t_wall, specs, tweak, ducts=True, pipes=True):
                 r = 1.25 if p[0] == "Sanitary" else p[1] / 2.0 + 0.25
                 zlo = -C.SAN_COVER - 3.0 if p[0] == "Sanitary" else p[2][2] - (9.5 if p[0] == FS.GAS else 6.0)
                 mp.fixed[(k, p[0])] = slot(mp, it.wall, a, r, fixed=True, zlo=zlo)
+    if mp.tweak.get("mop"):                        # its water before the vents and the other fixtures
+        for k, it in enumerate(sc.insts):
+            for p in ports.get(k, []) if it.key == "mop_sink" else []:
+                if p[0] in ("DomesticColdWater", "DomesticHotWater"):
+                    a, _y = _wall_xy(it.wall, p[2][0], p[2][1], W, D)
+                    mp.fixed[(k, p[0])] = slot(mp, it.wall, a, p[1] / 2.0 + 0.25, zlo=p[2][2], jog_z=p[2][2])
     idx = dict((id(it), k) for k, it in enumerate(sc.insts))
 
     def of(*keys):
@@ -696,7 +711,7 @@ def _drains(mp, sc, cfg, of, port, t_wall):
     mp.data["indirect"] = gaps
 
     # --- below the slab ---------------------------------------------------------------------------
-    wall = cfg.sewer_wall if cfg.sewer_wall in S.WALLS else "back"
+    wall = LY.sewer(cfg, W, D, sc.insts)
     gi = of("grease_int")
     grease = Net("grease", "san", PIPE, u"Grease waste (CWV) to the interceptor")
     san = Net("san", "san", PIPE, u"Sanitary (hand sinks)")
@@ -718,17 +733,27 @@ def _drains(mp, sc, cfg, of, port, t_wall):
         a, y = _wall_xy(wall, pu, pv, W, D)
         # trap arm toward the spine (decided below): store the trap; direction set after the spine depth
         trap_out.append((k, it, p, a, y))
-    y_s = _spine_depth([t[4] for t in trap_out], _depth(wall, W, D), mp.tweak.get("spine", 0))
+    y_s = _spine_depth([t[4] for t in trap_out], _depth(cfg, wall, W, D), mp.tweak.get("spine", 0))
     if mp.tweak.get("exit"):
         Lx = S.wall_len(wall, W, D)
         a_exit = min(max(a_exit + 24.0 * mp.tweak["exit"], 30.0), Lx - 30.0)
     has_hs = bool(of("hand_sink"))
     junctions = []
+    lines = [t[3] for t in trap_out]
+    turn = FS.TRAP_REACH + fit_len(3.0) + 1.25
     for k, it, p, a, y in trap_out:
         pu, pv, pz = p[2]
         sgn = 1.0 if y_s >= y else -1.0
         # trap: inlet at the port, outlet TRAP_REACH toward the spine (perpendicular to the sewer wall)
         nu, nv = _dir_toward(wall, sgn)
+        lead = None
+        if any([abs(t[3] - a) < 7.0 and (t[4] - y) * sgn > 1.0 and (y_s - t[4]) * sgn > 0.0 for t in trap_out]):
+            # another receptor stands between it and the spine: its trap turns aside and the branch passes beside that one
+            ds = S.wall_dir(wall)
+            mid = 1.0 if a < S.wall_len(wall, W, D) / 2.0 else -1.0
+            lead = max((mid, -mid), key=lambda g: min(min([abs(a + g * turn - x) for x in lines]), 8.0))
+            nu, nv = ds[0] * lead, ds[1] * lead
+            lines.append(a + lead * turn)
         base = (pu, pv, pz, nu, nv)
         mp.devices.append(Device(FS.TRAP_FAMILY, base, FS.spec_ports(trap_spec_cached()),
                                  u"P-trap 3\" ({0})".format(it.name)))
@@ -738,6 +763,12 @@ def _drains(mp, sc, cfg, of, port, t_wall):
         ou, ov, oz = S.local_to_room(base, 0.0, -FS.TRAP_REACH, -FS.TRAP_DROP)
         grease.attach_to((ou, ov, oz), ("dev", di, 1))
         oa, oy = _wall_xy(wall, ou, ov, W, D)
+        if lead is not None:
+            cu, cv = _wp(wall, a + lead * turn, y, W, D)
+            cz = oz - SLOPE * (turn - FS.TRAP_REACH)
+            junctions.append({"k": k, "a": a + lead * turn, "y": y, "z_out": cz, "pt": (cu, cv, cz), "lead": (ou, ov, oz),
+                              "dia": 3.0, "name": it.name})
+            continue
         junctions.append({"k": k, "a": oa, "y": oy, "z_out": oz, "pt": (ou, ov, oz), "dia": 3.0, "name": it.name})
     if junctions:
         _slab_spine(mp, grease, sc, cfg, wall, y_s, a_exit, junctions, 4.0, 3.0, t_wall, vent_risers, cwv=True,
@@ -760,7 +791,7 @@ def _drains(mp, sc, cfg, of, port, t_wall):
         hs.append({"k": k, "a": ea, "y": ey, "z_out": zt, "pt": (wu, wv, zt), "dia": 2.0, "name": h.name,
                    "drop_in_wall": True, "trap_arm": _dist((pu, pv), (wu, wv))})
     if hs:
-        y2 = _san_depth(hs, junctions, y_s, _depth(wall, W, D), wall, mp.tweak.get("san", 0))
+        y2 = _san_depth(hs, junctions, y_s, _depth(cfg, wall, W, D), wall, mp.tweak.get("san", 0))
         _slab_spine(mp, san, sc, cfg, wall, y2, a_exit, hs, 3.0, 2.0, t_wall, vent_risers, cwv=False,
                     gi=gi[0] if gi else None, port=port, join=grease)
     mp.data["hand_trap_arms"] = [(h["name"], h["trap_arm"]) for h in hs]
@@ -852,8 +883,11 @@ def L_inside(p, r):
     return r[0] - TOL <= p[0] <= r[2] + TOL and r[1] - TOL <= p[1] <= r[3] + TOL
 
 
-def _depth(wall, W, D):
-    return D if wall in ("back", "front") else W
+def _depth(cfg, wall, W, D):
+    """How far the room goes in from that wall (an L: the wing along it)."""
+    if LY.is_ell(cfg):
+        return LY.wings(cfg)[0 if S.horiz(wall) else 1]
+    return D if S.horiz(wall) else W
 
 
 def _dir_toward(wall, sgn):
@@ -1108,7 +1142,7 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         zj = zs(j["ja"])
         dy = j["y"] - y_s
         ou, ov, oz = j["pt"]
-        pts = [(ou, ov, oz)]
+        pts = ([j["lead"]] if j.get("lead") else []) + [(ou, ov, oz)]
         if j.get("drop_in_wall"):
             zb = zj + s * (abs(dy) + abs(j["ja"] - j["a"]))
             if oz - zb > 0.25:
@@ -1142,7 +1176,7 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         drops.append((j["name"], drop))
     mp.data.setdefault("drops", []).extend([(net.key,) + d for d in drops])
     # upstream end
-    depth = _depth(wall, W, D)
+    depth = _depth(cfg, wall, W, D)
     ze = zs(e_up)
     ce = e_up + dirn * (2.0 * fm + 1.0)
     if cwv:
@@ -1155,10 +1189,7 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         yc = y_s + sd * SIDE_IN
         lo_end = dirn > 0 and False or e_up < e_x
         ea = -t_wall / 2.0 if lo_end else L + t_wall / 2.0
-        if wall in ("back", "front"):
-            side = "left" if lo_end else "right"
-        else:
-            side = "back" if lo_end else "front"
+        side = LY.corner_walls(LY.walls(cfg, W, D), wall)[0 if lo_end else 1]
         z1 = ze + s * SIDE_IN
         z_end = z1 + s * abs(ea - e_up)
         pts = [P(e_up, y_s, ze), P(e_up, yc, z1), P(ea, yc, z_end)]
@@ -1272,7 +1303,7 @@ def _vents(mp, vent, sc, cfg, risers, t_wall):
         # the riser belongs to the vent net: start at the drain's tee / turn-up point
         drops.append((wall, a, [(u, v, z), (u, v, zf)], dia))
     # VTR: on the ring, 10 ft+ from roof air intakes, nearest the risers' middle
-    rg = Ring(W, D, ring_offsets_for(sc, "vent", mp.obstacles, [(d[0], d[1], d[3]) for d in drops], 2.0))
+    rg = Ring(W, D, ring_offsets_for(sc, "vent", mp.obstacles, [(d[0], d[1], d[3]) for d in drops], 2.0), LY.walls(sc.cfg, W, D))
     intakes = [i.body for i in sc.insts if i.key in ("mua_unit", "rtu")]
     got = []
     s = 0.0
@@ -1292,17 +1323,16 @@ def _vents(mp, vent, sc, cfg, risers, t_wall):
     best = got[min(mp.tweak.get("vtr", 0), len(got) - 1)][1] if got else rg.P / 8.0
     vu, vv = rg.pt(best)
     roof = mp.roof
-    top = (vu, vv, roof + 12.0)
+    near = min([_rect_pt(r, (vu, vv)) for r in intakes] or [999.0])
+    up = 12.0 if near >= C.INTAKE_SEP else max([i.eq.h for i in sc.insts if i.key in ("mua_unit", "rtu")]) + 36.0
+    top = (vu, vv, roof + up)
     # source = VTR; ring_net draws source -> ring then the tree; the VTR riser is the "source path"
-    w_src = "left"                                     # the wall whose run of the ring the VTR stands on
-    for wall, lim in zip(("back", "right", "front"), (rg.lb, rg.lb + rg.lr, 2 * rg.lb + rg.lr)):
-        if best <= lim + 1e-6:
-            w_src = wall
-            break
+    w_src = rg.wall_at(best)                           # the wall whose run of the ring the VTR stands on
     a_src, _ = _wall_xy(w_src, vu, vv, W, D)
     ring_net(vent, sc, "vent", z, [top, (vu, vv, z)], w_src, a_src, drops, 2.0, mp.obstacles, mp.slots)
-    vent.end(top, "open", u"Vent through roof, 12\" above (IPC 903.1); 3\" min through the roof")
-    mp.data["vtr"] = (vu, vv, min([_rect_pt(r, (vu, vv)) for r in intakes] or [999.0]))
+    vent.end(top, "open", u"Vent through roof, {0:g}\" above (IPC {1}); 3\" min through the roof".format(
+        up, u"903.1" if up < 13.0 else u"903.5: 3 ft above the air intakes"))
+    mp.data["vtr"] = (vu, vv, near, up)
 
 
 def _rect_pt(r, p):
@@ -1359,7 +1389,7 @@ def _water(mp, sc, cfg, of, port, t_wall):
     mp.data["water"] = {"cw_wsfu": cload, "hw_wsfu": hload, "cw_gpm": cgpm, "hw_gpm": hgpm, "cw_main": c_main,
                         "hw_main": h_main, "rows": rows}
     if cdrops:
-        wall = cfg.sewer_wall if cfg.sewer_wall in S.WALLS else "back"
+        wall = LY.sewer(cfg, W, D, sc.insts)
         gi = of("grease_int")
         L = S.wall_len(wall, W, D)
         a = (gi[0][1].along - gi[0][1].w / 2.0 - 30.0) if gi else L / 2.0
@@ -1404,7 +1434,7 @@ def _gas(mp, sc, cfg, of, port, t_wall):
             loads.append((it.name, it.eq.gas))
         pp.sort(key=lambda t: t[0])
         a_hi = pp[-1][0] + 6.0
-        a_hi = slot(mp, wall, min(a_hi, S.wall_len(wall, W, D) - 4.0), 0.75, fixed=True, zlo=GAS_FLOOR_Z - 1.0 if under else 16.0)
+        a_hi = slot(mp, wall, min(a_hi, S.span(wall, W, D)[1] - 4.0), 0.75, fixed=True, zlo=GAS_FLOOR_Z - 1.0 if under else 16.0)
         y = -t_wall / 2.0
         # riser down the wall to the manifold, sediment trap (drip leg) below the manifold tee
         man = [_wp(wall, a, y, W, D) for a, _k, _i, _p in pp]
@@ -1457,7 +1487,7 @@ def _gas(mp, sc, cfg, of, port, t_wall):
                 if e[3] == "main":
                     e[3] = "heater riser"             # it carries the heater only
     else:
-        wall = "back" if hood is not None else (cfg.sewer_wall if cfg.sewer_wall in S.WALLS else "back")
+        wall = "back" if hood is not None else LY.sewer(cfg, W, D, sc.insts)
         L = S.wall_len(wall, W, D)
         a = (hood.hi + 18.0) if hood is not None else L - 18.0
         a = min(max(a + 24.0 * mp.tweak.get("gas_src", 0), 30.0), L - 30.0)

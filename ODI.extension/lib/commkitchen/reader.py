@@ -13,6 +13,7 @@ in the room frame, and snapped to the wall it stands against. Unrecognized items
 import math
 
 from Autodesk.Revit.DB import (
+    BoundingBoxIntersectsFilter,
     BuiltInCategory,
     BuiltInParameter,
     ElementId,
@@ -20,6 +21,7 @@ from Autodesk.Revit.DB import (
     FilteredElementCollector,
     GeometryInstance,
     Options,
+    Outline,
     SpatialElementBoundaryOptions,
     Solid,
     Wall,
@@ -198,11 +200,34 @@ def _instances(doc, room, fr, W, D):
             except Exception:
                 f.facing = None
             (found if key else unknown).append(f)
-    doors = []
-    for e in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors).OfClass(FamilyInstance).WherePasses(near_by):
-        if door_side(doc, e, room) is not None:
-            doors.append(e)
-    return found, unknown, doors
+    return _mine(found, W, D), unknown, doors_of(doc, room)
+
+
+FAR_OUT = 240.0                                     # inches: equipment outside further off belongs to something else
+
+
+def _mine(found, W, D):
+    """Without the interceptor and roof units of another kitchen nearby: of each kind outside, the nearest."""
+    def off(f):
+        u0, v0, u1, v1 = f.rect
+        return max(-u1, u0 - W, -v1, v0 - D, 0.0)
+    out, best = [], {}
+    for f in found:
+        if f.inside or C.EQUIP[f.key].mount not in (C.BURIED, C.ROOF):
+            out.append(f)
+        elif off(f) <= FAR_OUT and (f.key not in best or off(f) < off(best[f.key])):
+            best[f.key] = f
+    over = set(f.key for f in out if C.EQUIP[f.key].mount == C.ROOF)
+    return out + [f for f in best.values() if f.key not in over]
+
+
+def doors_of(doc, room):
+    """The doors into the room."""
+    bb = room.get_BoundingBox(None)
+    near = BoundingBoxIntersectsFilter(Outline(XYZ(bb.Min.X - 2.0, bb.Min.Y - 2.0, bb.Min.Z - 1.0),
+                                               XYZ(bb.Max.X + 2.0, bb.Max.Y + 2.0, bb.Max.Z + 1.0)))
+    return [e for e in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors).OfClass(FamilyInstance)
+            .WherePasses(near) if door_side(doc, e, room) is not None]
 
 
 def door_side(doc, e, room):
@@ -238,12 +263,26 @@ def door_side(doc, e, room):
     return "out" if hits[0] else "in"
 
 
-def _snap(f, W, D):
-    """(wall, along, y0, w, d) of a measured rect: the wall it stands nearest to."""
+def _snap(f, W, D, ws=S.WALLS):
+    """(wall, along, y0, w, d) of a measured rect: the wall of the room it stands nearest to."""
     u0, v0, u1, v1 = f.rect
-    gaps = {"left": u0, "right": W - u1, "back": v0, "front": D - v1}
+    gaps, runs = {}, {}
+    for k in ws:
+        a, b = S.wall_xy(k, u0, v0, W, D), S.wall_xy(k, u1, v1, W, D)
+        runs[k] = (min(a[0], b[0]), max(a[0], b[0]))
+        lo, hi = S.span(k, W, D)
+        off = max(lo - runs[k][1], runs[k][0] - hi, 0.0) if len(ws) > 4 else 0.0     # an L: beyond the end of that wall
+        g = min(a[1], b[1])
+        if len(ws) > 4:                                # an L: a wall's other side can be another wing
+            over = max(a[1], b[1])
+            if over < 1.0 and f.key == "grease_int":
+                g = -over
+            elif g < -24.0:
+                g = 1e6 - g
+            g = abs(g) + off
+        gaps[k] = g
     g0 = min(gaps.values())
-    near = [k for k in S.WALLS if gaps[k] <= g0 + 3.0]
+    near = [k for k in ws if gaps[k] <= g0 + 3.0]
     wall = min(near, key=lambda k: gaps[k])
     if len(near) > 1:
         fc = getattr(f, "facing", None) if (f.name or "").startswith("ODI - CK") else None
@@ -257,30 +296,40 @@ def _snap(f, W, D):
             wall = max(near, key=lambda k: dots[k])
         else:
             # the wall it is longest along
-            wall = max(near, key=lambda k: (u1 - u0) if k in ("back", "front") else (v1 - v0))
-    if wall in ("back", "front"):
-        return wall, (u0 + u1) / 2.0, max(gaps[wall], 0.0), u1 - u0, v1 - v0
-    return wall, (v0 + v1) / 2.0, max(gaps[wall], 0.0), v1 - v0, u1 - u0
+            wall = max(near, key=lambda k: (u1 - u0) if S.horiz(k) else (v1 - v0))
+    w, d = (u1 - u0, v1 - v0) if S.horiz(wall) else (v1 - v0, u1 - u0)
+    return wall, (runs[wall][0] + runs[wall][1]) / 2.0, max(gaps[wall], 0.0), w, d
 
 
-def _door(doc, e, fr, W, D, room):
+def door_at(doc, e, fr, W, D, room, ws=S.WALLS, cfg=None):
     try:
         p = e.Location.Point
     except Exception:
         return None
     u, v = fr.to_uv(p)
-    gaps = {"left": abs(u), "right": abs(W - u), "back": abs(v), "front": abs(D - v)}
-    wall = min(gaps, key=lambda k: gaps[k])
-    along = u if wall in ("back", "front") else v
-    leaf = B.symbol_width_in(e.Symbol) or C.DOOR_LEAF
+
+    def off(k):
+        a, y = S.wall_xy(k, u, v, W, D)
+        lo, hi = S.span(k, W, D)
+        return abs(y) + max(lo - a, a - hi, 0.0)
+    wall = min(ws, key=off)
+    along = S.wall_xy(wall, u, v, W, D)[0]
+    wide = B.symbol_width_in(e.Symbol) or C.DOOR_LEAF
     swing = door_side(doc, e, room) or "out"
-    return S.Door(wall, along, leaf, swing, "lo")
+    if cfg is not None and cfg.door_swing == "both":
+        swing = "both"
+    hinge = "lo"
+    try:                                              # HandOrientation points to the hinge
+        hinge = "hi" if e.HandOrientation.DotProduct(fr.vec(*S.wall_dir(wall))) > 0.0 else "lo"
+    except Exception:
+        pass
+    return S.Door(wall, along, wide, swing, hinge, 2 if wide >= 60.0 else 1)
 
 
-def sides(doc, room, fr, W, D):
-    """({wall: wall | open}, wall thickness): what bounds each side of the room - a side with less than half its
-    length of wall is open."""
-    run = dict((w, 0.0) for w in S.WALLS)
+def sides(doc, room, fr, W, D, ws=S.WALLS, cfg=None):
+    """({wall: wall | part | open}, wall thickness): what bounds each side of the room - a side with less than half its
+    length of wall is open; one the kitchen was built with a partial wall on stays partial."""
+    run = dict((w + "", 0.0) for w in ws)
     thick = []
     loops = room.GetBoundarySegments(SpatialElementBoundaryOptions())
     for loop in loops or []:
@@ -290,21 +339,26 @@ def sides(doc, room, fr, W, D):
                 continue
             c = seg.GetCurve()
             (u0, v0), (u1, v1) = fr.to_uv(c.GetEndPoint(0)), fr.to_uv(c.GetEndPoint(1))
-            um, vm = (u0 + u1) / 2.0, (v0 + v1) / 2.0
-            if abs(u1 - u0) >= abs(v1 - v0):
-                wall, ln = ("back" if vm < D / 2.0 else "front"), abs(u1 - u0)
-            else:
-                wall, ln = ("left" if um < W / 2.0 else "right"), abs(v1 - v0)
-            run[wall] += ln
+            m = (u0 + u1) / 2.0, (v0 + v1) / 2.0
+            flat, ln = abs(u1 - u0) >= abs(v1 - v0), max(abs(u1 - u0), abs(v1 - v0))
+
+            def off(k):
+                a, y = S.wall_xy(k, m[0], m[1], W, D)
+                lo, hi = S.span(k, W, D)
+                return abs(y) + max(lo - a, a - hi, 0.0)
+            run[min([k for k in ws if S.horiz(k) == flat], key=off) + ""] += ln
             try:
                 thick.append((ln, e.Width / IN))
             except Exception:
                 pass
         break
     out = {}
-    for w in S.WALLS:
-        if run[w] < 0.5 * S.wall_len(w, W, D):
-            out[w] = "open"
+    for w in ws:
+        part = run[w + ""] / max(S.wall_len(w, W, D), 1.0)
+        if part < 0.9 and part > 0.05 and cfg is not None and cfg.side(w) == "part":
+            out[w + ""] = "part"
+        elif part < 0.5:
+            out[w + ""] = "open"
     t = max(thick)[1] if thick else 6.0
     return out, t
 
@@ -342,6 +396,36 @@ def ports(elem, fr, eq):
         except Exception:
             continue
     return out
+
+
+def ell_of(room, fr, W, D):
+    """(shape, depth of the hood wing, width of the side wing) of an L-shaped room whose missing corner is away from the
+    back wall; None: not L-shaped; False: L-shaped with the corner at the back."""
+    uv = [fr.to_uv(p) for p in boundary_points(room)[0]]
+    mu = [u for u, _v in uv if 12.0 < u < W - 12.0]
+    mv = [v for _u, v in uv if 12.0 < v < D - 12.0]
+    gone = [c for c in ((0.0, 0.0), (W, 0.0), (W, D), (0.0, D))
+            if not any([abs(u - c[0]) < 3.0 and abs(v - c[1]) < 3.0 for u, v in uv])]
+    if len(gone) != 1 or not mu or not mv or max(mu) - min(mu) > 2.0 or max(mv) - min(mv) > 2.0:
+        return None
+    if gone[0][1] == 0.0:
+        return False
+    u, v = sum(mu) / len(mu), sum(mv) / len(mv)
+    return ("ell-left", v, u) if gone[0][0] else ("ell-right", v, W - u)
+
+
+def with_ell(cfg, ell):
+    """cfg for this room: an L with its wings as they are, or a rectangle."""
+    from commkitchen import layout as L
+    c = L.Config.from_dict(cfg.to_dict())
+    if ell:
+        if c.shape != ell[0]:
+            c.sides = {}
+        c.shape, c.wing_back, c.wing_side = ell
+    elif L.is_ell(c):
+        c.shape, c.sides = "rect", {}
+        c.wing_back = c.wing_side = None
+    return c
 
 
 def with_sides(cfg, sd, found_counter=()):
@@ -393,17 +477,24 @@ def read_room(doc, room, cfg):
     if hood is not None:
         wall = _snap(hood, W, D)[0]
         q = {"back": 0, "right": 1, "front": 2, "left": 3}[wall]
-    elif doors:
-        dd = _door(doc, doors[0], fr, W, D, room)
-        if dd is not None:
-            q = {"front": 0, "left": 1, "back": 2, "right": 3}[dd.wall]
+    else:                                            # no hood: turned the way it was planned
+        def off(k):
+            f2, w, d = _turn(fr, W, D, k)
+            e = ell_of(room, f2, w, d)
+            c = with_ell(cfg, e or None)
+            x = door_at(doc, doors[0], f2, w, d, room, L.walls(c, w, d)) if doors else None
+            want = cfg.door_wall if cfg.door_wall != "auto" or L.is_ell(cfg) else "front"
+            return (e is False, c.shape != cfg.shape, x is not None and x.wall != want, abs(w - (cfg.W or w)), k)
+        q = min(range(4), key=off)
     if q:
         fr, W, D = _turn(fr, W, D, q)
         found, unknown, doors = _instances(doc, room, fr, W, D)
     rr.frame = fr
 
-    sd, rr.t_wall = sides(doc, room, fr, W, D)
-    disp = set(_snap(f, W, D)[0] for f in found if f.inside and f.key == "food_display48")
+    cfg = with_ell(cfg, ell_of(room, fr, W, D))
+    ws = L.walls(cfg, W, D)
+    sd, rr.t_wall = sides(doc, room, fr, W, D, ws, cfg)
+    disp = set(_snap(f, W, D, ws)[0] + "" for f in found if f.inside and f.key == "food_display48")
     rr.sides = sd
     cfg = with_sides(cfg, sd, [w for w in disp if sd.get(w) == "open"])
 
@@ -412,12 +503,12 @@ def read_room(doc, room, cfg):
         eq = C.EQUIP[f.key]
         if not f.inside:
             # outside the room: on the corridor side of the nearest wall
-            wall, along, _y, w, d = _snap(f, W, D)
+            wall, along, _y, w, d = _snap(f, W, D, ws)
             if eq.mount in (C.BURIED, C.ROOF):
                 it = S.Inst(eq, wall, along, W, D, w=w, d=d, z0=f.z0, z1=f.z1, aisle=cfg.aisle,
                             source="exterior", elem_id=f.elem_id)
             else:
-                it = S.Inst(eq, "front", (f.rect[0] + f.rect[2]) / 2.0, W, D, w=w, d=min(d, 6.0), z0=f.z0,
+                it = S.Inst(eq, wall, along, W, D, w=w, d=min(d, 6.0), z0=f.z0,
                             z1=f.z1, aisle=cfg.aisle, source="exterior", elem_id=f.elem_id)
             u0, v0, u1, v1 = f.rect
             it.body = (u0, v0, u1, v1)
@@ -429,7 +520,7 @@ def read_room(doc, room, cfg):
             it = S.Inst(eq, "back", (u0 + u1) / 2.0, W, D, w=u1 - u0, d=v1 - v0, z0=f.z0, z1=f.z1, y0=v0,
                         aisle=cfg.aisle, source="model", elem_id=f.elem_id)
         else:
-            wall, along, y0, w, d = _snap(f, W, D)
+            wall, along, y0, w, d = _snap(f, W, D, ws)
             if eq.mount in (C.FLOOR, C.WALL, C.HOOD, C.WALLHIGH, C.ATTACH) and y0 < 3.0:
                 d, y0 = d + y0, 0.0            # small gap to the wall: still against it
             if f.family == eq.family and f.key != "hood" and eq.mount in (C.FLOOR, C.WALL) and \
@@ -440,7 +531,7 @@ def read_room(doc, room, cfg):
             it = S.Inst(eq, wall, along, W, D, w=w, d=d, z0=f.z0, z1=f.z1, y0=y0, aisle=cfg.aisle,
                         source="model", elem_id=f.elem_id)
         it.label = f.name.split(u" : ")[0]
-        if f.key == "hand_sink":
+        if f.key in C.CLEAN_KEYS + ("hand_sink",):
             g = []
             for pname in ("Splash Guard Left", "Splash Guard Right"):
                 p = f.elem.LookupParameter(pname)
@@ -453,21 +544,29 @@ def read_room(doc, room, cfg):
         insts.append(it)
     door = None
     for e in doors:
-        door = _door(doc, e, fr, W, D, room)
+        door = door_at(doc, e, fr, W, D, room, ws, cfg)
         if door is not None:
             rr.door_id = B.eid_val(e.Id)
             break
     if door is None:
-        op = [w for w in ("front", "right", "left") if cfg.side(w) == "open"] + \
-            [w for w in ("front", "right", "left") if cfg.side(w) == "counter"]
-        door = L.make_door(cfg, W, D) if op else None
-        if op and not door.opening:                 # no door: the way in is where it was planned, or an open side
-            door = S.Door(op[0], S.wall_len(op[0], W, D) / 2.0)
-            door.opening = True
+        op = [w for w in ws if cfg.side(w) == "open"] + [w for w in ws if cfg.side(w) == "counter"]
+        door = L.make_door(cfg, W, D)
+        if not door.opening:                        # no door: the way in is where it was planned, or an open side
+            gaps = [(b - a, w, (a + b) / 2.0) for w in ws if cfg.side(w) == "part" for a, b in L.wall_gaps(cfg, insts, w, W, D)]
+            if cfg.side(door.wall) == "part":
+                door.opening, door.swing = True, "out"
+            elif op or gaps:
+                w, a = (op[0], sum(S.span(op[0], W, D)) / 2.0) if op else max(gaps)[1:]
+                door = S.Door(w, a, swing="out")
+                door.opening = True
+            else:
+                door = None
     sc = S.Scene(cfg, W, D, door, insts)
     sc.t_wall = rr.t_wall
     for h in sc.of("hand_sink"):
         h.guard_need = L.splash_needs(h, sc.insts, cfg.splash_trigger)
+    for h in sc.of(*C.CLEAN_KEYS):
+        h.guard_need = L.wash_needs(h, sc.insts, cfg.splash_gap)
     sc.built = None
     if getattr(cfg, "read_mep", True):
         try:

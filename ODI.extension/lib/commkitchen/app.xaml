@@ -346,6 +346,11 @@
                                     <CheckBox x:Name="chkMep" Content="Pipes and ducts" IsChecked="True" Margin="16,1,0,1"/>
                                     <CheckBox x:Name="chkTop" Content="Ceiling and roof" IsChecked="False" Margin="12,1,0,1"
                                               ToolTip="Lights, diffusers, heat detector, exhaust fan and roof units"/>
+                                    <StackPanel x:Name="pnlArr" Orientation="Horizontal" Margin="16,0,0,0" Visibility="Collapsed">
+                                        <Button x:Name="btnUndo" Content="Undo" Style="{StaticResource Tool}"/>
+                                        <Button x:Name="btnAuto" Content="Arrange automatically" Style="{StaticResource Tool}"
+                                                ToolTip="Give up your own arrangement: the tool places everything again, in the smallest room that passes"/>
+                                    </StackPanel>
                                 </StackPanel>
                             </Border>
                             <Border ClipToBounds="True" Background="#FAFAFA">
@@ -369,7 +374,7 @@
                                 <Grid.RowDefinitions>
                                     <RowDefinition Height="*" MinHeight="120"/>
                                     <RowDefinition Height="5"/>
-                                    <RowDefinition Height="250" MinHeight="100"/>
+                                    <RowDefinition Height="200" MinHeight="100"/>
                                 </Grid.RowDefinitions>
                                 <ScrollViewer VerticalScrollBarVisibility="Auto">
                                     <StackPanel x:Name="pnlForm"/>
@@ -384,7 +389,29 @@
                                                     <StackPanel>
                                                         <TextBlock x:Name="txtSelName" Style="{StaticResource SelName}" Text="Click an item in the plan"/>
                                                         <TextBlock x:Name="txtSelKind" Foreground="{StaticResource TextLightBrush}" TextWrapping="Wrap"/>
-                                                        <DockPanel x:Name="pnlSelWall" Margin="0,6,0,0" Visibility="Collapsed">
+                                                        <StackPanel x:Name="pnlMove" Margin="0,6,0,0" Visibility="Collapsed">
+                                                            <WrapPanel>
+                                                                <Button x:Name="btnMoveLo" Style="{StaticResource Chip}" FontWeight="SemiBold"
+                                                                        ToolTip="Change places with the next item on that side. At the end of the wall it goes round to the other end and the others close up. (Arrow key)"/>
+                                                                <Button x:Name="btnMoveHi" Style="{StaticResource Chip}" FontWeight="SemiBold"
+                                                                        ToolTip="Change places with the next item on that side. At the end of the wall it goes round to the other end and the others close up. (Arrow key)"/>
+                                                                <Button x:Name="btnInchLo" Style="{StaticResource Chip}" ToolTip="Move 1&quot;, pushing what it touches. An item under the hood takes the hood and the cook line along. (Shift + arrow key)"/>
+                                                                <Button x:Name="btnInchHi" Style="{StaticResource Chip}" ToolTip="Move 1&quot;, pushing what it touches. An item under the hood takes the hood and the cook line along. (Shift + arrow key)"/>
+                                                            </WrapPanel>
+                                                            <TextBlock x:Name="txtMove" TextWrapping="Wrap" Margin="0,1,0,3" Visibility="Collapsed"/>
+                                                            <Button x:Name="btnGrow" Style="{StaticResource Chip}" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                                                            <TextBlock Text="Keep together with" Foreground="{StaticResource TextLightBrush}" Margin="0,2,0,2"/>
+                                                            <WrapPanel>
+                                                                <Button x:Name="btnTieLo" Style="{StaticResource Chip}" ToolTip="From now on both move as one"/>
+                                                                <Button x:Name="btnTieHi" Style="{StaticResource Chip}" ToolTip="From now on both move as one"/>
+                                                                <Button x:Name="btnUntie" Content="Separate" Style="{StaticResource Chip}"/>
+                                                            </WrapPanel>
+                                                        </StackPanel>
+                                                        <DockPanel x:Name="pnlSelKind" Margin="0,4,0,0" Visibility="Collapsed">
+                                                            <TextBlock Text="Kind" Style="{StaticResource Label}"/>
+                                                            <ComboBox x:Name="cbSelKind" ToolTip="Put another kind of equipment in its place"/>
+                                                        </DockPanel>
+                                                        <DockPanel x:Name="pnlSelWall" Margin="0,4,0,0" Visibility="Collapsed">
                                                             <TextBlock Text="Wall" Style="{StaticResource Label}"/>
                                                             <ComboBox x:Name="cbSelWall"/>
                                                         </DockPanel>

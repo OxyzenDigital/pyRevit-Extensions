@@ -480,10 +480,10 @@ def build_ceiling(doc, sc, fr, notes):
     if ct is None:
         notes.append(u"No ceiling type in the project: ceiling skipped.")
         return None
-    pts = [fr.pt(0.0, 0.0), fr.pt(sc.W, 0.0), fr.pt(sc.W, sc.D), fr.pt(0.0, sc.D)]
+    from commkitchen import layout as L
+    pts = [fr.pt(u, v) for u, v in L.outline(sc.cfg, sc.W, sc.D)]
     loop = CurveLoop()
-    for i in range(4):
-        a, b = pts[i], pts[(i + 1) % 4]
+    for a, b in zip(pts, pts[1:] + pts[:1]):
         loop.Append(Line.CreateBound(XYZ(a.X, a.Y, fr.level.Elevation), XYZ(b.X, b.Y, fr.level.Elevation)))
     try:
         c = Ceiling.Create(doc, List[CurveLoop]([loop]), ct.Id, fr.level.Id)

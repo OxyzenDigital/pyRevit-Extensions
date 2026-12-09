@@ -9,14 +9,14 @@ import traceback
 from System import Action, TimeSpan
 from System.Threading import Thread, ThreadStart
 from System.Windows import FontWeights, HorizontalAlignment, TextWrapping, Thickness, Visibility
-from System.Windows.Controls import Button, ComboBox, StackPanel, TextBlock
+from System.Windows.Controls import Button, CheckBox, ComboBox, Dock, DockPanel, StackPanel, TextBlock
 from System.Windows.Threading import DispatcherTimer
 
-from Autodesk.Revit.DB import XYZ
 from Autodesk.Revit.Exceptions import OperationCanceledException
 
 from pyrevit import HOST_APP, forms, script
 
+from commkitchen import arrange as AR
 from commkitchen import builder as B
 from commkitchen import catalog as C
 from commkitchen import choices as CH
@@ -26,16 +26,21 @@ from commkitchen import layout as L
 from commkitchen import planview as PV
 from commkitchen import report as RP
 from commkitchen import rules as R
+from odishared import placing
 
 CONFIG_SECTION = "ODICommercialKitchen"
 WALLS = [("auto", u"Auto"), ("back", u"Hood wall"), ("left", u"Left wall"), ("right", u"Right wall"),
-         ("front", u"Front wall")]
-SIDES = [("wall", u"Wall"), ("open", u"Open"), ("counter", u"Counter / food display")]
-DOOR_POS = [("right", u"Right"), ("center", u"Center"), ("left", u"Left"), ("auto", u"Auto (smallest)")]
-SWINGS = [("out", u"Out of the kitchen"), ("in", u"Into the kitchen")]
+         ("front", u"Front wall"), ("end", u"L: hood wing end"), ("end2", u"L: side wing end")]
+SIDES = [("wall", u"Wall"), ("part", u"Wall behind equipment only"), ("open", u"Open"), ("counter", u"Counter / food display")]
+DOOR_POS = [("auto", u"Auto (smallest)"), ("center", u"Center, in line with the aisle"), ("left", u"Left, or hood end"),
+            ("right", u"Right, or far end")]
+SWINGS = [("both", u"Both ways"), ("out", u"Out of the kitchen"), ("in", u"Into the kitchen")]
+LEAVES = [(1, u"One leaf"), (2, u"Pair")]
+SPLASH = [("gap", u"Keep the distance below"), ("guard", u"Splash guards, no distance")]
 HOODS = [(0.0, u"Auto (next stock size)")] + [(x, u"{0:g} ft".format(x / 12.0)) for x in C.HOOD_SIZES]
 MUA_MODES = [("hood", u"Hood front plenum"), ("ceiling", u"Ceiling diffusers")]
-SEWERS = [("back", u"Hood wall"), ("left", u"Left wall"), ("right", u"Right wall"), ("front", u"Front wall")]
+AUTO_TURN = 9                 # "Lay out in": the hood on whichever wall of the room suits
+SEWERS = [("auto", u"Auto (by the sinks)"), ("back", u"Hood wall"), ("left", u"Left wall"), ("right", u"Right wall"), ("front", u"Front wall")]
 SERVICES = [("208Y/120", u"208Y/120 V, 3-phase"), ("120/240", u"120/240 V, 1-phase")]
 GAS_ROUTES = [("ceiling", u"Above the ceiling"), ("floor", u"Under the floor")]
 CHIP_ON, CHIP_EDGE = (204, 232, 246), (6, 150, 215)
@@ -69,8 +74,8 @@ class CreateTab(object):
         self.opts = ModelOpts()
         self.sc, self.checks, self.ready = None, [], False
         self.selected = None
-        self.room_info = None                 # {"name", "frames": [(fr, W, D, sides)], "t_wall", "id"}: a room to lay out in
-        self.in_room, self.room_turn = False, 0
+        self.room_info = None                 # {"name", "frames": [(fr, W, D, sides)], "ell", "doors", "t_wall", "id"}: a room
+        self.in_room, self.room_turn, self.turn_auto = False, 0, True
         self._gen = 0
         self._worker = False
         self._busy = False
@@ -78,8 +83,23 @@ class CreateTab(object):
         self._alts = []
         self._want = None
         self.fixed = False
+        self._at = None                       # (key, wall, along) of the selected item, right after a move too
+        self._plan_gen = -1                   # the settings the plan on screen belongs to
+        self._undo = []
+        self._off = []                        # equipment unticked in the list: [(key)]
+        self._grow = None
 
-        self.plan = PV.PlanCanvas(app.cvPlan, self._plan_clicked)
+        self.plan = PV.PlanCanvas(app.cvPlan, self._plan_clicked, self._move, lambda i: AR.movable(i.key))
+        app.btnMoveLo.Click += lambda s, e: self._move(-1, False)
+        app.btnMoveHi.Click += lambda s, e: self._move(1, False)
+        app.btnInchLo.Click += lambda s, e: self._move(-1, True)
+        app.btnInchHi.Click += lambda s, e: self._move(1, True)
+        app.btnTieLo.Click += lambda s, e: self._arrange(AR.tie, -1)
+        app.btnTieHi.Click += lambda s, e: self._arrange(AR.tie, 1)
+        app.btnUntie.Click += lambda s, e: self._arrange(AR.untie)
+        app.btnGrow.Click += self._grow_clicked
+        app.btnUndo.Click += self._undo_clicked
+        app.btnAuto.Click += self._auto_clicked
         app.btnFit.Click += lambda s, e: self.plan.zoom_fit()
         app.btnZoomIn.Click += lambda s, e: self.plan.zoom_by(1.25)
         app.btnZoomOut.Click += lambda s, e: self.plan.zoom_by(0.8)
@@ -88,6 +108,7 @@ class CreateTab(object):
         app.btnPlace.Click += self._place
         app.lbChecks.SelectionChanged += self._check_picked
         app.cbSelWall.SelectionChanged += self._sel_wall
+        app.cbSelKind.SelectionChanged += self._sel_kind
         app.chkSelHard.Click += self._sel_hard
         app.btnSelMore.Click += lambda s, e: self._sel_count(1)
         app.btnSelLess.Click += lambda s, e: self._sel_count(-1)
@@ -153,6 +174,7 @@ class CreateTab(object):
 
     def _build_form(self):
         f = self.form = FM.Form(self.w, self.w.pnlForm, self._changed)
+        self.side_rows = {}
 
         def cfg():
             return self.cfg
@@ -168,23 +190,17 @@ class CreateTab(object):
             f.count(k, short(C.EQUIP[k].Label), lambda: (self.cfg.hot.count(k), None),
                     lambda n, w: self._set_hot(k, n), None, C.EQUIP[k].Label)
 
-        f.cat("room", u"Room and access")
+        self.pnlEquip = f.cat("equip", u"Equipment  (untick to leave out, pick another kind to swap)")
+
+        f.cat("room", u"Where and how large")
         self._room_row(f)
-        f.combo(cfg, "shape", u"Layout", CH.SHAPES, u"The walls the equipment stands on")
         f.check(self_of(self), "fixed", u"Hold the size below (else the smallest room that passes)")
         f.length(cfg, "W", u"Along the hood wall", u"e.g. 22'-0\". Blank: the shortest that works", blank=True)
         f.length(cfg, "D", u"Depth", u"e.g. 12'-0\". Blank: the shallowest that works", blank=True)
-        f.num(cfg, "max_ratio", u"Longest : shortest side, max", lo=1.0, hi=6.0)
-        f.num(cfg, "aisle", u"Work aisle (in)", u"36 minimum, 42 one cook, 48 opposed lines", lo=36.0, hi=96.0)
-        for w, lbl in (("left", u"Left side"), ("right", u"Right side"), ("front", u"Front side")):
-            f.combo(self_side(self, w), "kind", lbl, SIDES)
-        f.combo(cfg, "door_pos", u"Door", DOOR_POS)
-        f.combo(cfg, "door_swing", u"Door swing", SWINGS)
-        f.length(cfg, "ceiling_h", u"Ceiling height", default=120.0)
-        f.length(cfg, "roof_h", u"Roof deck height", u"Blank: 6 ft above the ceiling", blank=True)
         f.info("room")
 
-        f.cat("cook", u"1  Hood and cook line")
+        f.cat("cook", u"1  Hood and cook line", False)
+        f.check(cfg, "hood_on", u"Type I hood, with the appliances that need one")
         for k in C.HOT_KEYS:
             hot(k)
         f.combo(cfg, "hood_len", u"Hood length", HOODS, u"Auto: cook line + 6\" each side, next stock size",
@@ -203,16 +219,40 @@ class CreateTab(object):
         f.cat("wash", u"3  Cleaning", False)
         for k in ("three_comp", "dump_sink", "prep_sink", "mop_sink"):
             line(k)
+        f.combo(cfg, "splash_mode", u"Cooking, prep, cold storage", SPLASH,
+                u"Between the cleaning sinks and these. A room that is too tight for the distance gets splash guards.")
+        f.num(cfg, "splash_gap", u"Distance to them (in)", lo=0.0, hi=48.0)
+        f.check(cfg, "dry_shelf", u"Drying shelf above the 3-compartment sink")
         f.cat("hand", u"4  Hand sinks", False)
         line("hand_sink")
         f.num(cfg, "handsink_dist", u"Reach from a station (ft)", u"Local rule; 20 to 25 ft is common", k=12.0, lo=60.0)
         f.num(cfg, "splash_trigger", u"Splash guard within (in)", lo=0.0)
         f.check(cfg, "auto_guard", u"Add splash guards where needed")
-        f.cat("cold", u"6  Cold storage and ice", False)
+        f.cat("cold", u"5  Cold storage and ice", False)
         for k in ("reachin_ref1", "reachin_ref2", "reachin_frz1", "reachin_frz2", "ice", "shelving"):
             line(k)
 
-        f.cat("fire", u"7  Fire protection", False)
+        f.cat("aisle", u"6  Access clearance", False)
+        f.num(cfg, "aisle", u"Work aisle (in)", u"36 minimum, 42 one cook, 48 opposed lines", lo=36.0, hi=96.0)
+        f.num(cfg, "max_ratio", u"Longest : shortest side, max", lo=1.0, hi=6.0)
+        f.length(cfg, "ceiling_h", u"Ceiling height", default=120.0)
+        f.length(cfg, "roof_h", u"Roof deck height", u"Blank: 6 ft above the ceiling", blank=True)
+        f.cat("door", u"7  The way in", False)
+        f.combo(cfg, "door_wall", u"Side", WALLS)
+        f.combo(cfg, "door_pos", u"Position", DOOR_POS)
+        f.combo(cfg, "door_leaves", u"Leaves", LEAVES)
+        f.length(cfg, "door_leaf", u"Leaf width", default=36.0)
+        f.combo(cfg, "door_swing", u"Swing", SWINGS)
+        f.cat("walls", u"8  Walls  (the hood wall stays)", False)
+        for w, lbl in (("left", u"Left side"), ("right", u"Right side"), ("front", u"Front"), ("end", u"L: hood wing end"),
+                       ("end2", u"L: side wing end")):
+            self.side_rows[w] = f.combo(self_side(self, w), "kind", lbl, SIDES)
+        f.cat("bend", u"9  Bend", False)
+        f.combo(cfg, "shape", u"Shape", CH.SHAPES)
+        f.length(cfg, "wing_back", u"L: hood wing depth", u"Wall to wall. Blank: equipment, aisle, equipment", blank=True)
+        f.length(cfg, "wing_side", u"L: side wing width", u"Wall to wall. Blank: equipment, aisle, equipment", blank=True)
+
+        f.cat("fire", u"10  Fire protection", False)
         f.check(cfg, "suppression", u"Hood suppression system (wet chemical)")
         f.info("fire")
         f.check(cfg, "pull_station", u"Manual pull station on the way out")
@@ -221,7 +261,7 @@ class CreateTab(object):
         f.check(cfg, "horn_strobe", u"Horn / strobe")
         f.check(cfg, "heat_det", u"Heat detector")
 
-        f.cat("power", u"8  Power and lights")
+        f.cat("power", u"11  Power and lights", False)
         f.combo(opt, "panel", u"Panel", self.panel_pairs(), u"The circuits go on this panel")
         f.combo(cfg, "service", u"Service", SERVICES)
         f.info("power")
@@ -233,7 +273,7 @@ class CreateTab(object):
         for k in CH.PLUGGABLE:
             f.check(self_wired(self, k), "on", short(C.EQUIP[k].Label))
 
-        f.cat("gas", u"9  Gas, water and drains", False)
+        f.cat("gas", u"12  Gas, water and drains", False)
         f.combo(cfg, "gas_route", u"Gas main", GAS_ROUTES)
         f.num(cfg, "gas_meter_ft", u"Gas meter to kitchen (ft)", lo=0.0)
         f.info("gas")
@@ -249,14 +289,14 @@ class CreateTab(object):
         f.num(cfg, "gi_gal", u"Interceptor size (gal)", u"Blank: from the fixture units", blank=True, whole=True)
         f.combo(cfg, "sewer_wall", u"Sewer leaves through", SEWERS)
 
-        f.cat("fin", u"10  Finishes and cooling", False)
+        f.cat("fin", u"13  Finishes and cooling", False)
         f.check(cfg, "ss_finish", u"Stainless wall at the hood, 18\" past each end")
         f.check(cfg, "tile_floor", u"6x6 red quarry tile floor")
         f.check(opt, "ceiling", u"2x4 washable ceiling")
         f.check(cfg, "cooling", u"Rooftop cooling unit and its ducts")
 
         f.cat("model", u"In the model", False)
-        f.check(opt, "walls", u"Walls and room separation lines")
+        f.check(opt, "walls", u"Walls (one that is there is used), reference planes on open sides")
         f.combo(opt, "wall_type", u"Wall type", [(B.eid_val(w.Id), B.elem_name(w)) for w in self.wall_types])
         f.combo(opt, "door_type", u"Door type", [(0, u"(no door)")] + [
             (B.eid_val(s.Id), u"{0} : {1}".format(s.FamilyName, B.elem_name(s))) for s in self.door_syms])
@@ -268,16 +308,101 @@ class CreateTab(object):
 
     def _room_row(self, f):
         cb = ComboBox()
-        f.row(u"Lay out in", cb, u"A new room (you pick the corner), or the room selected in Revit with this wall for the hood")
+        f.row(u"Lay out in", cb, u"The room selected in Revit, or a new one: Place asks for the line of its hood wall and the side")
         cb.SelectionChanged += self._room_picked
         self.cbRoom = cb
         FM.fill(cb, [(-1, u"A new room")])
 
-    def _set_hot(self, k, n):
-        have = self.cfg.hot.count(k)
-        if n == have:
+    # -- the equipment list -----------------------------------------------------------------------------
+    def _fill_equip(self):
+        """A row for every item: in or out, and which kind it is. What was unticked stays in the list."""
+        p = self.pnlEquip
+        p.Children.Clear()
+        hot = [(k, u"{0}{1}".format(short(C.EQUIP[k].Label), u"" if self.cfg.hood_on or C.EQUIP[k].hood != "required" else
+                                    u"  (needs the hood)")) for k in C.HOT_KEYS]
+        line = [(k, short(C.EQUIP[k].Label)) for k in C.LINE_KEYS]
+        seen = {}
+        for k in list(L.hot_keys(self.cfg)) + [k for k, n, _w in self.cfg.line for _i in range(n)]:
+            self._equip_row(p, k, True, seen.get(k, 0), hot + line)
+            seen[k] = seen.get(k, 0) + 1
+        for k in self._off:
+            self._equip_row(p, k, False, 0, hot + line)
+        cb = ComboBox()
+        cb.Margin = Thickness(26, 3, 8, 5)
+        FM.fill(cb, [("", u"Add equipment...")] + hot + line, "")
+        cb.SelectionChanged += self._equip_add
+        p.Children.Add(cb)
+
+    def _equip_row(self, p, key, on, nth, pairs):
+        d = DockPanel()
+        d.Margin = Thickness(8, 1, 8, 1)
+        c = CheckBox()
+        c.IsChecked, c.Tag = on, key
+        c.Click += self._equip_tick
+        DockPanel.SetDock(c, Dock.Left)
+        cb = ComboBox()
+        cb.Margin = Thickness(4, 0, 0, 0)
+        FM.fill(cb, pairs, key)
+        cb.IsEnabled, cb.Tag = on, (key, nth)
+        cb.SelectionChanged += self._equip_swap
+        d.Children.Add(c)
+        d.Children.Add(cb)
+        p.Children.Add(d)
+
+    def _equip_done(self):
+        self.show_cfg()
+        self.recompute()
+        if not AR.active(self.cfg) or self.sc is None:
             return
-        self.cfg.hot = CH.cook_order([x for x in self.cfg.hot if x != k] + [k] * int(n))
+        r = AR.fits(self.engine_cfg(), self.sc, self._at, not self.in_room)     # the room keeps its size when arranged
+        self._say_move(r.text, r.ok, r.grow)
+        if not r.ok:
+            self.w.tabSel.IsSelected = True
+
+    def _add_one(self, k, d=1):
+        if k in C.HOT_KEYS:
+            if d > 0 and C.EQUIP[k].hood == "required" and not self.cfg.hood_on:
+                self.cfg.hood_on, self.cfg.hot = True, []     # its hood, and not what was under the last one
+            self._set_hot(k, max(self.cfg.hot.count(k) + d, 0))
+        else:
+            CH.set_qty(self.cfg, k, max(CH.qty(self.cfg, k) + d, 0))
+
+    def _equip_tick(self, s, e):
+        k = s.Tag
+        self._keep()
+        if s.IsChecked:
+            if k in self._off:
+                self._off.remove(k)
+            self._add_one(k)
+        else:
+            self._off.append(k)
+            self._add_one(k, -1)
+        self._equip_done()
+
+    def _equip_swap(self, s, e):
+        o = s.SelectedItem
+        if self._filling or o is None or o.Key == s.Tag[0]:
+            return
+        self._swap(s.Tag[0], o.Key, s.Tag[1], self._at)
+
+    def _swap(self, old, new, nth=0, at=None):
+        self._keep()
+        if C.EQUIP[new].hood == "required" and new in C.HOT_KEYS and not self.cfg.hood_on:
+            self.cfg.hood_on, self.cfg.hot = True, [k for k in self.cfg.hot if C.EQUIP[k].hood != "required"]
+        CH.swap(self.cfg, old, new, at, nth)
+        self._equip_done()
+
+    def _equip_add(self, s, e):
+        o = s.SelectedItem
+        if self._filling or o is None or not o.Key:
+            return
+        self._keep()
+        self._add_one(o.Key)
+        self._equip_done()
+
+    def _set_hot(self, k, n):
+        if n != self.cfg.hot.count(k):
+            CH.set_hot(self.cfg, k, n)
 
     # -- settings -------------------------------------------------------------------------------------
     def _load_settings(self):
@@ -289,6 +414,9 @@ class CreateTab(object):
             d = {}
         if d.get("cfg"):
             self.cfg = L.Config.from_dict(d["cfg"])
+            if "door_wall" not in d["cfg"]:              # saved before the kitchen was planned by these rules
+                self.cfg = L.Config(**dict((k, getattr(self.cfg, k)) for k in ("hot", "aisle") + self.BUILDING))
+            CH.tidy(self.cfg)
         for k, v in (d.get("opts") or {}).items():
             if hasattr(self.opts, k) and k not in ("wall_type", "door_type", "panel"):
                 setattr(self.opts, k, v)
@@ -296,11 +424,14 @@ class CreateTab(object):
         if self.panels:
             self.opts.panel = self.panels[0][1]
 
+    BUILDING = ("ceiling_h", "roof_h", "service", "sewer_wall", "gas_meter_ft")      # not the kitchen's
+
     def save_settings(self):
         try:
             c = self.cfg.to_dict()
             if self.in_room:
-                c["W"] = c["D"] = None
+                c.update(self.NO_ROOM)
+                c["arrange"] = None
             o = dict((k, v) for k, v in self.opts.__dict__.items() if k not in ("wall_type", "door_type", "panel"))
             conf = script.get_config(CONFIG_SECTION)
             conf.settings2 = json.dumps({"cfg": c, "opts": o, "fixed": self.fixed and not self.in_room})
@@ -316,14 +447,41 @@ class CreateTab(object):
         try:
             pairs = [(-1, u"A new room")]
             if info is not None:
-                for q, (_fr, W, _D, sd) in enumerate(info["frames"]):
-                    if sd.get("back") != "open":
-                        pairs.append((q, u"{0}: hood on the {1} wall {2}".format(info["name"], C.fmt_ft_in(W), "ABCD"[q])))
+                qs = self._turns()
+                if len(qs) > 1:
+                    pairs.append((AUTO_TURN, u"{0}: hood on the best wall".format(info["name"])))
+                for q in qs:
+                    pairs.append((q, u"{0}: hood on the {1} wall {2}".format(info["name"], C.fmt_ft_in(info["frames"][q][1]),
+                                                                            "ABCD"[q])))
             FM.fill(self.cbRoom, pairs, pairs[1][0] if use and len(pairs) > 1 else -1)
         finally:
             self._filling = was
         if use or self.in_room:
             self._room_picked(None, None)
+
+    def _turns(self):
+        """The walls of the room the hood can go on."""
+        i = self.room_info
+        return [q for q, (_fr, _W, _D, sd) in enumerate(i["frames"]) if sd.get("back", "wall") == "wall" and i["ell"][q] is not False]
+
+    NO_ROOM = {"W": None, "D": None, "wing_back": None, "wing_side": None, "shape": "rect", "sides": {}, "door_wall": "auto",
+               "door_pos": "auto", "door_leaf": C.DOOR_LEAF, "door_leaves": 1, "door_swing": "both"}
+
+    def _to_room(self, c, q):
+        """Set c to the room, its wall q the hood wall: size, shape, sides, the door that is there."""
+        _fr, W, D, sd = self.room_info["frames"][q]
+        for k, v in self.NO_ROOM.items():
+            setattr(c, k, v)
+        c.W, c.D = W, D
+        ell = self.room_info["ell"][q]
+        if ell:
+            c.shape, c.wing_back, c.wing_side = ell
+        c.sides = dict((k, v) for k, v in sd.items() if k != "back")
+        d = self.room_info["doors"][q]
+        if d:
+            c.door_wall, c.door_pos, c.door_leaf, c.door_leaves, c.door_swing, c.door_hinge = d
+        CH.tidy(c)
+        return c
 
     def _room_picked(self, s, e):
         if self._filling:
@@ -331,18 +489,17 @@ class CreateTab(object):
         o = self.cbRoom.SelectedItem
         q = o.Key if o is not None else -1
         self.in_room = q >= 0 and self.room_info is not None
+        self.cfg.arrange, self._undo = None, []         # another room: arranged anew
         if self.in_room:
-            _fr, W, D, sd = self.room_info["frames"][q]
-            self.room_turn = q
-            self.cfg.W, self.cfg.D = W, D
-            self.cfg.sides = dict((k, v) for k, v in sd.items() if k != "back")
-            self.cfg.shape = "rect"
+            self.turn_auto = q == AUTO_TURN
+            self.room_turn = self._turns()[0] if self.turn_auto else q
+            self._to_room(self.cfg, self.room_turn)
             self.fixed = True
-            self.opts.walls = self.opts.room = False
         else:
-            self.cfg.W = self.cfg.D = None
+            for k, v in self.NO_ROOM.items():
+                setattr(self.cfg, k, v)
             self.fixed = False
-            self.opts.walls = self.opts.room = True
+        self.opts.walls = self.opts.room = not self.in_room
         self.show_cfg()
         self.recompute()
 
@@ -353,9 +510,16 @@ class CreateTab(object):
             self.form.load()
             for _k, (st, cb, _h) in self.steps.items():
                 FM.pick(cb, st.current(self.cfg))
-            for k in ("W", "D"):
+            for k in ("W", "D", "fixed", "shape", "door_wall", "door_pos", "door_leaves", "door_leaf", "door_swing"):
                 self.form.ctl[k].IsEnabled = not self.in_room
-            self.form.ctl["fixed"].IsEnabled = not self.in_room
+            ell = L.is_ell(self.cfg)
+            for k in ("wing_back", "wing_side"):
+                self.form.ctl[k].IsEnabled = ell and not self.in_room
+            for w, cb in self.side_rows.items():
+                cb.IsEnabled = not self.in_room and (ell or not w.startswith("end"))
+            for k in ("door", "walls", "bend"):
+                self.steps[k][1].IsEnabled = not self.in_room
+            self._fill_equip()
         finally:
             self._filling = was
 
@@ -364,12 +528,14 @@ class CreateTab(object):
             return
         shape, size = self.cfg.shape, (self.cfg.W, self.cfg.D)
         self.form.store()
-        if self.cfg.shape != shape and not self.in_room:
-            CH.set_shape(self.cfg, self.cfg.shape)
-        if (self.cfg.W, self.cfg.D) != size and (self.cfg.W or self.cfg.D):
-            self.fixed = True                           # typing a size holds it
         if self.in_room:
-            self.cfg.W, self.cfg.D = self.room_info["frames"][self.room_turn][1:3]
+            self._to_room(self.cfg, self.room_turn)
+        elif self.cfg.shape != shape:
+            new, self.cfg.shape = self.cfg.shape, shape
+            CH.set_shape(self.cfg, new)
+        elif (self.cfg.W, self.cfg.D) != size and (self.cfg.W or self.cfg.D):
+            self.fixed = True                           # typing a size holds it
+        CH.tidy(self.cfg)
         if self.cfg.roof_h is not None and self.cfg.roof_h <= self.cfg.ceiling_h + 12.0:
             self.cfg.roof_h = None
         self.show_cfg()
@@ -408,7 +574,11 @@ class CreateTab(object):
     # -- engine, off the UI thread --------------------------------------------------------------------
     def recompute(self):
         self._gen += 1
-        self._want = (self._gen, self.engine_cfg(), self.in_room and dict(self.cfg.sides), self.wall_t())
+        c = self.engine_cfg()
+        turns = [(self.room_turn, c)]
+        if self.in_room and self.turn_auto and not AR.active(c):
+            turns = [(q, self._to_room(L.Config.from_dict(c.to_dict()), q)) for q in self._turns()]
+        self._want = (self._gen, turns, self.in_room, self.wall_t())
         self.ready = False
         self.w.btnPlace.IsEnabled = False
         self.w.statusLabel.Text = u"Laying out…"
@@ -430,9 +600,9 @@ class CreateTab(object):
 
     def _work(self):
         while not self.app._closing:
-            gen, cfg, sides, t_wall = self._want
+            gen, turns, in_room, t_wall = self._want
             try:
-                self._stages(gen, cfg, sides, t_wall)
+                self._stages(gen, turns, in_room, t_wall)
             except Exception:
                 self._post(gen, self._failed, traceback.format_exc())
             if gen == self._gen:
@@ -441,11 +611,17 @@ class CreateTab(object):
                     return
                 self._worker = True                      # asked for again just now
 
-    def _stages(self, gen, cfg, sides, t_wall):
-        cfg._stop = lambda: gen != self._gen or self.app._closing
-        sc, info = L.plan(cfg)
+    def _stages(self, gen, turns, in_room, t_wall):
+        best = None
+        for q, cfg in turns:                             # the wall of the room that takes it best
+            cfg._stop = lambda: gen != self._gen or self.app._closing
+            sc, info = L.plan(cfg)
+            rank = (len(sc.failures), L.by_hood(sc.cfg, sc.W, sc.D), -sc.W)
+            if best is None or rank < best[0]:
+                best = (rank, q, cfg, sc, info)
+        _r, q, cfg, sc, info = best
         sc.t_wall = t_wall
-        self._post(gen, self._show_plan, sc, info)
+        self._post(gen, self._show_plan, sc, info, q)
         if gen != self._gen:
             return
         from commkitchen import mep as M
@@ -457,15 +633,20 @@ class CreateTab(object):
         hints = CH.hints(sc, checks)
         self._post(gen, self._show_checks, sc, checks, text, hints)
         alts = []
-        for key, c in CH.layouts(cfg, sides if sides is not False else None):
+        for key, c in CH.layouts(cfg, in_room):
             if gen != self._gen:
                 return
-            if sides and key[0] != "rect" and any([(sides or {}).get(w, "wall") != "wall"
-                                                   for w in L.SHAPE_WALLS[key[0]] if w != "back"]):
-                continue
             s2, i2 = L.plan(c)
             alts.append((key, c, s2.W, s2.D, bool(i2.get("ok")) and not s2.failures, [t for _k, t in s2.failures]))
         self._post(gen, self._show_alts, alts)
+        if in_room:
+            c = L.Config.from_dict(cfg.to_dict())
+            for k, v in self.NO_ROOM.items():
+                setattr(c, k, v)
+            c.arrange = None
+            s2, i2 = L.plan(c)
+            if i2.get("ok"):
+                self._post(gen, self._say_room, sc, s2)
         bad = [c for c in checks if c.severity == "fail"]
         if not bad:
             return
@@ -494,25 +675,41 @@ class CreateTab(object):
             C.fmt_ft_in(sc.W), C.fmt_ft_in(sc.D), sc.area_sf(),
             C.fmt_ft_in(sc.hood.w) if sc.hood is not None else u"no")
 
-    def _show_plan(self, sc, info):
+    def _say_room(self, sc, least):
+        have, need = sc.area_sf(), least.area_sf()
+        self.form.say("room", u"This room: {0:.0f} sf. The smallest rectangle for this equipment: {1} x {2}, {3:.0f} sf{4}".format(
+            have, C.fmt_ft_in(least.W), C.fmt_ft_in(least.D), need, u"." if have >= need else
+            u" - leave something out, or make the room larger."))
+
+    def _show_plan(self, sc, info, turn=0):
+        if self.in_room and turn != self.room_turn:      # the hood wall it chose
+            self.room_turn = turn
+            self._to_room(self.cfg, turn)
+            self.show_cfg()
         self.sc, self.info, self.checks = sc, info, []
-        self.w.txtHeadline.Text = self._size_text(sc)
+        self.w.txtHeadline.Text = self._size_text(sc) + (u"  ·  arranged by you" if AR.active(sc.cfg) else u"")
         self.w.txtChecks.Text = u"Routing pipes and ducts, checking…"
         self.w.txtChecks.Foreground = PV.brush((107, 107, 107))
         self.plan.show_mep = False
-        sel = self.selected
-        self.selected = self._again(sel)
+        self._plan_gen = self._gen
+        self.selected = self._again()
         self.plan.show(sc, [], self.selected)
         self.w.pnlFix.Visibility = Visibility.Collapsed
         for k, (_st, _cb, h) in self.steps.items():
             h.Text = u" "
 
-    def _again(self, sel):
-        """The item of the new plan that was selected in the old one."""
-        if sel is None:
+    def _again(self):
+        """The item of the new plan that was selected in the old one, where it was moved to."""
+        if self._at is None:
             return None
-        same = [i for i in self.sc.insts if i.key == sel.key]
-        return min(same, key=lambda i: abs(i.along - sel.along) + (0 if i.wall == sel.wall else 1e4)) if same else None
+        key, wall, along = self._at
+        same = [i for i in self.sc.insts if i.key == key]
+        return min(same, key=lambda i: abs(i.along - along) + (0 if i.wall == wall else 1e4)) if same else None
+
+    def _select(self, inst):
+        self.selected = inst
+        self._at = None if inst is None else (inst.key, inst.wall, inst.along)
+        self._say_move(u"")
 
     def _show_checks(self, sc, checks, text, hints):
         w = self.w
@@ -528,8 +725,12 @@ class CreateTab(object):
         why = self.info.get("why", {})
         notes = [u"{0}: 2\" less and {1}".format(lbl, why[k]) for k, lbl in
                  (("W", u"Length"), ("D", u"Depth")) if why.get(k)]
-        self.form.say("room", u"\n".join(notes + list(sc.notes)) or u"The smallest room that passes."
-                      if not (self.fixed or self.in_room) else u"\n".join(sc.notes) or u"Fits.")
+        if AR.active(self.cfg):
+            self.form.say("room", u"\n".join([u"Arranged by you: the room stays this size. Type another one to change it, or "
+                                             u"click Arrange automatically under the plan."] + list(sc.notes)))
+        else:
+            self.form.say("room", u"\n".join(notes + list(sc.notes)) or u"The smallest room that passes."
+                          if not (self.fixed or self.in_room) else u"\n".join(sc.notes) or u"Fits.")
         for k, (_st, _cb, h) in self.steps.items():
             h.Text = hints.get(k, u" ")
             h.ToolTip = h.Text
@@ -565,23 +766,27 @@ class CreateTab(object):
         p = self.w.pnlThemes
         p.Children.Clear()
         ok = [a for a in alts if a[4]]
-        least = min([a[2] * a[3] for a in ok]) if ok else None
+        sf = lambda a: L.area(a[1], a[2], a[3]) / 144.0
+        least = min([sf(a) for a in ok]) if ok else None
         held = self.fixed or self.in_room
-        for key, c, W, D, fits, why in sorted(alts, key=lambda a: (not a[4], a[2] * a[3])):
+        for key, c, W, D, fits, why in sorted(alts, key=lambda a: (not a[4], sf(a))):
             t = u"{0}, hood {1}".format(CH.SHAPE_SHORT[key[0]], key[1])
             if not held and fits:
-                t += u"  ·  {0:.0f} sf".format(W * D / 144.0)
-                if W * D == least:
+                t += u"  ·  {0:.0f} sf".format(L.area(c, W, D) / 144.0)
+                if L.area(c, W, D) / 144.0 == least:
                     t += u", smallest"
             if not fits:
                 t += u"  ✗"
             tip = u"{0} x {1}\n{2}".format(C.fmt_ft_in(W), C.fmt_ft_in(D), u"Everything fits" if fits else
                                            u"Does not fit: " + u"; ".join(why[:3]))
-            self._chip(p, t, tip, key == (self.cfg.shape, self.cfg.hood_pos), self._alt_clicked, (key, c))
-        self.w.statusLabel.Text = u"Click an item in the plan for its settings. Wheel zooms, right-drag pans."
+            self._chip(p, t, tip, key == (self.cfg.shape, self.cfg.hood_pos) and not AR.active(self.cfg),
+                       self._alt_clicked, (key, c))
+        self.w.statusLabel.Text = u"Click an item, then its arrows (or the arrow keys) to change places; Shift moves 1\". " \
+                                  u"Wheel zooms, right-drag pans."
 
     def _take(self, c):
         """Use a Config the engine made (a layout chip, a fix, a preset)."""
+        self._keep()
         c = L.Config.from_dict(json.loads(json.dumps(c.to_dict())))
         if not self.in_room and not self.fixed:
             c.W, c.D = self.cfg.W, self.cfg.D
@@ -621,6 +826,8 @@ class CreateTab(object):
         c = s.Tag
         if self.in_room and (c.W, c.D) != (self.cfg.W, self.cfg.D):
             self.in_room = False
+            for k, v in self.NO_ROOM.items():
+                setattr(c, k, v)
             self.opts.walls = self.opts.room = True
             was, self._filling = self._filling, True
             FM.pick(self.cbRoom, -1)
@@ -636,10 +843,10 @@ class CreateTab(object):
         c = L.Config(**json.loads(json.dumps(s.Tag)))
         c.line = [tuple(x) for x in c.line]
         if self.in_room:
-            c.W, c.D, c.sides = self.cfg.W, self.cfg.D, dict(self.cfg.sides)
-            c.shape = "rect"
-        for k in ("ceiling_h", "roof_h", "service", "sewer_wall", "gas_meter_ft"):
+            self._to_room(c, self.room_turn)
+        for k in self.BUILDING:
             setattr(c, k, getattr(self.cfg, k))
+        self._keep()
         if not self.in_room:
             self.fixed = False
         self.cfg = c
@@ -653,7 +860,7 @@ class CreateTab(object):
         self.plan.draw()
 
     def _plan_clicked(self, inst):
-        self.selected = inst
+        self._select(inst)
         self.plan.select(inst)
         self.show_selected()
         if inst is not None:
@@ -664,7 +871,7 @@ class CreateTab(object):
         c = it.Tag if it is not None else None
         if c is None or self.sc is None:
             return
-        self.selected = next((i for k in c.keys for i in self.sc.insts if i.key == k), None)
+        self._select(next((i for k in c.keys for i in self.sc.insts if i.key == k), None))
         self.plan.select(self.selected)
         self.show_selected()
 
@@ -676,20 +883,124 @@ class CreateTab(object):
             on_line = it is not None and it.key in C.LINE_KEYS
             hot = it is not None and it.key in C.HOT_KEYS
             w.pnlSelWall.Visibility = Visibility.Visible if on_line else Visibility.Collapsed
-            w.pnlSelBtn.Visibility = Visibility.Visible if on_line or hot else Visibility.Collapsed
+            w.pnlSelBtn.Visibility = w.pnlSelKind.Visibility = Visibility.Visible if on_line or hot else Visibility.Collapsed
+            if on_line or hot:
+                FM.fill(w.cbSelKind, [(k, short(C.EQUIP[k].Label)) for k in (C.HOT_KEYS if hot else C.LINE_KEYS)], it.key)
             if on_line:
-                FM.fill(w.cbSelWall, WALLS, CH.wall_of(self.cfg, it.key))
+                kinds = ("counter", "wall", "part") if it.key in L.COUNTER_KEYS else ("wall", "part")
+                names = L.wall_names(self.cfg)
+                FM.fill(w.cbSelWall, [x for x in WALLS if x[0] == it.wall or (x[0] in names and self.cfg.side(x[0]) in kinds)],
+                        it.wall + "")
+            self._show_move(it)
             plug = it is not None and it.key in CH.PLUGGABLE
             w.chkSelHard.Visibility = Visibility.Visible if plug else Visibility.Collapsed
             w.chkSelHard.IsChecked = plug and it.key in (self.cfg.hardwired or [])
         finally:
             self._filling = was
 
+    def _sel_kind(self, s, e):
+        o, it = self.w.cbSelKind.SelectedItem, self.selected
+        if self._filling or it is None or o is None or o.Key == it.key:
+            return
+        nth = len([i for i in self.sc.insts if i.key == it.key and i.along < it.along - 0.1])
+        at, self._at = self._at, (o.Key, it.wall, it.along)
+        self._swap(it.key, o.Key, nth, at)
+
     def _sel_wall(self, s, e):
         o = self.w.cbSelWall.SelectedItem
         if self._filling or self.selected is None or o is None:
             return
-        CH.set_qty(self.cfg, self.selected.key, CH.qty(self.cfg, self.selected.key), o.Key)
+        self._arrange(AR.to_wall, o.Key, not self.in_room)
+
+    # -- arranging by hand ------------------------------------------------------------------------------
+    def _show_move(self, it):
+        w = self.w
+        on = it is not None and AR.movable(it.key)
+        w.pnlMove.Visibility = Visibility.Visible if on else Visibility.Collapsed
+        w.pnlArr.Visibility = Visibility.Visible if AR.active(self.cfg) or self._undo else Visibility.Collapsed
+        w.btnUndo.IsEnabled = bool(self._undo)
+        w.btnAuto.IsEnabled = AR.active(self.cfg)
+        if not on:
+            self.plan.mates([])
+            return
+        lo, hi = AR.words(it.wall)
+        a, b = (u"\u25C0", u"\u25B6") if lo == u"left" else (u"\u25BC", u"\u25B2")
+        w.btnMoveLo.Content, w.btnMoveHi.Content = u"{0} Move {1}".format(a, lo), u"Move {0} {1}".format(hi, b)
+        w.btnInchLo.Content, w.btnInchHi.Content = u"{0} 1\"".format(a), u"1\" {0}".format(b)
+        if self._plan_gen != self._gen and not AR.active(self.cfg):
+            return
+        na, nb, tied = AR.neighbours(self.cfg, self.sc, self._at)
+        for btn, n, t in ((w.btnTieLo, na, a + u" {0}"), (w.btnTieHi, nb, u"{0} " + b)):
+            btn.Visibility = Visibility.Visible if n else Visibility.Collapsed
+            btn.Content = t.format(n if n is None or len(n) < 34 else n[:32] + u"\u2026")
+        w.btnUntie.Visibility = Visibility.Visible if tied else Visibility.Collapsed
+        w.btnUntie.ToolTip = u"Now moving as one: " + u", ".join([i.name for i in tied])
+        self.plan.mates([p for i in tied for p, _o in i.parts])
+
+    def _say_move(self, text, ok=True, grow=None):
+        w = self.w
+        w.txtMove.Text = text
+        w.txtMove.Visibility = Visibility.Visible if text else Visibility.Collapsed
+        w.txtMove.Foreground = PV.brush((22, 101, 52) if ok else (185, 28, 28))
+        self._grow = grow
+        w.btnGrow.Visibility = Visibility.Visible if grow else Visibility.Collapsed
+        w.btnGrow.Content = grow[0] if grow else u""
+
+    KEPT = ("arrange", "hot", "line", "W", "D", "shape", "hood_pos", "hood_on", "sides", "door_wall", "door_pos",
+            "door_leaves", "wing_back", "wing_side")
+
+    def _keep(self):
+        """Remember how it stands, for Undo."""
+        d = self.cfg.to_dict()
+        self._undo.append((json.dumps(dict((k, d[k]) for k in self.KEPT)), self.fixed, self._at))
+        del self._undo[:-60]
+
+    def _move(self, d, inch):
+        self._arrange(AR.nudge if inch else AR.move, d, not self.in_room)
+
+    def _arrange(self, fn, *a):
+        """One change to the arrangement, checked before it is taken."""
+        if self._at is None or self.sc is None or (self._plan_gen != self._gen and not AR.active(self.cfg)):
+            return                                      # the plan on screen is of other settings
+        r = fn(self.engine_cfg(), self.sc, self._at, *a)
+        if r.ok:
+            self._moved(r.cfg, r.sel)
+        self._say_move(r.text, r.ok, r.grow)
+        self.w.tabSel.IsSelected = True
+        self.show_selected()
+
+    def _moved(self, cfg, sel):
+        self._keep()
+        c = L.Config.from_dict(json.loads(json.dumps(cfg.to_dict())))
+        if not self.fixed and not self.in_room:
+            c.W, c.D = self.cfg.W, self.cfg.D           # what is typed but not held stays typed
+        self.cfg, self._at = c, sel
+        self.show_cfg()
+        self.recompute()
+
+    def _grow_clicked(self, s, e):
+        if self._grow is None:
+            return
+        _t, cfg, sel = self._grow
+        self._moved(cfg, sel)
+        self._say_move(u"Done, in a larger room.")
+        self.show_selected()
+
+    def _undo_clicked(self, s, e):
+        if not self._undo:
+            return
+        d, self.fixed, self._at = self._undo.pop()
+        for k, v in json.loads(d).items():
+            setattr(self.cfg, k, [tuple(x) for x in v] if k == "line" else v)
+        self._say_move(u"")
+        self.show_cfg()
+        self.recompute()
+
+    def _auto_clicked(self, s, e):
+        self._keep()
+        self.cfg.arrange = None
+        self.cfg.hot = CH.cook_order(self.cfg.hot)
+        self._say_move(u"")
         self.show_cfg()
         self.recompute()
 
@@ -704,9 +1015,13 @@ class CreateTab(object):
         it = self.selected
         if it is None:
             return
+        self._keep()
         if it.key in C.HOT_KEYS:
             self._set_hot(it.key, max(self.cfg.hot.count(it.key) + d, 0))
         else:
+            if d < 0 and AR.active(self.cfg):           # this one, not just one of its kind
+                c = AR.drop(self.engine_cfg(), self._at)
+                self.cfg.arrange = c.arrange
             CH.set_qty(self.cfg, it.key, max(CH.qty(self.cfg, it.key) + d, 0))
         self.show_cfg()
         self.recompute()
@@ -756,7 +1071,7 @@ class CreateTab(object):
                 forms.alert(u"Open a floor plan to place the kitchen.")
                 return u"Not placed: open a floor plan."
             try:
-                origin, U, V = pick_frame(uidoc)
+                origin, U, V = placing.pick_base(uidoc, u"kitchen", u"hood wall").frame(sc.W * B.IN)
             except OperationCanceledException:
                 return u"Placing cancelled."
         mp = None
@@ -798,23 +1113,6 @@ def summary(res, failed):
     if res["notes"]:
         msg.append(u"Notes:\n  " + u"\n  ".join(res["notes"][:25]))
     return msg
-
-
-def pick_frame(uidoc):
-    from Autodesk.Revit.UI.Selection import ObjectSnapTypes
-    snaps = ObjectSnapTypes.Endpoints | ObjectSnapTypes.Intersections | ObjectSnapTypes.Nearest | \
-        ObjectSnapTypes.Perpendicular
-    sel = uidoc.Selection
-    p0 = sel.PickPoint(snaps, "Kitchen 1/3: inside corner of the hood wall and the left side")
-    p1 = sel.PickPoint(snaps, "Kitchen 2/3: a point along the hood wall")
-    p2 = sel.PickPoint(snaps, "Kitchen 3/3: a point inside the kitchen")
-    U = XYZ(p1.X - p0.X, p1.Y - p0.Y, 0.0)
-    if U.GetLength() < 1e-6:
-        raise Exception(u"The two wall points are the same.")
-    U = U.Normalize()
-    side = U.X * (p2.Y - p0.Y) - U.Y * (p2.X - p0.X)
-    V = XYZ(-U.Y, U.X, 0.0) if side > 0 else XYZ(U.Y, -U.X, 0.0)
-    return XYZ(p0.X, p0.Y, 0.0), U, V
 
 
 # ---------------------------------------------------------------------------

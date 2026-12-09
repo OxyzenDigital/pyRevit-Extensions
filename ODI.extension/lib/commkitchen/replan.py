@@ -31,23 +31,23 @@ def _new(it):
 
 def fit_hood(cfg, cook, old, W, D):
     """(wall, along, length, depth) of the hood over the appliances that need one."""
-    wall = max(S.WALLS, key=lambda w: sum([i.w for i in cook if i.wall == w]))
+    wall = max([i.wall for i in cook], key=lambda w: sum([i.w for i in cook if i.wall == w]))
     on = [i for i in cook if i.wall == wall]
-    Lw = S.wall_len(wall, W, D)
+    s0, s1 = S.span(wall, W, D)
     lo, hi = min([i.lo for i in on]), max([i.hi for i in on])
     o = C.HOOD_OVERHANG
     need = (hi + o) - (lo - o)
     # an end standing against a side wall needs no overhang there (IMC 507.12 is for the open sides)
-    at_lo, at_hi = lo < o - TOL, Lw - hi < o - TOL
+    at_lo, at_hi = lo - s0 < o - TOL, s1 - hi < o - TOL
     if at_lo or at_hi:
-        need = min(hi + o, Lw) - max(lo - o, 0.0)
+        need = min(hi + o, s1) - max(lo - o, s0)
     w = float(cfg.hood_len) if cfg.hood_len else L.stock_hood(need)
-    w = min(w, Lw)
+    w = min(w, s1 - s0)
     a = (lo + hi) / 2.0
-    if old is not None and old.wall == wall and abs(old.w - w) < 0.5 and old.lo <= max(lo - o, 0.0) + TOL and \
-            old.hi >= min(hi + o, Lw) - TOL:
+    if old is not None and old.wall == wall and abs(old.w - w) < 0.5 and old.lo <= max(lo - o, s0) + TOL and \
+            old.hi >= min(hi + o, s1) - TOL:
         a = old.along                                 # still covers the line: stays where it is
-    a = min(max(a, w / 2.0), Lw - w / 2.0)
+    a = min(max(a, s0 + w / 2.0), s1 - w / 2.0)
     d = max([C.HOOD_DEPTH] + [i.y0 + i.d + o for i in on])
     return wall, a, w, math.ceil(d - 0.01)
 
@@ -209,8 +209,13 @@ def _replan(sc, cfg=None, free=()):
         want = [(k, ref) for k, ref, _w in A.BASE if not any([i.key == k for i in P.insts])]
         want += [(add, ref) for _n, grp, add, ref, _w in A.ANY_OF if not any([i.key in grp for i in P.insts])]
         for k, ref in want:
-            walls = [w_ for w_ in [C.DEFAULT_WALL.get(k, "left")] + list(S.WALLS) if cfg.side(w_) == "wall"]
+            walls = [w_ for w_ in [C.DEFAULT_WALL.get(k, "left")] + list(P.walls) if cfg.stands(w_)]
+            gap = P.gap
             it = P.place_floor(k, walls)
+            if it is None and gap:                    # no room for the 12" by a cleaning sink: a splash guard
+                P.gap = 0.0
+                it = P.place_floor(k, walls)
+                P.gap = gap
             if it is None:
                 P.failures.append((k, u"No free wall for the missing {0} ({1})".format(C.EQUIP[k].Label, ref)))
         L.cover_stations(P, cfg, W, D, move=False)
@@ -262,7 +267,7 @@ def _replan(sc, cfg=None, free=()):
             ogi.family == gi.family:
         gi.along = ogi.along                          # the same tank stays where it is buried
         gi.relocate(gi.wall, ogi.along, W, D, cfg.aisle)
-    for h in [i for i in P.insts if i.key == "hand_sink" and getattr(i, "tool", False)]:
+    for h in [i for i in P.insts if i.key in C.CLEAN_KEYS + ("hand_sink",) and getattr(i, "tool", False)]:
         if cfg.auto_guard and set(h.guards) != set(h.guard_need):
             h.guards = list(h.guard_need)
             h.regard = True

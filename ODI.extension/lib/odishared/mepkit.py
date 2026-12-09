@@ -5,10 +5,13 @@ and commit a network without dialogs (quiet). Everything runs in the caller's tr
 from System.Collections.Generic import List
 
 from Autodesk.Revit.DB import (
+    BuiltInCategory,
     BuiltInParameter,
     ElementId,
     FailureProcessingResult,
+    FailureResolutionType,
     FailureSeverity,
+    FamilyInstance,
     FilteredElementCollector,
     IFailuresPreprocessor,
 )
@@ -16,19 +19,34 @@ from Autodesk.Revit.DB import (
 DROPPED = []                     # (what failed, element description) removed at commit: shown in the notes
 
 
+PIECES = (BuiltInCategory.OST_PipeFitting, BuiltInCategory.OST_PipeAccessory, BuiltInCategory.OST_DuctFitting,
+          BuiltInCategory.OST_DuctAccessory)
+
+
+def _may_go(e):
+    """Not a fixture or equipment: an error often names the pipe and what it is joined to."""
+    return e is not None and (not isinstance(e, FamilyInstance) or
+                              (e.Category is not None and e.Category.BuiltInCategory in PIECES))
+
+
 class Swallow(IFailuresPreprocessor):
     """Warnings (pipe slightly off axis, connections) are dismissed; an error on a pipe, duct or fitting (a piece
-    too short for its fittings) deletes that piece, so the rest of the network still commits."""
+    too short for its fittings) deletes that piece, so the rest of the network still commits. Fixtures and equipment
+    are never deleted: an error on those alone gets Revit's own answer (disconnect it)."""
 
     def PreprocessFailures(self, fa):
         doc = fa.GetDocument()
-        drop = []
+        drop, solved = [], False
         for f in list(fa.GetFailureMessages()):
             if f.GetSeverity() == FailureSeverity.Warning:
                 fa.DeleteWarning(f)
                 continue
-            for i in f.GetFailingElementIds():
-                e = doc.GetElement(i)
+            bad = [(i, doc.GetElement(i)) for i in f.GetFailingElementIds()]
+            bad = [(i, e) for i, e in bad if _may_go(e)]
+            if not bad and f.HasResolutions() and f.GetCurrentResolutionType() != FailureResolutionType.DeleteElements:
+                fa.ResolveFailure(f)
+                solved = True
+            for i, e in bad:
                 what = u""
                 try:
                     c = e.LookupParameter("Comments")
@@ -44,6 +62,7 @@ class Swallow(IFailuresPreprocessor):
                 drop.append(i)
         if drop:
             fa.DeleteElements(List[ElementId](drop))
+        if drop or solved:
             return FailureProcessingResult.ProceedWithCommit
         return FailureProcessingResult.Continue
 

@@ -16,7 +16,7 @@ HOOD_OVERHANG = 6.0          # IMC 507.12 (2021): canopy overhangs 6" min beyond
 HOOD_BOTTOM = 78.0           # 6'-6" AFF hood front lip (listed-hood practice; front lip <= 4 ft above cook surface)
 HOOD_HEIGHT = 24.0           # canopy box height
 HOOD_DEPTH = 48.0            # wall canopy depth (30" appliances + 6" overhang + front lip margin)
-HOOD_SIZES = (48.0, 60.0, 72.0, 84.0, 96.0, 108.0, 120.0, 144.0, 168.0, 192.0)   # stock lengths
+HOOD_SIZES = (48.0, 72.0, 96.0, 120.0, 144.0, 168.0, 192.0, 216.0, 240.0)   # 4 ft and up, 2 ft steps
 HOOD_FINISH_EXT = 18.0       # stainless wall finish past each hood end (and on a corner return)
 
 # IMC 507.13 (2021) Table: cfm per linear ft of hood, wall-mounted canopy
@@ -37,6 +37,9 @@ WORK_WIDTH = 24.0            # standing width a worker needs in front of an item
 
 HANDSINK_MAX_DIST = 240.0    # 20 ft to every food station (local health dept; 20-25 ft typical; FDA 5-204.11)
 SPLASH_TRIGGER = 18.0        # FDA 5-203.11 practice: hand sink within 18" of food / warewashing -> splash guard
+SINK_GAP = 12.0              # cleaning sinks to cooking, prep and refrigeration (FDA 3-305.11), or a splash guard
+ENTRY_REACH = 96.0           # the first hand sink: this close to the way in, or to the prep table
+ELL_LEG = 60.0              # an L is worth bending when each wing goes this far past the other
 SPLASH_HEIGHT = 12.0         # guard height above rim (6" min typical, local)
 
 PULL_MIN = 120.0             # IFC 904.13.1.1 / CMC 513.5: manual actuation 10 ft - 20 ft from the hood,
@@ -110,7 +113,7 @@ UNHOODED_SENS = {"ventless": 0.30, "hot_hold": 0.35, "fry_dump": 0.4, "food_disp
                  "reachin_ref1": 0.9, "reachin_ref2": 0.9, "reachin_frz1": 0.9, "reachin_frz2": 0.9, "ice": 1.5}
 ENVELOPE_BTU_SF = 10.0              # roof / exterior wall allowance
 COOL_DT = 20.0                      # supply air 20 F below room
-SUP_DIFF_CFM = 500.0                # 24x24 louvered 4-way, 10" neck (~920 fpm), NC 30
+SUP_DIFF_CFM = 650.0                # 24x24 louvered 4-way, 14" neck (~610 fpm), NC 30
 RET_GRILLE_CFM = 1000.0             # 24x24 return grille at ~400 fpm face velocity
 RTU_TONS = (2.0, 3.0, 4.0, 5.0, 6.0, 7.5, 8.5, 10.0, 12.5, 15.0)
 
@@ -245,6 +248,9 @@ _E = [
           bowl_drain=1.5,
           ref=u"FDA 4-301.12 (largest utensil), 4-301.13 (drainboards), 4-501.19 (110 F wash); each bowl drains "
               u"separately to the floor sink with an air gap (IPC 802.3.1); grease interceptor IPC 1003.3.1"),
+    Equip("dry_shelf", u"Wall shelf for utensil drying, 72\" x 14\" (above the 3-compartment sink)",
+          "ODI - CK Drying Shelf 72", "specialty", 72.0, 14.0, 62.0, mount=ATTACH, z0=52.0, short=u"DRY", rgb=WASH_RGB,
+          ref=u"FDA 4-901.11 air drying, 4-301.13 drainboards / racks; slatted, 8\"+ above the faucet", work=False),
     Equip("prep_sink", u"Prep sink 1-compartment 18\"x18\" with 18\" drainboard", "ODI - CK Prep Sink", "plumbing",
           38.0, 24.0, 44.0, short=u"PS", indirect=True, drain=1.5, cw=0.5, hw=0.5, hw_gpm=1.5, station=True,
           rgb=WASH_RGB, bowl=18.0, bowl_depth=12.0, bowls=1, drainboard=18.0,
@@ -338,21 +344,26 @@ DFU_NOTE = {"three_comp": u"sink, per 1-1/2\" bowl outlet (709.2)", "prep_sink":
             "mop_sink": u"service sink (709.1)", "floor_sink": u"floor drain / receptor (709.1, 709.4)",
             "water_heater": u"relief - not counted"}
 
-# Which wall an item goes to when its wall is "auto" (hot line on the back wall, wash line on the left,
-# cold line on the right, service on the front / door wall). The hood wall is always 'back'.
+# Cleaning: one group, the mop sink at its outer end, the dump sink (then a prep sink) on the side of the kitchen.
+CLEAN_KEYS = ("mop_sink", "three_comp", "dump_sink")        # what must not splash on the rest
+CLEAN_GROUP = ("mop_sink", "three_comp", "dump_sink", "prep_sink")
+PREP_KEYS = ("prep_table48", "worktable48")
+
+# Where an item goes when its wall is "auto", first choice first. The hood wall is always 'back'; the first prep table
+# is opposite the cook line.
 DEFAULT_WALL = {
-    "prep_table48": "back", "worktable48": "back", "ventless": "back", "hot_hold": "back",
-    "three_comp": "left", "prep_sink": "left", "dump_sink": "left", "hand_sink": "left",
-    "reachin_ref1": "right", "reachin_ref2": "right", "reachin_frz1": "right", "reachin_frz2": "right",
-    "ice": "right", "shelving": "front", "mop_sink": "front",
+    "prep_table48": "front", "worktable48": "front", "ventless": "back", "hot_hold": "back",
+    "three_comp": "front", "prep_sink": "front", "dump_sink": "front", "hand_sink": "front", "mop_sink": "front",
+    "reachin_ref1": "back", "reachin_ref2": "back", "reachin_frz1": "back", "reachin_frz2": "back",
+    "ice": "back", "shelving": "right",
 }
 
 # Default kitchen: two fryers, a 36" griddle, a six-burner range (the griddle keeps the fryers 16"+ from the open
-# burners, so no baffle); prep, wash, hand sinks, cold and service lines in the order the steps choose them.
+# burners, so no baffle); then everything else, to be unticked or changed.
 DEFAULT_HOT = ["fryer", "fryer", "griddle36", "range36"]
 DEFAULT_LINE = [("prep_table48", 1, "auto"), ("ventless", 1, "auto"), ("three_comp", 1, "auto"),
-                ("hand_sink", 2, "auto"), ("dump_sink", 1, "auto"), ("reachin_ref1", 1, "auto"),
-                ("reachin_frz1", 1, "auto"), ("ice", 1, "auto"), ("mop_sink", 1, "auto")]
+                ("dump_sink", 1, "auto"), ("mop_sink", 1, "auto"), ("hand_sink", 1, "auto"), ("reachin_ref1", 1, "auto"),
+                ("reachin_frz1", 1, "auto"), ("ice", 1, "auto")]
 
 # Keyword recognition of families that are not ODI's (Kitchen Check): first match wins.
 KEYWORDS = [
@@ -383,6 +394,7 @@ KEYWORDS = [
     ("reachin_ref1", ("refrigerator", "reach-in", "reach in", "cooler")),
     ("prep_table48", ("sandwich", "prep table", "pizza prep", "make table")),
     ("worktable48", ("work table", "worktable", "table")),
+    ("dry_shelf", ("drying shelf",)),
     ("shelving", ("shelving", "shelf", "rack")),
     ("pull_station", ("pull station", "manual release", "remote pull")),
     ("k_ext", ("class k", "extinguisher")),

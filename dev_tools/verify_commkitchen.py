@@ -370,7 +370,7 @@ def render(name, sc, checks, scale=4):
 def test_hood_and_shapes():
     """The hood is the next stock size over the cook line; every shape fits with a clean route, gas above or below."""
     from commkitchen import mep as M
-    for hot, want in ((["fryer", "fryer", "griddle36", "range36"], 120.0), (["fryer", "fryer", "griddle36"], 84.0),
+    for hot, want in ((["fryer", "fryer", "griddle36", "range36"], 120.0), (["fryer", "fryer", "griddle36"], 96.0),
                       (["griddle24"], 48.0)):
         cfg = L.Config(hot=hot)
         check(L.hood_len(cfg) == want, "hood: %s -> %g in (want %g)" % ("+".join(hot), L.hood_len(cfg), want))
@@ -380,7 +380,7 @@ def test_hood_and_shapes():
             sc, info = L.plan(cfg)
             bad = [c.text for c in R.run(sc) if c.severity == "fail"] + M.problems(M.get(sc))
             check(info["ok"] and not bad, "shape %s, gas %s: %s" % (shape, gas, bad[:3]))
-            off = [i.key for i in sc.insts if i.eq.mount == C.WALL and cfg.side(i.wall) != "wall"]
+            off = [i.key for i in sc.insts if i.eq.mount == C.WALL and not sc.cfg.stands(i.wall)]
             check(not off, "shape %s: wall items only on walls %s" % (shape, off))
 
 
@@ -447,7 +447,7 @@ def test_replan():
     s = as_model(base)
     s.insts = [i for i in s.insts if i.key != "range36"]
     r = RP.replan(s)
-    check(r.hood.w == 84.0 and r.hood.elem_id is not None, "replan: range deleted -> 7 ft hood, same element")
+    check(r.hood.w == 96.0 and r.hood.elem_id is not None, "replan: range deleted -> 8 ft hood, same element")
     check(not M.problems(M.get(r)) and not [c for c in R.run(r) if c.severity == "fail"], "replan: range deleted passes")
     s = as_model(base)
     s.insts = [i for i in s.insts if i.key not in ("mop_sink", "hand_sink", "reachin_frz1")]
@@ -514,6 +514,230 @@ def test_sparse():
             check(not err, "sparse room, %s, add=%s %s" % (name, add, err))
 
 
+def test_rules():
+    """The layout rules: prep opposite the cook line, the cleaning sinks together with the mop sink at the outer end and
+    12" (or a splash guard) from food, hand sink near the way in or prep, hood in 2 ft steps, no hood, door on any side."""
+    from commkitchen import choices as CH
+    from commkitchen import mep as M
+    check(L.Config().shape == "rect" and all(h % 24.0 == 0.0 for h in C.HOOD_SIZES), "rules: straight first, hoods in 2 ft steps")
+    for kw in ({}, dict(hood_pos="right"), dict(hot=["fryer", "griddle24"]), dict(aisle=48.0), dict(door_leaves=2)):
+        sc, info = L.plan(L.Config(**kw))
+        t = "rules %s: " % kw
+        h, p = sc.hood, sc.get("prep_table48")
+        check(info["ok"] and p.wall == "front" and h.lo <= p.along <= h.hi, t + "prep opposite the cook line")
+        tc, ds, ms = sc.get("three_comp"), sc.get("dump_sink"), sc.get("mop_sink")
+        check(tc.wall == ds.wall and L.rect_dist(tc.body, ds.body) < 0.1 and L.rect_dist(tc.body, ms.body) <= 24.0 and
+              L.rect_dist(ds.body, ms.body) > 24.0, t + "one cleaning group, mop sink at its outer end")
+        wet, food = sc.of("three_comp", "dump_sink", "mop_sink"), [i for i in sc.solids() if L.dry(i.eq)]
+        near = [(a.key, b.key) for a in wet for b in food if L.rect_dist(a.body, b.body) < 11.9 and not a.guards]
+        check(not near, t + "12 in from food or a guard %s" % near)
+        check(len(sc.of("dry_shelf")) == 1, t + "drying shelf")
+        hs, d = sc.of("hand_sink"), sc.door
+        dp = S.wall_point(d.wall, d.along, 0.0, sc.W, sc.D)
+        check(len(hs) == 1 and (L.pt_rect_dist(dp, hs[0].body) <= C.ENTRY_REACH or
+                                L.rect_dist(hs[0].body, p.body) <= C.ENTRY_REACH), t + "one hand sink by the way in or prep")
+    sc, info = L.plan(L.Config(hood_on=False))
+    check(info["ok"] and sc.hood is None and not sc.of("exh_fan", "mua_unit", "ansul", "pull_station", *C.HOT_KEYS) and
+          not fails(R.run(sc)) and not M.problems(M.get(sc)), "rules: no Type I hood, nothing that belongs to one")
+    check(sc.area_sf() < L.plan(L.Config())[0].area_sf(), "rules: no hood is smaller")
+    for w in ("front", "left", "right"):
+        sc, info = L.plan(L.Config(door_wall=w))
+        check(info["ok"] and sc.door.wall == w and not fails(R.run(sc)), "rules: door on the %s" % w)
+    sc, info = L.plan(L.Config(W=228.0, D=106.0))
+    check(info["ok"] and any(i.guards for i in sc.of(*C.CLEAN_KEYS)) and not fails(R.run(sc)), "rules: too tight for 12 in, a guard")
+    sc, info = L.plan(L.Config(sides=dict(left="part", right="part", front="part")))
+    for w in ("left", "right", "front"):
+        run = L.wall_runs(sc.cfg, sc.insts, w, sc.W, sc.D)
+        off = [i.key for i in sc.solids() if i.wall == w and not any(a - 0.1 <= i.lo and i.hi <= b + 0.1 for a, b in run)]
+        check(not off and sum(b - a for a, b in run) <= S.wall_len(w, sc.W, sc.D), "rules: wall behind all equipment on the %s %s" % (w, off))
+    check(sc.door.opening, "rules: no door where the wall goes away")
+    c = L.Config()
+    CH.swap(c, "range36", "charbroil24")
+    CH.swap(c, "ice", "shelving")
+    check(c.hot == ["fryer", "fryer", "griddle36", "charbroil24"] and not CH.qty(c, "ice") and CH.qty(c, "shelving") == 1, "rules: swap kinds")
+    info = L.plan(L.Config(W=300.0, D=160.0, door_wall="front", door_pos=200.0))[0]
+    check(info.door.along == 200.0 and not info.failures, "rules: a door that is there stays there")
+
+
+def test_ell():
+    """The L: the rectangle bent, equipment on both sides of both wings."""
+    from commkitchen import arrange as A
+    from commkitchen import choices as CH
+    from commkitchen import mep as M
+    from commkitchen import replan as RP
+    for sh in ("ell-left", "ell-right"):
+        for kw in ({}, dict(hood_pos="right"), dict(hood_on=False), dict(hot=["fryer", "griddle24"]),
+                   dict(sides=dict((w, "part") for w in ("front", "left", "right", "end", "end2"))),
+                   dict(sides=dict(end="open", end2="open"))):
+            cfg = L.Config(shape=sh, **kw)
+            sc, info = L.plan(cfg)
+            W, D = sc.W, sc.D
+            n = L.notch(sc.cfg, W, D)
+            ws = L.walls(sc.cfg, W, D)
+            t = "%s %s: " % (sh, kw)
+            bad = fails(R.run(sc)) + M.problems(M.get(sc))
+            check(info["ok"] and not sc.failures and not bad, t + "passes %s %s" % (sc.failures, bad[:3]))
+            check(n is not None and abs(sc.area_sf() * 144 - (W * D - (n[2] - n[0]) * (n[3] - n[1]))) < 0.1 and
+                  min(n[2] - n[0], n[3] - n[1]) >= C.ELL_LEG - 0.1 and sc.area_sf() < 230, t + "area %.0f sf" % sc.area_sf())
+            check(not [i.key for i in sc.insts if (i.solid or i.eq.mount in (C.CEILING, C.INFLOOR)) and L.overlaps(i.body, n)],
+                  t + "nothing in the store")
+            check(not [i.key for i in sc.insts if "work" in i.zones and L.overlaps(i.zones["work"], n)], t + "aisles inside the wings")
+            inner = [i for i in sc.solids() if i.wall in ("front", L.inner_side(sc.cfg))]
+            check(len(inner) >= 2, t + "equipment on the inner sides too")
+            out = S.wall_len("back", W, D) + S.wall_len(L.outer_side(sc.cfg), W, D)
+            inn = sum(S.wall_len(w, W, D) for w in ws if w in ("front", L.inner_side(sc.cfg)))
+            check(abs(out - inn - sum(L.wings(sc.cfg))) < 0.1, t + "the outer walls are longer by the corner")
+            p = L.outline(sc.cfg, W, D)
+            sh2 = sum(a[0] * b[1] - b[0] * a[1] for a, b in zip(p, p[1:] + p[:1])) / 2.0
+            check(len(p) == 6 and abs(sh2 - sc.area_sf() * 144) < 0.1, t + "outline")
+            check(abs(sum(S.wall_len(w, W, D) for w in ws) - 2 * (W + D)) < 0.1 and
+                  all(S.wall_xy(w, *(S.wall_point(w, 40.0, 7.0, W, D) + (W, D))) == (40.0, 7.0) for w in ws), t + "walls")
+            r = RP.replan(as_model(sc))
+            check(not r.changes, t + "read back unchanged %s" % r.changes)
+            it = sc.get("ice")
+            got = [A.move(cfg, sc, (it.key, it.wall, it.along), d) for d in (-1, 1)]
+            check(all(q.ok and not L.plan(q.cfg)[0].failures or not q.ok and q.text for q in got), t + "items change places")
+    c = L.Config(shape="ell-left", sides=dict(front="open", right="open"), W=360.0, D=200.0, wing_back=60.0, wing_side=90.0)
+    check(L.notch(c, 360.0, 200.0)[1] == 60.0 and any("past the open edge" in x.text for x in R.run(L.plan(c)[0])),
+          "narrow open wing is a warning")
+    check(L.notch(L.Config(), 300.0, 200.0) is None and L.area(L.Config(), 300.0, 200.0) == 60000.0, "a rectangle has no notch")
+    check(set(k[0] for k, _c in CH.layouts(L.Config(), True)) == set(["rect"]) and
+          set(k[0] for k, _c in CH.layouts(c, True)) == set(["ell-left"]), "layouts offered for a room that is there")
+    old = L.Config.from_dict({"shape": "L-left", "door_pos": "right"})
+    check(old.shape == "rect" and old.side("front") == "counter" and old.side("right") == "open", "an earlier layout opens as a rectangle")
+
+
+def test_arrange():
+    """Moving things by hand: swap, round the end, nudge, other wall, kept together; never into a clearance problem."""
+    import json
+    import random
+    from commkitchen import arrange as A
+    from commkitchen import choices as CH
+    floor = lambda s: sorted((i.key, i.wall, round(i.along, 2)) for i in s.insts if i.solid or i.key == "hood")
+    on = lambda s, w: [i.key for i in sorted(s.insts, key=lambda i: i.lo) if i.wall == w and i.solid and
+                       i.key not in C.HOT_KEYS and i.key != "baffle"]
+    at = lambda i: (i.key, i.wall, i.along)
+    cfg = L.Config()
+    sc, _i = L.plan(cfg)
+    c = A.capture(cfg, sc)
+    c = L.Config.from_dict(json.loads(json.dumps(c.to_dict())))
+    check(cfg.arrange is None and A.active(c) and floor(L.plan(c)[0]) == floor(sc), "arrange: held as planned")
+    big = L.Config(W=300.0, D=150.0)
+    sb = L.plan(big)[0]
+    # swap there and back
+    r = A.move(big, sb, at(sb.get("dump_sink")), 1)
+    s1 = L.plan(r.cfg)[0]
+    f0, f1 = on(sb, "front"), on(s1, "front")
+    k = f0.index("dump_sink")
+    check(r.ok and (s1.W, s1.D) == (sb.W, sb.D) and f1 == f0[:k] + [f0[k + 1], "dump_sink"] + f0[k + 2:],
+          "arrange: swap %s -> %s" % (f0, f1))
+    r = A.move(r.cfg, s1, r.sel, -1)
+    check(on(L.plan(r.cfg)[0], "front") == f0, "arrange: swap back")
+    # round the end: the last goes first, the others keep their order
+    r = A.move(big, sb, at(sb.get("mop_sink")), 1)
+    f1 = on(L.plan(r.cfg)[0], "front")
+    check(r.ok and f1 == ["mop_sink"] + f0[:-1], "arrange: round the end %s" % f1)
+    # 1 inch, pushing
+    r = A.nudge(big, sb, at(sb.get("reachin_ref1")), 1)
+    s1 = L.plan(r.cfg)[0]
+    mv = dict((i.key, i.along - sb.get(i.key).along) for i in s1.insts if i.wall == "back" and i.solid and i.key != "fryer")
+    check(r.ok and mv["reachin_ref1"] == 1 and mv["reachin_frz1"] == 1 and mv["ice"] == 1 and mv["ventless"] == 0,
+          "arrange: nudge pushes %s %s" % (r.text, mv))
+    r = A.nudge(cfg, sc, at(sc.get("reachin_frz1")), 1)
+    check(not r.ok and "door" in r.text and r.grow, "arrange: nudge into the door refused, %s" % r.text)
+    r = A.nudge(cfg, sc, at(sc.get("mop_sink")), 1)
+    check(not r.ok and r.cfg is None and "corner" in r.text, "arrange: no nudge through the corner, %s" % r.text)
+    r = A.move(cfg, sc, at(sc.get("ice")), 1)
+    s1 = L.plan(r.cfg)[0]
+    check(r.ok and "splash guard" in r.text and any(i.guards for i in s1.of(*C.CLEAN_KEYS)) and not fails(R.r_splash(s1)),
+          "arrange: closer than 12 in gets a guard")
+    # cook line
+    r = A.move(big, sb, at(sb.get("range36")), -1)
+    s1 = L.plan(r.cfg)[0]
+    check(r.ok and r.cfg.hot == ["fryer", "fryer", "range36", "griddle36"] and len(s1.of("baffle")) == 1 and not s1.failures,
+          "arrange: cook line %s %s" % (r.cfg.hot, r.text))
+    CH.set_hot(r.cfg, "fryer", 3)
+    check(r.cfg.hot == ["fryer"] * 3 + ["range36", "griddle36"], "arrange: own cook line order kept %s" % r.cfg.hot)
+    s1 = L.plan(r.cfg)[0]
+    check(not [x for x in A.State(r.cfg).problems()] or s1.failures, "arrange: longer hood moves things or is reported")
+    r = A.move(big, sb, at(sb.hood), 1)
+    s1 = L.plan(r.cfg)[0]
+    h, hot = s1.hood, [i for i in s1.insts if i.key in C.HOT_KEYS]
+    check(r.ok and h.lo > 1 and min(i.lo for i in hot) - h.lo >= 5.9 and h.hi - max(i.hi for i in hot) >= 5.9,
+          "arrange: the cook line moves with its hood")
+    # kept together
+    r = A.tie(cfg, sc, at(sc.get("reachin_ref1")), 1)
+    gap0 = sc.get("reachin_frz1").along - sc.get("reachin_ref1").along
+    cc, sel, s1 = r.cfg, r.sel, sc
+    for d in (-1, -1, 1, 1, 1, 1):
+        r = A.move(cc, s1, sel, d)
+        if r.ok:
+            cc, sel = r.cfg, r.sel
+            s1 = L.plan(cc)[0]
+            check(abs(s1.get("reachin_frz1").along - s1.get("reachin_ref1").along - gap0) < 0.01, "arrange: kept together")
+    check(len(A.neighbours(cc, s1, sel)[2]) == 2, "arrange: names of what is kept together")
+    r = A.untie(cc, s1, sel)
+    check(r.ok and not A.neighbours(r.cfg, s1, r.sel)[2], "arrange: separated")
+    # another wall: no room here, the larger room offered works
+    r = A.to_wall(cfg, sc, at(sc.get("prep_table48")), "back")
+    check(not r.ok and r.grow, "arrange: other wall needs a larger room")
+    s1 = L.plan(r.grow[1])[0]
+    check(not s1.failures and s1.get("prep_table48").wall == "back" and s1.W * s1.D > sc.W * sc.D, "arrange: " + r.grow[0])
+    # settings changed afterwards
+    two = L.Config(line=[(k, 2 if k == "hand_sink" else n, w) for k, n, w in cfg.line])
+    s2 = L.plan(two)[0]
+    r = A.move(two, s2, at(s2.get("ice")), -1)
+    c = L.Config.from_dict(r.cfg.to_dict())
+    CH.set_qty(c, "dump_sink", 0)
+    check(not L.plan(c)[0].of("dump_sink"), "arrange: removed item is gone")
+    c = A.drop(r.cfg, at(s2.of("hand_sink")[0]))
+    CH.set_qty(c, "hand_sink", 1)
+    s1 = L.plan(c)[0]
+    check([i.label for i in s1.of("hand_sink")] == [s2.of("hand_sink")[1].label], "arrange: the picked one is removed")
+    c = L.Config.from_dict(r.cfg.to_dict())
+    c.hood_pos = "right"
+    c2 = L.Config(hood_pos="right", line=two.line)
+    check(not A.active(c) and floor(L.plan(c)[0]) == floor(L.plan(c2)[0]), "arrange: another layout is automatic")
+    c = L.Config.from_dict(r.cfg.to_dict())
+    c.W, c.D = 200.0, 100.0
+    check(bool(L.plan(c)[0].failures), "arrange: too small a room is reported")
+    # many random moves in every layout: what was clear stays clear, nothing is lost
+    rnd = random.Random(5)
+    for kw in ({}, dict(shape="L-left", sides=dict(L.SHAPE_SIDES["L-left"])), dict(W=264.0, D=144.0),
+               dict(shape="L-right", sides=dict(L.SHAPE_SIDES["L-right"])), dict(shape="galley", sides=dict(L.SHAPE_SIDES["galley"])),
+               dict(W=300.0, D=200.0), dict(shape="ell-left"), dict(shape="ell-right", hood_on=False)):
+        cc = L.Config(**kw)
+        s1 = s0 = L.plan(cc)[0]
+        keys = sorted(i.key for i in s0.insts if (i.solid and i.key != "baffle") or i.key == "hood")
+        n = 0
+        for _x in range(40):
+            it = rnd.choice([i for i in s1.insts if A.movable(i.key) and i.key != "baffle"])
+            q = rnd.random()
+            d = rnd.choice((-1, 1))
+            if q < 0.5:
+                r = A.move(cc, s1, at(it), d, False)
+            elif q < 0.75:
+                r = A.nudge(cc, s1, at(it), d, False)
+            elif q < 0.85:
+                r = A.tie(cc, s1, at(it), d)
+            elif q < 0.9:
+                r = A.untie(cc, s1, at(it))
+            else:
+                r = A.to_wall(cc, s1, at(it), rnd.choice(L.wall_names(cc)), False)
+            if not r.ok:
+                continue
+            n += 1
+            cc = r.cfg
+            s1 = L.plan(cc)[0]
+            now = sorted(i.key for i in s1.insts if (i.solid and i.key != "baffle") or i.key == "hood")
+            got = min([abs(i.along - r.sel[2]) for i in s1.insts if i.key == r.sel[0] and i.wall == r.sel[1]] or [99])
+            bad = [x.text for x in R.r_fit(s1) + R.r_aisles(s1) if x.severity == "fail"]
+            if s1.failures or now != keys or got > 0.1 or bad:
+                check(False, "arrange: random moves %s: %s %s %s" % (kw, r.text, s1.failures, bad))
+                break
+        check(n > 8 and not s1.failures, "arrange: %d random moves in %s" % (n, kw))
+
+
 if __name__ == "__main__":
     try:
         sys.stdout.reconfigure(encoding="utf-8")
@@ -531,6 +755,9 @@ if __name__ == "__main__":
     test_hood_and_shapes()
     test_circuits()
     test_choices()
+    test_arrange()
+    test_rules()
+    test_ell()
     test_replan()
     test_replan_shapes()
     test_sparse()
