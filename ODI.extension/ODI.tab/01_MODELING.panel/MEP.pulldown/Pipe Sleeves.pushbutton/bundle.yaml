@@ -1,0 +1,2 @@
+title: "Pipe\nSleeves"
+tooltip: "Models a sleeve round every pipe where it passes through a wall, roof, floor or ceiling. Works on the selected pipes, or on the pipes of the active view or the whole project when nothing is selected. Bore: the pipe with its insulation plus 1 in, up to the next 1/2 in; 1 in past each face, 8 in above a roof. Run it again after pipes or walls move: the old sleeves are replaced. Sleeves of a unit (a walk-in cooler) are left to that unit's tool."

@@ -267,7 +267,7 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - **Pipe sleeves** (`odishared/sleeves.py`, for any tool that draws pipes): where a pipe of the unit passes through a
   wall, roof, floor, ceiling or one of the cooler's own panels, a sleeve is drawn round it with the pipes: bore = pipe
   with insulation + 1 in, up to the next 1/2 in; 1 in past each face, 8 in above a roof. A DirectShape in Pipe
-  Accessories, marked `SLV <bore>"`, part of the unit, deleted and drawn again with the pipes. It does not cut the
+  Accessories, part of the unit, deleted and drawn again with the pipes. It does not cut the
   host. A wall built after the pipes gets its sleeve at the next "Update pipes and clearances" only when the pipes
   are due.
 - **Lights and unit cooler:** the light row stops 2 ft 6 in short of the end wall a unit cooler hangs on.
