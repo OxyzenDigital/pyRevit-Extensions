@@ -559,6 +559,31 @@ def test_rules():
     check(info.door.along == 200.0 and not info.failures, "rules: a door that is there stays there")
 
 
+def test_grid():
+    """The 2x4 lay-in grid: troffers, diffusers and grilles in its tiles, all of them in, troffers turned with the grid,
+    border tiles 5" or wider, the same grid found again from the items, the ceiling check passing."""
+    from commkitchen import mep as M
+    for kw in ({}, dict(ceiling_grid="across"), dict(shape="ell-left"), dict(shape="ell-right", hood_pos="right"),
+               dict(W=192.0, D=168.0), dict(mua_mode="ceiling"), dict(hood_on=False, hot=[])):
+        sc, info = L.plan(L.Config(**kw))
+        t = "grid %s: " % kw
+        g = L.ceiling_grid(sc.cfg, sc.W, sc.D, sc.hood, sc.insts)
+        items = [i for i in sc.insts if i.key in L.GRID_KEYS]
+        check(g is not None and items and all(g.on(i.body) for i in items), t + "in the tiles")
+        short = lambda s: sum([int(n.split(u" of ")[1].split()[0]) - int(n.split(u": ")[1].split()[0]) for n in s.notes
+                               if n.startswith(u"Lights:") or n.startswith(u"Cooling:")])
+        free, _i = L.plan(L.Config(**dict(kw, ceiling_grid="none")))       # the same kitchen without a grid
+        check(short(sc) <= short(free), t + "as many fit as without a grid %s" %
+              [n for n in sc.notes if n.startswith(u"Lights:") or n.startswith(u"Cooling:")])
+        lt = sc.of("light")
+        check(all((i.body[2] - i.body[0] > i.body[3] - i.body[1]) == g.long_u for i in lt), t + "troffers with the grid")
+        check(min(g.border()) >= 5.0 - 0.01, t + "border tiles %s" % (g.border(),))
+        ch = [c for c in R.run(sc) if c.ref == "Ceiling"]
+        check(ch and ch[0].ok, t + "ceiling check %s" % [c.text for c in ch])
+    sc, _i = L.plan(L.Config(ceiling_grid="none"))
+    check(L.ceiling_grid(sc.cfg, sc.W, sc.D) is None and len(sc.of("light")) >= 1, "grid none: lights placed freely")
+
+
 def test_ell():
     """The L: the rectangle bent, equipment on both sides of both wings."""
     from commkitchen import arrange as A
@@ -758,6 +783,7 @@ if __name__ == "__main__":
     test_arrange()
     test_rules()
     test_ell()
+    test_grid()
     test_replan()
     test_replan_shapes()
     test_sparse()

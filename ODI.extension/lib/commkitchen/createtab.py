@@ -42,6 +42,8 @@ MUA_MODES = [("hood", u"Hood front plenum"), ("ceiling", u"Ceiling diffusers")]
 AUTO_TURN = 9                 # "Lay out in": the hood on whichever wall of the room suits
 SEWERS = [("auto", u"Auto (by the sinks)"), ("back", u"Hood wall"), ("left", u"Left wall"), ("right", u"Right wall"), ("front", u"Front wall")]
 SERVICES = [("208Y/120", u"208Y/120 V, 3-phase"), ("120/240", u"120/240 V, 1-phase")]
+GRIDS = [("long", u"2x4, 4 ft side along the room's length"), ("across", u"2x4, 4 ft side across the room"),
+         ("none", u"None (hard ceiling)")]
 GAS_ROUTES = [("ceiling", u"Above the ceiling"), ("floor", u"Under the floor")]
 CHIP_ON, CHIP_EDGE = (204, 232, 246), (6, 150, 215)
 FIXES_MAX = 4
@@ -293,6 +295,7 @@ class CreateTab(object):
         f.check(cfg, "ss_finish", u"Stainless wall at the hood, 18\" past each end")
         f.check(cfg, "tile_floor", u"6x6 red quarry tile floor")
         f.check(opt, "ceiling", u"2x4 washable ceiling")
+        f.combo(cfg, "ceiling_grid", u"Ceiling grid (lights and diffusers in its tiles)", GRIDS)
         f.check(cfg, "cooling", u"Rooftop cooling unit and its ducts")
 
         f.cat("model", u"In the model", False)

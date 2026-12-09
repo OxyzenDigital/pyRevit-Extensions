@@ -1686,6 +1686,8 @@ def _duct_tree(mp, key, system, label, sc, src, sk, terms, z, dia, avoid=()):
                     eas.append(ce)
             if len(eas) >= 16:
                 break
+        if not eas:                                 # terminals on a ceiling grid may leave no gap: in at a tee (a cross)
+            eas = sorted(set([a for a in stops if dia <= a <= alen - dia]), key=lambda a: abs(a - s_a))[:8]
         cands = set([s_b])
         for b in tbs + [s_b] + [(u if not along_u else v) for (u, v, _r) in avoid]:
             for d in (0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0):

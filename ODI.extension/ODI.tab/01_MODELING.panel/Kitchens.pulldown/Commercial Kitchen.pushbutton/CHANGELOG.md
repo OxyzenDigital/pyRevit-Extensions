@@ -10,6 +10,12 @@
   `_Resources/Standards`, and every kitchen laid out from then on places it and plans with its real size. Loads,
   pipe sizes, hood rules and clearances stay in the tool, by item.
 - A placed family whose **ODI Family Item** names a kitchen item is read as that item, whatever it is called.
+- **Ceiling grid.** Lights, supply diffusers, return grilles and ceiling makeup-air diffusers sit in the tiles of a 2x4
+  grid, and the 2x4 troffers run with it. The grid runs the long way of the room unless you choose **across**, and its
+  lines are placed so the border tiles are at least 6" and the most lights fit clear of the hood. The Revit ceiling's
+  grid is lined up to match (an ACT type for that position is made from the ODI ceiling type). **None** gives a
+  gypsum board ceiling and places lights freely. The plan shows the grid; the Ceiling check reports small border
+  tiles and anything not in a tile.
 
 ## 1.5.0 — 2026-12-07
 

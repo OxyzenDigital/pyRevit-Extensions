@@ -518,8 +518,12 @@ def read_room(doc, room, cfg):
             continue
         if eq.mount in (C.CEILING, C.INFLOOR, C.UNDER, C.ROOF):
             u0, v0, u1, v1 = f.rect
-            it = S.Inst(eq, "back", (u0 + u1) / 2.0, W, D, w=u1 - u0, d=v1 - v0, z0=f.z0, z1=f.z1, y0=v0,
-                        aisle=cfg.aisle, source="model", elem_id=f.elem_id)
+            if eq.mount == C.CEILING and eq.w > eq.d + 6.0 and v1 - v0 > u1 - u0 + 6.0:     # a 2x4 turned to the grid
+                it = S.Inst(eq, "left", (v0 + v1) / 2.0, W, D, w=v1 - v0, d=u1 - u0, z0=f.z0, z1=f.z1, y0=u0,
+                            aisle=cfg.aisle, source="model", elem_id=f.elem_id)
+            else:
+                it = S.Inst(eq, "back", (u0 + u1) / 2.0, W, D, w=u1 - u0, d=v1 - v0, z0=f.z0, z1=f.z1, y0=v0,
+                            aisle=cfg.aisle, source="model", elem_id=f.elem_id)
         else:
             wall, along, y0, w, d = _snap(f, W, D, ws)
             if eq.mount in (C.FLOOR, C.WALL, C.HOOD, C.WALLHIGH, C.ATTACH) and y0 < 3.0:

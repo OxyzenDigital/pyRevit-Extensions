@@ -795,6 +795,15 @@ def r_mep(sc):
         out.append(Check(fc >= C.FOOD_FC - 0.5, "FDA 6-303.11", u"{0} sealed 2x4 LED troffers: {1:.0f} fc average "
                          u"(50 fc where food is prepared), shielded lenses (6-202.11); washable 2x4 ceiling".format(
                              nl, fc), "warn", keys=("light",), group=GC))
+    g = L.ceiling_grid(sc.cfg, sc.W, sc.D, sc.hood, sc.insts)
+    if g is not None:
+        off = [i for i in sc.insts if i.key in L.GRID_KEYS and not g.on(i.body)]
+        bu, bv = g.border()
+        out.append(Check(not off, "Ceiling", u"2x4 lay-in grid, 4 ft side {0}, border tiles {1} and {2}: {3}".format(
+            u"along the hood wall" if g.long_u else u"across the hood wall", C.fmt_ft_in(bu), C.fmt_ft_in(bv),
+            u"troffers, diffusers and grilles in its tiles" if not off else u"{0} not in a tile ({1})".format(
+                len(off), u", ".join(sorted(set([C.EQUIP[i.key].short for i in off]))))),
+                         "warn", keys=tuple(sorted(set([i.key for i in off]))) or ("light",), group=GC))
     pr = M.problems(mp, clash=True)
     out.append(Check(not pr, "MEP", u"Piping and ducts: {0}".format(
         u"no clashes or short pieces" if not pr else u"{0} item(s) to check - {1}".format(len(pr), pr[0])),

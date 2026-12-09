@@ -269,9 +269,15 @@ class PlanCanvas(object):
         sel = self.selected
         order = {C.INFLOOR: 0, C.UNDER: 1, C.FLOOR: 2, C.WALL: 2, C.ATTACH: 3, C.WALLHIGH: 4, C.EXTERIOR: 4,
                  C.HOOD: 5, C.CEILING: 6}
+        gridded = not self.show_top
         for it in sorted(sc.insts, key=lambda x: order.get(x.eq.mount, 2)):
             if it.eq.mount in (C.CEILING, C.ROOF) and not self.show_top and it is not sel:
                 continue
+            if not gridded and it.eq.mount == C.CEILING:     # the lay-in grid over the floor, under the ceiling items
+                gridded = True
+                g = L.ceiling_grid(sc.cfg, sc.W, sc.D, sc.hood, sc.insts)
+                for a, b in (g.segments() if g is not None else []):
+                    self._line(a, b, (100, 116, 139), 0.7)
             for z in it.zdefs:
                 r = it.zones[z.name]
                 if z.kind == S.KEEP:
@@ -334,6 +340,13 @@ class PlanCanvas(object):
             self._rect(b, fill=None, stroke=RED if bad else (NEW if fresh else (51, 65, 85)), w=2.5 if not sel else 3.0,
                                dash=True, tag=it)
             self._text(u"TYPE I HOOD {0}".format(C.fmt_ft_in(it.w)), (b[0] + 2.0, b[3] - 1.0), (51, 65, 85), 10)
+            return
+        if m == C.CEILING and min(it.w, it.d) >= 12.0:  # troffers, diffusers, grilles: the tile they fill
+            self._rect(b, fill=light(rgb, 0.6), stroke=stroke, w=w, tag=it)
+            if it.key != "light":
+                self._line((b[0], b[1]), (b[2], b[3]), light(rgb, 0.1), 0.6)
+                self._line((b[0], b[3]), (b[2], b[1]), light(rgb, 0.1), 0.6)
+            self._label(it, (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, small=True)
             return
         if m == C.CEILING:
             cu, cv = it.centre()

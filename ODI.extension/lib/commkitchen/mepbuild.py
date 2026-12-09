@@ -9,6 +9,7 @@ Gas", Other). Ducts on a round duct type with fittings, flex on a round flex typ
 
 
 import clr
+import math
 clr.AddReference("System")
 from System.Collections.Generic import List
 
@@ -17,8 +18,17 @@ from Autodesk.Revit.DB import (
     Ceiling,
     CeilingType,
     CurveLoop,
+    ElementId,
     FilteredElementCollector,
+    FillGrid,
+    FillPattern,
+    FillPatternElement,
+    FillPatternHostOrientation,
+    FillPatternTarget,
     Line,
+    Material,
+    SubTransaction,
+    UV,
     XYZ,
 )
 from Autodesk.Revit.DB.Plumbing import Pipe, PipeType, PipingSystemType, PlumbingUtils
@@ -38,6 +48,7 @@ WATER_TYPE = "ODI - CK Domestic Water"
 GAS_TYPE = "ODI - CK Gas - Black Steel"
 GAS_SYSTEM = "ODI - CK Natural Gas"
 CEILING_TYPE = "ODI - CK Ceiling - ACT 2x4 vinyl-faced washable"
+GRID_LONG_IN = 48.0
 
 
 # ---------------------------------------------------------------------------
@@ -454,6 +465,14 @@ def _join(doc, cs, es, fam_cs, g, n):
 # ---------------------------------------------------------------------------
 # Ceiling
 # ---------------------------------------------------------------------------
+def _unmarked(t):
+    """A copied type without the Type Mark of the one it was copied from (Revit warns of duplicates)."""
+    p = t.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_MARK)
+    if p is not None and not p.IsReadOnly and p.AsString():
+        p.Set(u"")
+    return t
+
+
 def ceiling_type(doc):
     cts = list(FilteredElementCollector(doc).OfClass(CeilingType))
     for t in cts:
@@ -470,9 +489,146 @@ def ceiling_type(doc):
     if src is None:
         return None
     try:
-        return src.Duplicate(CEILING_TYPE)
+        return _unmarked(src.Duplicate(CEILING_TYPE))
     except Exception:
         return src
+
+
+def grid_lines(c, fr):
+    """(us, vs): where the ceiling's grid lines cross u and v, inches in the kitchen frame."""
+    us, vs = set(), set()
+    for ln in c.GetCeilingGridLines(False):
+        a, b = fr.to_uv(ln.GetEndPoint(0)), fr.to_uv(ln.GetEndPoint(1))
+        if abs(b[0] - a[0]) < abs(b[1] - a[1]):
+            us.add(round(a[0], 1))
+        else:
+            vs.add(round(a[1], 1))
+    return sorted(us), sorted(vs)
+
+
+def _phase(xs, m):
+    return (xs[0] % m) if xs else None
+
+
+def _same(a, b, m):
+    return a is not None and b is not None and min((a - b) % m, (b - a) % m) < 0.5
+
+
+def grid_matches(c, fr, g):
+    us, vs = grid_lines(c, fr)
+    if len(us) < 2 or len(vs) < 2 or abs((us[1] - us[0]) - g.mu) > 0.5 or abs((vs[1] - vs[0]) - g.mv) > 0.5:
+        return False
+    return _same(_phase(us, g.mu), _phase(g.us, g.mu), g.mu) and _same(_phase(vs, g.mv), _phase(g.vs, g.mv), g.mv)
+
+
+def _named(doc, cls, name):
+    for e in FilteredElementCollector(doc).OfClass(cls):
+        if _name(e) == name:
+            return e
+    return None
+
+
+def grid_type(doc, base, turned, ou, ov):
+    """A copy of the ceiling type whose 2x4 tile pattern is turned 90 degrees and / or moved (ou, ov inches along and
+    across the ceiling's longest edge)."""
+    name = u"{0} - grid {1}{2:g}, {3:g}".format(CEILING_TYPE, u"turned, " if turned else u"", round(ou * 2) / 2.0,
+                                                round(ov * 2) / 2.0)
+    got = _named(doc, CeilingType, name)
+    if got is not None:
+        return got
+    cs = base.GetCompoundStructure()
+    if cs is None or not cs.LayerCount:
+        raise Exception(u"the ceiling type has no layers to give the tile pattern")
+    lays = list(cs.GetLayers())
+    li = len(lays) - 1
+    for i, ly in enumerate(lays):
+        m = base.Document.GetElement(ly.MaterialId)
+        if m is not None and m.SurfaceForegroundPatternId != ElementId.InvalidElementId:
+            li = i
+    fpe = FillPatternElement.GetFillPatternElementByName(doc, FillPatternTarget.Model, name)
+    if fpe is None:
+        fp = FillPattern(name, FillPatternTarget.Model, FillPatternHostOrientation.ToHost)
+        grids = []
+        for ang, off in ((0.0, 4.0 if turned else 2.0), (math.pi / 2.0, 2.0 if turned else 4.0)):
+            gr = FillGrid()
+            gr.Angle, gr.Offset, gr.Origin = ang, off, UV(ou * IN, ov * IN)
+            grids.append(gr)
+        fp.SetFillGrids(List[FillGrid](grids))
+        fpe = FillPatternElement.Create(doc, fp)
+    mat = _named(doc, Material, name)
+    if mat is None:
+        m0 = doc.GetElement(lays[li].MaterialId)
+        mat = m0.Duplicate(name) if m0 is not None else doc.GetElement(Material.Create(doc, name))
+    mat.SurfaceForegroundPatternId = fpe.Id
+    t = _unmarked(base.Duplicate(name))
+    cs.SetMaterialId(li, mat.Id)
+    t.SetCompoundStructure(cs)
+    return t
+
+
+def set_grid(doc, c, base, g, fr, notes):
+    """Give the ceiling the tile pattern that puts its grid where the lights and diffusers were laid out. Revit puts a grid
+    line on the middle of the ceiling and the 4 ft side along its longest edge: the pattern is turned and moved from
+    there, and what Revit then shows is read back."""
+    def use(t):
+        c.ChangeTypeId(t.Id)
+        doc.Regenerate()
+
+    made = []
+
+    def probe(turned):                              # where Revit puts that pattern's lines
+        name = u"{0} - grid {1}0, 0".format(CEILING_TYPE, u"turned, " if turned else u"")
+        if _named(doc, CeilingType, name) is None:
+            made.append(name)
+        use(grid_type(doc, base, turned, 0.0, 0.0))
+        return grid_lines(c, fr)
+
+    def tidy():                                     # the probes' types, patterns and materials nobody uses
+        for name in made:
+            t = _named(doc, CeilingType, name)
+            if t is None or c.GetTypeId() == t.Id:
+                continue
+            for e in (t, _named(doc, Material, name), FillPatternElement.GetFillPatternElementByName(
+                    doc, FillPatternTarget.Model, name)):
+                if e is not None:
+                    try:
+                        doc.Delete(e.Id)
+                    except Exception:
+                        pass
+    try:
+        _set_grid(doc, c, base, g, fr, notes, use, probe)
+    finally:
+        tidy()
+
+
+def _set_grid(doc, c, base, g, fr, notes, use, probe):
+    us, vs = probe(False)
+    if len(us) < 2 or len(vs) < 2:
+        raise Exception(u"Revit shows no grid on it")
+    turned = (abs((us[1] - us[0]) - GRID_LONG_IN) < 0.5) != g.long_u
+    if turned:
+        us, vs = probe(True)
+    du = (_phase(g.us, g.mu) - _phase(us, g.mu)) % g.mu
+    dv = (_phase(g.vs, g.mv) - _phase(vs, g.mv)) % g.mv
+    seen = set()
+    for a, b in ((du, dv), (dv, du)):
+        for sa in (1, -1):
+            for sb in (1, -1):
+                o = (round(sa * a, 1), round(sb * b, 1))
+                if o in seen:
+                    continue
+                seen.add(o)
+                st = SubTransaction(doc)
+                st.Start()
+                try:
+                    use(grid_type(doc, base, turned, o[0], o[1]))
+                    if grid_matches(c, fr, g):
+                        st.Commit()
+                        return
+                except Exception:
+                    pass
+                st.RollBack()
+    notes.append(u"Ceiling grid: Revit did not put it where the lights are - align it in Revit")
 
 
 def build_ceiling(doc, sc, fr, notes):
@@ -481,6 +637,10 @@ def build_ceiling(doc, sc, fr, notes):
         notes.append(u"No ceiling type in the project: ceiling skipped.")
         return None
     from commkitchen import layout as L
+    if L.ceiling_grid(sc.cfg, sc.W, sc.D) is None:            # a hard ceiling
+        hard = [t for t in FilteredElementCollector(doc).OfClass(CeilingType)
+                if any([w in _name(t).lower() for w in ("gwb", "gypsum", "drywall")])]
+        ct = hard[0] if hard else ct
     pts = [fr.pt(u, v) for u, v in L.outline(sc.cfg, sc.W, sc.D)]
     loop = CurveLoop()
     for a, b in zip(pts, pts[1:] + pts[:1]):
@@ -494,6 +654,12 @@ def build_ceiling(doc, sc, fr, notes):
             c.LookupParameter("Comments").Set(u"ODI Kitchen: washable, non-absorbent ceiling (FDA Food Code 6-201.11)")
         except Exception:
             pass
+        g = L.ceiling_grid(sc.cfg, sc.W, sc.D, sc.hood, sc.insts)
+        if g is not None:
+            try:
+                set_grid(doc, c, ct, g, fr, notes)
+            except Exception as ex:
+                notes.append(u"Ceiling grid not lined up with the lights: {0}".format(ex))
         return c
     except Exception as ex:
         notes.append(u"Ceiling not made: {0}".format(ex))

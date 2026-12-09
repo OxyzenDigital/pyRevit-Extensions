@@ -95,6 +95,7 @@ class Config(object):
         self.gas_meter_ft = C.GAS_METER_FT
         self.cooling = True               # kitchen rooftop unit + supply / return
         self.lights = True                # 2x4 LED troffers by the lumen method
+        self.ceiling_grid = "long"        # 2x4 lay-in grid, 4 ft side along the room's long side | across | none
         self.receptacles = True
         self.add_missing = True           # Update model: add what code requires and the room does not have
         self.roof_units = True            # exhaust fan, makeup air unit, rooftop unit
@@ -1102,12 +1103,8 @@ def add_companions(P, cfg, W, D):
     if hood is not None and cfg.ss_finish and not has("ss_panel"):
         add_ss_panels(P, cfg, W, D)
 
-    # ceiling (makeup air first; heat detector, cooling and lights in ceiling_layout)
-    if cfg.mua and cfg.mua_mode == "ceiling" and hood is not None and not has("mua"):
-        for (u, v) in mua_spots(cfg, W, D, hood):
-            P.insts.append(make("mua", "back", u, W, D, cfg, y0=v - 12.0))
-
-    if cfg.heat_det or cfg.cooling or cfg.lights:
+    # ceiling: makeup air diffusers, heat detector, cooling and lights
+    if cfg.heat_det or cfg.cooling or cfg.lights or (cfg.mua and cfg.mua_mode == "ceiling"):
         ceiling_layout(P, cfg, W, D, hood)
     if cfg.receptacles:
         place_receptacles(P, cfg, W, D)
@@ -1437,9 +1434,174 @@ def _spread(cands, n, first, apart):
     return got
 
 
+GRID_LONG, GRID_SHORT = 48.0, 24.0
+
+
+GRID_STEP, GRID_BORDER = 6.0, 6.0             # where the grid may be moved to; the narrowest border tile
+
+
+class Grid(object):
+    """The 2x4 lay-in ceiling grid. Revit lays it out with a grid line on the middle of the ceiling's extent and its 4 ft
+    side along the longest edge; the tool runs it along or across that and moves it (pu, pv from the middle, 6" steps).
+    us / vs: the grid lines across u / across v; mu / mv: tile size along u / v."""
+
+    def __init__(self, cfg, W, D, pu=0.0, pv=0.0):
+        self.W, self.D = float(W), float(D)
+        self.revit_u = W >= D                         # Revit runs the 4 ft side along the longest edge
+        self.long_u = self.revit_u if cfg.ceiling_grid != "across" else not self.revit_u
+        self.mu, self.mv = (GRID_LONG, GRID_SHORT) if self.long_u else (GRID_SHORT, GRID_LONG)
+        self.pu, self.us = pu % self.mu, self._lines(self.W, self.mu, pu)
+        self.pv, self.vs = pv % self.mv, self._lines(self.D, self.mv, pv)
+        self.out = notch(cfg, W, D)
+
+    @staticmethod
+    def _lines(n, m, p):
+        k = int(math.floor((n / 2.0 + p) / m))
+        first = n / 2.0 + p - k * m
+        out = []
+        x = first
+        while x < n - TOL:
+            if x > TOL:
+                out.append(x)
+            x += m
+        return out
+
+    def border(self):
+        """The narrowest border tile, across u and across v."""
+        bu = min(self.us[0], self.W - self.us[-1]) if self.us else self.W
+        bv = min(self.vs[0], self.D - self.vs[-1]) if self.vs else self.D
+        return bu, bv
+
+    def tiles(self):
+        """Whole tiles inside the kitchen, (u0, v0, u1, v1)."""
+        out = []
+        for a, b in zip(self.us, self.us[1:]):
+            for c, d in zip(self.vs, self.vs[1:]):
+                r = (a, c, b, d)
+                if self.out is None or not overlaps(r, self.out):
+                    out.append(r)
+        return out
+
+    def squares(self):
+        """24x24 halves of the whole tiles (where diffusers and grilles go)."""
+        out = []
+        for r in self.tiles():
+            if self.long_u:
+                m = (r[0] + r[2]) / 2.0
+                out += [(r[0], r[1], m, r[3]), (m, r[1], r[2], r[3])]
+            else:
+                m = (r[1] + r[3]) / 2.0
+                out += [(r[0], r[1], r[2], m), (r[0], m, r[2], r[3])]
+        return out
+
+    def on(self, body):
+        """Is the item in a tile or a square of the grid?"""
+        for r in self.tiles() + self.squares():
+            if all([abs(a - b) < 1.0 for a, b in zip(r, body)]):
+                return True
+        return False
+
+    def segments(self):
+        """The grid lines, clipped to the kitchen, for drawing: [((u, v), (u, v))]."""
+        out = []
+        for x in self.us:
+            for a, b in self._clip(x, True):
+                out.append(((x, a), (x, b)))
+        for y in self.vs:
+            for a, b in self._clip(y, False):
+                out.append(((a, y), (b, y)))
+        return out
+
+    def _clip(self, x, across_u):
+        n = self.D if across_u else self.W
+        o = self.out
+        if o is None or not (o[0] < x < o[2] if across_u else o[1] < x < o[3]):
+            return [(0.0, n)]
+        lo, hi = (o[1], o[3]) if across_u else (o[0], o[2])
+        return [s for s in ((0.0, lo), (hi, n)) if s[1] - s[0] > TOL]
+
+
+_GRIDS = {}
+GRID_KEYS = ("light", "sup_diff", "ret_grille", "mua")      # what goes in the tiles of the grid
+
+
+def _hood_zone(hood):
+    return None if hood is None else (hood.body[0] - 6.0, hood.body[1], hood.body[2] + 6.0, hood.body[3] + 6.0)
+
+
+def grid_choices(cfg, W, D, hood=None, insts=()):
+    """The grid positions to try, best first: every item already in the ceiling in a tile, border tiles 6" or wider, as
+    many whole tiles clear of the hood as the lights and diffusers need, then the widest border tiles."""
+    if getattr(cfg, "ceiling_grid", "long") == "none":
+        return []
+    hb = _hood_zone(hood)
+    have = [i.body for i in insts if i.key in GRID_KEYS]
+    key = (cfg.ceiling_grid, cfg.shape, repr(notch(cfg, W, D)), round(W, 2), round(D, 2),
+           hb and tuple([round(x, 1) for x in hb]), tuple([tuple([round(x, 1) for x in b]) for b in have]),
+           cfg.lights, cfg.cooling, cfg.mua, cfg.mua_mode)
+    got = _GRIDS.get(key)
+    if got is None:
+        from commkitchen import rules as R
+        need = (R.light_calc(cfg, W, D)["n"] if cfg.lights else 0) + (3 if cfg.cooling else 0) + \
+            (2 if cfg.mua and cfg.mua_mode == "ceiling" else 0) + 1
+        g0 = Grid(cfg, W, D)
+        ranked = []
+        for i in range(int(g0.mu / GRID_STEP)):
+            for j in range(int(g0.mv / GRID_STEP)):
+                g = Grid(cfg, W, D, i * GRID_STEP, j * GRID_STEP)
+                b = min(g.border())
+                free = len([t for t in g.tiles() if hb is None or not overlaps(t, hb)])
+                on = len([x for x in have if g.on(x)]) if have else 0
+                ranked.append(((on, b >= GRID_BORDER - TOL, min(free, need), b, free, -i - j), g.pu, g.pv))
+        ranked.sort(reverse=True)
+        got = [(pu, pv) for _s, pu, pv in ranked]
+        if len(_GRIDS) > 2000:
+            _GRIDS.clear()
+        _GRIDS[key] = got
+    return [Grid(cfg, W, D, pu, pv) for pu, pv in got]
+
+
+def ceiling_grid(cfg, W, D, hood=None, insts=()):
+    """The kitchen's lay-in grid, or None (a hard ceiling). With the items of a kitchen: the grid they are in."""
+    have = [i for i in insts if i.key in GRID_KEYS]
+    if have and getattr(cfg, "ceiling_grid", "long") != "none":
+        k = (cfg.ceiling_grid, round(W, 2), round(D, 2), repr(notch(cfg, W, D)),
+             tuple([tuple([round(x, 1) for x in i.body]) for i in have]))
+        got = _GRIDS.get(k)
+        if got is not None:
+            return Grid(cfg, W, D, got[0], got[1])
+    gs = grid_choices(cfg, W, D, hood, insts)
+    if not gs:
+        return None
+    return gs[0]
+
+
+def remember_grid(cfg, W, D, insts, g):
+    """The grid the ceiling was laid out on, for whoever asks with these items."""
+    have = [i for i in insts if i.key in GRID_KEYS]
+    if g is not None and have:
+        k = (cfg.ceiling_grid, round(W, 2), round(D, 2), repr(notch(cfg, W, D)),
+             tuple([tuple([round(x, 1) for x in i.body]) for i in have]))
+        _GRIDS[k] = (g.pu, g.pv)
+
+
+def _cells(rects, w, d, blocked, apart=(), gap=0.0):
+    """Centres of the rects that hold a w x d item clear of the blocked ones (it may touch them) and `gap` clear of the
+    `apart` ones."""
+    got = []
+    for r in rects:
+        cu, cv = (r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0
+        b = (cu - w / 2.0, cv - d / 2.0, cu + w / 2.0, cv + d / 2.0)
+        g = (b[0] - gap, b[1] - gap, b[2] + gap, b[3] + gap)
+        if not hits_any(b, blocked, 0.5) and not hits_any(g, apart, 0.5):
+            got.append((cu, cv))
+    return got
+
+
 def ceiling_layout(P, cfg, W, D, hood):
     """Ceiling, in order of need: heat detector, 2x4 LED troffers (50 fc, FDA 6-303.11), cooling supply diffusers,
-    return grille - clear of the hood, the makeup air diffusers and each other (adjacent ceiling tiles allowed)."""
+    return grille - clear of the hood, the makeup air diffusers and each other (adjacent ceiling tiles allowed). With a
+    lay-in grid they go in its tiles: the few best grid positions are tried and the one where most fit is kept."""
     from commkitchen import rules as R
     blocked = [i.body for i in P.insts if i.eq.mount == C.CEILING]
     out = notch(cfg, W, D)
@@ -1448,27 +1610,49 @@ def ceiling_layout(P, cfg, W, D, hood):
     if hood is not None:
         h = hood.body
         blocked.append((h[0] - 6.0, h[1], h[2] + 6.0, h[3] + 6.0))
+    terms = [i.body for i in P.insts if i.key in ("sup_diff", "ret_grille", "mua")]
+    grids = grid_choices(cfg, W, D, hood, P.insts) or [None]
+    cur = [grids[0]]
 
     def add(key, uv, label=None):
-        e = C.EQUIP[key]
-        it = make(key, "back", uv[0], W, D, cfg, y0=uv[1] - e.d / 2.0)
+        e, grid = C.EQUIP[key], cur[0]
+        if grid is not None and e.w != e.d and not grid.long_u:      # a 2x4 turned to the grid
+            it = S.Inst(e, "left", uv[1], W, D, aisle=cfg.aisle, y0=uv[0] - e.d / 2.0)
+        else:
+            it = make(key, "back", uv[0], W, D, cfg, y0=uv[1] - e.d / 2.0)
         it.label = label
         P.insts.append(it)
         blocked.append(it.body)
+        if key in ("sup_diff", "ret_grille", "mua"):
+            terms.append(it.body)
         return it
 
     have = lambda k: any(i.key == k for i in P.insts)
-    if cfg.heat_det and not have("heat_det"):
-        sp = _free_spots(W, D, 6.0, 6.0, blocked, gap=0.5)
-        hc = (hood.along, hood.d + 24.0) if hood is not None else (W / 2.0, D / 2.0)
-        if sp:
-            add("heat_det", min(sp, key=lambda c: (c[0] - hc[0]) ** 2 + (c[1] - hc[1]) ** 2))
     lc = R.light_calc(cfg, W, D)
     cool = R.cooling_calc(cfg, P.insts, W, D, None if have("light") or not cfg.lights else lc["n"])
     lit, cooled = not cfg.lights or have("light"), not cfg.cooling or have("sup_diff") or have("ret_grille")
+    heat = cfg.heat_det and not have("heat_det")
+    ceil_mua = cfg.mua and cfg.mua_mode == "ceiling" and hood is not None and not have("mua")
+
+    def makeup():
+        got, n = mua_spots(cfg, W, D, hood, cur[0], blocked)
+        for uv in got:
+            add("mua", uv)
+        return n - len(got)
+
+    def detector():
+        grid = cur[0]
+        sp = _free_spots(W, D, 6.0, 6.0, blocked, gap=0.5) if grid is None else \
+            _cells(grid.squares(), 6.0, 6.0, blocked)
+        hc = (hood.along, hood.d + 24.0) if hood is not None else (W / 2.0, D / 2.0)
+        if sp:
+            add("heat_det", min(sp, key=lambda c: (c[0] - hc[0]) ** 2 + (c[1] - hc[1]) ** 2))
+        return 0 if sp else 1
 
     def lights():
-        sp = _free_spots(W, D, 48.0, 24.0, blocked, margin=6.0, gap=0.5)
+        grid = cur[0]
+        sp = _free_spots(W, D, 48.0, 24.0, blocked, margin=6.0, gap=0.5) if grid is None else \
+            _cells(grid.tiles(), grid.mu, grid.mv, blocked)
         best = []
         for apart in (72.0, 54.0, 36.0, 24.0):
             got = _spread(sp, lc["n"], (W / 2.0, D / 2.0), apart)
@@ -1485,7 +1669,10 @@ def ceiling_layout(P, cfg, W, D, hood):
 
     def cooling():
         # the return grilles first (any free tile away from the hood), then the supplies spread over the rest
-        sp = _free_spots(W, D, 24.0, 24.0, blocked, margin=3.0, gap=0.5)
+        grid = cur[0]
+        squares = lambda: _free_spots(W, D, 24.0, 24.0, blocked, margin=3.0, gap=0.5) if grid is None else \
+            _cells(grid.squares(), 24.0, 24.0, blocked, terms, 6.0)     # not beside another: ducts come down there
+        sp = squares()
         short = cool["returns"]
         if sp:
             hc = ((hood.body[0] + hood.body[2]) / 2.0, 0.0) if hood is not None else (0.0, 0.0)
@@ -1500,7 +1687,7 @@ def ceiling_layout(P, cfg, W, D, hood):
         n = cool["supplies"]
         sd = []
         for apart_hood in (C.MUA_MIN_FROM_HOOD, 48.0, 24.0, -12.0):     # keep supply air off the hood when it fits
-            sp = [c for c in _free_spots(W, D, 24.0, 24.0, blocked, margin=3.0, gap=0.5)
+            sp = [c for c in squares()
                   if all(pt_rect_dist(c, b) >= apart_hood + 12.0 - TOL for b in far)]
             for apart in (72.0, 48.0, 30.0):
                 got = _spread(sp, n, (W / 2.0, D / 2.0), apart)
@@ -1517,16 +1704,22 @@ def ceiling_layout(P, cfg, W, D, hood):
         return short + n - len(sd)
 
     steps = ([] if lit else [lights]) + ([] if cooled else [cooling])
-    ni, nn, nb, tries = len(P.insts), len(P.notes), len(blocked), []
-    for order in (steps, steps[::-1]):         # the lights first; the diffusers first when they do not all fit then
-        short = sum([fn() for fn in order])
-        tries.append((short, len(tries), P.insts[ni:], P.notes[nn:]))
-        del P.insts[ni:], P.notes[nn:], blocked[nb:]
-        if not short:
-            break
+    first = ([makeup] if ceil_mua else []) + ([detector] if heat else [])
+    ni, nn, nb, nt, tries = len(P.insts), len(P.notes), len(blocked), len(terms), []
+    for gi, g in enumerate(grids):
+        cur[0] = g
+        for order in (steps, steps[::-1]):     # the lights first; the diffusers first when they do not all fit then
+            short = sum([fn() for fn in first + order])
+            tries.append((short, len(tries), P.insts[ni:], P.notes[nn:], g))
+            del P.insts[ni:], P.notes[nn:], blocked[nb:], terms[nt:]
+            if not short or len(steps) < 2:
+                break
+        if not tries[-1][0]:
+            break                              # all of them in
     best = min(tries, key=lambda t: t[:2])
     P.insts += best[2]
     P.notes += best[3]
+    remember_grid(cfg, W, D, P.insts, best[4])
 
 
 def hard_wired(cfg, key):
@@ -1710,7 +1903,7 @@ def mua_cfm(cfg, scene_or_insts):
     return R.hood_calc(cfg, scene_or_insts)["mua_cfm"]
 
 
-def mua_spots(cfg, W, D, hood):
+def mua_spots(cfg, W, D, hood, grid=None, blocked=()):
     """Ceiling diffuser centres: as close to the hood as allowed (6 ft+ from it), 6 ft apart (4 ft when that
     does not fit them all), inside the room."""
     from commkitchen import rules as R
@@ -1718,16 +1911,22 @@ def mua_spots(cfg, W, D, hood):
     n = max(1, int(math.ceil(calc["mua_cfm"] / C.MUA_DIFFUSER_CFM - 1e-9)))
     cands = []
     gone = notch(cfg, W, D)
-    v = 12.0
-    while v <= D - 12.0 + TOL:
-        u = 12.0
-        while u <= W - 12.0 + TOL:
-            r = (u - 12.0, v - 12.0, u + 12.0, v + 12.0)
-            d = rect_dist(r, hood.body)
-            if d >= C.MUA_MIN_FROM_HOOD - TOL and not (gone and overlaps(r, gone)):
-                cands.append((d, abs(u - hood.along), u, v))
-            u += 6.0
-        v += 6.0
+    spots = []
+    if grid is not None:
+        spots = [((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0) for r in grid.squares()]
+    else:
+        v = 12.0
+        while v <= D - 12.0 + TOL:
+            u = 12.0
+            while u <= W - 12.0 + TOL:
+                spots.append((u, v))
+                u += 6.0
+            v += 6.0
+    for u, v in spots:
+        r = (u - 12.0, v - 12.0, u + 12.0, v + 12.0)
+        d = rect_dist(r, hood.body)
+        if d >= C.MUA_MIN_FROM_HOOD - TOL and not (gone and overlaps(r, gone)) and not hits_any(r, blocked, 0.5):
+            cands.append((d, abs(u - hood.along), u, v))
     cands.sort()
     out = []
     for gap in (72.0, 48.0):                   # 6 ft apart if they fit, else on a 4 ft ceiling grid
@@ -1741,8 +1940,8 @@ def mua_spots(cfg, W, D, hood):
             if ok:
                 out.append((u, v))
                 if len(out) >= n:
-                    return out
-    return out
+                    return out, n
+    return out, n
 
 
 # ---------------------------------------------------------------------------
