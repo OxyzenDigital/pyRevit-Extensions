@@ -12,6 +12,10 @@ Identification (project parameters, bound to the model categories in ITEM_CATEGO
 ODI Restroom ID      which restroom an element belongs to (ADA Restroom): one ID per placed room, on everything
                      the tool placed there - bound to walls, floors, ceilings, pipes and Rooms too.
 
+ODI Unit ID, ODI Unit   which placed unit (a walk-in cooler, a kitchen, a restroom) an element belongs to and that
+                     unit's name: on everything the tool placed for it, pipes included, so a unit that is not a
+                     Revit group can still be filtered, scheduled and selected as one (unit_elements, select_unit).
+
 Clearance zone parameters (in the 'ODI - Clearance Zone' family, see clearance.py): CLEARANCE_PARAMS.
 
 The definition file is ODI_SharedParameters.txt next to this module; it is (re)written from DEFS when a
@@ -28,6 +32,8 @@ ITEM_SOURCE = "ODI Item Source"
 ITEM_PARENT = "ODI Item Parent"
 ITEM_OFFSET = "ODI Item Offset"
 RESTROOM_ID = "ODI Restroom ID"
+UNIT_ID = "ODI Unit ID"
+UNIT_NAME = "ODI Unit"
 FAMILY_ITEM = "ODI Family Item"          # type parameter in a family prepared as the ODI standard: what it is
 
 CL_NAME = "ODI Clearance Name"
@@ -57,6 +63,10 @@ DEFS = {
                   "Where it sat from its parent when placed: dx, dy, dz (in), turn (deg) in the parent's axes."),
     RESTROOM_ID: ("text", "5f0e6c1b-94d7-4c2a-8a3e-7d1b2c90e4f6",
                   "The restroom the element belongs to (one ID per room placed by ADA Restroom)."),
+    UNIT_ID: ("text", "7314b2a0-a72f-4e20-a3c5-d39aa33466a6",
+              "The placed unit the element belongs to: one ID per walk-in cooler, kitchen or restroom."),
+    UNIT_NAME: ("text", "0a82ea36-767a-471a-ba90-3a53143add6c",
+                "Name of the placed unit the element belongs to."),
     FAMILY_ITEM: ("text", "c7a1d9e2-3b58-4f60-9d17-52e8b04f6ac3",
                   "What this family is for the ODI tools (wc, lav, soap...): set by Prepare Family."),
     CL_NAME: ("text", "eaadf05d-8188-40db-8e48-446808173496", "Clearance name, e.g. Work aisle 42 in."),
@@ -78,6 +88,11 @@ DEFS = {
 }
 
 ITEM_PARAMS = [ITEM_KEY, ITEM_SOURCE, ITEM_PARENT, ITEM_OFFSET]
+UNIT_PARAMS = [UNIT_ID, UNIT_NAME]
+UNIT_EXTRA = ["OST_Walls", "OST_Floors", "OST_Ceilings", "OST_Roofs", "OST_PipeCurves", "OST_PipeFitting",
+              "OST_PipeInsulations", "OST_FlexPipeCurves", "OST_DuctCurves", "OST_DuctFitting", "OST_DuctAccessory",
+              "OST_DuctInsulations", "OST_FlexDuctCurves", "OST_Conduit", "OST_ConduitFitting", "OST_Rooms",
+              "OST_CurtainWallPanels", "OST_Columns", "OST_DataDevices", "OST_CommunicationDevices"]
 
 CLEARANCE_PARAMS = [CL_NAME, CL_KIND, CL_OWNER, CL_OWNER_KEY, CL_OWNER_ID, CL_CODE, CL_STATUS, ITEM_SOURCE,
                     CL_WIDTH, CL_DEPTH, CL_HEIGHT, CL_ROUND, CL_AREA, CL_VOLUME, CL_LINK]
@@ -218,6 +233,48 @@ def bind_params(doc, app, names, cats):
         if t is not None and t.HasStarted() and not t.HasEnded():
             t.RollBack()
         raise
+
+
+def ensure_unit_params(doc, app):
+    """Bind ODI Unit ID and ODI Unit to everything a tool builds a unit from (see bind_params)."""
+    return bind_params(doc, app, UNIT_PARAMS, item_categories(doc, UNIT_EXTRA))
+
+
+def stamp_unit(elem, unit_id, name=None):
+    """Mark an element as part of a unit."""
+    ok = set_value(elem, UNIT_ID, unit_id)
+    if name is not None:
+        set_value(elem, UNIT_NAME, name)
+    return ok
+
+
+def unit_elements(doc, unit_id):
+    """Every element marked with this unit id (a parameter filter: quick in big models)."""
+    from Autodesk.Revit.DB import (ElementParameterFilter, FilteredElementCollector, ParameterFilterRuleFactory,
+                                   SharedParameterElement)
+    sp = SharedParameterElement.Lookup(doc, guid(UNIT_ID))
+    if sp is None or not unit_id:
+        return []
+    try:
+        rule = ParameterFilterRuleFactory.CreateEqualsRule(sp.Id, unit_id)
+    except TypeError:                                   # before Revit 2023
+        rule = ParameterFilterRuleFactory.CreateEqualsRule(sp.Id, unit_id, True)
+    col = FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(ElementParameterFilter(rule))
+    return [e for e in col if get_text(e, UNIT_ID) == unit_id]
+
+
+def select_unit(uidoc, unit_id, more=()):
+    """Select the whole unit (more: ids of parts that cannot carry the parameter). Returns how many."""
+    from System.Collections.Generic import List
+    from Autodesk.Revit.DB import ElementId
+    ids = List[ElementId]()
+    for e in unit_elements(uidoc.Document, unit_id):
+        ids.Add(e.Id)
+    for i in more:
+        if not ids.Contains(i):
+            ids.Add(i)
+    uidoc.Selection.SetElementIds(ids)
+    return ids.Count
 
 
 def get_text(elem, name):

@@ -26,6 +26,26 @@ key = P.get_text(elem, P.ITEM_KEY)
 All definitions live in `ODI_SharedParameters.txt` (group `ODI`, fixed GUIDs). Load that file in Revit
 (Manage > Shared Parameters) to put these parameters on a tag label or in a schedule by hand.
 
+## Placing a space in the model (`placing.py`)
+
+Every tool that lays out a space asks where it goes in the same way:
+
+1. **A room.** Selected before the tool starts, or picked. The tool reads its size and fits the layout to it.
+2. **No room: a line and a side.** The insertion point, a second point along the line (both with Revit's snaps), then the
+   side the space is on. The line follows the wall it is drawn on, or the view's horizontal and vertical when it is within
+   4 degrees, and the space starts at the wall's face.
+
+```python
+from odishared import placing
+room = placing.selected_room(uidoc) or placing.pick_room(uidoc, u"kitchen")      # Esc: None
+if room is None:
+    b = placing.pick_base(uidoc, u"kitchen", u"hood wall")      # Esc: OperationCanceledException
+    origin, U, V = b.frame(length_ft)                           # right-handed, never mirrored
+```
+
+`placing.base(p, q, side, walls, axes)` is the same without the picks. Revit's API shows the snaps but not the rubber-band
+line that Detail Line draws.
+
 ## Clearance zones (`clearance.py`)
 
 `ODI - Clearance Zone` is the one family every ODI tool uses for clearances. It is an unhosted, level-based Generic

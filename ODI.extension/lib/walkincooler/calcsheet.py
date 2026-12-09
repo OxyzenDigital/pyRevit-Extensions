@@ -64,8 +64,13 @@ def _conditions(d, sel, refrigerant):
     bt, prod = d.bt, C.PRODUCTS[d.product]
     t.add(u"Box", u"{0}, {1:.0f} °F design, food at {2:.0f} °F or below".format(bt.label, float(bt.design_f),
                                                                               float(bt.max_f)))
-    t.add(u"Inside size (W x D x H)", u"{0} x {1} x {2}, {3:,.0f} ft² floor, {4:,.0f} ft³".format(
-        _ft(d.width_ft), _ft(d.depth_ft), _ft(d.height_ft), d.floor_area, d.volume))
+    if d.wings:
+        t.add(u"Inside size", u"L: wings {0}, {1} high, {2:,.0f} ft² floor, {3:,.0f} ft³".format(
+            u" and ".join(u"{0} x {1}".format(_ft(w.length), _ft(w.depth)) for w in d.wings), _ft(d.height_ft),
+            d.floor_area, d.volume))
+    else:
+        t.add(u"Inside size (W x D x H)", u"{0} x {1} x {2}, {3:,.0f} ft² floor, {4:,.0f} ft³".format(
+            _ft(d.width_ft), _ft(d.depth_ft), _ft(d.height_ft), d.floor_area, d.volume))
     t.add(u"Panels", u"{0:g}\" insulated, R {1:g} used for the load".format(float(d.panel_in), float(panel.r_design)))
     t.add(u"Floor", u"Insulated as the panels" if d.floor_insulated else
           u"Not insulated, R {0:g}".format(float(d.uninsulated_floor_r)))
@@ -142,11 +147,23 @@ def _checks(findings):
     return t
 
 
-def tables(d, sel, elec, findings, refrigerant, nets=()):
+def _panels(pieces):
+    from walkincooler import panels as PN
+    t = Table(u"INSULATED PANELS TO ORDER", [Col(u"Piece", 4.4), Col(u"Size", 3.0), Col(u"Qty", 0.8, 0), Col(u"", 2.3)], 0)
+    for p in pieces:
+        t.add(p.kind, PN.size_text(p), p.qty, u"standard" if p.standard else u"cut to size")
+    std, cut = PN.totals(pieces)
+    t.add(u"Total", u"{0} standard, {1} cut to size".format(std, cut), std + cut, None, bold=True)
+    return t
+
+
+def tables(d, sel, elec, findings, refrigerant, nets=(), panels=()):
     """[Table] for a loadcalc.BoxDesign, its Selection, electrical result and code findings."""
     out = [_conditions(d, sel, refrigerant)] + _load(d, sel.load) + [_equipment(d, sel)]
     if nets:
         out.append(_pipes(nets))
+    if panels:
+        out.append(_panels(panels))
     return out + [_circuits(elec), _checks(findings)]
 
 

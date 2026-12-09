@@ -10,7 +10,10 @@ ODI - Air-Cooled Condensing Unit (Mechanical Equipment, work-plane based; hosted
 
 Each has one balanced power connector whose Apparent Power, Voltage and Number of Poles follow type parameters,
 so every catalog model is a type with its own nameplate-style load (TYP values from walkincooler.catalog).
-The unit cooler also has a 3/4" drain outlet with a pipe connector, flush in the middle of its back.
+The unit cooler also has a 3/4" drain outlet with a pipe connector, flush in the middle of its back, and two refrigerant
+connections (suction and liquid) 3" either side of it. The condensing unit stands on a roof curb (Curb Height) and has
+its two refrigerant connections facing down inside the curb, where the lines come through the roof. A refrigerant
+connection is not tied to suction or liquid: the pipe that ends on it gives it its system.
 """
 
 from Autodesk.Revit.DB import (
@@ -179,6 +182,28 @@ def _drain_outlet(fdoc, fm, sp):
     con.get_Parameter(BuiltInParameter.CONNECTOR_RADIUS).Set(h)
 
 
+PORT_X = 3.0 * IN               # refrigerant connections either side of the centre line
+PORT_R = 0.25 * IN              # their radius until a pipe is connected
+PORT_DROP = 2.0 * IN            # condensing unit: the connections are this far below the top of the curb
+CURB_IN = 14.0                  # roof curb height (8" above the finished roof is the least)
+CURB_PARAM = "Curb Height"
+VERSION_PARAM = "Line Connection Top"   # a family without it was built before the refrigerant connections
+
+
+def _port(fdoc, fm, sp, x, y0, y1, z_names, z_formulas, normal):
+    """A small block with a pipe connector on its face toward `normal`; its two heights follow the formulas."""
+    block = fdoc.FamilyCreate.NewExtrusion(True, _cf._rect_profile(x - PORT_R, y0, x + PORT_R, y1), sp, 2 * PORT_R)
+    for name, bip, formula in zip(z_names, (BuiltInParameter.EXTRUSION_START_PARAM, BuiltInParameter.EXTRUSION_END_PARAM),
+                                  z_formulas):
+        p = fm.get_Parameter(name) or fm.AddParameter(name, GroupTypeId.Geometry, SpecTypeId.Length, False)
+        fm.SetFormula(p, formula)
+        fm.AssociateElementParameterToFamilyParameter(block.get_Parameter(bip), p)
+    fdoc.Regenerate()
+    con = ConnectorElement.CreatePipeConnector(fdoc, PipeSystemType.OtherPipe, face_with_normal(block, normal).Reference)
+    con.get_Parameter(BuiltInParameter.CONNECTOR_RADIUS).Set(PORT_R)
+    return con
+
+
 def build_unit_cooler_document(app, seed=None):
     from walkincooler import catalog as C
     seed = seed or C.EVAPORATORS[0]
@@ -226,6 +251,10 @@ def build_unit_cooler_document(app, seed=None):
         if missing:
             raise Exception("Unit cooler connector: could not link " + ", ".join(missing))
         _drain_outlet(fdoc, fm, sp)
+        for x in (-PORT_X, PORT_X):                             # 0.4 of the height below the ceiling
+            _port(fdoc, fm, sp, x, 0.0, 2 * PORT_R, ("Line Connection Top", "Line Connection Bottom"),
+                  ("Height * 0.4 - {0:.6f}'".format(PORT_R), "Height * 0.4 + {0:.6f}'".format(PORT_R)),
+                  XYZ(0.0, -1.0, 0.0))
         t.Commit()
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:
@@ -288,8 +317,12 @@ def build_condensing_unit_document(app, seed=None, voltage_key=None):
         P["Service Clearance"] = fm.AddParameter("Service Clearance", G.Mechanical, SpecTypeId.Length, False)
         P.update(add_power_parameters(fm))
         P["Material"] = fm.AddParameter("Cabinet Material", G.Materials, SpecTypeId.Reference.Material, False)
+        P["Curb"] = fm.AddParameter(CURB_PARAM, G.Geometry, SpecTypeId.Length, False)
+        P["Top"] = fm.AddParameter("Top Above Roof", G.Geometry, SpecTypeId.Length, False)
         fm.NewType(condensing_unit_type_name(seed, voltage_key))
         _cu_apply(fm, P, seed, voltage_key)
+        fm.Set(P["Curb"], CURB_IN * IN)
+        fm.SetFormula(P["Top"], "Curb Height + Height")
         fm.Set(P["Material"], _material(fdoc, "Condensing Unit - Gray Steel", (165, 170, 176)).Id)
 
         view = _cf._plan_view(fdoc)
@@ -312,12 +345,26 @@ def build_condensing_unit_document(app, seed=None, voltage_key=None):
         fdoc.Regenerate()
         _cf._lock_faces(fdoc, view, body, {"x": [(left, -W / 2), (right, W / 2)],
                                            "y": [(front, -D / 2), (rear, D / 2)]})
+        fm.AssociateElementParameterToFamilyParameter(body.get_Parameter(BuiltInParameter.EXTRUSION_START_PARAM),
+                                                      P["Curb"])
         fm.AssociateElementParameterToFamilyParameter(body.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM),
-                                                      P["Height"])
+                                                      P["Top"])
         fm.AssociateElementParameterToFamilyParameter(body.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM),
                                                       P["Material"])
+        # the roof curb under it (the lines come up inside it)
+        curb = fdoc.FamilyCreate.NewExtrusion(True, _cf._rect_profile(-W / 2, -D / 2, W / 2, D / 2), sp, CURB_IN * IN)
         fdoc.Regenerate()
-        face = face_with_normal(body, XYZ(0.0, 0.0, -1.0))     # underside, on the roof
+        _cf._lock_faces(fdoc, view, curb, {"x": [(left, -W / 2), (right, W / 2)],
+                                           "y": [(front, -D / 2), (rear, D / 2)]})
+        fm.AssociateElementParameterToFamilyParameter(curb.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM),
+                                                      P["Curb"])
+        curb.get_Parameter(BuiltInParameter.MATERIAL_ID_PARAM).Set(
+            _material(fdoc, "Roof Curb - Galvanized Steel", (150, 154, 158)).Id)
+        for x in (-PORT_X, PORT_X):                             # down, inside the curb
+            _port(fdoc, fm, sp, x, -PORT_R, PORT_R, ("Line Connection Bottom", "Line Connection Top"),
+                  ("Curb Height - {0:.6f}'".format(PORT_DROP), "Curb Height"), XYZ(0.0, 0.0, -1.0))
+        fdoc.Regenerate()
+        face = face_with_normal(body, XYZ(0.0, 0.0, -1.0))     # underside, on the curb
         missing = add_power_connector(fdoc, fm, face, P) if face is not None else ["connector"]
         if missing:
             raise Exception("Condensing unit connector: could not link " + ", ".join(missing))
@@ -338,9 +385,57 @@ def ensure_families(doc, app, resources_dir):
     out = {}
     for name, fn in ((UNIT_COOLER_FAMILY, build_unit_cooler_document),
                      (CONDENSING_UNIT_FAMILY, build_condensing_unit_document)):
-        _fam, how = _cf.ensure_built_family(doc, app, resources_dir, name, fn)
+        fam, how = _cf.ensure_built_family(doc, app, resources_dir, name, fn)
+        if fam is not None and not _current(doc, fam):
+            how = _rebuild(doc, app, resources_dir, name, fn)
         out[name] = how
     return out
+
+
+def _current(doc, fam):
+    """The family has the curb and the refrigerant connections (built by this version)."""
+    for sid in fam.GetFamilySymbolIds():
+        return doc.GetElement(sid).LookupParameter(VERSION_PARAM) is not None
+    return True
+
+
+def _rebuild(doc, app, resources_dir, name, fn):
+    """Build the family again and load it over the old one: the types and the placed units stay."""
+    import os
+    from Autodesk.Revit.DB import SaveAsOptions
+    fdoc = fn(app)
+    how = "rebuilt (curb and pipe connections added)"
+    try:
+        if resources_dir:
+            try:
+                opts = SaveAsOptions()
+                opts.OverwriteExistingFile = True
+                fdoc.SaveAs(os.path.join(resources_dir, name + ".rfa"), opts)
+            except Exception:
+                how += ", not saved"
+        title = os.path.splitext(fdoc.Title)[0]
+        fdoc.LoadFamily(doc, _cf._OverwriteLoadOptions())
+    finally:
+        fdoc.Close(False)
+    new = _cf.find_family_named(doc, title) if title != name else None
+    if new is not None:
+        # it could not be saved under its name, so it came in beside the old one: take the old one's place when
+        # nothing of the old one is placed yet
+        from Autodesk.Revit.DB import FamilyInstance
+        old = _cf.find_family_named(doc, name)
+        used = old is not None and any(i.Symbol.Family.Id == old.Id
+                                       for i in FilteredElementCollector(doc).OfClass(FamilyInstance))
+        t = Transaction(doc, "Replace " + name)
+        t.Start()
+        if used:
+            doc.Delete(new.Id)
+            how = "kept as it is (the new version could not be saved; units of the old one are placed)"
+        else:
+            if old is not None:
+                doc.Delete(old.Id)
+            new.Name = name
+        t.Commit()
+    return how
 
 
 def _type(doc, family_name, type_name):
@@ -408,6 +503,9 @@ def condensing_unit_type(doc, cu, voltage_key, refrigerant=None):
     _set(sym, "MCA", internal(mca, UnitTypeId.Amperes))
     _set(sym, "MOCP", internal(mocp, UnitTypeId.Amperes))
     _set(sym, "Service Clearance", cu.clear_service_in * IN)
+    p = sym.LookupParameter(CURB_PARAM)
+    if p is not None and not p.IsReadOnly and p.AsDouble() < 4.0 * IN:
+        p.Set(CURB_IN * IN)
     _set_power(sym, va, volts, poles)
     for bip, val in ((BuiltInParameter.ALL_MODEL_MODEL, cu.model),
                      (BuiltInParameter.ALL_MODEL_DESCRIPTION, cu_description(cu, voltage_key, refrigerant))):

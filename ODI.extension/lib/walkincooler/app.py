@@ -7,8 +7,14 @@
              Electrical, Code checks. Every change re-runs the engine (loadcalc, electrical, rules) and the plan.
   Check      the placed cooler read back from the model (reader.py): its items where they stand, the equipment
              installed, code checks, pipes and clearances; it follows the selection and every change in Revit.
-  Place      picks the front-left exterior corner and builds the group; with a placed cooler selected when the window
-             opens (or right after placing), the button updates that cooler in place.
+  Room       a picked Room and its reference wall (roomread.py, roomfit.py): the cooler is fitted to it with the space
+             people need, again after every change in the model; room walls move only when allowed, on Place.
+  Units      a placed cooler is never a Revit group: its parts carry ODI Unit ID (Select unit selects them all), a
+             copy becomes a unit of its own, parts the user moved stay on Update and deleted ones are made again.
+             While a placed cooler is edited, changes that leave its size alone go to the model at once.
+  Place      builds in the room, or along a line the user draws for the back wall (odishared/placing.py), and groups the
+             cooler; with a placed cooler selected when the window opens (or right after placing), the button updates that
+             cooler in place. With a room selected when the window opens, the cooler is fitted to it.
 
 Revit work (picks, transactions, reading the selection) runs in Revit's API context (execute_in_revit_context).
 The design settings are stored with the placed cooler and read back when it is edited. (Revit / IronPython.)"""
@@ -34,7 +40,8 @@ from System.Windows.Media import SolidColorBrush
 from System.Windows.Media import Color as WColor
 from System.Windows.Threading import DispatcherTimer
 
-from Autodesk.Revit.DB import ElementId
+from Autodesk.Revit.DB import ElementId, TransactionGroup
+from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.UI import TaskDialog
 
 from pyrevit import forms, script, HOST_APP
@@ -51,8 +58,12 @@ from walkincooler import catalog as C
 from walkincooler import electrical as E
 from walkincooler import layout as LY
 from walkincooler import loadcalc as LC
+from walkincooler import panels as PN
 from walkincooler import planview as PV
 from walkincooler import reader as RD
+from walkincooler import roomfit as RO
+from walkincooler import roomread as RR
+from walkincooler import shape as SH
 from walkincooler import rules as R
 from walkincooler.viewmodel import format_feet_inches
 
@@ -68,7 +79,10 @@ LEGEND = {False: u"Plan, seen from the sales floor. Click an item for its proper
                  u"and its air throw.",
           True: u"The cooler as it stands in the model. Click an item to select it in Revit. Dashed purple: condensing "
                 u"unit on the roof. Pipes: blue suction, brown liquid, green condensate."}
-FIX_KEYS = ("panel_in", "refrigerant", "safety", "max_evaporators", "floor_insulated", "box_lights")
+FIX_KEYS = ("panel_in", "refrigerant", "safety", "max_evaporators", "floor_insulated", "box_lights",
+            "move_walls", "fit_room", "front_in", "entry_in", "minimums", "entry_side", "ref", "doors", "depth",
+            "turn", "entry_end", "doors2", "depth2", "add_missing", "share", "enter")
+SIZE_KEYS = ("Shape", "Turn", "DoorsFace", "EntryEnd", "DoorCount", "DoorCount2", "ClearDepthFt", "ClearDepth2Ft")
 
 
 def brush(hexstr):
@@ -116,8 +130,36 @@ def _eid(i):
         return ElementId(int(i))
 
 
+class VMO(object):
+    """An entry of a list filled by the window."""
+
+    def __init__(self, label):
+        self.Label = label
+
+
 def _btuh(x):
     return u"{0:,.0f} Btu/h".format(x)
+
+
+def _ft(x):
+    return "{0:.4f}".format(x).rstrip("0").rstrip(".")
+
+
+def _panel_order(vm):
+    """panels.takeoff for the window's settings ([] while they are incomplete)."""
+    try:
+        ws = SH.wings(vm)
+        if not ws:
+            return []
+        t = vm.SelectedPanelThickness.thickness_ft
+        return PN.takeoff(ws, vm.SelectedCeilingHeight.height_ft + t, vm.SelectedDoorSize.height_ft,
+                          bool(vm.FloorInsulated))
+    except Exception:
+        return []
+
+
+def _doors(p):
+    return u" + ".join(u"{0}".format(w.door_n) for w in p.wings) or u"{0}".format(p.door_n)
 
 
 class CoolerWindow(forms.WPFWindow):
@@ -141,6 +183,13 @@ class CoolerWindow(forms.WPFWindow):
         self.reading = None           # reader.Reading
         self.check_key = None
         self._pending = self._closing = False
+        self.room = None              # roomread.Read of the room the cooler goes in
+        self.fit = None               # roomfit.Fit of the design in it
+        self._auto = None             # (doors, depth) last set by "Largest that fits"
+        self._offers = (None, [])     # (what they were worked out for, roomfit.options)
+        self._pushed = None           # (settings, size key) as last built in the model, while a cooler is edited
+        self._room_pending = self._filling = False
+        self._undo = None             # TransactionGroup open while room walls move and the cooler is built
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
 
         self.planview = PV.PlanCanvas(self.cvPlan, self._plan_clicked)
@@ -149,7 +198,11 @@ class CoolerWindow(forms.WPFWindow):
         self.timer.Tick += self._tick
         self.btnPlace.Click += self._place_clicked
         self.btnNew.Click += self._new_clicked
+        self.btnSelect.Click += self._select_clicked
         self.btnSync.Click += self._sync_clicked
+        self.btnPickRoom.Click += self._pick_room_clicked
+        self.btnClearRoom.Click += lambda s, e: self.set_room(None)
+        self.cbRef.SelectionChanged += self._ref_picked
         self.btnCsv.Click += lambda s, e: self._calc_clicked(self._save_csv)
         self.btnCalc.Click += lambda s, e: self._calc_clicked(self._draw_calc)
         self.rbDesign.Checked += lambda s, e: self.set_mode(False)
@@ -158,16 +211,20 @@ class CoolerWindow(forms.WPFWindow):
         self._build_chips()
 
     # -- view model ---------------------------------------------------------------------------------
-    def set_vm(self, vm, edit_ids=None, edit_name=None):
+    def set_vm(self, vm, edit_ids=None, edit_name=None, room=None, room_note=None):
         self.vm = vm
+        self.room, self.fit, self._auto = room, None, None
+        self._show_room(room_note)
         self.edit_ids = edit_ids
         self.edit_name = edit_name
         if edit_ids:
             self.check_ids = edit_ids
         self.DataContext = vm
         vm.add_PropertyChanged(self._vm_changed)
-        self.btnNew.Visibility = Visibility.Visible if edit_ids else Visibility.Collapsed
+        self.btnNew.Visibility = self.btnSelect.Visibility = Visibility.Visible if edit_ids else Visibility.Collapsed
+        self.chkLive.Visibility = self.btnNew.Visibility
         self.recompute()
+        self._pushed = (self._live_key(), self._size_key()) if edit_ids else None
 
     def _vm_changed(self, sender, args):
         self.timer.Stop()
@@ -176,6 +233,113 @@ class CoolerWindow(forms.WPFWindow):
     def _tick(self, sender, args):
         self.timer.Stop()
         self.recompute()
+        self._push_live()
+
+    def _size_key(self):
+        vm = self.vm
+        return tuple(vm._sel[k].key if k in vm._sel else u"{0}".format(getattr(vm, k)) for k in SIZE_KEYS) + (
+            vm.SelectedDoorSize.Label, vm.SelectedPanelThickness.Label, vm.SelectedCeilingHeight.Label,
+            vm.SelectedHingeSide.Label, vm.SelectedSideDoor.Label, repr(vm.room_ref))
+
+    def _live_key(self):
+        """Everything the window sets, as text: a change in it is a change to push."""
+        vm = self.vm
+        picks = [u"{0}".format(getattr(getattr(vm, n, None), "Label", None)) for n in sorted(dir(type(vm)))
+                 if n.startswith("Selected")]
+        return json.dumps(vm.settings(), sort_keys=True) + u"|".join(picks) + repr(self._size_key())
+
+    def _push_live(self):
+        """While a placed cooler is edited, a change that leaves the box's size alone goes to the model at once."""
+        vm = self.vm
+        if vm is None or not self.edit_ids or self.checking or self._busy or self._closing:
+            return
+        if not self.chkLive.IsChecked or vm.ValidationMessage or self.plan is None or not self.plan.ok:
+            return
+        now = self._live_key()
+        if self._pushed is None or now == self._pushed[0]:
+            return
+        if self._size_key() != self._pushed[1]:
+            vm.StatusText = u"The size or shape changed: click Update to rebuild the cooler."
+            return
+        self._place_clicked(None, None, True)
+
+    def _beside(self, fix):
+        """Check tab: share one panel with the unit beside this one, or enter this one through that panel."""
+        if self._busy:
+            return
+        self._set_busy(True)
+
+        def go():
+            try:
+                doc = B.bind(self.resources_dir)
+                if "share" in fix:
+                    a, b = [doc.GetElement(ElementId(i)) for i in fix["share"]]
+                    text = B.share_walls(a, b)
+                else:
+                    ctx = RD.find(self.check_ids)
+                    vm, _n = B.new_viewmodel(ctx)
+                    vm.SelectedSideDoor = [o for o in vm.SideDoorOptions if o.wall == fix["enter"]][0]
+                    out = B.place(vm, ctx, None)
+                    if out is None:
+                        return
+                    ids, _drawn = self._after_build(vm, out[0])
+                    if ids:
+                        self.check_ids = ids
+                    text = u"The entry door is in the shared panel."
+                self._say(text)
+            except ValueError as ex:
+                self._say(u"{0}".format(ex))
+            finally:
+                self.dispatch(lambda: self._set_busy(False))
+                self.request_refresh()
+        if not self.run_in_revit(go):
+            self._set_busy(False)
+
+    def _restore_missing(self):
+        """Check tab: make the missing parts of the cooler shown again, with its own settings (Revit API context)."""
+        if self._busy:
+            return
+        self._set_busy(True)
+
+        def go():
+            try:
+                B.bind(self.resources_dir)
+                ctx = RD.find(self.check_ids)
+                if ctx is None:
+                    return
+                vm, _n = B.new_viewmodel(ctx)
+                was = B.missing_text(B.missing_items(ctx))
+                out = B.place(vm, ctx, None)
+                if out is None:
+                    return
+                ids, _drawn = self._after_build(vm, out[0])
+                if ids:
+                    if self.edit_ids and self.edit_ids == self.check_ids:
+                        self.edit_ids = ids
+                    self.check_ids = ids
+                self._say(u"Added: {0}.".format(was) if was else u"Nothing was missing.")
+            finally:
+                self.dispatch(lambda: self._set_busy(False))
+                self.request_refresh()
+        if not self.run_in_revit(go):
+            self._set_busy(False)
+
+    def _after_build(self, vm, result):
+        """Store the design with what was built, then draw the pipes and clearances. Returns (ids, lines of text)."""
+        wall = B.door_wall_of(result.get("created_ids"))
+        settings = vm.settings()
+        settings["Built"] = result.get("built") or {}
+        try:
+            B.store_design(json.dumps(settings), result.get("group_id"), wall)
+        except Exception:
+            pass
+        ids, drawn = ([wall.Id] if wall is not None else None), []
+        if ids:
+            try:
+                drawn = RD.sync(RD.read(B.detect_existing_cooler_selection(ids)))
+            except Exception as ex:
+                drawn = [u"Pipes and clearances could not be drawn: {0}".format(ex)]
+        return ids, drawn
 
     # -- engine ---------------------------------------------------------------------------------------
     def recompute(self):
@@ -183,6 +347,7 @@ class CoolerWindow(forms.WPFWindow):
         if vm is None:
             return
         try:
+            self._fit_room()
             plan = LY.plan_from(vm)
             self.sel = self.design = self.elec = None
             self.findings = []
@@ -192,11 +357,225 @@ class CoolerWindow(forms.WPFWindow):
                 plan = LY.plan_from(vm, self.sel)
                 self.elec = E.electrical(self.sel, self.design, vm.SelectedVoltage.key, **LY.counts(vm, plan))
                 self.findings = R.check(self.design, self.sel, self.elec, LY.facts(vm, plan))
+            if self.fit is not None and plan.ok:
+                plan.room = RO.picture(self.fit)
+                self.findings = sorted(self.findings + RO.findings(vm, self.fit), key=lambda f: R.ORDER[f.status])
             self.plan = plan
             self.render()
         except Exception:
             self.txtChecks.Text = u"Could not compute the design:\n" + traceback.format_exc()
             self.txtChecks.Foreground = brush("#B91C1C")
+
+    # -- room -----------------------------------------------------------------------------------------
+    def _fit_room(self):
+        """Fit the design into the room: the size follows the room until the user types one."""
+        vm = self.vm
+        if self.room is None:
+            self.fit = None
+            return
+        view, need, keep = self.room.space.view(), RO.need_for(vm), vm.SelectedKeepTo.key
+        if vm.FitRoom:
+            if self._auto is not None and self._auto[0] == vm.IsL and self._auto != self._typed():
+                vm.FitRoom = False
+            else:
+                b = RO.best(view, need, keep)
+                if b is not None:
+                    vm.DoorCount, vm.ClearDepthFt = str(b.n), _ft(b.depth)
+                    if b.n2:
+                        vm.DoorCount2 = str(b.n2)
+                        vm.ClearDepth2Ft = u"" if abs(b.depth - b.depth2) < 1e-6 else _ft(b.depth2)
+                self._auto = self._typed()
+        if not vm.FitRoom:
+            self._auto = None
+        n, d = vm.get_parsed_door_count(), vm.get_parsed_clear_depth_ft()
+        n2, d2 = vm.get_parsed_door_count_2(), vm.get_parsed_clear_depth_2_ft() or d
+        self.fit = RO.solve(view, need, n, d, keep, vm.MoveWalls, n2, d2) if n and d and (n2 or not vm.IsL) else None
+
+    def _typed(self):
+        """The size in the window, as far as the room sets it."""
+        vm = self.vm
+        return (vm.IsL, str(vm.DoorCount), str(vm.ClearDepthFt)) + (
+            (str(vm.DoorCount2), str(vm.ClearDepth2Ft)) if vm.IsL else ())
+
+    def _suit_corner(self, space):
+        """An L in a room: the glass doors go where the corner lets them; the other end when this one has no wall."""
+        vm, view = self.vm, space.view()
+        if not vm.IsL:
+            return
+        turn = vm.SelectedTurn.key
+        if not view.edges[RO.corner_side(view, turn)].solid:
+            other = "right" if turn == "left" else "left"
+            turn = other if view.edges[RO.corner_side(view, other)].solid else turn
+        vm.select_key("Turn", turn)
+        vm.select_key("DoorsFace", RO.corner_kind(view, turn))
+
+    def _offers_key(self):
+        vm = self.vm
+        return repr((id(self.room), self.room.space.ref, vm.settings(), vm.SelectedDoorSize.Label, vm.SelectedHingeSide.Label,
+                     vm.SelectedPanelThickness.Label, vm.SelectedCeilingHeight.Label, vm.SelectedSideDoor.Label))
+
+    def _room_offers(self):
+        key = self._offers_key()
+        if self._offers[0] != key:
+            self._offers = (key, RO.options(self.vm, self.room.space))
+        return self._offers[1]
+
+    def _render_room(self):
+        self.spOptions.Children.Clear()
+        if self.room is None:
+            return
+        if self.vm.IsL and self._offers[0] != self._offers_key():      # takes seconds for an L: only when asked
+            btn = Button()
+            btn.Content = u"Look for a larger cooler"
+            btn.ToolTip = u"Other walls, minimum clearances or one more door. Takes a few seconds."
+            btn.HorizontalAlignment = System.Windows.HorizontalAlignment.Left
+            btn.Click += lambda s, e: self._look_larger()
+            self.spOptions.Children.Add(btn)
+            return
+        offers = self._room_offers()
+        if not offers and self.vm.IsL:
+            self.spOptions.Children.Add(_tb(u"No larger cooler found within code.", "#3C3C3C"))
+        if offers:
+            self.spOptions.Children.Add(_tb(u"Ways to a larger cooler, within code", "#1E1E1E", True))
+            for f in offers:
+                self.spOptions.Children.Add(self._finding_row(f))
+
+    def _look_larger(self):
+        if self.room is not None:
+            self._room_offers()
+            self._render_room()
+
+    def _show_room(self, note=None):
+        """The room's name, walls and settings in the palette."""
+        rd = self.room
+        self._filling = True
+        try:
+            self.cbRef.Items.Clear()
+            show = Visibility.Visible if rd is not None else Visibility.Collapsed
+            self.spRoom.Visibility = self.btnClearRoom.Visibility = show
+            self.btnPickRoom.Content = u"Pick another room…" if rd is not None else u"Pick room…"
+            if rd is None:
+                self.txtRoom.Text = note or u"No room picked: Place asks for the line of the back wall and the cooler's side of it."
+                return
+            sp = rd.space
+            self._refs = [i for i, e in enumerate(sp.edges) if e.solid]
+            for i in self._refs:
+                self.cbRef.Items.Add(VMO(sp.edges[i].label))
+            if sp.ref in self._refs:
+                self.cbRef.SelectedIndex = self._refs.index(sp.ref)
+            v = sp.view()
+            xs, ys = [p[0] for p in v.pts], [p[1] for p in v.pts]
+            self.txtRoom.Text = u"{0}: {1} × {2} between the walls{3}.{4} Follows the model.".format(
+                sp.name, format_feet_inches(max(xs) - min(xs)), format_feet_inches(max(ys) - min(ys)),
+                u"" if len(v.pts) == 4 else (u", L-shaped" if len(v.pts) == 6 else u", {0} corners".format(len(v.pts))),
+                u" " + note if note else u"")
+        finally:
+            self._filling = False
+
+    def set_room(self, rd, note=None):
+        """Design in this room (None: in no room)."""
+        self.room, self._auto = rd, None
+        if rd is None or self.vm.room_ref is None:
+            self.vm.FitRoom = True
+        if rd is None:
+            self.vm.room_ref = None
+        self._show_room(note)
+        self.recompute()
+
+    def set_ref(self, k):
+        if self.room is None or not self.room.space.edges[k].solid or k == self.room.space.ref:
+            return
+        self.room.space.ref = k
+        self._suit_corner(self.room.space)
+
+        def go():
+            B.bind(self.resources_dir)
+            self.vm.room_ref = RR.reference(self.room)
+        self.run_in_revit(go)
+        self._auto = None
+        self._show_room()
+        self.recompute()
+
+    def _ref_picked(self, sender, args):
+        if not self._filling and self.cbRef.SelectedIndex >= 0:
+            self.set_ref(self._refs[self.cbRef.SelectedIndex])
+
+    def _own_ids(self):
+        """Ids of the cooler being edited: not in the way of itself (Revit API context)."""
+        live = [i for i in self.edit_ids or () if B.doc.GetElement(i) is not None]
+        ctx = B.detect_existing_cooler_selection(live) if live else None
+        if ctx is None:
+            return set()
+        return set(B.get_id_val(i) for i in list(ctx["delete_ids"]) + list(ctx["extra_ids"]))
+
+    def _pick_room_clicked(self, sender, args):
+        if self._busy or self.vm is None:
+            return
+
+        def go():
+            doc = B.bind(self.resources_dir)
+            if self._doc_key(doc) != self.doc_key:
+                self.route()
+            try:
+                room, wall, other = RR.pick(self.vm.IsL)
+                rd = RR.read(room, wall, self._own_ids())
+                corner = None
+                if other is not None:
+                    corner = RO.corner_at(rd.space.view(), B.get_id_val(other.Id))
+                    if corner is None:
+                        raise ValueError(u"The wall of wing 2 must meet the reference wall in a corner of the room.")
+            except OperationCanceledException:
+                self._say(u"No room picked.")
+                return
+            except ValueError as ex:
+                forms.alert(u"{0}".format(ex))
+                return
+            self.vm.room_ref = None
+
+            def use():
+                if corner is not None:
+                    self.vm.select_key("Turn", corner[0])
+                    self.vm.select_key("DoorsFace", corner[1])
+                self.set_room(rd)
+            self.dispatch(use)
+            self.vm.room_ref = RR.reference(rd)
+        self.run_in_revit(go)
+
+    def request_room(self):
+        if self._closing or self._room_pending or self._busy:
+            return
+        self._room_pending = True
+        if not events.execute_in_revit_context(self._room_now):
+            self._room_pending = False
+
+    def _room_now(self):
+        """Read the room again after a change in the model (Revit API context)."""
+        self._room_pending = False
+        if self._closing or self.room is None or self._busy:
+            return
+        doc = B.bind(self.resources_dir)
+        if self._doc_key(doc) != self.doc_key:
+            return
+        self.read_room_again()
+
+    def read_room_again(self):
+        """False when the room cannot be used any more; the window says why and keeps the last size."""
+        try:
+            rd = RR.find(self.vm.room_ref, self._own_ids())
+            note = None
+        except ValueError as ex:
+            self.dispatch(lambda m=u"{0}".format(ex): setattr(self.txtRoom, "Text", m))
+            return False
+        except Exception:
+            self.dispatch(lambda m=traceback.format_exc(): setattr(self.txtRoom, "Text", u"Could not read the room:\n" + m))
+            return False
+
+        def show():
+            self.room = rd
+            self._show_room(note)
+            self.recompute()
+        self.dispatch(show)
+        return True
 
     # -- rendering ------------------------------------------------------------------------------------
     def render(self):
@@ -216,18 +595,19 @@ class CoolerWindow(forms.WPFWindow):
             self.txtChecks.Text = valid or p.message
             self.txtChecks.Foreground = brush("#B91C1C")
             return
-        head = u"{0} · {1} doors · {2} × {3} clear · {4}".format(
-            vm.SelectedBoxType.Label, p.door_n, format_feet_inches(p.clear_w), format_feet_inches(p.clear_d),
-            _btuh(s.load.required_btuh))
+        head = u"{0} · {1} doors · {2} clear · {3}".format(
+            vm.SelectedBoxType.Label, _doors(p), p.size_text(format_feet_inches), _btuh(s.load.required_btuh))
         if editing:
             head = u"Editing {0}: {1}".format(self.edit_name or u"cooler", head)
         self.txtHeadline.Text = head
         self._render_summary(self.findings, valid)
         self._render_refrigeration()
         self._render_load()
+        self._render_panels()
         self._render_electrical()
         self._render_checks()
         self._render_selection()
+        self._render_room()
 
     def _render_summary(self, findings, valid=u""):
         n = R.summary(findings)
@@ -265,6 +645,21 @@ class CoolerWindow(forms.WPFWindow):
         if not ok:
             sp.Children.Add(_tb(u" ".join(s.notes) or u"Equipment short of the load.", "#B91C1C",
                                 margin=(0, 4, 0, 0)))
+
+    def _render_panels(self):
+        sp = self.spPanels
+        sp.Children.Clear()
+        pieces = _panel_order(self.vm)
+        for std, title in ((True, u"Standard panels"), (False, u"Cut to size")):
+            rows = [p for p in pieces if p.standard == std]
+            if rows:
+                sp.Children.Add(_tb(title, "#3C3C3C", True, margin=(0, 6, 0, 1)))
+            for p in rows:
+                sp.Children.Add(_kv(u"{0}, {1}".format(p.kind, PN.size_text(p)), u"{0}".format(p.qty)))
+        if pieces:
+            sp.Children.Add(_kv(u"Total", u"{0} standard + {1} cut".format(*PN.totals(pieces)), True))
+            sp.Children.Add(_tb(u"46\" panels with 23\" and 11 1/2\" fillers and 12\" corner panels. Width x length; "
+                                u"check against your panel maker's modules before ordering.", "#6B6B6B", size=11))
 
     def _render_load(self):
         sp, s = self.spLoad, self.sel
@@ -362,9 +757,8 @@ class CoolerWindow(forms.WPFWindow):
         it = p.item(self.sel_key) if (p is not None and self.sel_key) else None
         if it is None:
             self.txtSelName.Text = u"Walk-In Cooler"
-            self.txtSelKind.Text = u"{0} × {1} × {2} exterior".format(
-                format_feet_inches(p.ext_w), format_feet_inches(p.ext_d), format_feet_inches(p.height)) if p.ok \
-                else u""
+            self.txtSelKind.Text = u"{0} × {1} exterior".format(
+                p.size_text(format_feet_inches, False), format_feet_inches(p.height)) if p.ok else u""
             return
         self.txtSelName.Text = it.label
         kinds = {"wall": u"Insulated panel", "door": u"Glass display door", "mullions": u"Door bank",
@@ -393,6 +787,11 @@ class CoolerWindow(forms.WPFWindow):
         for key in C.BOX_TYPE_ORDER:
             b = self._chip(self.pnlBoxType, C.BOX_TYPES[key].label, lambda k=key: self.vm.select_key("BoxType", k))
             self._chips.append((b, lambda k=key: self.vm.SelectedBoxType.key == k))
+        for label, shape, turn in ((u"Rectangle", "rect", None), (u"L left", "L", "left"), (u"L right", "L", "right")):
+            b = self._chip(self.pnlShape, label, lambda s=shape, t=turn: self._shape_chip(s, t),
+                           None if turn is None else u"Wing 2 on the {0}, seen facing the doors of wing 1".format(turn))
+            self._chips.append((b, lambda s=shape, t=turn: self.vm.SelectedShape.key == s
+                                and t in (None, self.vm.SelectedTurn.key)))
         for n in DOOR_CHIPS:
             b = self._chip(self.pnlDoors, u"{0}".format(n), lambda n=n: setattr(self.vm, "DoorCount", str(n)))
             self._chips.append((b, lambda n=n: self.vm.get_parsed_door_count() == n))
@@ -405,7 +804,13 @@ class CoolerWindow(forms.WPFWindow):
                            lambda k=key: self.vm.select_key("Product", k), C.PRODUCTS[key].label)
             self._chips.append((b, lambda k=key: self.vm.SelectedProduct.key == k))
 
+    def _shape_chip(self, shape, turn):
+        if turn:
+            self.vm.select_key("Turn", turn)
+        self.vm.select_key("Shape", shape)
+
     def _render_chips(self):
+        self.capDoors.Text = u"Display doors, wing 1" if self.vm is not None and self.vm.IsL else u"Display doors"
         on, off = brush("#CCE8FF"), brush("#FFFFFF")
         for b, is_on in self._chips:
             try:
@@ -416,6 +821,12 @@ class CoolerWindow(forms.WPFWindow):
     # -- fixes ----------------------------------------------------------------------------------------
     def apply_fix(self, fix):
         vm = self.vm
+        if "add_missing" in fix:
+            self._restore_missing()
+            return
+        if "share" in fix or "enter" in fix:
+            self._beside(fix)
+            return
         for k, v in fix.items():
             if k == "panel_in":
                 for o in vm.PanelThicknessOptions:
@@ -429,6 +840,31 @@ class CoolerWindow(forms.WPFWindow):
                 vm.MaxEvaporators = str(int(v))
             elif k == "floor_insulated":
                 vm.FloorInsulated = bool(v)
+            elif k == "move_walls":
+                vm.MoveWalls = True
+            elif k == "minimums":
+                vm.UseMinimums, vm.FrontClearIn, vm.EntryClearIn = True, "", ""
+            elif k == "front_in":
+                vm.FrontClearIn = v
+            elif k == "entry_in":
+                vm.EntryClearIn = v
+            elif k == "entry_side":
+                for o in vm.SideDoorOptions:
+                    if o.wall == v:
+                        vm.SelectedSideDoor = o
+            elif k == "entry_end":
+                vm.select_key("EntryEnd", v)
+            elif k == "ref":
+                self.set_ref(v)
+            elif k == "doors2":
+                vm.DoorCount2 = str(v)
+            elif k == "depth2":
+                vm.ClearDepth2Ft = _ft(v)
+            elif k == "doors":
+                vm.FitRoom, self._auto = False, None
+                vm.DoorCount = str(v)
+            elif k == "depth":
+                vm.ClearDepthFt = _ft(v)
             elif k == "box_lights":
                 vm.AddLights = True
                 opts = sorted(vm.LightSpacingOptions, key=lambda o: -o.spacing_ft)
@@ -436,12 +872,21 @@ class CoolerWindow(forms.WPFWindow):
                     vm.SelectedLightSpacing = o
                     if len(LY.plan_from(vm).lights) >= v:
                         break
+        if fix.get("turn"):                         # after the reference wall, which suits its own corner
+            vm.select_key("Turn", fix["turn"])
+            vm.select_key("DoorsFace", fix["face"])
+        if fix.get("fit_room"):
+            self._auto = None
+            vm.FitRoom = True
         self.recompute()
 
     # -- plan -----------------------------------------------------------------------------------------
     def _plan_clicked(self, key):
         if self.checking:
             self._check_clicked(key)
+            return
+        if key and key.startswith("room:"):
+            self.set_ref(int(key[5:]))
             return
         self.sel_key = key
         self._render_selection()
@@ -490,8 +935,8 @@ class CoolerWindow(forms.WPFWindow):
         b = r.built
         p, s = b.plan, b.sel
         self.planview.set_plan(p, self.check_key)
-        self.txtHeadline.Text = u"In the model: {0} · {1} doors · {2} × {3} clear".format(
-            r.vm.SelectedBoxType.Label, p.door_n, format_feet_inches(p.clear_w), format_feet_inches(p.clear_d))
+        self.txtHeadline.Text = u"In the model: {0} · {1} doors · {2} clear".format(
+            r.vm.SelectedBoxType.Label, _doors(p), p.size_text(format_feet_inches))
         self._render_summary(b.findings)
         it = p.item(self.check_key) if self.check_key else None
         self.txtSelName.Text = it.label if it is not None else u"Placed cooler"
@@ -558,6 +1003,15 @@ class CoolerWindow(forms.WPFWindow):
         return bool(vals - r.watch)
 
     def on_doc_changed(self, sender, args):
+        if self.room is not None and not (self._closing or self._room_pending or self._busy):
+            try:
+                doc = args.GetDocument()
+                if doc.Equals(B.doc) and self.room.touched(
+                        doc, list(args.GetAddedElementIds()) + list(args.GetModifiedElementIds()),
+                        args.GetDeletedElementIds()):
+                    self.request_room()
+            except Exception:
+                pass
         if self._closing or not self.checking or self._pending or self.reading is None:
             return
         try:
@@ -641,7 +1095,7 @@ class CoolerWindow(forms.WPFWindow):
             ctx = RD.find(ids) if ids else None
             info = doc.ProjectInformation
             project = u"  ".join(x for x in (info.Number, info.Name) if x)
-            tabs = CS.tables(d, sel, elec, findings, vm.SelectedRefrigerant.key, nets)
+            tabs = CS.tables(d, sel, elec, findings, vm.SelectedRefrigerant.key, nets, _panel_order(vm))
             head = CS.heading(project, basis, System.DateTime.Now.ToString("yyyy-MM-dd"))
             label = u"{0} door {1}".format(d.display_doors, d.box_type)
             then(doc, ctx.get("cooler_id") if ctx is not None else None, label, tabs, head)
@@ -692,17 +1146,61 @@ class CoolerWindow(forms.WPFWindow):
         doc = B.bind(self.resources_dir)
         self.doc_key = self._doc_key(doc)
         ctx = None
+        shared = self._offer_share(doc)
         try:
             ctx = B.detect_existing_cooler_selection()
         except Exception:
             ctx = None
         vm, _notes = B.new_viewmodel(ctx)
-        edit_ids, name = None, None
+        edit_ids, name, room, note = None, None, None, shared
         if ctx is not None:
+            if vm.room_ref:
+                try:
+                    room = RR.find(vm.room_ref, [B.get_id_val(i) for i in list(ctx["delete_ids"]) + list(ctx["extra_ids"])])
+                except ValueError as ex:
+                    note = u"{0}".format(ex)
             grp = ctx.get("group")
             edit_ids = [grp.Id] if grp is not None else [ctx["door_wall"].Id]
-            name = B.get_element_name(grp.GroupType) if grp is not None else u"ungrouped cooler"
-        self.dispatch(lambda: self.set_vm(vm, edit_ids, name))
+            name = B.get_element_name(grp.GroupType) if grp is not None else (
+                B.PM.get_text(ctx["door_wall"], B.PM.UNIT_NAME) or u"cooler")
+            miss = B.missing_items(ctx)
+            if miss:
+                vm.StatusText = u"Missing in the model: {0}. Click Update to add {1} again.".format(
+                    B.missing_text(miss), u"it" if len(miss) == 1 and miss[0][2] - miss[0][1] == 1 else u"them")
+            if ctx.get("claimed"):
+                note = u"This cooler was a copy: it is now a unit of its own. Click Update to give it its own planes."
+        else:
+            try:
+                room = RR.selected()
+                if room is not None:
+                    vm.room_ref = RR.reference(room)
+                    note = u"The cooler's back is on the longest wall; pick another one below."
+            except ValueError as ex:
+                note = u"{0}".format(ex)
+        self.dispatch(lambda: self.set_vm(vm, edit_ids, name, room, note))
+
+    def _offer_share(self, doc):
+        """Two panels of two units selected, standing against each other: offer to make them one. Returns what was
+        done, as text, or None."""
+        try:
+            sel = [doc.GetElement(i) for i in HOST_APP.uidoc.Selection.GetElementIds()]
+            if len(sel) != 2 or any(B._parse_cooler_tag(e)[1] not in B.SHARABLE for e in sel) \
+                    or B._parse_cooler_tag(sel[0])[0] == B._parse_cooler_tag(sel[1])[0] or not B._beside(*sel):
+                return None
+            one, two = u"Share one panel", u"Share one panel and add a door between the units"
+            pick = forms.alert(u"These two panels stand back to back between two units. One panel is enough: the "
+                               u"thicker one stays. With a door, the freezer is entered through the cooler.",
+                               title=u"Walk-In Cooler", options=[one, two, u"Leave both panels"])
+            if pick not in (one, two):
+                return None
+            text = B.share_walls(sel[0], sel[1], pick == two)
+            keep = [e.Id for e in sel if e.IsValidObject]
+            HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](keep))
+            return text
+        except ValueError as ex:
+            return u"{0}".format(ex)
+        except Exception:
+            return None
 
     def _new_clicked(self, sender, args):
         def go():
@@ -711,15 +1209,29 @@ class CoolerWindow(forms.WPFWindow):
             vm, _n = B.new_viewmodel(None)
             settings = self.vm.settings() if self.vm is not None else None
             if settings:
+                settings["Room"] = None
                 vm.apply_settings(settings)
             self.dispatch(lambda: self.set_vm(vm, None, None))
+        self.run_in_revit(go)
+
+    def _select_clicked(self, sender, args):
+        ids = self.check_ids if self.checking else self.edit_ids
+
+        def go():
+            B.bind(self.resources_dir)
+            live = [i for i in ids or () if B.doc.GetElement(i) is not None]
+            ctx = B.detect_existing_cooler_selection(live) if live else None
+            if ctx is None:
+                self._say(u"The cooler is no longer in the model.")
+                return
+            self._say(u"Selected {0} parts of the cooler: move or copy them together.".format(B.select_unit(ctx)))
         self.run_in_revit(go)
 
     def _set_busy(self, busy):
         self._busy = busy
         self.btnPlace.IsEnabled = not busy and not self.vm.ValidationMessage
 
-    def _place_clicked(self, sender, args):
+    def _place_clicked(self, sender, args, live=False):
         if self.vm is None or self.vm.ValidationMessage or self._busy:
             return
         self._set_busy(True)
@@ -738,59 +1250,115 @@ class CoolerWindow(forms.WPFWindow):
                 if edit_ids:
                     live = [i for i in edit_ids if doc.GetElement(i) is not None]
                     if live:
-                        HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](live))
-                        ctx = B.detect_existing_cooler_selection()
+                        ctx = B.detect_existing_cooler_selection(live)
                     if ctx is None:
                         self.dispatch(lambda: setattr(vm, "StatusText",
                                                       u"The cooler being edited is gone: placing a new one."))
                     else:
                         notes = B.describe_relocations(ctx)
+                if live and (ctx is None or notes or self.room is not None):
+                    self.dispatch(lambda: setattr(vm, "StatusText", u"Click Update to apply this change."))
+                    return
                 if not notes:
                     vm.keep_door_layout = None
-                out = B.place(vm, ctx, notes)
+                at = None
+                if self.room is not None:
+                    at = self._stand_in_room()
+                    if at is None:
+                        return
+                elif ctx is None:
+                    vm.room_ref = None
+                out = B.place(vm, ctx, notes, at)
                 if out is None:
                     self.dispatch(lambda: setattr(vm, "StatusText", u"Cancelled."))
                     return
                 result, summary = out
-                gid = result.get("group_id")
-                wall = B.door_wall_of(result.get("created_ids"))
-                try:
-                    B.store_design(json.dumps(vm.settings()), gid, wall)
-                except Exception:
-                    pass
-                ids = [gid] if gid is not None else ([wall.Id] if wall is not None else None)
-                if ids:
-                    try:
-                        drawn = RD.sync(RD.read(B.detect_existing_cooler_selection(ids)))
-                        if drawn:
-                            summary += u"\n" + u"\n".join(drawn)
-                    except Exception as ex:
-                        summary += u"\nPipes and clearances could not be drawn: {0}".format(ex)
+                ids, drawn = self._after_build(vm, result)
+                if drawn:
+                    summary += u"\n" + u"\n".join(drawn)
+                if ids and not live:
                     try:
                         HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](ids))
                     except Exception:
                         pass
+                self._end_undo(True)
+                pushed = (self._live_key(), self._size_key())
                 if result.get("unchanged"):
                     title = u"Walk-In Cooler Unchanged"
                 elif result.get("is_update"):
                     title = u"Walk-In Cooler Updated"
                 else:
                     title = u"Walk-In Cooler Created"
-                TaskDialog.Show(title, summary)
+                if not live:
+                    TaskDialog.Show(title, summary)
                 name = result.get("group_name")
 
                 def done():
+                    self._pushed = pushed
                     self.edit_ids, self.edit_name = ids, name
                     self.check_ids = ids
-                    self.btnNew.Visibility = Visibility.Visible if ids else Visibility.Collapsed
+                    self.btnNew.Visibility = self.btnSelect.Visibility = Visibility.Visible if ids else Visibility.Collapsed
+                    self.chkLive.Visibility = self.btnNew.Visibility
                     vm.StatusText = u"{0}: {1}. Change settings and click Update to rebuild it.".format(title, name)
                     self.render()
                 self.dispatch(done)
             finally:
+                self._end_undo(False)
                 self.dispatch(lambda: self._set_busy(False))
+                if self.room is not None:
+                    self.request_room()
 
         if not self.run_in_revit(go):
             self._set_busy(False)
+
+    def _stand_in_room(self):
+        """Where the cooler goes in its room: (corner, right, back, level), after moving walls when allowed and agreed;
+        None: not now, the window says why (Revit API context)."""
+        was = self._fit_key()
+        if not self.read_room_again():
+            self._say(u"Not placed: pick the room again.")
+            return None
+        if self._fit_key() != was:
+            self._say(u"The room changed: check the new fit, then click again.")
+            return None
+        fit, rd = self.fit, self.room
+        if not fit.ok and forms.alert(u"The cooler does not fit the room with its clearances:\n\n{0}.".format(
+                fit.why[:1].upper() + fit.why[1:]), options=[u"Place anyway", u"Cancel"]) != u"Place anyway":
+            self._say(u"Not placed.")
+            return None
+        if fit.moves:
+            if forms.alert(u"These room walls move outward:\n\n{0}\n\nThe {1} stays. Doors and anything hosted on the "
+                           u"walls move with them.".format(RO.moves_text(fit), rd.space.edges[rd.space.ref].label),
+                           options=[u"Move walls and place", u"Cancel"]) != u"Move walls and place":
+                self._say(u"Not placed.")
+                return None
+            self._undo = TransactionGroup(B.doc, "Walk-In Cooler: move walls and place")      # one undo; cancel restores
+            self._undo.Start()
+            try:
+                rd = RR.move(rd, fit, self._own_ids())
+            except ValueError as ex:
+                forms.alert(u"{0}".format(ex))
+                self._say(u"Not placed.")
+                return None
+            vm = self.vm
+            fit = RO.solve(rd.space.view(), RO.need_for(vm), fit.n, fit.depth, vm.SelectedKeepTo.key,
+                           n2=fit.n2, depth2=fit.depth2)
+            self.room, self.fit = rd, fit
+        self.vm.room_ref = RR.reference(rd)
+        return rd.frame(fit) + (rd.level,)
+
+    def _end_undo(self, keep):
+        g, self._undo = self._undo, None
+        if g is not None and g.HasStarted() and not g.HasEnded():
+            if keep:
+                g.Assimilate()
+            else:
+                g.RollBack()
+
+    def _fit_key(self):
+        f = self.fit
+        return None if f is None else (f.n, round(f.depth, 3), f.n2, round(f.depth2 or 0.0, 3), f.ok, [round(x, 3) for x in f.box],
+                                       sorted((i, round(d, 3)) for i, d in f.moves.items()))
 
     def _on_closed(self, sender, args):
         self._closing = True

@@ -183,8 +183,81 @@ Table per item: voltage/phase, VA, FLA/RLA, MCA, MOCP, breaker, conductor (310.1
 | 3 | Evaporator + condensing-unit families, roof reference + placement, electrical connectors/circuits, Load + Electrical expanders | Rolled-back runs: with roof, without roof (reference moves unit) |
 | 4 | Check tab (read placed cooler back, live), overlay, line set / condensate stub | Select a placed cooler, move items, checks update |
 | 5 | Calc sheet export (CSV → drafting-view table on a sheet) | Output compared to engine numbers |
+| 6 | Fit to a picked room (`roomfit.py`, `roomread.py`) | Tests on rectangular and L-shaped rooms; placed and updated in a throwaway project |
+| 7 | L-shaped cooler (`shape.py`): two wings with doors, shelving and unit coolers each | Tests for all four variants; placed, updated and fitted in throwaway projects; rectangles identical to before |
+| 8 | Units without groups, moved and missing parts, live updates, panel finishes, floors, light level | Throwaway projects: copy, move, delete, update; window run with simulated clicks |
+| 9 | Panel order, 36" access door, roof curb and clearance, connected pipe systems with insulation, shared panel between units, beer cave | Throwaway projects for each; not yet run from the ribbon with real clicks |
 
 Each phase is its own commit; phase 2 must not change what gets modelled.
+
+### Fit to a picked room
+- Pick a Room and its **reference wall**. That wall stays; the cooler's back stands against it, the glass doors face away.
+- Rooms with square corners, rectangular or L-shaped, at any angle. The cooler is a rectangle or an L (below).
+- *Largest that fits*: most doors, then greatest depth (up to 12 ft). Typing a size turns it off.
+- Always kept: the aisle at the glass doors (door width + 36", code minimum 44"), the space at the entry door (60", minimum
+  44") and a path between them. Columns, equipment and the room's own doors are kept clear.
+- *Move walls when needed* moves walls outward only, after a confirmation, in one undo. Exterior, structural, pinned,
+  grouped, curtain and linked walls stay, and a room behind the wall keeps 44".
+- Larger sizes within code (minimum clearances, other reference wall, one more door) are offered, never applied unasked.
+- The window follows the model; the placed cooler changes only on Update. Its walls are not room bounding.
+
+### Where the cooler goes (same steps as the other ODI layout tools, `odishared/placing.py`)
+- **A room** selected when the window opens is used at once, with its longest wall as the reference. *Pick room* asks for both.
+- **No room:** in a floor plan, pick one end of the **back wall**, a second point along it (both with Revit's snaps), then
+  the side the cooler is on. The glass doors face away from the line.
+- On a wall, the cooler keeps the same gap to the wall's face as in a room. Away from walls, its back is on the line.
+- When fewer doors are offered because it does not fit, the cooler keeps the end where the line started.
+
+### Units, moved parts and missing parts (phase 8)
+- **No Revit group.** Every part, pipes and clearance zones included, carries `ODI Unit ID` and `ODI Unit` (shared
+  parameters in `odishared/params.py`, for filters and schedules). *Select unit* selects them all to move or copy.
+- **A copy** is found by its own floor and becomes a unit of its own the first time the tool reads it.
+- **Moved parts stay.** Each movable part (unit coolers, ceiling lights, sensor, shelving, outlets, switch) stores where
+  the layout put it (`ODI Item Offset`). On Update a part found elsewhere goes back to where the user had it, turned as
+  it was, while that spot is still in the box; otherwise it follows the layout.
+- **Missing parts.** The numbers built are stored with the design. A deleted part shows in Check with an *Add* button and
+  in the status line when the cooler is opened; Update makes it again and keeps the rest.
+- **Apply changes as I make them** (while a placed cooler is edited): changes that leave size and shape alone go to the
+  model at once; size and shape wait for Update.
+- **Front wall:** one panel wall per wing with the display-door curtain wall embedded in it, so they move together.
+- **Panels:** 3/16" painted stainless steel skins inside the nominal thickness; white inside, white / gray / black outside.
+- **Floor:** a freezer always has insulated floor panels (set into the slab); a cooler always has 6" red quarry tile.
+- **Ceiling lights** by light level (10 / 20 / 30 / 50 fc), estimated for a 4,000 lm fixture, CU 0.60, LLF 0.80.
+- **Gap to room walls:** 0 by default; only the drain route behind the box adds space.
+- **Panel order** (`panels.py`, shown in the window and on the calculation sheet / CSV): 46" standard panels, 23" and
+  11 1/2" fillers, 12" corner panels; what is left of a run is one piece cut to width (a rest under 6" is shared with
+  the last panel as two equal cut pieces). Walls, ceiling, insulated floor, the header over the doors, door sections.
+- **Access without an entry door:** with Entry door = None, the end display door chosen (left / right; on an L the free
+  end of wing 1) is 36" clear and the shelving unit behind it is a type "on casters".
+- **Condensing unit:** on a 14" roof curb (type parameter Curb Height), two refrigerant connections facing down inside
+  the curb. It keeps 3 ft from other mechanical equipment on the roof and stays over the box: placed, re-placed or
+  kept, it moves to the nearest clear spot when it is not. The families are rebuilt once when they are older.
+- **Pipe systems:** suction and liquid end on the connections of the unit coolers and of the condensing unit, so each
+  line is one Revit piping system with its equipment, named after the unit (`WIC-<id> Suction`, `Liquid`,
+  `Condensate`). Suction is insulated (3/4" cooler, 1" freezer), a freezer's drain 1/2". Revit has no refrigerant
+  calculation: sizes come from the tool's tables and are on the calculation sheet. Wing 2's lines of an L end beside the
+  unit (it has two connections). Valves, drier and sight glass are not placed (no families).
+- **Units side by side:** panels of two units back to back are found on Check ("Share one panel"), or select the two
+  panels and open the tool. The thicker panel stays (the first one picked when equal); the other unit stores that its
+  wall is the neighbour's and is not built again. With a door, the freezer of the two is entered through the shared
+  panel. Both drains then come down behind the shared wall, about 14" apart, for one floor sink (they are not teed).
+- **Beer cave** (L only, a checkbox): the corner where the wings meet is closed off with two partition panels and gets
+  a 36" customer door in wing 1's front; with the doors inside the L the cave takes 5 ft of wing 1's front beside the
+  corner. Wing 1's display doors start past it. Check lists the basics (door opens from inside, level floor, 5 ft
+  turning space, light) and warns when no unit cooler is inside the cave.
+
+### L-shaped cooler
+- Two rectangular wings at 90° sharing a corner, open to each other, with one floor and one ceiling. Wing 2 is on the
+  **left or right**, seen facing the doors of wing 1; the glass doors are on the **inside** or **outside** of the L.
+- Each wing has its own door count and depth (wing 2 as wing 1 when blank). The entry door is at the end of either wing.
+- Doors inside: wing 2's doors start one door width + 2" or more from the inner corner, so open doors do not collide.
+- One unit cooler model for the whole box, at least one unit per wing, never both wings on the same wall. Each wing has its
+  own line set to the shared condensing unit, which is over the corner, and its own trapped condensate drain.
+- Without a room, the line of the back wall starts where the back walls of both wings meet and runs along wing 1. The way
+  it is drawn sets wing 2 to the left or right. Update keeps the outer corner when the size changes.
+- In a room, a third pick gives the wall of wing 2. A room corner puts the doors inside; a corner that sticks into the room
+  puts them outside. *Largest that fits*: most doors, then largest floor, 8 to 12 ft deep (7'-6" if nothing deeper fits).
+- Larger sizes for an L are worked out on *Look for a larger cooler*, because the search takes a few seconds.
 
 ## 6. Decisions needed (defaults used until answered)
 

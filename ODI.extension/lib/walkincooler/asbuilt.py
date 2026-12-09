@@ -2,29 +2,35 @@
 """Check of a placed cooler: the plan, equipment, code findings, clearance zones and pipe routes worked out from what
 stands in the model (reader.py), not from the design.
 
-Positions are feet in the cooler frame (u, v as layout.py, z above the level). Pure Python (IronPython 2.7 / CPython 3).
+Positions are feet in the cooler frame (u, v as layout.py, z above the level). The rules work wing by wing in the wing's
+own frame (shape.py); a rectangle is one wing whose frame is the cooler's. Pure Python (IronPython 2.7 / CPython 3).
 """
+
+import copy
 
 from walkincooler import catalog as C
 from walkincooler import electrical as E
 from walkincooler import layout as LY
 from walkincooler import loadcalc as LC
 from walkincooler import refrigerant as RF
+from walkincooler import roomfit as RO
 from walkincooler import rules as R
 
 WALLS = ("Back", "Left", "Right")
+PIPES_APART = 2.5 / 12.0             # centre lines of the two wings' pipes
 
 
 class Found(object):
     """One placed element: role (builder tag), id, rect, z0 / z1, facing (u, v) and what its family type says."""
 
     def __init__(self, role, eid, rect, z0=0.0, z1=0.0, label=u"", type_name=u"", facing=(0.0, 1.0), circuit=None,
-                 rating=None, shelf_in=None):
+                 rating=None, shelf_in=None, wing=0):
         self.role, self.id, self.rect, self.z0, self.z1 = role, eid, rect, z0, z1
         self.label, self.type_name, self.facing = label, type_name, facing
         self.circuit = circuit            # True / False; None: not something we circuit
         self.rating = rating              # breaker, A
         self.shelf_in = shelf_in          # lowest shelf above the floor
+        self.wing = wing                  # 1: wing 2 of an L
 
 
 class Site(object):
@@ -38,6 +44,7 @@ class Site(object):
         self.intake_ft = kw.get("intake_ft")
         self.receptacle_ft = kw.get("receptacle_ft")
         self.thermometer = kw.get("thermometer")
+        self.cu_ports = kw.get("cu_ports") or []                # (u, v, z) of the condensing unit's line connections
 
 
 class ZoneSpec(object):
@@ -52,6 +59,22 @@ class Built(object):
     def __init__(self):
         self.plan = self.design = self.sel = self.elec = None
         self.findings, self.zones, self.nets, self.notes = [], [], [], []
+
+
+def in_wing(w, found):
+    """The items of shape.Wing w in its own frame, as copies."""
+    out = []
+    for f in found:
+        if f.wing == w.i and f.role != "COND_UNIT":
+            g = copy.copy(f)
+            g.rect, g.facing = w.rect_ab(f.rect), w.dir_ab(f.facing)
+            out.append(g)
+    return out
+
+
+def wing_name(w):
+    """", wing 2" of an L; nothing for a rectangle."""
+    return u"" if w.corner is None else u", wing {0}".format(w.i + 1)
 
 
 def wall_behind(facing):
@@ -98,11 +121,7 @@ def built_plan(vm, found):
     p = LY.plan_from(vm)
     if not p.ok:
         return p
-    by = {}
-    for f in found:
-        by.setdefault(f.role, []).append(f)
     p.items = [i for i in p.items if i.kind in ("wall", "door", "mullions")]
-    p.lights = []
     styles = {"SIDE_DOOR": "entry", "DOOR_SHELF": "shelf", "SHELVING": "shelf", "CEIL_LIGHT": "light",
               "EVAP": "evap", "COND_UNIT": "cu"}
     for f in found:
@@ -110,20 +129,29 @@ def built_plan(vm, found):
         if kind:
             r = f.rect
             if kind == "entry":                             # its part in the wall, not the leaf standing open
-                u0 = 0.0 if abs(r.u1) + abs(r.u0) < abs(p.ext_w - r.u0) + abs(p.ext_w - r.u1) else p.ext_w - p.panel_t
-                r = LY.Rect(u0, r.v0, u0 + p.panel_t, r.v1)
+                w = p.wings[min(f.wing, len(p.wings) - 1)]
+                q = w.rect_ab(r)
+                left = abs(q.u1) + abs(q.u0) < abs(w.length - q.u0) + abs(w.length - q.u1)
+                u0 = 0.0 if left else w.length - w.t
+                r = w.rect_uv(LY.Rect(u0, q.v0, u0 + w.t, q.v1))
             p.items.append(LY.Item("id:{0}".format(f.id), kind, r, f.label, ids=[f.id], built=True))
-    p.lights = [(0.5 * (f.rect.u0 + f.rect.u1), 0.5 * (f.rect.v0 + f.rect.v1)) for f in by.get("CEIL_LIGHT", [])]
-    front, back, t = by.get("DOOR_SHELF", []), by.get("SHELVING", []), p.panel_t
-    v0 = max([f.rect.v1 for f in front] or [t])
-    v1 = min([b.rect.v0 for b in back] or [p.ext_d - t])
-    p.aisle_in = 12.0 * narrowest_aisle(front, back, t, p.ext_d)
-    if v1 > v0:
-        p.items.append(LY.Item("aisle", "aisle", LY.Rect(t, v0, p.ext_w - t, v1), u"Aisle", "box"))
-    low = [f.shelf_in for f in front + back if f.shelf_in is not None]
+    p.lights = [(0.5 * (f.rect.u0 + f.rect.u1), 0.5 * (f.rect.v0 + f.rect.v1)) for f in found if f.role == "CEIL_LIGHT"]
+    for w in p.wings:
+        mine = in_wing(w, found)
+        front, back = [f for f in mine if f.role == "DOOR_SHELF"], [f for f in mine if f.role == "SHELVING"]
+        v0 = max([f.rect.v1 for f in front] or [w.t])
+        v1 = min([b.rect.v0 for b in back] or [w.depth - w.t])
+        w.aisle_in = 12.0 * narrowest_aisle(front, back, w.t, w.depth)
+        w.aisle = LY.aisle_rect(w, vm, v0, v1) if v1 > v0 else None
+        if w.aisle is not None:
+            p.items.append(LY.Item("aisle", "aisle", w.rect_uv(w.aisle), u"Aisle" + wing_name(w), "box", wing=w.i,
+                                   aisle_in=w.aisle_in))
+        walls = set(wall_behind(f.facing) for f in mine if f.role == "EVAP")
+        w.evap_wall = walls.pop() if len(walls) == 1 else None
+    p.aisle_in = min(w.aisle_in for w in p.wings)
+    p.evap_wall = p.wings[0].evap_wall
+    low = [f.shelf_in for f in found if f.role in ("DOOR_SHELF", "SHELVING") and f.shelf_in is not None]
     p.lowest_shelf_in = min(low) if low else None
-    walls = set(wall_behind(f.facing) for f in by.get("EVAP", []))
-    p.evap_wall = walls.pop() if len(walls) == 1 else None
     return p
 
 
@@ -161,37 +189,65 @@ def installed(d, found):
     return s, voltage, notes
 
 
+def _behind_unit(w, f):
+    """Local Rect between unit cooler f (in_wing) and the wall behind it, and its depth in ft; (None, None) off square."""
+    r, t = f.rect, w.t
+    wall = wall_behind(f.facing)
+    if wall == "Back":
+        return LY.Rect(r.u0, r.v1, r.u1, w.depth - t), w.depth - t - r.v1
+    if wall == "Left":
+        return LY.Rect(t, r.v0, r.u0, r.v1), r.u0 - t
+    if wall == "Right":
+        return LY.Rect(r.u1, r.v0, w.length - t, r.v1), w.length - t - r.u1
+    return None, None
+
+
 def evap_back_clear_in(found, p):
     """Smallest gap behind a unit cooler, inches."""
-    gaps = []
-    for f in found:
-        if f.role != "EVAP":
-            continue
-        w = wall_behind(f.facing)
-        if w:
-            t = p.panel_t
-            gaps.append({"Back": p.ext_d - t - f.rect.v1, "Left": f.rect.u0 - t,
-                         "Right": p.ext_w - t - f.rect.u1}[w] * 12.0)
+    gaps = [_behind_unit(w, f)[1] for w in p.wings for f in in_wing(w, found) if f.role == "EVAP"]
+    gaps = [g * 12.0 for g in gaps if g is not None]
     return round(min(gaps) * 4.0) / 4.0 if gaps else None       # to 1/4"
 
 
-def zone_specs(found, p):
+def _room_zones(found, p, vm):
+    """The space people need outside a cooler that stands in a picked room."""
+    out, need = [], RO.need_for(vm)
+    for w in p.wings:
+        mine = in_wing(w, found)
+        of = dict((f.id, f) for f in found)
+        n = u"2" if w.i else u""
+        if need.front is not None:
+            a = next((f for f in mine if f.role in ("DOOR_SHELF", "SIDE_DOOR", "EVAP", "CEIL_LIGHT")), None)
+            if a is not None:
+                out.append(ZoneSpec("front" + n, u"Aisle in front of glass doors {0:.0f}\"".format(need.front * 12.0)
+                                    + wing_name(w), "work", w.rect_uv(RO.front_rect(w, need.front)), 0.0, 80.0 / 12.0,
+                                    of[a.id], C.REFS["front_space"]))
+        door = next((f for f in mine if f.role == "SIDE_DOOR"), None)
+        if door is not None and w.entry:
+            v, h = 0.5 * (door.rect.v0 + door.rect.v1), C.ENTRY_SPACE_W_IN / 24.0
+            u = (-need.entry, 0.0) if w.entry == "Left" else (w.length, w.length + need.entry)
+            out.append(ZoneSpec("entry", u"Entry door space {0:.0f}\"".format(need.entry * 12.0), "work",
+                                w.rect_uv(LY.Rect(u[0], v - h, u[1], v + h)), 0.0, 80.0 / 12.0, of[door.id],
+                                C.REFS["entry_space"]))
+    return out
+
+
+def zone_specs(found, p, vm=None):
     """Clearances of the cooler as it stands."""
     out = []
-    by = dict((f.role, f) for f in reversed(found))
-    aisle = p.item("aisle")
-    anchor = by.get("SIDE_DOOR") or by.get("DOOR_SHELF") or by.get("SHELVING") or by.get("EVAP")
-    if aisle is not None and anchor is not None:
-        out.append(ZoneSpec("aisle", u"Cooler aisle {0:.0f}\"".format(p.aisle_in), "work", aisle.rect, 0.0, 80.0 / 12.0,
-                            anchor, C.REFS["aisle"]))
+    for w in p.wings:
+        by = dict((f.role, f) for f in reversed(found) if f.wing == w.i)
+        anchor = by.get("SIDE_DOOR") or by.get("DOOR_SHELF") or by.get("SHELVING") or by.get("EVAP")
+        if w.aisle is not None and anchor is not None:
+            out.append(ZoneSpec("aisle" + (u"2" if w.i else u""), u"Cooler aisle {0:.0f}\"".format(w.aisle_in) + wing_name(w),
+                                "work", w.rect_uv(w.aisle), 0.0, 80.0 / 12.0, anchor, C.REFS["aisle"]))
     for f in found:
         r = f.rect
         if f.role == "EVAP":
-            w, t = wall_behind(f.facing), p.panel_t
-            gap = {"Back": LY.Rect(r.u0, r.v1, r.u1, p.ext_d - t), "Left": LY.Rect(t, r.v0, r.u0, r.v1),
-                   "Right": LY.Rect(r.u1, r.v0, p.ext_w - t, r.v1)}.get(w)
+            w = p.wings[min(f.wing, len(p.wings) - 1)]
+            gap = next((_behind_unit(w, g)[0] for g in in_wing(w, [f])), None)
             if gap is not None and min(gap.w, gap.d) > 0.1:
-                out.append(ZoneSpec("evap", u"Air space behind unit cooler", "keep", gap, f.z0, f.z1, f,
+                out.append(ZoneSpec("evap", u"Air space behind unit cooler", "keep", w.rect_uv(gap), f.z0, f.z1, f,
                                     C.REFS["cu_clear"]))
         elif f.role == "COND_UNIT":
             cu = catalog_condensing_unit(f.type_name)[0] or C.CONDENSING_UNITS[0]
@@ -202,11 +258,21 @@ def zone_specs(found, p):
                         z.u1 + front * (fu < -0.7), z.v1 + front * (fv < -0.7))
             out.append(ZoneSpec("cu", u"Condensing unit service and airflow", "keep", z, f.z0,
                                 f.z1 + cu.clear_discharge_in / 12.0, f, C.REFS["cu_clear"]))
+    if vm is not None and vm.room_ref:
+        out += _room_zones(found, p, vm)
     return out
 
 
-def drain_drop(vm, d):
-    return RF.drop_for(vm.SelectedDrainDrop.key, d.bt.frozen, vm.SelectedSideDoor.wall if vm.SelectedSideDoor else None)
+def drain_drop(vm, d, w):
+    """Where wing w's drain comes down; an L's is at the end of the wing unless the entry door is there."""
+    other = {"Left": "Right", "Right": "Left"}
+    beside = getattr(vm, "beside", None) or {}
+    if vm.SelectedDrainDrop.key == "auto" and w.corner is None:
+        for side in ("Left", "Right"):          # units side by side: both drains come down at the wall between them
+            if side in beside:
+                return RF.Drop(side, False, True)
+    away_from = w.entry if w.corner is None else (w.entry or other[w.far])
+    return RF.drop_for(vm.SelectedDrainDrop.key, d.bt.frozen, away_from)
 
 
 def shelves_hit(net, found):
@@ -222,21 +288,37 @@ def shelves_hit(net, found):
     return False
 
 
-def line_nets(found, p, d, drop):
-    """(nets, notes): refrigerant lines and condensate drain for the equipment where it stands."""
-    evs = [f for f in found if f.role == "EVAP"]
-    if not evs:
-        return [], []
-    if p.evap_wall is None:
-        return [], [u"Pipes not drawn: the unit coolers do not all have their back square to one wall."]
-    units = []
-    for f in evs:
-        m = catalog_evaporator(f.type_name)
-        units.append((f.rect, f.z0, f.z1, m.capacity(d.td) if m is not None else 12000.0))
+def line_nets(found, p, d, drops, cu_ports=None):
+    """(nets, notes): refrigerant lines and condensate drain for the equipment where it stands. drops: one per wing."""
+    nets, notes = [], []
     cu = next((f for f in found if f.role == "COND_UNIT"), None)
-    nets, notes = RF.plan_lines(units, p.evap_wall, p.ext_w, p.ext_d, p.height + p.panel_t,
-                                cu.rect if cu is not None else None, cu.z0 if cu is not None else None, d.bt.frozen,
-                                p.panel_t, drop)
+    for w, drop in zip(p.wings, drops):
+        evs = [f for f in in_wing(w, found) if f.role == "EVAP"]
+        if not evs:
+            continue
+        if w.evap_wall is None:
+            notes.append(u"Pipes not drawn{0}: the unit coolers do not all have their back square to one wall.".format(
+                wing_name(w)))
+            continue
+        units = []
+        for f in evs:
+            m = catalog_evaporator(f.type_name)
+            units.append((f.rect, f.z0, f.z1, m.capacity(d.td) if m is not None else 12000.0))
+        tries = []
+        for side in ((0.0,) if not nets else (1.0, -1.0)):          # wing 2's lines keep clear of wing 1's
+            mine, more = RF.plan_lines(units, w.evap_wall, w.length, w.depth, p.height + p.panel_t,
+                                       w.rect_ab(cu.rect) if cu is not None else None, cu.z0 if cu is not None else None,
+                                       d.bt.frozen, p.panel_t, drop, w.back_inside(), side,
+                                       [w.to_ab(u, v) + (z,) for u, v, z in cu_ports or ()] if not nets else None)
+            for n in mine:
+                n.wing = w.i
+                n.pts = [w.to_uv(a, b) + (z,) for a, b, z in n.pts]
+            tries.append((mine, more))
+            if not nets or RF.apart(mine, nets) > PIPES_APART:
+                break
+        mine, more = max(tries, key=lambda x: RF.apart(x[0], nets)) if nets else tries[0]
+        nets += mine
+        notes += [(u"Wing {0}: ".format(w.i + 1) if w.corner else u"") + t for t in more]
     if any(n.system == "condensate" and shelves_hit(n, found) for n in nets):
         notes.append(u"The drain runs through shelving: move the shelving or choose another drain drop.")
     return nets, notes
@@ -293,14 +375,14 @@ def evaluate(vm, found, site, blocked=None):
         b.findings.append(R.Finding("service_rcpt", R.WARN, u"No receptacle found on the roof near the condensing unit",
                                     u"A GFCI receptacle is required within 25 ft.", "nec_service_rcpt"))
     b.findings += _equipment_findings(found, b.elec, site)
-    b.zones = zone_specs(found, p)
+    b.zones = zone_specs(found, p, vm)
     for z in b.zones:
         names = blocked(z) if blocked is not None else []
         z.status = u", ".join(names) if names else u"Clear"
         if names:
             b.findings.append(R.Finding("zone_" + z.key, R.WARN, u"{0}: {1} in it".format(z.name, z.status), u"", z.code))
-    drop = drain_drop(vm, d)
-    b.nets, notes = line_nets(found, p, d, drop)
+    drops = [drain_drop(vm, d, w) for w in p.wings]
+    b.nets, notes = line_nets(found, p, d, drops, getattr(site, "cu_ports", None))
     p.pipes = [(n.system, n.pts[i][:2], n.pts[j][:2]) for n in b.nets for i, j, _s in n.edges
                if n.pts[i][:2] != n.pts[j][:2]]
     b.notes += notes
@@ -309,13 +391,17 @@ def evaluate(vm, found, site, blocked=None):
     for n in b.nets:
         if n.system == "suction":
             b.findings.append(R.Finding("line_set", R.INFO, u"Suction {0:g}\" OD, liquid {1:g}\" OD, about {2:.0f} ft"
-                                        .format(n.od_in, next((x.od_in for x in b.nets if x.system == "liquid"), 0.0),
-                                                n.length()),
-                                        u"Check oil return in the suction riser (trap at its foot).", "line_set"))
+                                        .format(n.od_in, next((x.od_in for x in b.nets if x.system == "liquid" and x.wing == n.wing), 0.0),
+                                                n.length()) + wing_name(p.wings[n.wing]),
+                                        u"Check oil return in the suction riser (trap at its foot)." + (
+                                            u" The line sets of both wings join at the condensing unit." if p.is_l
+                                            else u""), "line_set"))
         elif n.system == "condensate":
+            drop = drops[n.wing]
             cold = d.bt.frozen and drop.inside
             b.findings.append(R.Finding("drain_drop", R.WARN if cold else R.INFO,
-                                        u"Trapped 3/4\" drain drops {0}, open end 6\" above the floor".format(drop.text()),
+                                        u"Trapped 3/4\" drain drops {0}, open end 6\" above the floor".format(
+                                            drop.text() + wing_name(p.wings[n.wing])),
                                         u"In a freezer the trap freezes: drop the drain outside the box." if cold
                                         else u"Connect it to a drain through an air gap.", "indirect_waste"))
     b.findings.sort(key=lambda f: R.ORDER[f.status])

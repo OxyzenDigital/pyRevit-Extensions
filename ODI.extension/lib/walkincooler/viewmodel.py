@@ -95,11 +95,19 @@ CEILING_HEIGHT_OPTIONS = [
     CatalogOption("9'-0\" (Standard High)", height_ft=9.0),
 ]
 
+FIXTURE_LUMENS, LIGHT_CU, LIGHT_LLF = 4000.0, 0.60, 0.80       # as catalog.BOX_LIGHT_LUMENS, LIGHT_CU, LIGHT_LLF
+
+
+def _light_level(label, fc):
+    """Ceiling lights by illumination: spacing_ft is the side of the square one fixture lights to fc footcandles."""
+    return CatalogOption(label, fc=fc, spacing_ft=math.sqrt(FIXTURE_LUMENS * LIGHT_CU * LIGHT_LLF / fc))
+
+
 LIGHT_SPACING_OPTIONS = [
-    CatalogOption("6'-0\" O.C.", spacing_ft=6.0),
-    CatalogOption("8'-0\" O.C. (Standard)", spacing_ft=8.0),
-    CatalogOption("10'-0\" O.C.", spacing_ft=10.0),
-    CatalogOption("12'-0\" O.C.", spacing_ft=12.0),
+    _light_level("10 fc (code minimum)", 10.0),
+    _light_level("20 fc (Standard)", 20.0),
+    _light_level("30 fc", 30.0),
+    _light_level("50 fc (bright)", 50.0),
 ]
 
 HINGE_SIDE_OPTIONS = [
@@ -180,15 +188,14 @@ def format_feet_inches(feet_val):
 def compute_light_offsets(interior_width_ft, interior_depth_ft, spacing_ft):
     """
     Compute centered vapor-tight fixture (x, y) offsets relative to interior box corner (0, 0).
-    Places fixtures down the central aisle(s) spaced evenly at <= spacing_ft O.C.
+    As many fixtures as light the floor to the chosen level (one per spacing_ft x spacing_ft of floor), in even rows.
     """
     if interior_width_ft <= 0.5 or interior_depth_ft <= 0.5 or spacing_ft <= 0.5:
         return []
 
-    # Determine number of fixtures along the width (aisle runs parallel to door bank)
-    nx = max(1, int(math.ceil(interior_width_ft / spacing_ft)))
-    # If box is very deep (> 10'), add rows along depth as well
-    ny = max(1, int(math.ceil(interior_depth_ft / max(spacing_ft, 10.0))))
+    n = max(1, int(math.ceil(interior_width_ft * interior_depth_ft / (spacing_ft * spacing_ft) - 1e-6)))
+    ny = max(1, int(round(math.sqrt(n * interior_depth_ft / interior_width_ft))))
+    nx = max(1, int(math.ceil(n / float(ny))))
 
     step_x = interior_width_ft / float(nx)
     step_y = interior_depth_ft / float(ny)
@@ -731,7 +738,9 @@ class WalkinCoolerViewModel(ViewModelBase):
         n = self.get_parsed_door_count() if door_count is None else door_count
         if not n or not self._selected_door_size:
             return None
-        return (n * self._selected_door_size.width_ft) + self._frame_extra_ft
+        from walkincooler import shape as SH
+        extra = 0.0 if SH.is_l(self) else SH.access(self)[1]
+        return (n * self._selected_door_size.width_ft) + self._frame_extra_ft + extra
 
     # --- Parsing & Validation Helpers ---
 
@@ -898,6 +907,22 @@ DRAIN_DROPS = [CatalogOption(label, key=key) for label, key in (
     (u"Outside the box, left end", "out_left"), (u"Outside the box, right end", "out_right"))]
 
 
+FRONT_MODES = [CatalogOption(u"Aisle in this room", key="aisle"),
+               CatalogOption(u"Open to the next space", key="open")]
+SHAPES = [CatalogOption(u"Rectangle", key="rect"), CatalogOption(u"L-shape", key="L")]
+TURNS = [CatalogOption(u"On the left", key="left"), CatalogOption(u"On the right", key="right")]
+DOORS_FACE = [CatalogOption(u"Inside of the L (backs to a corner)", key="inside"),
+              CatalogOption(u"Outside of the L", key="outside")]
+ENTRY_ENDS = [CatalogOption(u"End of wing 1", key="1"), CatalogOption(u"End of wing 2", key="2"),
+              CatalogOption(u"None", key="none")]
+ACCESS_DOORS = [CatalogOption(u"Left end door", key="left"), CatalogOption(u"Right end door", key="right")]
+PANEL_FINISHES = [CatalogOption(u"White outside", key="white", rgb=(245, 245, 243)),
+                  CatalogOption(u"Gray outside", key="gray", rgb=(150, 153, 156)),
+                  CatalogOption(u"Black outside", key="black", rgb=(38, 38, 40))]
+KEEP_TO = [CatalogOption(u"Left end", key="left"), CatalogOption(u"Middle", key="center"),
+           CatalogOption(u"Right end", key="right")]
+
+
 def _by_key(options, key):
     for o in options:
         if getattr(o, "key", None) == key:
@@ -910,26 +935,38 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
     the window recomputes the load, equipment, electrical and checks from it."""
 
     _CHOICES = ("BoxType", "Product", "Usage", "Refrigerant", "Voltage", "FrontExposure", "BackExposure",
-                "SideExposure", "CeilingExposure", "FloorExposure", "DrainDrop")
-    _FLAGS = ("AddEquipment", "AddLines", "AddClearances")
-    _TEXTS = ("ExteriorDesignF", "RoofAmbientF", "LightHours", "SafetyPct", "MaxEvaporators", "RoofElevationFt")
+                "SideExposure", "CeilingExposure", "FloorExposure", "DrainDrop", "FrontMode", "KeepTo",
+                "Shape", "Turn", "DoorsFace", "EntryEnd", "PanelFinish", "AccessDoor")
+    _SHAPE = ("Shape", "Turn", "DoorsFace", "EntryEnd", "DoorCount2", "ClearDepth2Ft")
+    _SWITCHES = ("AddBackShelving", "AddDoorShelving", "AddLights", "AddDoorLights", "AddDoorOutlets", "CreateCircuit",
+                 "CreateDoorLightCircuit")
+    _FLAGS = ("AddEquipment", "AddLines", "AddClearances", "FitRoom", "MoveWalls", "UseMinimums", "BeerCave")
+    _TEXTS = ("ExteriorDesignF", "RoofAmbientF", "LightHours", "SafetyPct", "MaxEvaporators", "RoofElevationFt",
+              "WallGapIn", "FrontClearIn", "EntryClearIn", "DoorCount2", "ClearDepth2Ft")
 
     def __init__(self, *args, **kw):
         super(CoolerAppViewModel, self).__init__(*args, **kw)
         box, prod, usage, refr, volt, exp = _engine_options()
         self._opts = {"BoxType": box, "Product": prod, "Usage": usage, "Refrigerant": refr, "Voltage": volt,
                       "FrontExposure": exp, "BackExposure": exp, "SideExposure": exp, "CeilingExposure": exp,
-                      "FloorExposure": exp, "DrainDrop": DRAIN_DROPS}
+                      "FloorExposure": exp, "DrainDrop": DRAIN_DROPS, "FrontMode": FRONT_MODES, "KeepTo": KEEP_TO,
+                      "Shape": SHAPES, "Turn": TURNS, "DoorsFace": DOORS_FACE, "EntryEnd": ENTRY_ENDS,
+                      "PanelFinish": PANEL_FINISHES, "AccessDoor": ACCESS_DOORS}
         self._sel = {"BoxType": _by_key(box, "cooler"), "Product": _by_key(prod, "general"),
                      "Usage": _by_key(usage, "typical"), "Refrigerant": _by_key(refr, "R-454C"),
                      "Voltage": _by_key(volt, "208-230/3"), "FrontExposure": _by_key(exp, "sales"),
                      "BackExposure": _by_key(exp, "kitchen"), "SideExposure": _by_key(exp, "kitchen"),
                      "CeilingExposure": _by_key(exp, "plenum"), "FloorExposure": _by_key(exp, "slab"),
-                     "DrainDrop": DRAIN_DROPS[0]}
+                     "DrainDrop": DRAIN_DROPS[0], "FrontMode": FRONT_MODES[0], "KeepTo": KEEP_TO[0],
+                     "Shape": SHAPES[0], "Turn": TURNS[0], "DoorsFace": DOORS_FACE[0], "EntryEnd": ENTRY_ENDS[0],
+                     "PanelFinish": PANEL_FINISHES[0], "AccessDoor": ACCESS_DOORS[0]}
         self._txt = {"ExteriorDesignF": "95", "RoofAmbientF": "105", "LightHours": "24", "SafetyPct": "10",
-                     "MaxEvaporators": "2", "RoofElevationFt": ""}
+                     "MaxEvaporators": "2", "RoofElevationFt": "", "WallGapIn": "0", "FrontClearIn": "",
+                     "EntryClearIn": "", "DoorCount2": "5", "ClearDepth2Ft": ""}
         self._floor_insulated = True
         self._add_equipment = self._add_lines = self._add_clearances = True
+        self._room_flags = {"FitRoom": True, "MoveWalls": False, "UseMinimums": False, "BeerCave": False}
+        self.room_ref = None            # {"room", "wall", "dir"} of the room the cooler stands in (roomread.py)
 
     def _get_sel(self, name):
         return self._sel[name]
@@ -938,12 +975,98 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         if value is not None and value is not self._sel[name]:
             self._sel[name] = value
             self.OnPropertyChanged("Selected" + name)
+            if name == "BoxType":
+                self.OnPropertyChanged("FloorInsulated")
+                self.OnPropertyChanged("FloorText")
+            if name in self._SHAPE:
+                self._shape_changed()
 
     def _set_txt(self, name, value):
         v = "" if value is None else str(value)
         if v != self._txt[name]:
             self._txt[name] = v
             self.OnPropertyChanged(name)
+            if name in self._SHAPE:
+                self._shape_changed()
+
+    def _shape_changed(self):
+        self.OnPropertyChanged("IsL")
+        self.OnPropertyChanged("IsRect")
+        self._notify_summary_changed()
+
+    @property
+    def IsL(self):
+        return self._sel["Shape"].key == "L"
+
+    @property
+    def IsRect(self):
+        return not self.IsL
+
+    def get_parsed_door_count_2(self):
+        try:
+            n = int(self._txt["DoorCount2"].strip())
+            return n if n > 0 else None
+        except ValueError:
+            return None
+
+    def get_parsed_clear_depth_2_ft(self):
+        """Clear depth of wing 2; None when blank (as wing 1)."""
+        try:
+            x = float(self._txt["ClearDepth2Ft"].strip())
+            return x if x > 0.0 else None
+        except ValueError:
+            return None
+
+    def _validate(self):
+        msg = super(CoolerAppViewModel, self)._validate()
+        if msg or not self.IsL:
+            return msg
+        n2, txt = self.get_parsed_door_count_2(), self._txt["ClearDepth2Ft"].strip()
+        if n2 is None or n2 > 50:
+            return "Enter a valid number of doors for wing 2 (1 - 50)."
+        d2 = self.get_parsed_clear_depth_2_ft()
+        if txt and (d2 is None or d2 < MIN_CLEAR_DEPTH_FT):
+            return "Clear depth of wing 2 must be at least 7.5 ft (7'-6\"), or blank for the depth of wing 1."
+        if self.AddDoorShelving and d2 and self.get_door_shelf_spec()[0] / 12.0 + 3.0 > d2:
+            return "Wing 2 is too shallow for the shelving plus a 3'-0\" aisle."
+        return self._plan().message
+
+    def _plan(self):
+        from walkincooler import layout as LY
+        return LY.plan_from(self)
+
+    def _l_size(self, clear):
+        p = self._plan()
+        return u"{0} x {1} H ({2})".format(p.size_text(format_feet_inches, clear), format_feet_inches(p.height),
+                                           u"Clear" if clear else u"Exterior") if p.ok else u"\u2014"
+
+    @property
+    def DoorBankWidthDisplay(self):
+        if not self.IsL:
+            return super(CoolerAppViewModel, self).DoorBankWidthDisplay
+        p = self._plan()
+        return u" + ".join(u"{0} ({1} doors)".format(format_feet_inches(w.bank_w), w.door_n) for w in p.wings) \
+            if p.ok else u"\u2014"
+
+    @property
+    def ClearInteriorDimensionsDisplay(self):
+        return self._l_size(True) if self.IsL else super(CoolerAppViewModel, self).ClearInteriorDimensionsDisplay
+
+    @property
+    def ExteriorDimensionsDisplay(self):
+        return self._l_size(False) if self.IsL else super(CoolerAppViewModel, self).ExteriorDimensionsDisplay
+
+    @property
+    def EstimatedLightCountDisplay(self):
+        if not self.IsL:
+            return super(CoolerAppViewModel, self).EstimatedLightCountDisplay
+        from walkincooler import layout as LY
+        p = self._plan()
+        if not p.ok:
+            return u"\u2014"
+        c = LY.counts(self, p)
+        return u"{0} ceiling  |  {1} door vertical  |  {2} box-top outlet(s)".format(
+            c["box_lights"], c["door_lights"], c["box_outlets"])
 
     def select_key(self, name, key):
         """Select the option of choice `name` (e.g. "Refrigerant") whose key is `key`."""
@@ -955,13 +1078,21 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
 
     @property
     def FloorInsulated(self):
-        return self._floor_insulated
+        """A freezer always has insulated floor panels."""
+        return self._floor_insulated or self._sel["BoxType"].key == "freezer"
 
     @FloorInsulated.setter
     def FloorInsulated(self, value):
         if bool(value) != self._floor_insulated:
             self._floor_insulated = bool(value)
             self.OnPropertyChanged("FloorInsulated")
+            self.OnPropertyChanged("FloorText")
+
+    @property
+    def FloorText(self):
+        if self._sel["BoxType"].key == "freezer":
+            return u"Insulated floor panels (always, for a freezer)"
+        return u"6\" red quarry tile" + (u" on insulated floor panels" if self._floor_insulated else u"")
 
     @property
     def AddEquipment(self):
@@ -1001,8 +1132,15 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         d = dict((n, self._sel[n].key) for n in self._CHOICES)
         d.update(self._txt)
         d["FloorInsulated"] = self._floor_insulated
+        for n in self._SWITCHES:                              # as chosen, not as counted in the model
+            d[n] = bool(getattr(self, n))
+        d["LightLevel"] = self.SelectedLightSpacing.Label     # not read from the model: a deleted light would change it
         for n in self._FLAGS:
             d[n] = getattr(self, n)
+        d["Room"] = self.room_ref
+        d["Shared"] = dict(getattr(self, "shared", None) or {})         # {wall role: unit whose panel stands there}
+        d["Serves"] = dict(getattr(self, "serves", None) or {})         # {wall role: unit that relies on this panel}
+        d["Depth"] = self.ClearDepthFt
         return d
 
     def apply_settings(self, d):
@@ -1014,9 +1152,30 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
                 self._set_txt(n, d[n])
         if "FloorInsulated" in d:
             self.FloorInsulated = d["FloorInsulated"]
+        for n in self._SWITCHES:
+            if n in d:
+                setattr(self, n, bool(d[n]))
+        for o in self.LightSpacingOptions:
+            if o.Label == d.get("LightLevel"):
+                self.SelectedLightSpacing = o
         for n in self._FLAGS:
             if n in d:
                 setattr(self, n, d[n])
+        self.room_ref = d.get("Room")
+        self.shared, self.serves = dict(d.get("Shared") or {}), dict(d.get("Serves") or {})
+        if len(self.shared) > 1 and d.get("Depth"):                     # no side wall left to measure it from
+            self.ClearDepthFt = d["Depth"]
+
+
+def _add_room_flag(name):
+    def get(self):
+        return self._room_flags[name]
+
+    def set_(self, value):
+        if bool(value) != self._room_flags[name]:
+            self._room_flags[name] = bool(value)
+            self.OnPropertyChanged(name)
+    setattr(CoolerAppViewModel, name, property(get, set_))
 
 
 def _add_choice(name):
@@ -1041,6 +1200,8 @@ def _add_text(name):
     setattr(CoolerAppViewModel, name, property(get, set_))
 
 
+for _n in ("FitRoom", "MoveWalls", "UseMinimums", "BeerCave"):
+    _add_room_flag(_n)
 for _n in CoolerAppViewModel._CHOICES:
     _add_choice(_n)
 for _n in CoolerAppViewModel._TEXTS:

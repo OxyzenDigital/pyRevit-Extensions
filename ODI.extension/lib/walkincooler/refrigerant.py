@@ -6,6 +6,8 @@ unit, run over the box and rise through the roof beside the condensing unit. Sev
 through tees. The unit coolers drain into one sloped line along the back wall, inside or outside the box, that drops at
 a corner through a trap and ends open 6" above the floor, to be connected to an indirect drain.
 
+Each wing of an L has its own line set to the shared condensing unit and its own drain, planned in the wing's frame.
+
 Points are feet in the cooler frame (u, v as layout.py, z above the level). Pure Python (IronPython 2.7 / CPython 3).
 """
 
@@ -16,6 +18,7 @@ MIN_LEG = 9.0 * IN            # shortest pipe between two fittings
 ABOVE_BOX = {"suction": 8.0 * IN, "liquid": 14.0 * IN}      # run height over the ceiling panel
 BEHIND = {"suction": 4.0 * IN, "liquid": 8.0 * IN}          # line behind the unit cooler
 SIDE = {"suction": -3.0 * IN, "liquid": 3.0 * IN}           # beside the unit's centre line
+WING2_ABOVE, WING2_ASIDE = 12.0 * IN, 9.0 * IN              # wing 2's lines: higher, and beside wing 1's at the unit
 BESIDE_CU = 6.0 * IN
 INTO_CU = 8.0 * IN            # height of the connection above the roof
 DRAIN_END = 6.0 * IN          # end of the condensate drop above the floor
@@ -54,6 +57,7 @@ class Net(object):
         self.system = system
         self.pts, self.edges = [], []
         self.od_in = None
+        self.wing = 0
 
     def pt(self, p):
         for i, q in enumerate(self.pts):
@@ -84,6 +88,18 @@ class Net(object):
         return sum(sum((x - y) ** 2 for x, y in zip(self.pts[i], self.pts[j])) ** 0.5 for i, j, _s in self.edges)
 
 
+def apart(nets, others):
+    """Smallest distance between the pipes (centre lines) of two lists of nets in one frame, ft."""
+    def boxes(ns):
+        return [[sorted(x) for x in zip(n.pts[i], n.pts[j])] for n in ns for i, j, _s in n.edges]
+    out = 99.0
+    for a in boxes(nets):
+        for b in boxes(others):
+            gap = [max(0.0, p[0] - q[1], q[0] - p[1]) for p, q in zip(a, b)]
+            out = min(out, sum(g * g for g in gap) ** 0.5)
+    return out
+
+
 def axes(wall, ext_w):
     """(to_uv(a, s), to_as(u, v)) for the wall behind the unit coolers: a along it, s toward it."""
     if wall == "Back":
@@ -111,9 +127,12 @@ def _riser(edge, sign, trunk):
     return edge, riser
 
 
-def line_set(system, units, cu, cu_z, box_top, s_ext, low_temp):
-    """One line (Net in a, s, z). cu: (a0, a1, s0, s1) of the condensing unit. Raises ValueError when it cannot run."""
-    z_run, z_in = box_top + ABOVE_BOX[system], cu_z + INTO_CU
+def line_set(system, units, cu, cu_z, box_top, s_ext, low_temp, second=0.0, port=None):
+    """One line (Net in a, s, z). cu: (a0, a1, s0, s1) of the condensing unit. second: beside another line set, 1 or -1 for
+    which side of it (0: the only one). port: (a, s, z) of the unit's connection, facing down inside its curb: the line
+    comes up into it; without one it ends at the unit's side.
+    Raises ValueError when it cannot run."""
+    z_run, z_in = box_top + ABOVE_BOX[system] + (WING2_ABOVE if second else 0.0), cu_z + INTO_CU
     if z_in - z_run < MIN_LEG:
         raise ValueError(u"the roof is too close to the box top for the lines")
     trunk = max(u.s for u in units) + BEHIND[system]
@@ -122,7 +141,13 @@ def line_set(system, units, cu, cu_z, box_top, s_ext, low_temp):
     over = [x for x in sides if 0.0 <= x[1] <= s_ext] or sides         # over the box where there is room
     edge, riser = min(over, key=lambda x: abs(x[1] - trunk))
     ua = [u.a + SIDE[system] for u in units]
-    ca = _connection_along(0.5 * (a0 + a1) + SIDE[system], a0 + 4.0 * IN, a1 - 4.0 * IN, ua)
+    if port is not None:
+        z_in = port[2]
+        jog = 1e-6 < abs(port[1] - trunk) < MIN_LEG         # too close for two elbows: go past it and come back higher
+        if z_in - z_run < (2.0 if jog else 1.0) * MIN_LEG:
+            raise ValueError(u"the connection is too close to the run")
+        riser = edge = port[1]
+    ca = port[0] if port is not None else _connection_along(0.5 * (a0 + a1) + SIDE[system] + second * WING2_ASIDE, a0 + 4.0 * IN, a1 - 4.0 * IN, ua)
 
     total = sum(u.btuh for u in units)
     run_ft = abs(riser - trunk) + (z_in - z_run) + max(abs(a - ca) for a in ua) + 3.0
@@ -139,6 +164,13 @@ def line_set(system, units, cu, cu_z, box_top, s_ext, low_temp):
     for p, q in zip(stops, stops[1:]):
         flow = sum(u.btuh for u, a in zip(units, ua) if (a <= p + 1e-9 if q <= ca + 1e-9 else a >= q - 1e-9))
         net.add((p, trunk, z_run), (q, trunk, z_run), size(flow))
+    if port is not None and jog:
+        past = riser + (MIN_LEG if riser >= trunk else -MIN_LEG)
+        net.add((ca, trunk, z_run), (ca, past, z_run), size(total))
+        net.add((ca, past, z_run), (ca, past, z_run + MIN_LEG), size(total))
+        net.add((ca, past, z_run + MIN_LEG), (ca, riser, z_run + MIN_LEG), size(total))
+        net.add((ca, riser, z_run + MIN_LEG), (ca, riser, z_in), size(total))
+        return net
     net.add((ca, trunk, z_run), (ca, riser, z_run), size(total))
     net.add((ca, riser, z_run), (ca, riser, z_in), size(total))
     net.add((ca, riser, z_in), (ca, edge, z_in), size(total))
@@ -148,8 +180,9 @@ def line_set(system, units, cu, cu_z, box_top, s_ext, low_temp):
 class Drop(object):
     """Where the drain line comes down: side "Left" / "Right" end of the back wall, inside or outside the box."""
 
-    def __init__(self, side, inside):
+    def __init__(self, side, inside, toward=False):
         self.side, self.inside = side, inside
+        self.toward = toward            # outside: the trap runs toward that end, so the drop is at the box's corner
 
     def text(self):
         return u"{0} the box, {1} end of the back wall".format(u"inside" if self.inside else u"outside",
@@ -164,12 +197,18 @@ def drop_for(key, frozen, entry_wall):
     return Drop("Left" if entry_wall == "Right" else "Right", not frozen)
 
 
-def condensate(units, wall, ext_w, ext_d, panel_t, drop):
+def condensate(units, wall, ext_w, ext_d, panel_t, drop, back=None):
     """The drain (Net in u, v, z). units: [(u, v, z) of the drain outlet at the back of each unit].
+    back: (u0, u1) of the back wall's inside face when it is shorter than the box (an L with its doors outside).
     Raises ValueError when a unit cooler is too close to the wall."""
     v_run = ext_d - panel_t - DRAIN_IN if drop.inside else ext_d + DRAIN_OUT
     ends = {"Left": panel_t + DRAIN_IN, "Right": ext_w - panel_t - DRAIN_IN}
-    foot = (ends[drop.side], v_run)
+    u0, u1 = back or (panel_t, ext_w - panel_t)
+    off = DRAIN_IN if drop.inside else panel_t + DRAIN_OUT          # outside, clear of the other wing's back
+    foot = (ends["Left"] if u0 <= panel_t + 1e-6 else u0 + off) if drop.side == "Left" else (
+        ends["Right"] if u1 >= ext_w - panel_t - 1e-6 else u1 - off)
+    toward = (1.0 if drop.side == "Left" else -1.0) if getattr(drop, "toward", False) and not drop.inside else 0.0
+    foot = (foot + toward * 2.0 * DRAIN_LEG, v_run)
     if wall == "Back":
         taps = [((u, v_run), (u, v, z)) for u, v, z in units]
         taps.sort(key=lambda x: -abs(x[0][0] - foot[0]))
@@ -177,7 +216,7 @@ def condensate(units, wall, ext_w, ext_d, panel_t, drop):
     else:                                       # along the side wall to the back wall first
         taps = [((ends[wall], v), (u, v, z)) for u, v, z in units]
         taps.sort(key=lambda x: x[0][1])
-        route = [t[0] for t in taps] + [(ends[wall], v_run)] + ([foot] if wall != drop.side else [])
+        route = [t[0] for t in taps] + [(ends[wall], v_run)] + ([foot] if wall != drop.side or toward else [])
 
     def gap(p, q):
         return abs(p[0] - q[0]) + abs(p[1] - q[1])
@@ -205,6 +244,8 @@ def condensate(units, wall, ext_w, ext_d, panel_t, drop):
         net.add(p, q, size)
     # trap: down, across, up, across, down; along the side wall inside the box, along the back wall outside it
     du, dv = (0.0, -1.0) if drop.inside else ((1.0 if drop.side == "Left" else -1.0), 0.0)
+    if toward:
+        du = -toward
     path = [line[-1]]
     for k, z in ((0, TRAP_Z), (1, TRAP_Z), (1, TRAP_Z + DRAIN_LEG), (2, TRAP_Z + DRAIN_LEG), (2, DRAIN_END)):
         path.append((foot[0] + k * du * DRAIN_LEG, foot[1] + k * dv * DRAIN_LEG, z))
@@ -213,9 +254,11 @@ def condensate(units, wall, ext_w, ext_d, panel_t, drop):
     return net
 
 
-def plan_lines(units, wall, ext_w, ext_d, box_top, cu_rect, cu_z, low_temp=False, panel_t=4.0 * IN, drop=None):
+def plan_lines(units, wall, ext_w, ext_d, box_top, cu_rect, cu_z, low_temp=False, panel_t=4.0 * IN, drop=None,
+               back=None, second=0.0, cu_ports=None):
     """(nets in u, v, z; notes). units: [(rect, z0, z1 above the level, Btu/h)] with their backs to `wall`
-    ("Back", "Left", "Right"); cu_rect / cu_z: the condensing unit and its base, or None; drop: where the drain comes down."""
+    ("Back", "Left", "Right"); cu_rect / cu_z: the condensing unit and its base, or None; drop: where the drain comes down;
+    back: see condensate(); second: 1 or -1 for wing 2 of an L, see line_set()."""
     if not units:
         return [], []
     to_uv, to_as = axes(wall, ext_w)
@@ -232,15 +275,20 @@ def plan_lines(units, wall, ext_w, ext_d, box_top, cu_rect, cu_z, low_temp=False
         drains.append(to_uv(0.5 * (a0 + a1), s1) + (z0 + C.DRAIN_OUTLET_IN * IN,))
     nets, notes = [], []
     if cu_rect is not None:
+        ports = sorted(to_as(u, v) + (z,) for u, v, z in cu_ports or ())      # suction on the lower side, as SIDE
+        ports = dict(zip(("suction", "liquid"), ports)) if len(ports) == 2 else {}
         for system in ("suction", "liquid"):
-            try:
-                nets.append(line_set(system, refr, span(cu_rect), cu_z, box_top, s_ext, low_temp))
-            except ValueError as ex:
-                notes.append(u"{0} line not drawn: {1}.".format(system.capitalize(), ex))
+            for port in ([ports[system]] if system in ports else []) + [None]:
+                try:
+                    nets.append(line_set(system, refr, span(cu_rect), cu_z, box_top, s_ext, low_temp, second, port))
+                    break
+                except ValueError as ex:
+                    if port is None:
+                        notes.append(u"{0} line not drawn: {1}.".format(system.capitalize(), ex))
     for n in nets:
         n.pts = [to_uv(a, s) + (z,) for a, s, z in n.pts]
     try:
-        nets.append(condensate(drains, wall, ext_w, ext_d, panel_t, drop or drop_for("auto", low_temp, None)))
+        nets.append(condensate(drains, wall, ext_w, ext_d, panel_t, drop or drop_for("auto", low_temp, None), back))
     except ValueError as ex:
         notes.append(u"Drain not drawn: {0}.".format(ex))
     for n in nets:

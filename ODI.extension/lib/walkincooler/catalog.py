@@ -42,6 +42,8 @@ REFS = {
     "nec_continuous": u"NEC 2023 210.19(A), 210.20(A)",
     "nec_wet": u"NEC 2023 410.10",
     "load_method": u"Heatcraft / ASHRAE box-load method",
+    "front_space": u"IBC 1018.3, ADA 403.5.1",
+    "entry_space": u"IBC 1010.1.5, ADA 404.2.4.1",
     "aisle": u"design practice (36\" min. aisle)",
 }
 
@@ -383,6 +385,15 @@ LIQUID_OD = [(18000.0, 0.375), (42000.0, 0.5), (90000.0, 0.625)]
 ACR_OD = [0.375, 0.5, 0.625, 0.875, 1.125, 1.375, 1.625, 2.125]
 LONG_RUN_FT = 75.0
 CONDENSATE_NOMINAL_IN = 0.75
+
+# Space around the box in a room (inches): preferred, and the least the codes allow
+WALL_GAP_IN = 0.0               # air between the box and the room walls (TYP)
+PATH_MIN_IN = 36.0              # accessible route (ADA 403.5.1)
+FRONT_MIN_IN = 44.0             # aisle in front of the glass doors; preferred: door leaf + 36" to pass an open door
+ENTRY_PREF_IN = 60.0            # front approach, pull side of the entry door (ADA 404.2.4.1)
+ENTRY_MIN_IN = 44.0             # landing in the direction of travel (IBC 1010.1.5)
+ENTRY_SPACE_W_IN = 60.0         # along the wall at the entry door: 36" door, 18" at the latch
+NEIGHBOR_MIN_IN = 44.0          # least width left in the next room when a wall moves into it (IBC 1020.3 corridor)
 DRAIN_OUTLET_IN = 2.0           # drain outlet above the bottom of a unit cooler
 
 

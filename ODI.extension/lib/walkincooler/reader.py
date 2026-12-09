@@ -38,7 +38,7 @@ from Autodesk.Revit.DB import (
     Transaction,
     XYZ,
 )
-from Autodesk.Revit.DB.Plumbing import Pipe, PipeType, PipingSystemType
+from Autodesk.Revit.DB.Plumbing import Pipe, PipeInsulation, PipeInsulationType, PipeType, PipingSystemType
 
 from odishared import clearance as CL
 from odishared import mepkit as MK
@@ -47,6 +47,7 @@ from walkincooler import asbuilt as AB
 from walkincooler import builder as B
 from walkincooler import layout as LY
 from walkincooler import rules as R
+from walkincooler import shape as SH
 from walkincooler.viewmodel import format_feet_inches
 
 SOURCE = u"Walk-In Cooler"
@@ -72,13 +73,16 @@ class Reading(object):
         self.drawn = {LINE_ROLE: [], ZONE_ROLE: []}
         self.want = {}                    # role -> signature the drawn elements should carry
         self.watch = set()                # ids whose change makes this reading old
+        self.missing = []                 # builder.missing_items: parts deleted since the cooler was built
+        self.beside = []                  # builder.neighbours: the units standing against this one
 
     def touched(self, doc, changed, gone):
         """True when a change can matter: to something read before, or to anything within NEAR_FT of the box."""
         if any(B.get_id_val(i) in self.watch for i in gone):
             return True
         p, f = self.built.plan, self.frame
-        cs = [f.to_world(u, v) for u in (0.0, p.ext_w) for v in (0.0, p.ext_d)]
+        u0, v0, u1, v1 = p.extent()
+        cs = [f.to_world(u, v) for u in (u0, u1) for v in (v0, v1)]
         x0, x1 = min(c.X for c in cs) - NEAR_FT, max(c.X for c in cs) + NEAR_FT
         y0, y1 = min(c.Y for c in cs) - NEAR_FT, max(c.Y for c in cs) + NEAR_FT
         for i in changed:
@@ -164,6 +168,7 @@ def _found(el, role, frame):
     if ext is None:
         return None
     f = AB.Found(role, B.get_id_val(el.Id), *ext)
+    f.wing = B.wing_of(el)
     f.type_name = B.get_element_name(B.doc.GetElement(el.GetTypeId()))
     f.label = NAMES.get(role, role) + (u": " + f.type_name if role != "SIDE_DOOR" and f.type_name else u"")
     try:
@@ -239,20 +244,24 @@ def _site(r):
         if isinstance(rp, ReferencePlane) and rp.Name.startswith(B.roof_plane_name(u"").rstrip()):
             s.roof_plane_z = rp.GetPlane().Origin.Z - level.Elevation
     p = LY.plan_from(r.vm)
-    inside = LY.Rect(0.0, 0.0, p.ext_w, p.ext_d)
     C = BuiltInCategory
     for t in _instances_named(("thermometer", "temperature alarm"),
                               (C.OST_MechanicalEquipment, C.OST_GenericModel, C.OST_SpecialityEquipment)):
         pt = B._get_element_xy(t)
         if pt is not None:
             rel = pt - frame.origin
-            if inside.contains(rel.DotProduct(frame.right_vec), rel.DotProduct(frame.back_vec)):
+            if p.holds(rel.DotProduct(frame.right_vec), rel.DotProduct(frame.back_vec)):
                 s.thermometer = True
     cu = next((f for f in r.found if f.role == "COND_UNIT"), None)
     if cu is None:
         return s
     if s.roof_plane_z is None:
         s.roof_plane_z = cu.z0
+    for c in MK.connectors(B.doc.GetElement(ElementId(cu.id))):
+        if c.Domain == Domain.DomainPiping and c.CoordinateSystem.BasisZ.Z < -0.9:      # down, inside the curb
+            rel = c.Origin - frame.origin
+            s.cu_ports.append((rel.DotProduct(frame.right_vec), rel.DotProduct(frame.back_vec),
+                               c.Origin.Z - level.Elevation))
     q, mid_u, mid_v = cu.rect, 0.5 * (cu.rect.u0 + cu.rect.u1), 0.5 * (cu.rect.v0 + cu.rect.v1)
     pts = [frame.to_world(u, v) for u in (q.u0, mid_u, q.u1) for v in (q.v0, mid_v, q.v1)]
     top = level.Elevation + p.height + p.panel_t
@@ -328,9 +337,14 @@ def find(ids):
 def read(ctx):
     """Reading of the cooler in ctx (builder.detect_existing_cooler_selection)."""
     r = Reading(ctx)
+    cid = ctx["cooler_id"]
+    if cid not in B._unit_names:
+        nm = B.PM.get_text(ctx["door_wall"], B.PM.UNIT_NAME)
+        if nm:
+            B._unit_names[cid] = nm
     r.vm, _n = B.new_viewmodel(ctx, B.cached_family_options())
-    r.vm.keep_door_layout = {"left": ctx.get("bank_left_jamb"), "old_clear_w": ctx.get("old_clear_w"),
-                             "side_door_v": ctx.get("side_door_v")}
+    r.vm.keep_door_layout = B.kept_layout_l(ctx["l"]) if ctx.get("l") else {
+        "left": ctx.get("bank_left_jamb"), "old_clear_w": ctx.get("old_clear_w"), "side_door_v": ctx.get("side_door_v")}
     r.level = B.doc.GetElement(ctx["door_wall"].LevelId) or B.get_active_level(B.doc.ActiveView)
     r.frame = B.resolve_cooler_frame(r.vm, ctx["door_start_pt"], r.level, ctx["right_vec"], ctx["back_vec"], ctx)
     ids = list(ctx["delete_ids"]) + list(ctx["extra_ids"])
@@ -347,6 +361,8 @@ def read(ctx):
             f = _found(el, role, r.frame)
             if f is not None:
                 r.found.append(f)
+    r.beside = B.neighbours(ctx)
+    r.vm.beside = dict((n["side"], n["their_id"]) for n in r.beside)
     r.built = AB.evaluate(r.vm, r.found, _site(r), _blocked(r, cooler_vals))
     b, fr = r.built, r.frame
     at = [B._rnd(x) for x in (fr.origin.X, fr.origin.Y, fr.origin.Z, fr.right_vec.X, fr.right_vec.Y)]
@@ -355,6 +371,37 @@ def read(ctx):
     if b.zones and r.vm.AddClearances:
         r.want[ZONE_ROLE] = B._sig(at, [(z.name, z.owner.id, z.status, [B._rnd(x) for x in (
             z.rect.u0, z.rect.v0, z.rect.u1, z.rect.v1, z.z0, z.z1)]) for z in b.zones])
+    for n in r.beside:
+        if n["shared"] is None:
+            b.findings.append(R.Finding(
+                "beside_" + n["role"], R.WARN, u"Two panels back to back with {0}".format(n["their_name"]),
+                u"One panel is enough between two units. Share keeps the thicker one (a freezer's). The drains of "
+                u"both units come down together behind that wall.", None,
+                (u"Share one panel", {"share": [B.get_id_val(n["mine"].Id), B.get_id_val(n["theirs"].Id)]})))
+        else:
+            door = any(f.role == "SIDE_DOOR" for f in r.found)
+            can = n["side"] != "Back" and not r.built.plan.is_l and (
+                r.vm.SelectedSideDoor is None or r.vm.SelectedSideDoor.wall != n["side"] or not door)
+            b.findings.append(R.Finding(
+                "shared_" + n["role"], R.INFO, u"Shares its {0} panel with {1}".format(n["side"].lower(), n["their_name"]),
+                u"The drains of both units come down together behind that wall.", None,
+                (u"Enter through it", {"enter": n["side"]}) if can else None))
+    if SH.has_cave(r.vm):
+        cave = [w for w in b.plan.wings if w.cave]
+        cooled = any(f.role == "EVAP" and _in_cave(f, cave) for f in r.found)
+        b.findings.append(R.Finding(
+            "cave", R.INFO if cooled else R.WARN,
+            u"Beer cave: customers walk in" + (u"" if cooled else u"; no unit cooler is inside it"),
+            u"Customer door 36 in clear, opens from inside without a key (safety release), level floor with no step, "
+            u"5 ft turning space inside, lighted, the partition panels keep customers out of the stock side."
+            + (u"" if cooled else u" Move a unit cooler into the cave or leave an air opening in a partition."), None))
+    r.missing = B.missing_items(ctx)
+    for role, have, want in r.missing:
+        n = want - have
+        b.findings.append(R.Finding(
+            "missing_" + role, R.FAIL, u"{0} {1}{2} missing".format(n, B.ROLE_NAMES[role], u"s" if n > 1 else u""),
+            u"{0} of {1} in the model. Add makes {2} again where the layout has {2}; parts you moved stay where "
+            u"they are.".format(have, want, u"them" if n > 1 else u"it"), None, (u"Add", {"add_missing": role})))
     for role, what in ((LINE_ROLE, u"Refrigerant and condensate pipes"), (ZONE_ROLE, u"Clearance zones")):
         due = r.due(role)
         if due:
@@ -367,6 +414,16 @@ def read(ctx):
 # ---------------------------------------------------------------------------------------------------------------------
 # Drawing
 # ---------------------------------------------------------------------------------------------------------------------
+def _in_cave(f, wings):
+    """The found part stands in the beer cave: on the corner side of both partitions."""
+    u, v = 0.5 * (f.rect.u0 + f.rect.u1), 0.5 * (f.rect.v0 + f.rect.v1)
+    for w in wings:
+        a = w.to_ab(u, v)[0]
+        if (a > w.cave[0]) == (w.corner == "Left"):
+            return False
+    return True
+
+
 def _pipe_kit(doc):
     types = list(FilteredElementCollector(doc).OfClass(PipeType))
     src = MK.pick(types, (PIPE_TYPE, "Copper", "Domestic", "Standard"), MK.has_fittings)
@@ -380,16 +437,64 @@ def _pipe_kit(doc):
 
 
 def _connect_units(doc, r, ends, pts):
-    """Connect the drain's open ends to the unit coolers' drain outlets (families made before it have none)."""
-    outlets = [c for f in r.found if f.role == "EVAP" for c in MK.connectors(doc.GetElement(ElementId(f.id)))
-               if c.Domain == Domain.DomainPiping]
+    """Connect the lines' open ends to the connections of the unit coolers and the condensing unit that they end on
+    (families made before these connections have none). Returns how many were connected."""
+    outlets = [c for f in r.found if f.role in ("EVAP", "COND_UNIT")
+               for c in MK.connectors(doc.GetElement(ElementId(f.id))) if c.Domain == Domain.DomainPiping]
+    done = 0
     for n, es in ends.items():
         for c in outlets:
             if len(es) == 1 and not c.IsConnected and c.Origin.DistanceTo(pts[n]) < 0.02:
                 try:
-                    MK.nearest(es[0][0], pts[n])[0].ConnectTo(c)
+                    end = MK.nearest(es[0][0], pts[n])[0]
+                    try:
+                        c.Radius = end.Radius               # the connection takes the line's size
+                    except Exception:
+                        pass
+                    end.ConnectTo(c)
+                    done += 1
                 except Exception:
                     pass
+    return done
+
+
+INSULATION = {"suction": (0.75, 1.0), "condensate": (0.0, 0.5)}     # inches on a cooler's, a freezer's line
+
+
+def _insulate(doc, r, net, made, notes):
+    """Insulation on the suction line (and on a freezer's drain, which is heat traced)."""
+    inches = INSULATION.get(net.system, (0.0, 0.0))[1 if r.built.design.bt.frozen else 0]
+    if not inches:
+        return
+    kind = FilteredElementCollector(doc).OfClass(PipeInsulationType).FirstElementId()
+    if kind == ElementId.InvalidElementId:
+        notes.append(u"{0} line not insulated: the project has no pipe insulation type.".format(net.system.capitalize()))
+        return
+    n = 0
+    for el in made:
+        try:
+            ins = PipeInsulation.Create(doc, el.Id, kind, inches / 12.0)
+            B.PM.stamp_unit(ins, B.unit_id(r.ctx["cooler_id"]), B._unit_names.get(r.ctx["cooler_id"]))
+            n += 1
+        except Exception:
+            pass
+    if n:
+        notes.append(u"{0} line insulated, {1:g}\".".format(net.system.capitalize(), inches))
+
+
+def _name_system(r, net, made, k):
+    """The line's piping system carries the unit's name, so every unit has systems of its own."""
+    name = u"{0} {1}{2}".format(B.unit_id(r.ctx["cooler_id"]), net.system.capitalize(), u" {0}".format(k + 1) if k else u"")
+    for el in made:
+        try:
+            ms = el.MEPSystem
+            if ms is not None and ms.Name != name:
+                ms.Name = name
+            if ms is not None:
+                B.PM.stamp_unit(ms, B.unit_id(r.ctx["cooler_id"]), B._unit_names.get(r.ctx["cooler_id"]))
+                return
+        except Exception:
+            pass
 
 
 def _draw_net(doc, r, net, ptype, system, notes):
@@ -412,8 +517,13 @@ def _draw_net(doc, r, net, ptype, system, notes):
             made.append(MK.join(doc, cs, [d for _e, d in es]))
         except Exception:
             missed += 1
-    if net.system == "condensate":
-        _connect_units(doc, r, ends, pts)
+    n = _connect_units(doc, r, ends, pts)
+    if net.system != "condensate":
+        want = len([f for f in r.found if f.role == "EVAP" and f.wing == net.wing]) + 1
+        if n < want:
+            notes.append(u"{0} line: {1} of {2} ends connected to the equipment.".format(net.system.capitalize(), n, want))
+    doc.Regenerate()
+    _insulate(doc, r, net, list(made), notes)
     if missed:
         notes.append(u"{0} line: {1} fitting(s) not made; the pipe ends meet there.".format(
             net.system.capitalize(), missed))
@@ -444,6 +554,8 @@ def _replace(doc, r, role):
 def sync(r):
     """Draw what is due of the pipes and clearance zones of a fresh reading. Returns what was done, as lines of text."""
     doc, out = B.doc, []
+    if r.due(LINE_ROLE) or r.due(ZONE_ROLE):
+        B.ensure_unit_params()
     if r.due(LINE_ROLE):
         del MK.DROPPED[:]
         with Transaction(doc, "Walk-In Cooler: refrigerant lines") as t:
@@ -454,8 +566,12 @@ def sync(r):
             if r.want.get(LINE_ROLE):
                 try:
                     ptype, systems = _pipe_kit(doc)
+                    seen = {}
                     for net in r.built.nets:
-                        made += _draw_net(doc, r, net, ptype, systems[net.system], out)
+                        part = _draw_net(doc, r, net, ptype, systems[net.system], out)
+                        _name_system(r, net, part, seen.get(net.system, 0))
+                        seen[net.system] = seen.get(net.system, 0) + 1
+                        made += part
                 except Exception as ex:
                     out.append(u"Pipes not drawn: {0}.".format(ex))
                 _tag_all(made, r, LINE_ROLE)
@@ -483,8 +599,6 @@ def pipe_text(built):
     """Short descriptions of the pipes: sizes and lengths."""
     out = []
     for n in built.nets:
-        if n.system != "condensate":
-            out.append(u"{0} {1:g}\" OD, {2}".format(n.system, n.od_in, format_feet_inches(n.length())))
-        else:
-            out.append(u"condensate drain 3/4\", {0}".format(format_feet_inches(n.length())))
+        size = u"{0} {1:g}\" OD".format(n.system, n.od_in) if n.system != "condensate" else u"condensate drain 3/4\""
+        out.append(size + AB.wing_name(built.plan.wings[n.wing]) + u", " + format_feet_inches(n.length()))
     return out

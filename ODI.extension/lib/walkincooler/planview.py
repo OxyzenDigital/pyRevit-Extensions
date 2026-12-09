@@ -19,6 +19,7 @@ from System.Windows.Shapes import Line, Rectangle
 from walkincooler.viewmodel import format_feet_inches
 
 MARGIN = 36.0
+MARGIN_L = 56.0                  # an L has dimensions on every side
 
 
 def _brush(hexstr, a=255):
@@ -39,6 +40,12 @@ STYLE = {   # kind: (fill, stroke, stroke width, dashed)
     "cu": (None, "#7A3E9D", 1.5, True),
 }
 SELECT = "#F28C28"
+ROOM_SIDES = {   # style: (color, width, dashed, tip)
+    "ref": ("#1F2933", 6.0, False, u"Reference wall: it stays"),
+    "wall": ("#6B7280", 4.0, False, u"Room wall. Click it to make it the reference."),
+    "open": ("#6B7280", 1.5, True, u"Open side (room separation line)"),
+    "moved": ("#B45309", 4.0, True, u"Where this wall goes when the cooler is placed"),
+}
 PIPES = {"suction": "#1F6FD1", "liquid": "#B45309", "condensate": "#3E9C5A"}
 
 
@@ -56,11 +63,14 @@ class PlanCanvas(object):
     # -- frame ------------------------------------------------------------------------------------
     def _fit(self):
         p = self.plan
-        w = max(50.0, self.cv.ActualWidth - 2 * MARGIN)
-        h = max(50.0, self.cv.ActualHeight - 2 * MARGIN)
-        self.s = min(w / p.ext_w, h / p.ext_d)
-        self.x0 = MARGIN + (w - p.ext_w * self.s) / 2.0
-        self.y0 = MARGIN + (h - p.ext_d * self.s) / 2.0
+        m = MARGIN_L if p.is_l else MARGIN
+        mx = m if not p.is_l or p.wings[0].inside else 2 * m    # wing 2's label is beside the box
+        w = max(50.0, self.cv.ActualWidth - 2 * mx)
+        h = max(50.0, self.cv.ActualHeight - 2 * m)
+        u0, v0, u1, v1 = p.room["extent"] if p.room else p.extent()
+        self.s = min(w / (u1 - u0), h / (v1 - v0))
+        self.x0 = mx + (w - (u1 - u0) * self.s) / 2.0 - u0 * self.s
+        self.y0 = m + (h - (v1 - v0) * self.s) / 2.0 - (p.ext_d - v1) * self.s
 
     def _xy(self, u, v):
         return self.x0 + u * self.s, self.y0 + (self.plan.ext_d - v) * self.s
@@ -87,14 +97,58 @@ class PlanCanvas(object):
                 self._text(p.message, 12, 12, "#6B6B6B", 12)
             return
         self._fit()
+        if p.room:
+            self._room(p.room)
         order = ("aisle", "shelf", "light", "evap", "throw", "wall", "mullions", "door", "entry", "cu")
         for kind in order:
             for it in p.items:
                 if it.kind == kind:
                     self._item(it)
+        for it in p.items:
+            if it.kind == "aisle":
+                self._aisle_text(it)
         for system, (u0, v0), (u1, v1) in p.pipes:
             self._line(*(self._xy(u0, v0) + self._xy(u1, v1) + (PIPES[system], 2.0)))
         self._dims()
+
+    def _room(self, room):
+        for r, name, ok in room["zones"]:
+            self._box(r, "#3E9C5A" if ok else "#B91C1C", name[:1].upper() + name[1:], 28)
+        for r, name in room["things"]:
+            self._box(r, "#7A6A55", name, 70)
+        for i, a, b, style in room["sides"]:
+            color, width, dash, tip = ROOM_SIDES[style]
+            ln = self._line(*(self._xy(*a) + self._xy(*b) + (color, width)))
+            if dash:
+                ln.StrokeDashArray = DoubleCollection([3.0, 2.0])
+            ln.ToolTip = tip
+
+    def _box(self, r, color, tip, alpha):
+        x0, y1 = self._xy(r[0], r[1])
+        x1, y0 = self._xy(r[2], r[3])
+        q = Rectangle()
+        q.Width, q.Height = max(1.0, x1 - x0), max(1.0, y1 - y0)
+        q.Fill, q.Stroke = _brush(color, alpha), _brush(color)
+        q.StrokeThickness = 1.0
+        q.StrokeDashArray = DoubleCollection([4.0, 3.0])
+        q.ToolTip = tip
+        Canvas.SetLeft(q, x0)
+        Canvas.SetTop(q, y0)
+        self.cv.Children.Add(q)
+
+    def _room_side(self, x, y):
+        """Index of the room wall at canvas point (x, y), or None."""
+        best = None
+        for i, a, b, style in self.plan.room["sides"] if self.plan.room else ():
+            if style == "moved":
+                continue
+            (ax, ay), (bx, by) = self._xy(*a), self._xy(*b)
+            n = (bx - ax) ** 2 + (by - ay) ** 2
+            t = 0.0 if n < 1e-9 else max(0.0, min(1.0, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / n))
+            d = ((x - ax - t * (bx - ax)) ** 2 + (y - ay - t * (by - ay)) ** 2) ** 0.5
+            if d <= 6.0 and (best is None or d < best[0]):
+                best = (d, i)
+        return best[1] if best else None
 
     def _item(self, it):
         fill, stroke, sw, dashed = STYLE.get(it.kind, ("#EEEEEE", "#888888", 1.0, False))
@@ -129,8 +183,13 @@ class PlanCanvas(object):
         Canvas.SetLeft(rect, x0)
         Canvas.SetTop(rect, y0)
         self.cv.Children.Add(rect)
-        if it.kind == "aisle" and self.plan.aisle_in is not None and rect.Height > 14:
-            self._text(u"Aisle {0:.0f}\"".format(self.plan.aisle_in), x0 + 6, (y0 + y1) / 2.0 - 8, "#3E9C5A", 11)
+
+    def _aisle_text(self, it):
+        wide = it.extra.get("aisle_in", self.plan.aisle_in)
+        (x0, y1), (x1, y0) = self._xy(it.rect.u0, it.rect.v0), self._xy(it.rect.u1, it.rect.v1)
+        if wide is not None and y1 - y0 > 14:
+            upright = y1 - y0 > x1 - x0                         # wing 2 of an L: clear of the other wing's aisle
+            self._text(u"Aisle {0:.0f}\"".format(wide), x0 + 6, y0 + (0.65 if upright else 0.5) * (y1 - y0) - 8, "#3E9C5A")
 
     def _text(self, txt, x, y, color, size=11):
         tb = TextBlock()
@@ -148,9 +207,54 @@ class PlanCanvas(object):
         ln.Stroke = _brush(color)
         ln.StrokeThickness = width
         self.cv.Children.Add(ln)
+        return ln
+
+    def _dim(self, a, b, at, off, text):
+        """Dimension text from a to b on the canvas. at: x of an upright line or y of a level one, off: which side of
+        it the text goes (-1 left or above, 1 right or below); a, b: ((x, y), (x, y))."""
+        (x0, y0), (x1, y1) = a, b
+        if abs(x0 - x1) > abs(y0 - y1):
+            self._line(x0, at, x1, at)
+            for x in (x0, x1):
+                self._line(x, at - 4, x, at + 4)
+            self._text(text, min(x0, x1) + 4, at + (1 if off > 0 else -17), "#3C3C3C")
+        else:
+            self._line(at, y0, at, y1)
+            for y in (y0, y1):
+                self._line(at - 4, y, at + 4, y)
+            self._text(text, at + 4 if off > 0 else max(2, at - 46), (y0 + y1) / 2.0 - 8, "#3C3C3C")
+
+    def _dims_l(self, p):
+        """Overall lengths along the outer sides, depths at the ends, and what each wing is."""
+        one, two = p.wings
+        u0, v0, u1, v1 = p.extent()
+        fmt = format_feet_inches
+        (xa, yb), (xb, ya) = self._xy(u0, v0), self._xy(u1, v1)
+        left, top = one.corner == "Left", one.inside            # the sides with the corner
+        y, x = (ya - 14, -1) if top else (yb + 14, 1), (xa - 14, -1) if left else (xb + 14, 1)
+        self._dim((xa, yb), (xb, yb), y[0], y[1], fmt(one.length))
+        self._dim((xa, yb), (xa, ya), x[0], x[1], fmt(two.length))
+        for w in (one, two):
+            e = w.length if w.far == "Right" else 0.0
+            a, b = self._xy(*w.to_uv(e, 0.0)), self._xy(*w.to_uv(e, w.depth))
+            if w is one:
+                self._dim(a, b, (xb + 14) if left else (xa - 14), 1 if left else -1, fmt(w.depth))
+            else:
+                self._dim(a, b, (yb + 14) if top else (ya - 14), 1 if top else -1, fmt(w.depth))
+            mid = 0.5 * (w.bank0 + w.bank1)
+            x, y = self._xy(*w.to_uv(mid, 0.0))
+            t = self._text(u"Wing {0}: {1} doors".format(w.i + 1, w.door_n), 0, 0, "#2F5F8A")
+            out = (-w.B[0], -w.B[1])                            # toward the customers
+            past = 0 if w.inside else 12                        # doors outside: past the dimension line
+            Canvas.SetLeft(t, x - 45 if not out[0] else (x + 8 + past if out[0] > 0 else x - 98 - past))
+            beside = y - 8 if w.inside else (ya + yb) / 2.0 + 8     # doors outside: under the dimension text
+            Canvas.SetTop(t, y + 4 + past if out[1] else beside)
 
     def _dims(self):
         p = self.plan
+        if p.is_l:
+            self._dims_l(p)
+            return
         xa, yb = self._xy(0, 0)
         xb, ya = self._xy(p.ext_w, p.ext_d)
         y = yb + 14
@@ -163,7 +267,7 @@ class PlanCanvas(object):
         self._line(x, ya, x, yb)
         self._line(x - 4, ya, x + 4, ya)
         self._line(x - 4, yb, x + 4, yb)
-        tb = self._text(format_feet_inches(p.ext_d), 2, (ya + yb) / 2.0 - 8, "#3C3C3C")
+        tb = self._text(format_feet_inches(p.ext_d), max(2, x - 46), (ya + yb) / 2.0 - 8, "#3C3C3C")
         tb.Margin = Thickness(0)
         self._text(u"Display doors (sales floor)", xa, yb + 30, "#2F5F8A", 11)
 
@@ -174,6 +278,10 @@ class PlanCanvas(object):
         pt = args.GetPosition(self.cv)
         u, v = self._uv(pt.X, pt.Y)
         key = self.plan.hit(u, v)
+        if key is None:
+            side = self._room_side(pt.X, pt.Y)
+            if side is not None:
+                key = "room:{0}".format(side)
         self.selected = key
         self.draw()
         if self.on_click is not None:

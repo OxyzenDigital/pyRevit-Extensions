@@ -73,10 +73,21 @@ def _opt_float(v):
 
 
 WALLS = ("front", "back", "left", "right")
+L_WALLS = {"front": u"Door walls", "back": u"Back walls", "left": u"End wall, wing 1", "right": u"End wall, wing 2"}
+
+
+class WingSpace(object):
+    """One wing of an L for the unit coolers: clear length and depth, back wall length, its part of the load, and
+    whether an end wall is free for them (blowing along the wing); shared: that wall is the other wing's back wall."""
+
+    def __init__(self, length, depth, back_len, part, side, shared=False):
+        self.length, self.depth, self.back_len, self.part, self.side = length, depth, back_len, part, side
+        self.shared = shared
 
 
 class BoxDesign(object):
-    """Everything the load needs. Interior (clear) dimensions in feet; front = the display-door wall."""
+    """Everything the load needs. Interior (clear) dimensions in feet; front = the display-door wall.
+    An L: width and depth are wing 1's; wings, floor_area and wall_len describe the whole box."""
 
     def __init__(self, width_ft, depth_ft, height_ft, box_type="cooler", **kw):
         self.width_ft = float(width_ft)          # along the front (door) wall
@@ -114,7 +125,10 @@ class BoxDesign(object):
         self.safety = float(kw.get("safety", 0.10))
         self.run_hours = _opt_float(kw.get("run_hours"))  # None: box type default
         self.td_f = _opt_float(kw.get("td_f"))            # None: box type default
-        self.max_evaporators = kw.get("max_evaporators", 2)
+        self.max_evaporators = kw.get("max_evaporators", 2)      # on a wall; for an L in each wing
+        self.wings = kw.get("wings")
+        self.wall_len = kw.get("wall_len")
+        self._area = kw.get("floor_area")
 
     # -- derived ----------------------------------------------------------
     @property
@@ -123,11 +137,11 @@ class BoxDesign(object):
 
     @property
     def floor_area(self):
-        return self.width_ft * self.depth_ft
+        return self.width_ft * self.depth_ft if self._area is None else self._area
 
     @property
     def volume(self):
-        return self.width_ft * self.depth_ft * self.height_ft
+        return self.floor_area * self.height_ft
 
     @property
     def td(self):
@@ -191,13 +205,13 @@ def box_load(d, motor_hp=None):
     # 1. transmission
     door_area = d.door_area_ft2()
     for wall in WALLS:
-        length = d.width_ft if wall in ("front", "back") else d.depth_ft
+        length = d.wall_len[wall] if d.wall_len else (d.width_ft if wall in ("front", "back") else d.depth_ft)
         area = length * d.height_ft
         if wall == "front":
             area = max(0.0, area - door_area)
         t_out = d.outside_f(d.walls.get(wall, "conditioned"))
         q = area * u_panel * (t_out - t_box) * 24.0
-        r.lines.append(Line("transmission", u"{0} wall".format(wall.capitalize()), q,
+        r.lines.append(Line("transmission", L_WALLS[wall] if d.wings else u"{0} wall".format(wall.capitalize()), q,
                             u"{0:.0f} ft², {1:.0f} °F out".format(area, t_out)))
     t_ceil = d.outside_f(d.ceiling)
     r.lines.append(Line("transmission", u"Ceiling", d.floor_area * u_panel * (t_ceil - t_box) * 24.0,
@@ -266,6 +280,7 @@ class Selection(object):
         self.evaporator = None
         self.evap_count = 0
         self.evap_wall = None
+        self.evap_wings = None            # an L: [(count, "side" / "back" / None) of each wing]
         self.evap_btuh = 0.0
         self.condensing_unit = None
         self.cu_btuh = 0.0
@@ -318,6 +333,48 @@ def select_evaporators(btuh, d):
     return (cands[-1], max(1, d.max_evaporators), None) if cands else (None, 0, None)
 
 
+WING_PART = 0.7       # least part of its own floor's load a wing's unit coolers carry; the other wing makes up the rest
+
+
+def select_for_wings(btuh, d):
+    """(unit, count, wall, [(count, wall) per wing]) for an L: one model everywhere, at least one unit in every wing so
+    the air reaches the whole floor; together they carry the load, each wing most of its own part."""
+    cands = sorted((e for e in C.EVAPORATORS if e.low_temp == d.bt.frozen), key=lambda e: e.btuh_10td)
+    if not cands:
+        return None, 0, None, []
+
+    def walls_for(e, ns):
+        """Never both wings' units on one wall: where they would be, both hang on their own back wall."""
+        out = [wall_for(e, n, w) for n, w in zip(ns, d.wings)]
+        for i in (0, 1):
+            if d.wings[i].shared and out[i] == "side" and out[1 - i] == "back":
+                out[i] = wall_for(e, ns[i], d.wings[i], False)
+        return out
+
+    def wall_for(e, n, w, side=True):
+        if side and w.side and fits_on_wall(e, n, w.depth) and e.throw_ft >= w.length:
+            return "side"
+        return "back" if fits_on_wall(e, n, w.back_len) and e.throw_ft >= w.depth else None
+
+    def carries(e, ns):
+        cap = e.capacity(d.td)
+        return cap * sum(ns) >= btuh and all(cap * n >= WING_PART * w.part * btuh for n, w in zip(ns, d.wings))
+    top = max(1, d.max_evaporators)
+    combos = sorted(((a, b) for a in range(1, top + 1) for b in range(1, top + 1)),
+                    key=lambda ns: (sum(ns), -ns[0] if d.wings[0].part >= d.wings[1].part else -ns[1]))
+    for ns in combos:
+        for e in cands:
+            walls = walls_for(e, ns)
+            if carries(e, ns) and None not in walls:
+                return e, sum(ns), "side" if "side" in walls else "back", list(zip(ns, walls))
+    e, ns = next(((e, ns) for ns in combos for e in cands if carries(e, ns)), (cands[-1], (top, top)))
+    return e, sum(ns), None, list(zip(ns, walls_for(e, ns)))
+
+
+def _select(btuh, d):
+    return select_for_wings(btuh, d) if d.wings else select_evaporators(btuh, d) + (None,)
+
+
 def select_condensing_unit(btuh, sst_f, ambient_f, low_temp):
     cands = [u for u in C.CONDENSING_UNITS if u.low_temp == low_temp]
     cands.sort(key=lambda u: u.btuh_rated)
@@ -331,18 +388,18 @@ def design(d):
     """Load + equipment for BoxDesign d. Feeds the selected evaporators' fan motors back into the load."""
     s = Selection()
     load = box_load(d)
-    evap, n, wall = select_evaporators(load.required_btuh, d)
+    evap, n, wall, parts = _select(load.required_btuh, d)
     if d.motor_hp is None:
         for _ in range(3):
             if evap is None:
                 break
             load = box_load(d, motor_hp=evap.fan_hp * n)
-            e2, n2, w2 = select_evaporators(load.required_btuh, d)
+            e2, n2, w2, parts = _select(load.required_btuh, d)
             if (e2, n2) == (evap, n):
                 break
             evap, n, wall = e2, n2, w2
     s.load = load
-    s.evaporator, s.evap_count, s.evap_wall = evap, n, wall
+    s.evaporator, s.evap_count, s.evap_wall, s.evap_wings = evap, n, wall, parts
     s.evap_btuh = evap.capacity(d.td) * n if evap else 0.0
     s.sst_f, s.ambient_f = d.sst_f, d.roof_ambient_f
     cu = select_condensing_unit(load.required_btuh, d.sst_f, d.roof_ambient_f, d.bt.frozen)

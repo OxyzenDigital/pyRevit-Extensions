@@ -2,7 +2,8 @@
 """Plan of a walk-in cooler as data, from the window's settings: what the plan view draws and what the engine checks.
 
 Frame (feet), as builder.CoolerFrame: u along the door (front) wall from the exterior left face, v from the exterior
-front face toward the back. The numbers follow builder.compute_cooler_dims; shelving / light positions are the
+front face toward the back. An L is planned wing by wing in each wing's own frame (shape.py) and turned into this one:
+ext_w, ext_d, clear_w, clear_d are then wing 1's. The numbers follow builder.compute_cooler_dims; shelving / light positions are the
 builder's rules, approximated where the model measures a family (back-wall wire shelving, door strip lights).
 
 Also the bridge to the engine: box_design(settings, plan) -> loadcalc.BoxDesign, facts(settings, plan) -> rules.Facts.
@@ -14,12 +15,15 @@ import re
 from walkincooler import catalog as C
 from walkincooler import loadcalc as LC
 from walkincooler import rules as R
+from walkincooler import shape as SH
 
+Rect = SH.Rect
 SIDE_DOOR_W_FT = 3.0              # walk-in entry door leaf (36")
-DOOR_LIGHT_DEPTH_FT = 6.1 / 12.0  # inner panel face to the front of the Camshelving (mullion + strip light + gap)
+DOOR_LIGHT_DEPTH_FT = SH.DOOR_LIGHT_DEPTH_FT
 BACK_SHELF_DEPTH_FT = 2.0         # EGL open wire shelving (typ.; the model measures the family)
 BACK_SHELF_LEN_FT = 4.0
-BACK_SHELF_GAP_FT = 0.08
+BACK_SHELF_GAP_FT = 0.5 / 12.0       # wire shelving stands against the back wall
+BACK_SHELF_CORNER_FT = BACK_SHELF_DEPTH_FT + BACK_SHELF_GAP_FT + 0.25      # wing 2's row stops at wing 1's
 CAMSHELF_BOTTOM_IN = 8.0          # camshelving_family default bottom shelf
 
 
@@ -35,25 +39,6 @@ def roof_level(levels, top_z):
     if named:
         return min(named, key=lambda lv: lv[1])
     return max(above, key=lambda lv: lv[1]) if above else None
-
-
-class Rect(object):
-    def __init__(self, u0, v0, u1, v1):
-        self.u0, self.v0, self.u1, self.v1 = min(u0, u1), min(v0, v1), max(u0, u1), max(v0, v1)
-
-    @property
-    def w(self):
-        return self.u1 - self.u0
-
-    @property
-    def d(self):
-        return self.v1 - self.v0
-
-    def contains(self, u, v):
-        return self.u0 <= u <= self.u1 and self.v0 <= v <= self.v1
-
-    def __repr__(self):
-        return "<Rect {0:.2f},{1:.2f} {2:.2f},{3:.2f}>".format(self.u0, self.v0, self.u1, self.v1)
 
 
 class Item(object):
@@ -78,12 +63,43 @@ class Plan(object):
         self.aisle_in = None
         self.lowest_shelf_in = None
         self.evap_wall = None
+        self.wings = []                  # shape.Wing: one, or two for an L
+        self.room = None                 # roomfit.picture(): the room round the box
 
     def item(self, key):
         for it in self.items:
             if it.key == key:
                 return it
         return None
+
+    @property
+    def is_l(self):
+        return len(self.wings) > 1
+
+    def extent(self):
+        """(u0, v0, u1, v1) around the box."""
+        return SH.extent(self.wings) if self.wings else (0.0, 0.0, self.ext_w, self.ext_d)
+
+    def centre(self):
+        """(u, v) inside the box: its middle, or for an L the middle of the corner both wings share."""
+        if not self.is_l:
+            return 0.5 * self.ext_w, 0.5 * self.ext_d
+        w = self.wings[0]
+        a = 0.5 * w.other_d
+        return (a if w.corner == "Left" else w.length - a), 0.5 * w.depth
+
+    def holds(self, u, v):
+        """True when (u, v) is in the box."""
+        return any(0.0 <= a <= w.length and 0.0 <= b <= w.depth for w in self.wings for a, b in (w.to_ab(u, v),))
+
+    def size_text(self, fmt, clear=True):
+        """Inside (or outside) size in words; fmt: feet -> text."""
+        if clear:
+            parts = [(w.clear_len, w.clear_d) for w in self.wings]
+        else:
+            parts = [(w.length, w.depth) for w in self.wings]
+        text = [u"{0} × {1}".format(fmt(a), fmt(b)) for a, b in parts]
+        return text[0] if len(text) == 1 else u"L " + u" + ".join(text)
 
     def hit(self, u, v):
         """The key of the smallest item under (u, v), or None."""
@@ -104,56 +120,101 @@ def _num(v, default=None):
 
 
 def plan_from(s, sel=None):
-    """Plan for settings s (view model attributes). sel: loadcalc.Selection, for the proposed unit cooler."""
-    from walkincooler.viewmodel import compute_light_offsets   # light: no Revit needed
-
+    """Plan for settings s (view model attributes). sel: loadcalc.Selection, for the proposed unit coolers."""
     p = Plan()
-    door_n = s.get_parsed_door_count()
-    clear_d = s.get_parsed_clear_depth_ft()
-    if not door_n or not clear_d or s.SelectedDoorSize is None:
+    try:
+        p.wings = SH.wings(s)
+    except SH.ShapeError as ex:
+        p.message = u"{0}".format(ex)
+        return p
+    if not p.wings:
         p.message = u"Enter the number of doors and the clear depth."
         return p
-    t = s.SelectedPanelThickness.thickness_ft
-    door_w = s.SelectedDoorSize.width_ft
-    fe = s.FrameExtraFt
-    bank_w = door_n * door_w + fe
-    hinge = s.SelectedHingeSide
-    keep = getattr(s, "keep_door_layout", None) or {}
-    left = keep.get("left") if keep.get("left") is not None else hinge.left_ft
-    right = hinge.right_ft
-    if keep.get("left") is not None and keep.get("old_clear_w"):
-        r2 = keep["old_clear_w"] - bank_w - left
-        if r2 >= 0.5:
-            right = r2
-    clear_w = bank_w + left + right
-    ext_w, ext_d = clear_w + 2 * t, clear_d + 2 * t
-    p.door_n, p.panel_t, p.clear_w, p.clear_d, p.ext_w, p.ext_d = door_n, t, clear_w, clear_d, ext_w, ext_d
+    w = p.wings[0]
+    p.door_n, p.panel_t = sum(x.door_n for x in p.wings), w.t
+    p.clear_w, p.clear_d, p.ext_w, p.ext_d = w.clear_len, w.clear_d, w.length, w.depth
     p.height = s.SelectedCeilingHeight.height_ft
-    p.bank_u0, p.bank_w = t + left, bank_w
-    add = p.items.append
+    p.bank_u0, p.bank_w = w.bank0, w.bank_w
+    for k, x in enumerate(p.wings):
+        _plan_wing(p, s, x, sel, k)
+    p.aisle_in = min(x.aisle_in for x in p.wings)
+    p.evap_wall = w.evap_wall
+    p.ok = True
+    return p
 
-    # walls (exterior faces at 0 / ext_w / ext_d)
-    add(Item("wall_left", "wall", Rect(0, 0, t, ext_d), u"Left wall", "box"))
-    add(Item("wall_right", "wall", Rect(ext_w - t, 0, ext_w, ext_d), u"Right wall", "box"))
-    add(Item("wall_back", "wall", Rect(0, ext_d - t, ext_w, ext_d), u"Back wall", "box"))
-    add(Item("wall_front", "wall", Rect(t, 0, t + left, t), u"Front wall (jamb)", "box"))
-    add(Item("wall_front", "wall", Rect(t + left + bank_w, 0, ext_w - t, t), u"Front wall (jamb)", "box"))
+
+def side_wall_rect(w, wall):
+    return Rect(0, 0, w.t, w.depth) if wall == "Left" else Rect(w.length - w.t, 0, w.length, w.depth)
+
+
+def back_row(w, s):
+    """(a0, a1) of the back wall free for shelving."""
+    return w.back_inside(BACK_SHELF_CORNER_FT if s.AddBackShelving else 0.0)
+
+
+def light_points(w, spacing):
+    """[(a, b)] of wing w's ceiling lights; the corner square is lit by wing 1."""
+    from walkincooler.viewmodel import compute_light_offsets   # light: no Revit needed
+    r = w.beyond()
+    return [(r.u0 + x, r.v0 + y) for x, y in compute_light_offsets(round(r.w, 7), round(r.d, 7), spacing)]
+
+
+def evap_side(w):
+    """The end wall the unit coolers of wing w hang on, blowing along the wing: never over the entry door, and not over
+    the glass doors of the other wing. None: only the back wall is left."""
+    if w.corner is None:
+        return "Right" if w.entry != "Right" else "Left"
+    if w.entry != w.far:
+        return w.far
+    return w.corner if w.inside else None
+
+
+def _plan_wing(p, s, w, sel, k):
+    """Add wing w (the k-th) to Plan p, worked out in its own frame."""
+    t, ln, dp = w.t, w.length, w.depth
+    turned = w.A[0] == 0.0                # its door wall runs along v
+    tag = u"" if w.corner is None else u", wing {0}".format(k + 1)
+
+    def add(key, kind, r, label, section=None, **extra):
+        p.items.append(Item(key, kind, w.rect_uv(r), label, section, wing=k, **extra))
+
+    # walls (exterior faces at 0 / length / depth)
+    for wall in w.end_walls():
+        add("wall_" + wall.lower(), "wall", side_wall_rect(w, wall),
+            u"{0} wall".format(wall) if w.corner is None else u"End wall" + tag, "box")
+    (f0, f1), (b0, b1) = w.front_span(), w.back_line()
+    h = 0.5 * t
+    add("wall_back", "wall", Rect(b0 - h, dp - t, b1 + h, dp), u"Back wall" + tag, "box")
+    f0, f1 = f0 if w.corner == "Left" and w.inside else t, f1 if w.corner == "Right" and w.inside else ln - t
+    add("wall_front", "wall", Rect(f0, 0, w.bank0, t), u"Front wall (jamb)", "box")
+    add("wall_front", "wall", Rect(w.bank1, 0, f1, t), u"Front wall (jamb)", "box")
+    if w.corner and w.inside and k == 0:  # the post at the inner corner
+        a = w.other_d - t if w.corner == "Left" else ln - w.other_d
+        add("wall_front", "wall", Rect(a, 0, a + t, t), u"Corner panel", "box")
+    if w.corner and not w.inside and k == 0:
+        a = 0.0 if w.corner == "Left" else ln - t
+        add("wall_front", "wall", Rect(a, 0, a + t, t), u"Corner panel", "box")
+    if w.cave:
+        a, d = w.cave
+        add("wall_front", "wall", Rect(a - h, t, a + h, dp - t), u"Beer cave partition", "box")
+        if d is not None:
+            add("doors", "door", Rect(d - SIDE_DOOR_W_FT / 2, 0, d + SIDE_DOOR_W_FT / 2, t),
+                u"Beer cave customer door, 36\"", "doors", hinge_left=True)
     # display doors
-    u = t + left + fe / 2.0
-    for i in range(door_n):
-        add(Item("doors", "door", Rect(u + i * door_w, 0, u + (i + 1) * door_w, t),
-                 u"Display door {0}".format(i + 1), "doors", hinge_left=True))
-    add(Item("doors", "mullions", Rect(t + left, 0, t + left + bank_w, t), u"Door bank", "doors"))
+    door_w = s.SelectedDoorSize.width_ft
+    u = w.bank0 + s.FrameExtraFt / 2.0
+    for i in range(w.door_n):
+        add("doors", "door", Rect(u + w.door_off(i, door_w), 0, u + w.door_off(i + 1, door_w), t),
+            (u"Access door, 36\" ({0})" if i == w.access_k else u"Display door {0}").format(i + 1) + tag, "doors",
+            hinge_left=True)
+    add("doors", "mullions", Rect(w.bank0, 0, w.bank1, t), u"Door bank" + tag, "doors")
 
-    # entry (side) door
-    sd = s.SelectedSideDoor
-    if sd is not None and sd.wall in ("Left", "Right"):
-        v = ext_d / 2.0
-        if keep.get("side_door_v") is not None:
-            v = min(max(keep["side_door_v"], t + 1.5), ext_d - t - 1.5)
-        u0 = 0.0 if sd.wall == "Left" else ext_w - t
-        add(Item("side_door", "entry", Rect(u0, v - SIDE_DOOR_W_FT / 2, u0 + t, v + SIDE_DOOR_W_FT / 2),
-                 u"Entry door ({0} wall)".format(sd.wall.lower()), "doors", wall=sd.wall))
+    # entry door
+    if w.entry:
+        u0 = 0.0 if w.entry == "Left" else ln - t
+        add("side_door", "entry", Rect(u0, w.entry_b - SIDE_DOOR_W_FT / 2, u0 + t, w.entry_b + SIDE_DOOR_W_FT / 2),
+            u"Entry door ({0})".format(w.entry.lower() + u" wall" if w.corner is None else u"end of wing {0}".format(k + 1)),
+            "doors", wall=w.entry)
 
     # Camshelving behind each door
     front_v = t + DOOR_LIGHT_DEPTH_FT
@@ -161,72 +222,80 @@ def plan_from(s, sel=None):
     if s.AddDoorShelving:
         dep, length, _h, code = s.get_door_shelf_spec()
         dep_ft, len_ft = dep / 12.0, length / 12.0
-        for i in range(door_n):
-            cu = u + (i + 0.5) * door_w
-            add(Item("door_shelving", "shelf", Rect(cu - len_ft / 2, front_v, cu + len_ft / 2, front_v + dep_ft),
-                     u"Camshelving {0}".format(code), "shelving"))
+        for i in range(w.door_n):
+            cu = u + 0.5 * (w.door_off(i, door_w) + w.door_off(i + 1, door_w))
+            add("door_shelving", "shelf", Rect(cu - len_ft / 2, front_v, cu + len_ft / 2, front_v + dep_ft),
+                u"Camshelving {0}".format(code) + (u" on casters: rolls clear of the access door"
+                                                   if i == w.access_k else u""), "shelving")
         shelf_back_v = front_v + dep_ft
         p.lowest_shelf_in = CAMSHELF_BOTTOM_IN
 
     # back-wall wire shelving
-    back_front_v = ext_d - t
+    back_front_v = dp - t
     if s.AddBackShelving:
-        usable = max(0.0, clear_w - 0.5)
-        count = int(usable // BACK_SHELF_LEN_FT)
+        r0, r1 = back_row(w, s)
+        count = int(max(0.0, r1 - r0 - 0.5) // BACK_SHELF_LEN_FT)
         if count:
-            total = count * BACK_SHELF_LEN_FT
-            u0 = t + (clear_w - total) / 2.0
-            v1 = ext_d - t - BACK_SHELF_GAP_FT
+            u0 = r0 + (r1 - r0 - count * BACK_SHELF_LEN_FT) / 2.0
+            v1 = dp - t - BACK_SHELF_GAP_FT
             for i in range(count):
-                add(Item("back_shelving", "shelf", Rect(u0 + i * BACK_SHELF_LEN_FT, v1 - BACK_SHELF_DEPTH_FT,
-                                                       u0 + (i + 1) * BACK_SHELF_LEN_FT, v1),
-                         u"Wire shelving (back wall)", "shelving"))
+                add("back_shelving", "shelf", Rect(u0 + i * BACK_SHELF_LEN_FT, v1 - BACK_SHELF_DEPTH_FT,
+                                                   u0 + (i + 1) * BACK_SHELF_LEN_FT, v1),
+                    u"Wire shelving (back wall{0})".format(tag), "shelving")
             back_front_v = v1 - BACK_SHELF_DEPTH_FT
             if p.lowest_shelf_in is None:
                 p.lowest_shelf_in = 6.0
 
     # aisle between the rows
     a0 = shelf_back_v if s.AddDoorShelving else t
-    p.aisle_in = (back_front_v - a0) * 12.0
-    add(Item("aisle", "aisle", Rect(t, a0, ext_w - t, back_front_v), u"Aisle", "box"))
+    w.aisle_in = (back_front_v - a0) * 12.0
+    w.aisle = aisle_rect(w, s, a0, back_front_v)
+    add("aisle", "aisle", w.aisle, u"Aisle" + tag, "box", aisle_in=w.aisle_in)
 
     # ceiling lights
     if s.AddLights:
-        for (x, y) in compute_light_offsets(clear_w, clear_d, s.SelectedLightSpacing.spacing_ft):
-            p.lights.append((t + x, t + y))
-            add(Item("lights", "light", Rect(t + x - 2.0, t + y - 0.25, t + x + 2.0, t + y + 0.25),
-                     u"Vapor-tight light", "lighting"))
+        for (x, y) in light_points(w, s.SelectedLightSpacing.spacing_ft):
+            p.lights.append(w.to_uv(x, y))
+            add("lights", "light", Rect(x - 2.0, y - 0.25, x + 2.0, y + 0.25), u"Vapor-tight light", "lighting")
 
-    # proposed unit cooler(s): on the side wall without the entry door blowing along the box, or on the back wall
+    # proposed unit cooler(s): on the end wall without the entry door blowing along the wing, or on the back wall
     # above the shelving blowing toward the doors (loadcalc.select_evaporators decides by fit and air throw)
-    if sel is not None and sel.evaporator is not None:
-        e = sel.evaporator
-        w_ft, d_ft = e.w_in / 12.0, e.d_in / 12.0
-        n = sel.evap_count
-        clr = C.EVAP_BACK_CLEAR_IN / 12.0
-        wall = "Back" if sel.evap_wall == "back" else ("Right" if (sd is None or sd.wall != "Right") else "Left")
-        p.evap_wall = wall
-        for k in range(n):
-            if wall == "Back":
-                uc = t + clear_w * (k + 1.0) / (n + 1.0)
-                r = Rect(uc - w_ft / 2, ext_d - t - clr - d_ft, uc + w_ft / 2, ext_d - t - clr)
-                throw = Rect(uc - 0.05, max(t, r.v0 - e.throw_ft), uc + 0.05, r.v0)
-                add(Item("evaporator", "evap", r, u"Unit cooler {0} (proposed)".format(e.model), "refrigeration"))
-                add(Item("evaporator", "throw", throw, u"Air throw", "refrigeration", vertical=True))
-                continue
-            vc = t + clear_d * (k + 1.0) / (n + 1.0)
+    w.evap_wall, w.evap_n = None, 0
+    if sel is None or sel.evaporator is None:
+        return
+    e = sel.evaporator
+    w_ft, d_ft = e.w_in / 12.0, e.d_in / 12.0
+    n, where = sel.evap_wings[k] if sel.evap_wings else (sel.evap_count, sel.evap_wall)
+    clr = C.EVAP_BACK_CLEAR_IN / 12.0
+    wall = "Back" if where == "back" else (evap_side(w) or "Back")
+    w.evap_wall, w.evap_n = wall, n
+    for j in range(n):
+        if wall == "Back":
+            r0, r1 = w.back_inside()
+            uc = r0 + (r1 - r0) * (j + 1.0) / (n + 1.0)
+            r = Rect(uc - w_ft / 2, dp - t - clr - d_ft, uc + w_ft / 2, dp - t - clr)
+            throw = Rect(uc - 0.05, max(t, r.v0 - e.throw_ft), uc + 0.05, r.v0)
+        else:
+            vc = t + w.clear_d * (j + 1.0) / (n + 1.0)
             if wall == "Right":
-                r = Rect(ext_w - t - C.EVAP_BACK_CLEAR_IN / 12.0 - d_ft, vc - w_ft / 2,
-                         ext_w - t - C.EVAP_BACK_CLEAR_IN / 12.0, vc + w_ft / 2)
+                r = Rect(ln - t - clr - d_ft, vc - w_ft / 2, ln - t - clr, vc + w_ft / 2)
                 throw = Rect(max(t, r.u0 - e.throw_ft), vc - 0.05, r.u0, vc + 0.05)
             else:
-                r = Rect(t + C.EVAP_BACK_CLEAR_IN / 12.0, vc - w_ft / 2,
-                         t + C.EVAP_BACK_CLEAR_IN / 12.0 + d_ft, vc + w_ft / 2)
-                throw = Rect(r.u1, vc - 0.05, min(ext_w - t, r.u1 + e.throw_ft), vc + 0.05)
-            add(Item("evaporator", "evap", r, u"Unit cooler {0} (proposed)".format(e.model), "refrigeration"))
-            add(Item("evaporator", "throw", throw, u"Air throw", "refrigeration"))
-    p.ok = True
-    return p
+                r = Rect(t + clr, vc - w_ft / 2, t + clr + d_ft, vc + w_ft / 2)
+                throw = Rect(r.u1, vc - 0.05, min(ln - t, r.u1 + e.throw_ft), vc + 0.05)
+        add("evaporator", "evap", r, u"Unit cooler {0} (proposed)".format(e.model) + tag, "refrigeration", wall=wall)
+        add("evaporator", "throw", throw, u"Air throw", "refrigeration", vertical=(wall == "Back") != turned)
+
+
+def aisle_rect(w, s, a0, a1):
+    """Local Rect of wing w's aisle, b from a0 to a1; in the corner it ends at the other wing's shelving."""
+    c = w.t
+    if w.corner and w.inside and s.AddBackShelving:
+        c += BACK_SHELF_GAP_FT + BACK_SHELF_DEPTH_FT
+    elif w.corner and not w.inside and s.AddDoorShelving:
+        c += DOOR_LIGHT_DEPTH_FT + s.get_door_shelf_spec()[0] / 12.0
+    u0, u1 = w._ends(c, w.t)
+    return Rect(u0, a0, u1, a1)
 
 
 # ---------------------------------------------------------------------------
@@ -234,11 +303,20 @@ def plan_from(s, sel=None):
 # ---------------------------------------------------------------------------
 def box_design(s, plan):
     """loadcalc.BoxDesign for the planned cooler and the window's refrigeration settings."""
+    ws = plan.wings
     walls = dict(front=s.SelectedFrontExposure.key, back=s.SelectedBackExposure.key,
                  left=s.SelectedSideExposure.key, right=s.SelectedSideExposure.key)
     n_lights = len(plan.lights)
-    door_lights = (plan.door_n + 1) if s.AddDoorLights else 0
+    door_lights = (plan.door_n + len(ws)) if s.AddDoorLights else 0
     light_w = n_lights * C.BOX_LIGHT_W + door_lights * C.DOOR_LIGHT_W
+    shape = {}
+    if plan.is_l:
+        spaces = []
+        for w, part in zip(ws, SH.share(ws)):
+            b0, b1 = w.back_inside()
+            spaces.append(LC.WingSpace(w.clear_len, w.clear_d, b1 - b0, part, evap_side(w) is not None,
+                                       evap_side(w) == w.corner))
+        shape = dict(wings=spaces, floor_area=SH.area(SH.outline(ws, plan.panel_t)), wall_len=SH.wall_lengths(ws))
     return LC.BoxDesign(
         plan.clear_w, plan.clear_d, plan.height, s.SelectedBoxType.key,
         panel_in=s.SelectedPanelThickness.thickness_in,
@@ -250,16 +328,17 @@ def box_design(s, plan):
         usage=s.SelectedUsage.key, product=s.SelectedProduct.key,
         light_w=light_w if light_w > 0 else None, light_hours=_num(s.LightHours, 24.0),
         display_doors=plan.door_n, door_w_in=s.SelectedDoorSize.width_in, door_h_in=s.SelectedDoorSize.height_in,
-        entry_doors=1 if (s.SelectedSideDoor is not None and s.SelectedSideDoor.wall) else 0,
-        safety=_num(s.SafetyPct, 10.0) / 100.0, max_evaporators=int(_num(s.MaxEvaporators, 2)),
+        entry_doors=1 if any(w.entry for w in ws) else 0,
+        safety=_num(s.SafetyPct, 10.0) / 100.0, max_evaporators=int(_num(s.MaxEvaporators, 2)), **shape
     )
 
 
 def counts(s, plan):
     """Electrical item counts the layout fixes (box lights, door lights, outlets)."""
     from walkincooler.viewmodel import outlet_count
-    door_lights = (plan.door_n + 1) if s.AddDoorLights else 0
-    outlets = outlet_count(door_lights, s.get_parsed_lights_per_outlet()) if (door_lights and s.AddDoorOutlets) else 0
+    door_lights = (plan.door_n + len(plan.wings)) if s.AddDoorLights else 0
+    outlets = sum(outlet_count(w.door_n + 1, s.get_parsed_lights_per_outlet()) for w in plan.wings) \
+        if (door_lights and s.AddDoorOutlets) else 0
     return dict(box_lights=len(plan.lights), door_lights=door_lights, box_outlets=outlets)
 
 

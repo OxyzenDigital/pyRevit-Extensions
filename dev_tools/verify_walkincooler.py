@@ -24,6 +24,9 @@ from walkincooler import layout as LY  # noqa: E402
 from walkincooler import viewmodel as VM  # noqa: E402
 from walkincooler import asbuilt as AB  # noqa: E402
 from walkincooler import refrigerant as RF  # noqa: E402
+from walkincooler import roomfit as RO  # noqa: E402
+from walkincooler import shape as SH  # noqa: E402
+from walkincooler import panels as PN  # noqa: E402
 
 FAILS = []
 
@@ -281,7 +284,7 @@ def test_layout():
 
 def test_sources():
     for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
-                "builder.py", "app.py", "planview.py", "refrigerant.py", "asbuilt.py", "reader.py", "camshelving_family.py", "doorlight_family.py",
+                "builder.py", "app.py", "planview.py", "refrigerant.py", "roomfit.py", "asbuilt.py", "reader.py", "shape.py", "roomread.py", "camshelving_family.py", "doorlight_family.py",
                 "equipment_family.py", "calcsheet.py", "calcview.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
         src = io.open(path, encoding="utf-8").read()
@@ -323,7 +326,7 @@ def test_door_light():
     for role in ("DOOR_LIGHT", "INSUL_CEILING", "CEIL_LIGHT", "OCC_SENSOR", "DOOR_OUTLET"):
         check(re.search(r'_tag_element\([^)]*"%s", sigs\[' % role, b_src) is not None,
               role + " is tagged with its build signature")
-    check('_tag_element(door_wall, cooler_id, "DOOR_CW", sigs["all"])' in b_src,
+    check('_tag_element(door_wall, cooler_id, "DOOR_CW", sigs["all"], wing=w.i)' in b_src,
           "display-door wall carries the whole-cooler signature")
 
 
@@ -347,7 +350,7 @@ def test_equipment():
     check(vm2.AddEquipment is False and vm2.RoofElevationFt == "14", "equipment settings round trip")
     b_src = io.open(os.path.join(LIB_DIR, "walkincooler", "builder.py"), encoding="utf-8").read()
     for role, sig in (("EVAP", "evap"), ("COND_UNIT", "cu")):
-        check('_tag_element(%s, cooler_id, "%s", sigs["%s"])' % ("uc" if role == "EVAP" else "cu_inst", role, sig)
+        check('_tag_element(%s, cooler_id, "%s", sigs["%s"%s)' % ("uc" if role == "EVAP" else "cu_inst", role, sig, '], wing=k' if role == "EVAP" else ']')
               in b_src, role + " tagged with its build signature")
     check("created_model_ids.Add(cu_inst.Id)" not in b_src,
           "condensing unit stays outside the group (its roof plane is the user's to move)")
@@ -468,24 +471,163 @@ def test_drain():
     check(not nets and "too close" in notes[0], "unit cooler against the wall: says the drain was not drawn")
 
 
+def _space(pts, **kw):
+    """Room with corners pts (counter-clockwise, feet); kw: e<i>=dict for side i, blocks."""
+    names = []
+    for i, p in enumerate(pts):
+        q = pts[(i + 1) % len(pts)]
+        names.append("North wall" if q[0] < p[0] else "South wall" if q[0] > p[0] else "East wall" if q[1] > p[1] else "West wall")
+    edges = [RO.Edge(ids=(i + 1,), label=n, **kw.get("e%d" % i, {})) for i, n in enumerate(names)]
+    return RO.Space(pts, edges, kw.get("blocks", ()), u"Room 1", kw.get("ceiling"))
+
+
+def test_room():
+    import random
+    vm = VM.CoolerAppViewModel()
+    rect = [(0, 0), (30, 0), (30, 20), (0, 20)]
+    sp = _space(rect)
+    sp.ref = 2                                                          # north wall: doors face south
+    need = RO.need_for(vm)
+    f = RO.best(sp.view(), need)
+    v = sp.view()
+    check(v.o == (0, 20) and v.X == (1.0, 0.0) and v.Y == (0.0, -1.0), "facing the doors, right is east for a north reference")
+    check(f.ok and f.depth == 12.0 and need.width(f.n) + need.gap + need.entry <= 30 < need.width(f.n + 1) + need.gap + need.entry,
+          "rectangle: most doors with the entry door space kept (%d)" % f.n)
+    check(near(f.box[1], need.back_gap, 1e-6) and not RO.problems(v, need, f.box), "stands at the reference wall, nothing in the way")
+    vm.SelectedSideDoor = next(o for o in vm.SideDoorOptions if o.wall == "Left")
+    nl = RO.need_for(vm)
+    x = RO.place(v, nl, 5, 8.0, "left")
+    check(near(x[0], nl.entry, 1e-6) and near(30 - RO.place(v, nl, 5, 8.0, "right")[2], nl.gap, 1e-6), "entry space on its own side")
+
+    # L shape: each leg, whichever wall is the reference
+    ell = _space([(0, 0), (40, 0), (40, 16), (18, 16), (18, 34), (0, 34)])
+    got = {}
+    for k in range(6):
+        ell.ref = k
+        b = RO.best(ell.view(), nl)
+        if b is not None:
+            got[k] = (b.n, b.depth)
+            if RO.problems(ell.view(), nl, b.box):
+                got[k] = "bad"
+    check("bad" not in got.values() and got[0][0] > got[4][0] >= 1, "L-shaped room: fits against either leg (%s)" % got)
+
+    # walls move only outward, never the reference, not more than is free behind them
+    sp.ref = 2
+    big = RO.solve(v, nl, f.n + 2, 12.0, "left", move=True)
+    check(big.ok and list(big.moves) == [1] and not RO.problems(big.after, nl, big.box), "two more doors: the far wall moves")
+    no = RO.solve(v, nl, f.n + 2, 12.0, "left", move=False)
+    check(not no.ok and not no.moves and no.can_move and "East wall" in no.why, "walls stay until allowed (%s)" % no.why)
+    deep = RO.solve(v, nl, 5, 17.0, "left", move=True)
+    check(deep.ok and list(deep.moves) == [0], "deeper box: the wall facing the doors moves, the aisle is kept")
+    for kw, word in ((dict(fixed=u"it is an exterior wall"), "exterior"), (dict(limit=0.5, limit_why=u"CORRIDOR would be 38\" wide"), "CORRIDOR")):
+        s2 = _space(rect, e1=kw, e3=dict(fixed=u"it is pinned"))
+        s2.ref = 2
+        r = RO.solve(s2.view(), nl, f.n + 2, 12.0, "left", move=True)
+        check(not r.ok and not r.moves and word in r.why, "wall that must stay: " + r.why)
+        s2 = _space(rect, e1=kw)
+        s2.ref = 2
+        r = RO.solve(s2.view(), nl, f.n + 2, 12.0, "left", move=True)
+        check(r.ok and list(r.moves) == [3] and not RO.problems(r.after, nl, r.box), "the other end's wall moves instead")
+    both = RO.Space(ell.pts, [RO.Edge(ids=(7,) if i in (1,) else (i,), label=e.label) for i, e in enumerate(ell.edges)], (), u"L")
+    both.ref = 0
+    m = RO.solve(both.view(), nl, got[0][0] + 1, got[0][1], "left", move=True)
+    check(m.ok and not RO.problems(m.after, nl, m.box), "L-shaped room: moves too (%s)" % RO.moves_text(m))
+
+    # things in the room
+    col = RO.Block(u"Column", (14.0, 12.0, 15.0, 13.0))
+    s3 = _space(rect, blocks=[col])
+    s3.ref = 2
+    c = RO.best(s3.view(), nl)
+    check(c is None or not RO.problems(s3.view(), nl, c.box) and c.n < f.n, "keeps off a column")
+    s3.blocks = [RO.Block(u"Duct", col.rect, 9.0, 10.0)]
+    check(RO.best(s3.view(), nl).n == RO.best(v, nl).n, "a duct over the box is not in the way")
+    door = RO.Block(u"Door space", (10.0, 0.0, 14.0, 44 / 12.0), soft=True)
+    s3.blocks = [door]
+    check(RO.best(s3.view(), nl).n == RO.best(v, nl).n, "the aisle may share the room door's space")
+    s3.blocks = [RO.Block(u"Door space", (10.0, 16.0, 14.0, 20.0), soft=True)]
+    b = RO.best(s3.view(), nl)
+    check(b is None or not RO.problems(s3.view(), nl, b.box), "the box does not")
+
+    # settings, checks, offers
+    vm.UseMinimums = True
+    lo = RO.need_for(vm)
+    vm.UseMinimums = False
+    check(near(lo.front * 12, 44, 1e-6) and near(lo.entry * 12, 44, 1e-6) and nl.front > lo.front and near(nl.entry * 12, 60, 1e-6),
+          "code minimum and preferred clearances")
+    vm.FrontClearIn = "30"
+    fs = dict((x.key, x) for x in RO.findings(vm, RO.best(v, RO.need_for(vm))))
+    check(fs["front_space"].status == R.FAIL and fs["room_fit"].status == R.PASS, "30 in aisle fails")
+    vm.FrontClearIn = ""
+    vm.select_key("DrainDrop", "out_left")
+    check(near(RO.need_for(vm).back_gap * 12, 6, 1e-6), "outside drain: 6 in behind the box")
+    vm.select_key("DrainDrop", "auto")
+    vm.MoveWalls, vm.FitRoom, vm.DoorCount, vm.ClearDepthFt = True, False, str(f.n + 1), "12"
+    more = [o.fix[1]["doors"] for o in RO.options(vm, sp) if o.key == "opt_move"]
+    check(f.n + 1 not in more, "doors already set are not offered again (%s)" % more)
+    vm.MoveWalls, vm.FitRoom = False, True
+    tight = _space([(0, 0), (19.5, 0), (19.5, 15), (0, 15)])
+    tight.ref = 2
+    offers = RO.options(vm, tight)
+    check(offers and all(o.status == R.INFO and o.fix for o in offers), "offers: %s" % [o.title for o in offers])
+    vm.select_key("FrontMode", "open")
+    tight.edges[0].solid = False
+    o = RO.best(tight.view(), RO.need_for(vm))
+    fs = dict((x.key, x) for x in RO.findings(vm, o))
+    check(o.depth > 11.9 and RO.need_for(vm).front is None and "front_space" in fs, "open front: no aisle in the room")
+    shallow = _space([(0, 0), (19.5, 0), (19.5, 11), (0, 11)])
+    shallow.ref = 2
+    fs = dict((x.key, x) for x in RO.findings(vm, RO.best(shallow.view(), RO.need_for(vm))))
+    check(fs["front_wall"].status == R.WARN, "solid wall right in front of the doors is reported")
+    vm.select_key("FrontMode", "aisle")
+    vm.room_ref = {"room": "x", "wall": "y"}
+    vm2 = VM.CoolerAppViewModel()
+    vm2.apply_settings(vm.settings())
+    check(vm2.room_ref == vm.room_ref and vm2.FitRoom and not vm2.MoveWalls, "room kept in the settings, walls stay by default")
+
+    # random L rooms: what is chosen never breaks a rule
+    rnd, bad = random.Random(4), []
+    for _i in range(60):
+        a, b2 = rnd.uniform(16, 40), rnd.uniform(14, 36)
+        c, d = rnd.uniform(5, a - 5), rnd.uniform(5, b2 - 5)
+        q = _space([(0, 0), (a, 0), (a, d), (c, d), (c, b2), (0, b2)],
+                   blocks=[RO.Block(u"Col", (x, y, x + 1, y + 1)) for x, y in [(rnd.uniform(0, a), rnd.uniform(0, d))]])
+        q.ref = rnd.randrange(6)
+        keep = rnd.choice(("left", "center", "right"))
+        g = RO.best(q.view(), nl, keep)
+        if g is not None and RO.problems(q.view(), nl, g.box):
+            bad.append(("best", _i))
+        h = RO.solve(q.view(), nl, 6, 8.0, keep, True)
+        if h.ok and (RO.problems(h.after, nl, h.box) or q.ref in h.moves or any(x <= 0 for x in h.moves.values())):
+            bad.append(("move", _i))
+    check(not bad, "60 random L-shaped rooms keep every clearance (%s)" % bad[:4])
+    sq = RO.square_outline([(0, 0), (10, 0), (20, 0), (20, 10), (0, 10)])
+    check(len(sq) == 4 and RO.square_outline([(0, 0), (10, 0), (12, 10), (0, 10)]) is None, "outline: joins straight runs, refuses slanted walls")
+
+
 def _placed(vm):
     """What reader.py would find of the planned cooler, as built."""
     sel = LC.design(LY.box_design(vm, LY.plan_from(vm)))
     p = LY.plan_from(vm, sel)
     found, k = [], 0
     roles = {"entry": "SIDE_DOOR", "light": "CEIL_LIGHT", "evap": "EVAP"}
-    face = {"Back": (0.0, -1.0), "Right": (-1.0, 0.0), "Left": (1.0, 0.0)}[p.evap_wall]
+    faces = {"Back": (0.0, -1.0), "Right": (-1.0, 0.0), "Left": (1.0, 0.0)}
     for it in p.items:
         role = roles.get(it.kind) or {"door_shelving": "DOOR_SHELF", "back_shelving": "SHELVING"}.get(it.key)
         if role:
             k += 1
-            f = AB.Found(role, k, it.rect, 0.0, 6.0, facing=face, circuit=role in ("EVAP", "CEIL_LIGHT") or None)
+            w = p.wings[it.extra["wing"]]
+            a, b = faces[w.evap_wall]
+            face = (a * w.A[0] + b * w.B[0], a * w.A[1] + b * w.B[1])
+            f = AB.Found(role, k, it.rect, 0.0, 6.0, facing=face, wing=w.i, circuit=role in ("EVAP", "CEIL_LIGHT") or None)
             if role == "EVAP":
                 f.z0, f.z1 = 6.8, 8.0
                 f.type_name = C.unit_cooler_type_name(sel.evaporator)
             found.append(f)
     cu = sel.condensing_unit
     r = p.item("evaporator").rect
+    if p.is_l:
+        u, v = p.centre()
+        r = LY.Rect(u - cu.w_in / 24.0, v - cu.d_in / 24.0, u, v)
     cu_f = AB.Found("COND_UNIT", k + 1, LY.Rect(r.u0, r.v0, r.u0 + cu.w_in / 12.0, r.v0 + cu.d_in / 12.0), 12.0, 14.0,
                     circuit=True, rating=None)
     cu_f.type_name = C.condensing_unit_type_name(cu, C.DEFAULT_VOLTAGE)
@@ -517,6 +659,11 @@ def test_asbuilt():
     import copy
     shelf = next(f for f in found if f.role == "DOOR_SHELF")
     old, shelf.rect = shelf.rect, LY.Rect(shelf.rect.u0, shelf.rect.v0 + 3.8, shelf.rect.u1, shelf.rect.v1 + 3.8)
+    vm.room_ref = {"room": "x", "wall": "y"}
+    zs = dict((z.key, z) for z in AB.evaluate(vm, found, site).zones)
+    vm.room_ref = None
+    check("front" in zs and "front" not in [z.key for z in b.zones] and zs["front"].rect.v1 == 0.0
+          and near(-zs["front"].rect.v0 * 12, RO.clear_in(vm, "front"), 1e-6), "in a room: the aisle at the glass doors is a clearance zone")
     b2 = AB.evaluate(vm, found, site)
     check(b2.plan.aisle_in < 36 and any(f.status == R.FAIL and "Aisle" in f.title for f in b2.findings),
           "a shelf moved into the aisle fails the aisle check")
@@ -538,6 +685,234 @@ def test_asbuilt():
               for cu in C.CONDENSING_UNITS for v in C.VOLTAGE_ORDER), "every condensing unit type is read back")
     s = vm.settings()
     check(s["AddLines"] and s["AddClearances"], "pipe and clearance settings are stored")
+
+
+def _l_vm(turn="left", face="inside", n=6, n2=5, d="10", d2="", entry="1", **kw):
+    vm = VM.CoolerAppViewModel()
+    for k, v in (("Shape", "L"), ("Turn", turn), ("DoorsFace", face), ("EntryEnd", entry)):
+        vm.select_key(k, v)
+    vm.DoorCount, vm.DoorCount2, vm.ClearDepthFt, vm.ClearDepth2Ft = str(n), str(n2), d, d2
+    for k, v in kw.items():
+        setattr(vm, k, v)
+    return vm
+
+
+def test_panels():
+    for vm, ins in ((VM.CoolerAppViewModel(), True), (_l_vm(), False), (_l_vm("right", "outside"), True)):
+        if not SH.is_l(vm):
+            vm.DoorCount, vm.ClearDepthFt = "8", "10"
+        ws = SH.wings(vm)
+        h = vm.SelectedCeilingHeight.height_ft + vm.SelectedPanelThickness.thickness_ft
+        ps = PN.takeoff(ws, h, vm.SelectedDoorSize.height_ft, ins)
+        pts = SH.outline(ws)
+        per = sum(((pts[i][0] - pts[i - 1][0]) ** 2 + (pts[i][1] - pts[i - 1][1]) ** 2) ** 0.5 for i in range(len(pts)))
+        wall = sum(p.width_in * p.qty for p in ps if p.kind in (u"Wall panel", u"Entry door section",
+                                                                 u"Corner piece beside the doors"))
+        wall += 2 * 12.0 * sum(p.qty for p in ps if p.kind == u"Corner panel") + 12.0 * sum(w.bank_w for w in ws)
+        check(abs(wall - per * 12.0) < 0.5, "panel take-off: wall pieces add up to the outline ({0} wings)".format(len(ws)))
+        area = sum(p.width_in * p.length_in * p.qty for p in ps if p.kind == u"Ceiling panel") / 144.0
+        poly = 0.5 * abs(sum(pts[i - 1][0] * pts[i][1] - pts[i][0] * pts[i - 1][1] for i in range(len(pts))))
+        check(abs(area - poly) < 0.05, "panel take-off: ceiling panels cover the box ({0} wings)".format(len(ws)))
+        check(any(p.kind == u"Floor panel" for p in ps) == ins, "panel take-off: floor panels only when insulated")
+        check(all(p.width_in >= PN.SLIVER_IN - 0.01 or p.kind != u"Ceiling panel" for p in ps), "panel take-off: no ceiling sliver")
+        check(len(CS._panels(ps).rows) == len(ps) + 1, "panel take-off: one sheet row per piece and a total")
+
+
+def test_access_cave_ports():
+    vm = VM.CoolerAppViewModel()
+    vm.DoorCount, vm.ClearDepthFt = "6", "9"
+    w0 = SH.wings(vm)[0]
+    check(w0.access is None, "access door: none with an entry door")
+    vm.SelectedSideDoor = [o for o in vm.SideDoorOptions if o.wall is None][0]
+    vm.select_key("AccessDoor", "right")
+    w = SH.wings(vm)[0]
+    dw = vm.SelectedDoorSize.width_ft
+    check(w.access == "Right" and abs(w.bank_w - w0.bank_w - (SH.ACCESS_CELL_FT - dw)) < 1e-9,
+          "access door: the right end door is 36 in clear when there is no entry door")
+    check(abs(w.door_off(6, dw) - w.door_off(5, dw) - SH.ACCESS_CELL_FT) < 1e-9 and w.access_k == 5,
+          "access door: only the end door is wider")
+    p = LY.plan_from(vm)
+    check(any(u"on casters" in i.label for i in p.items), "access door: the shelf behind it is on casters")
+
+    for face in ("inside", "outside"):
+        plain, cave = _l_vm("left", face), _l_vm("left", face, BeerCave=True)
+        a, b = SH.wings(plain), SH.wings(cave)
+        check(all(w.cave for w in b) and not any(w.cave for w in a), "beer cave: both wings get a partition ({0})".format(face))
+        check(b[0].cave[1] is not None and b[0].bank0 > b[0].cave[0] and b[0].cave[1] < b[0].cave[0],
+              "beer cave: customer door in wing 1's front, display doors past the partition ({0})".format(face))
+        ps = PN.takeoff(b, 8.4, 6.25)
+        check(any(p.kind == u"Beer cave partition panel" for p in ps), "beer cave: partitions in the panel order ({0})".format(face))
+        check(len([i for i in LY.plan_from(cave).items if u"cave" in i.label.lower()]) == 3,
+              "beer cave: two partitions and the door in the plan ({0})".format(face))
+
+    units = [RF.Unit(6.0, 9.0, 7.5, 4.0, 12000.0)]
+    n = RF.line_set("suction", units, (5.0, 7.5, 3.0, 5.0), 24.0, 8.4, 10.0, False, 0.0, (6.5, 4.0, 25.0))
+    check(any(max(abs(x - y) for x, y in zip(p, (6.5, 4.0, 25.0))) < 1e-9 for p in n.pts),
+          "refrigerant line: ends on the condensing unit's connection")
+    tops = [p for p in n.pts if abs(p[2] - 25.0) < 1e-9]
+    check(len(tops) == 1, "refrigerant line: comes up into the connection from below")
+    near = RF.line_set("suction", units, (5.0, 7.5, 3.0, 5.0), 24.0, 8.4, 10.0, False, 0.0, (6.5, 9.5, 25.0))
+    legs = [sum((x - y) ** 2 for x, y in zip(near.pts[i], near.pts[j])) ** 0.5 for i, j, _s in near.edges
+            if min(near.pts[i][2], near.pts[j][2]) > 8.5]              # the legs over the box, up to the unit
+    check(min(legs) >= RF.MIN_LEG - 1e-9, "refrigerant line: no leg shorter than a fitting needs, connection near the run")
+    d = RF.condensate([(6.0, 8.0, 7.0)], "Back", 20.0, 10.0, 0.4, RF.Drop("Right", False, True))
+    low = min(d.pts, key=lambda p: p[2])
+    check(abs(low[0] - (20.0 - 0.4 - RF.DRAIN_IN)) < 1e-6, "shared drain: the drop is at the corner by the shared wall")
+
+
+def _hit(a, b, tol=1e-6):
+    return min(a.u1, b.u1) - max(a.u0, b.u0) > tol and min(a.v1, b.v1) - max(a.v0, b.v0) > tol
+
+
+def _pipes_apart(b):
+    """Smallest distance between a pipe of wing 1 and one of wing 2 (centre lines, sampled)."""
+    def dots(n):
+        for i, j, _s in n.edges:
+            p, q = n.pts[i], n.pts[j]
+            m = max(1, int(sum(abs(x - y) for x, y in zip(p, q)) * 6))
+            for k in range(m + 1):
+                yield tuple(x + (y - x) * k / float(m) for x, y in zip(p, q))
+    one, two = [[p for n in b.nets if n.wing == k for p in dots(n)] for k in (0, 1)]
+    return min([99.0] + [sum((x - y) ** 2 for x, y in zip(p, q)) ** 0.5 for p in one for q in two])
+
+
+def test_l_shape():
+    import itertools
+    bad, seen, apart = [], 0, 99.0
+    for turn, face, entry, (n, n2), (d, d2), shelves in itertools.product(
+            ("left", "right"), ("inside", "outside"), ("1", "2", "none"), ((6, 5), (4, 9), (12, 7)),
+            (("8", ""), ("10", "12")), (True, False)):
+        vm = _l_vm(turn, face, n, n2, d, d2, entry, AddDoorShelving=shelves, AddBackShelving=shelves)
+        name = (turn, face, entry, n, n2, d, d2, shelves)
+        p0 = LY.plan_from(vm)
+        if "reach past the corner" in p0.message:
+            continue
+        if not p0.ok:
+            bad.append((name, p0.message))
+            continue
+        sel, p, found = _placed(vm)
+        seen += 1
+        t, ws, pts = p.panel_t, p.wings, SH.outline(p.wings)
+        say = bad.append
+        rim = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(pts, pts[1:] + pts[:1]))
+        box = p.extent()
+        if abs(rim - 2 * (box[2] - box[0] + box[3] - box[1])) > 1e-6 or len(pts) != 6:
+            say((name, "outline"))
+        same_pt = lambda q, r: abs(q[0] - r[0]) + abs(q[1] - r[1]) < 1e-6
+        at, w1 = SH.back_start(ws), ws[0]                   # where the line of the back wall starts: both backs meet there
+        far = (w1.length if w1.corner == "Left" else 0.0, w1.depth)
+        k = [i for i, q in enumerate(pts) if same_pt(q, at)]
+        if not k or not any(same_pt(pts[(k[0] + s) % 6], far) for s in (1, -1)):
+            say((name, "start of the back wall"))
+        inner = SH.outline(ws, t)
+        if abs(sum(SH.wall_lengths(ws).values()) - sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(inner, inner[1:] + inner[:1]))) > 1e-6:
+            say((name, "wall lengths"))
+        solid = [i for i in p.items if i.kind == "shelf"]
+        if any(_hit(a.rect, b.rect) for a, b in itertools.combinations(solid, 2)):
+            say((name, "shelving overlaps"))
+        if any(_hit(a.rect, i.rect) for a in solid for i in p.items if i.kind == "aisle"):
+            say((name, "shelving in an aisle"))
+        if not all(p.holds(u, v) for i in solid for u in (i.rect.u0, i.rect.u1) for v in (i.rect.v0, i.rect.v1)):
+            say((name, "outside the box"))
+        if any(not w.evap_n for w in ws) or sel.evap_btuh < sel.load.required_btuh:
+            say((name, "unit coolers"))
+        evs = [i.rect for i in p.items if i.kind == "evap"]
+        if any(_hit(a, b) for a, b in itertools.combinations(evs, 2)):
+            say((name, "unit coolers overlap"))
+        if sum(w.door_n for w in ws) != n + n2 or len([i for i in p.items if i.kind == "door"]) != n + n2:
+            say((name, "doors"))
+        if len([i for i in p.items if i.kind == "entry"]) != (entry != "none"):
+            say((name, "entry door"))
+        if face == "inside":                                # an open door of wing 1 does not reach the doors of wing 2
+            (u, v), w2 = SH.inner_corner(ws), ws[1]
+            near_a = min((abs(w2.to_ab(u, v)[0] - a) for a in (w2.bank0, w2.bank1)))
+            if near_a < vm.SelectedDoorSize.width_ft:
+                say((name, "door swing"))
+        b = AB.evaluate(vm, found, AB.Site(roof_plane_z=14.0, roof_z=14.0))
+        if not all(_net_ok(x) for x in b.nets) or len(b.nets) != 6:
+            say((name, "pipes", [x.system for x in b.nets], b.notes))
+        apart = min(apart, _pipes_apart(b))
+        if [z.key for z in b.zones if z.key.startswith("aisle")] != ["aisle", "aisle2"] or len([z for z in b.zones if z.key == "evap"]) != sel.evap_count:
+            say((name, "zones"))
+        if abs(b.plan.aisle_in - p.aisle_in) > 0.01:
+            say((name, "aisle as built"))
+    check(not bad, "%d L-shaped coolers: outline, shelving, doors, unit coolers, pipes, zones (%s)" % (seen, bad[:4]))
+    check(apart > 2.0 / 12, "the pipes of the two wings keep apart (%.1f in)" % (apart * 12))
+
+    vm = _l_vm("right", "outside", 7, 6, "9", "11", "2")
+    vm2 = VM.CoolerAppViewModel()
+    vm2.apply_settings(vm.settings())
+    vm2.DoorCount, vm2.ClearDepthFt = "7", "9"
+    a, b = LY.plan_from(vm), LY.plan_from(vm2)
+    check(SH.outline(a.wings) == SH.outline(b.wings) and b.wings[1].entry is not None, "L settings round trip")
+    check(not vm.ValidationMessage and bool(_l_vm(n2=0).ValidationMessage) and bool(_l_vm(d2="3").ValidationMessage)
+          and "at least" in (_l_vm(face="outside", n=1).ValidationMessage or ""), "L: wrong sizes are refused")
+    load_l = LC.design(LY.box_design(vm, a)).load.required_btuh
+    old = VM.CoolerAppViewModel()
+    old.DoorCount, old.ClearDepthFt = "13", "10"
+    load_r = LC.design(LY.box_design(old, LY.plan_from(old))).load.required_btuh
+    check(0.8 < load_l / load_r < 1.3, "load of 7 + 6 doors near that of a 13-door rectangle (%.0f / %.0f)" % (load_l, load_r))
+    one, two = _l_vm("left"), _l_vm("right")
+    check(near(LC.design(LY.box_design(one, LY.plan_from(one))).load.required_btuh /
+               LC.design(LY.box_design(two, LY.plan_from(two))).load.required_btuh, 1.0, 0.02), "left and right need the same (the hinge side differs)")
+
+
+def test_l_room():
+    rect = [(0, 0), (40, 0), (40, 34), (0, 34)]
+    for ref, turn in ((2, "left"), (2, "right"), (1, "left"), (0, "right")):
+        sp = _space(rect)
+        sp.ref = ref
+        vm = _l_vm(turn)
+        v, need = sp.view(), RO.need_for(vm)
+        f = RO.best(v, need)
+        check(f is not None and not RO.problems(v, f.need, f.box) and f.n + f.n2 >= 10, "room corner, wall %d %s: %s" % (
+            ref, turn, f and RO._size(f)))
+        if f is None:
+            continue
+        s1 = RO.solve(v, need, f.n, f.depth, n2=f.n2, depth2=f.depth2)
+        check(s1.ok and s1.box == f.box, "the same size typed stands at the same place")
+        more = [RO.solve(v, need, f.n + a, f.depth, n2=f.n2 + b, depth2=f.depth2) for a, b in ((1, 0), (0, 1))]
+        check(not any(m.ok for m in more) and all(m.can_move for m in more), "one more door needs a wall moved")
+        moved = [RO.solve(v, need, f.n + a, f.depth, move=True, n2=f.n2 + b, depth2=f.depth2) for a, b in ((1, 0), (0, 1))]
+        check(all(m.ok and v.k not in m.moves and not RO.problems(m.after, m.need, m.box) for m in moved), "and then fits: " + "; ".join(
+            RO.moves_text(m) for m in moved))
+        pic = RO.picture(f)
+        check(len(pic["zones"]) == 4 and all(z[2] for z in pic["zones"]), "both aisles, the entry space and its path are kept")
+        fs = RO.findings(vm, f)
+        check(all(x.status != R.FAIL for x in fs) and " + " in fs[0].detail, "findings of an L: " + fs[0].detail)
+    # a corner that sticks into the room takes the doors on the outside
+    ell = _space([(0, 0), (60, 0), (60, 45), (25, 45), (25, 22), (0, 22)])
+    kinds = {}
+    for k in range(6):
+        ell.ref = k
+        for turn in ("left", "right"):
+            kinds[k, turn] = RO.corner_kind(ell.view(), turn)
+    check(sorted(k for k, x in kinds.items() if x == "outside") == [(3, "left"), (4, "right")] or
+          sorted(k for k, x in kinds.items() if x == "outside") == [(3, "right"), (4, "left")], "one corner sticks in (%s)" % [
+              k for k, x in kinds.items() if x == "outside"])
+    k, turn = next(k for k, x in kinds.items() if x == "outside")
+    ell.ref = k
+    v = ell.view()
+    wrong = RO.solve(v, RO.need_for(_l_vm(turn)), 4, 8.0, n2=4, depth2=8.0)
+    check(not wrong.ok and "outside" in wrong.why, "doors on the wrong side: " + wrong.why)
+    fix = RO.findings(_l_vm(turn), wrong)[0].fix
+    check(fix is not None and fix[1]["face"] == "outside", "and the way out is offered (%s)" % fix[0])
+    vm = _l_vm(turn, "outside")
+    f = RO.best(v, RO.need_for(vm))
+    check(f is not None and not RO.problems(v, f.need, f.box), "L round the corner: %s" % (f and RO._size(f)))
+    ell.ref = 0
+    keys = [x.key for x in RO.options(_l_vm("left", FitRoom=True), ell)]
+    check(isinstance(keys, list), "offers for an L: %s" % keys)
+    side = RO.corner_side(v, turn)
+    check(RO.corner_at(v, v.edges[side].ids[0]) == (turn, "outside") and RO.corner_at(v, 999) is None, "corner from the two picked walls")
+    vm = _l_vm("left")
+    need = RO.need_for(vm)
+    sp = _space(rect, blocks=[RO.Block(u"Column", (2.0, 20.0, 3.0, 21.0))])
+    sp.ref = 2
+    free = _space(rect)
+    free.ref = 2
+    a, b = RO.best(sp.view(), need), RO.best(free.view(), need)
+    check(a is None or (a.n2 < b.n2 and not RO.problems(sp.view(), a.need, a.box)), "a column shortens its wing")
 
 
 def calc_example(doors="11", depth="10", box="cooler"):
@@ -587,6 +962,8 @@ def test_calcsheet():
 
 if __name__ == "__main__":
     test_tables()
+    test_panels()
+    test_access_cave_ports()
     test_psychrometrics()
     test_hand_calc()
     test_heatcraft_tables()
@@ -600,7 +977,10 @@ if __name__ == "__main__":
     test_equipment()
     test_lines()
     test_drain()
+    test_room()
     test_asbuilt()
+    test_l_shape()
+    test_l_room()
     test_calcsheet()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
