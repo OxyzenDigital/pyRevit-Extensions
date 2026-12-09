@@ -70,7 +70,7 @@ from adarestroom import catalog as C
 from adarestroom import editmath as EM
 from adarestroom import layout as L
 from adarestroom import track as TR
-from adarestroom.track import FRAME_U, FRAME_V, SOURCE, get_data, parse_tag, set_data, tag    # used as B.*
+from adarestroom.track import FRAME_U, FRAME_V, SOURCE, parse_tag, tag    # used as B.*
 from odishared import clearance as CL
 
 IN = 1.0 / 12.0
@@ -882,6 +882,7 @@ def place_clearances(doc, kit, lay, placed, level, t_in, notes):
     if len(made) == len(zs):
         for inst, z in zip(made, zs):
             CL.P.set_value(inst, CL.P.RESTROOM_ID, rid_of[id(z)])
+            TR.stamp_unit(inst, rid_of[id(z)])
     return n
 
 

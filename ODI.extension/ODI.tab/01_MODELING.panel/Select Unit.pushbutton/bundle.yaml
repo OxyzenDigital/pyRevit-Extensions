@@ -1,0 +1,4 @@
+title: "Select\nUnit"
+tooltip: "Select a restroom, walk-in cooler or kitchen placed by the ODI tools: all of it, or only its architecture, equipment, electrical, systems (pipes, ducts, conduit) or clearances. Select them, add them to the current selection, or save them as a Revit selection set. Units of what is selected are ticked when it opens."
+author: Oxyzen Digital Inc
+context: doc-project

@@ -480,8 +480,8 @@ def read_space(doc, room, wall):
     fr["z0"] = room.Level.Elevation if room.Level is not None else 0.0
     W, D = fr["W"], fr["D"]
     if fr["rect"] < 0.97:
-        raise ValueError(u"The room is not a rectangle ({0:.0%} of one). Place it with picked points "
-                         u"instead.".format(fr["rect"]))
+        raise ValueError(u"The room is not a rectangle ({0:.0%} of one). Press Esc when asked "
+                         u"for the room and draw a line instead.".format(fr["rect"]))
     p, d = crv.Evaluate(0.5, True), crv.Direction
     side = RM.side_of(fr, W, D, (p.X * FT, p.Y * FT), (d.X, d.Y), wall.Width * FT)
     if side is None:

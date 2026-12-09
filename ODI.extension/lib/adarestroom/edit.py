@@ -2,8 +2,7 @@
 """Edit a placed ADA restroom: find it, read it back as it stands, rebuild it in place.
 
 A restroom is the elements that carry its ODI Restroom ID (track.py); its settings are on a frame marker (a
-reference plane). Restrooms placed by earlier versions are Groups whose type holds the settings; they are read the
-same way and become plain elements when they are updated.
+reference plane).
 
 update() in one transaction:
   1. finds every ODI restroom on the same wet-wall line (the row) and how far each moves when the edited rooms
@@ -26,7 +25,6 @@ from Autodesk.Revit.DB import (
     ElementTransformUtils,
     FamilyInstance,
     FilteredElementCollector,
-    Group,
     Level,
     Line,
     ParameterFilterRuleFactory,
@@ -59,25 +57,9 @@ NOT_INSIDE = ("base_wall", "door", "room", "clearance")       # tagged with the 
 # ---------------------------------------------------------------------------
 # Finding and reading a restroom
 # ---------------------------------------------------------------------------
-def _is_restroom_group(doc, g):
-    if not isinstance(g, Group):
-        return False
-    gt = doc.GetElement(g.GetTypeId())
-    if gt is None:
-        return False
-    if B.get_data(gt):
-        return True
-    return B.elem_name(gt).startswith("ODI ADA Restroom")
-
-
-def _top_group(doc, e):
-    while e is not None and e.GroupId is not None and e.GroupId != ElementId.InvalidElementId:
-        e = doc.GetElement(e.GroupId)
-    return e
-
-
-def type_instances(doc, gt_id):
-    return [g for g in FilteredElementCollector(doc).OfClass(Group) if g.GetTypeId() == gt_id]
+def grouped(e):
+    """Is the element in a group (one of yours)?"""
+    return e.GroupId is not None and e.GroupId != ElementId.InvalidElementId
 
 
 def belongs(doc, ids):
@@ -86,7 +68,7 @@ def belongs(doc, ids):
         e = doc.GetElement(i)
         if e is None:
             continue
-        if B.parse_tag(e)[0] or _is_restroom_group(doc, _top_group(doc, e)):
+        if B.parse_tag(e)[0]:
             return e.Id
     return None
 
@@ -97,10 +79,6 @@ def find(doc, eid, infos):
     e = doc.GetElement(eid)
     if e is None:
         return None
-    top = _top_group(doc, e)
-    for i in infos:
-        if i.grp is not None and top is not None and i.gid == top.Id:
-            return i
     for i in infos:
         if eid in i.ids:
             return i
@@ -120,7 +98,7 @@ def _contains(pid, text):
 
 
 def _tagged(doc):
-    """{restroom ID: [elements]} of everything tagged (reference planes included), but not in an old-style group."""
+    """{restroom ID: [elements]} of everything tagged (reference planes included)."""
     rules = [_contains(ElementId(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS), TR.TAG_KEY + "=")]
     spe = SharedParameterElement.Lookup(doc, PA.guid(PA.RESTROOM_ID))
     if spe is not None:
@@ -132,13 +110,12 @@ def _tagged(doc):
     out, seen = {}, set()
     for e in els:
         v = B.eid_val(e.Id)
-        if v in seen or isinstance(e, Group):
+        if v in seen:
             continue
         seen.add(v)
         rid, _role = B.parse_tag(e)
-        if not rid or (e.GroupId != ElementId.InvalidElementId and _is_restroom_group(doc, _top_group(doc, e))):
-            continue
-        out.setdefault(rid, []).append(e)
+        if rid:
+            out.setdefault(rid, []).append(e)
     return out
 
 
@@ -152,9 +129,7 @@ def all_infos(doc, level_fallback=None):
     """Every placed restroom whose position can be read."""
     rooms = [r for r in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms)
              if isinstance(r, Room) and r.Location is not None and r.Area > 0]
-    out = [Info(doc, level_fallback, rooms, grp=g) for g in FilteredElementCollector(doc).OfClass(Group)
-           if _is_restroom_group(doc, g) and g.GetMemberIds().Count]
-    marks = B.markers(doc)
+    out, marks = [], B.markers(doc)
     for rid, els in _tagged(doc).items():
         ids = set(B.eid_val(e.Id) for e in els)
         pairs = [m for m in marks.get(rid, ()) if B.eid_val(m[0].Id) in ids]
@@ -162,10 +137,10 @@ def all_infos(doc, level_fallback=None):
         if not mine:
             continue
         if len(pairs) < 2:
-            out.append(Info(doc, level_fallback, rooms, marker=pairs[0] if pairs else None, elems=mine, rid=rid))
+            out.append(Info(doc, level_fallback, rooms, pairs[0] if pairs else None, mine, rid))
             continue
         for pair, es in zip(pairs, _share_out(doc, pairs, mine, level_fallback)):      # the room was copied
-            out.append(Info(doc, level_fallback, rooms, marker=pair, elems=es, rid=rid))
+            out.append(Info(doc, level_fallback, rooms, pair, es, rid))
     return [i for i in out if i.ok]
 
 
@@ -201,44 +176,21 @@ def _level_at(doc, z):
     return min(ls, key=lambda l: abs(l.Elevation - z)) if ls else None
 
 
-def _level_of(doc, grp, fallback):
-    try:
-        lv = doc.GetElement(grp.LevelId)
-        if isinstance(lv, Level):
-            return lv
-    except Exception:
-        pass
-    return fallback
-
-
 class Info(object):
     """One placed restroom as it stands: its elements, its frame, and the size its walls really have now.
 
-    gid tells restrooms apart: the U marker's id, or the group's for one placed by an earlier version (grp)."""
+    gid tells restrooms apart: the U marker's id, or its first element's when the markers are gone."""
 
-    def __init__(self, doc, level, rooms, grp=None, marker=None, elems=(), rid=None):
-        self.grp = grp
-        self.gt = doc.GetElement(grp.GetTypeId()) if grp is not None else None
-        if grp is not None:
-            self.gid = grp.Id
-            self.settings = EM.loads(B.get_data(self.gt))
-            elems = [e for e in (doc.GetElement(i) for i in grp.GetMemberIds()) if e is not None]
-            self.level = _level_of(doc, grp, level)
-        else:
-            self.settings = (TR.record(marker[0]) or {}).get("settings") if marker is not None else None
-            self.gid = marker[0].Id if marker is not None else min([e.Id for e in elems], key=B.eid_val)
-            wall = [e for e in elems if isinstance(e, Wall)]
-            self.level = _level_at(doc, marker[0].BubbleEnd.Z) if marker is not None else \
-                (doc.GetElement(wall[0].LevelId) if wall else level)
+    def __init__(self, doc, level, rooms, marker, elems, rid):
+        self.settings = (TR.record(marker[0]) or {}).get("settings") if marker is not None else None
+        self.gid = marker[0].Id if marker is not None else min([e.Id for e in elems], key=B.eid_val)
+        wall = [e for e in elems if isinstance(e, Wall)]
+        self.level = _level_at(doc, marker[0].BubbleEnd.Z) if marker is not None else \
+            (doc.GetElement(wall[0].LevelId) if wall else level)
         s = self.settings or {}
-        self.rid = rid or s.get("rid")
-        self.roles = set()
-        for e in elems:
-            r, role = B.parse_tag(e)
-            if role:
-                self.roles.add(role)
-                self.rid = self.rid or r
-        self.design = B.eid_val(self.gt.Id) if grp is not None else (s.get("design") or self.rid)
+        self.rid = rid
+        self.roles = set(role for role in (B.parse_tag(e)[1] for e in elems) if role)
+        self.design = s.get("design") or self.rid
         self.member_ids = [e.Id for e in elems]
         self.phase = ([p for p in (TR.phase_of(e) for e in elems) if p is not None] or [None])[0]
         rooms = [r for r in rooms if TR.phase_of(r) == self.phase or self.phase is None]
@@ -368,7 +320,7 @@ class Info(object):
 
 
 def legacy_settings(info, last):
-    """Dialog settings for a restroom built before settings were saved: start from the last-used
+    """Dialog settings for a restroom whose frame markers (they hold the settings) are gone: start from the last-used
     dialog values and overwrite what the model shows (size, room type, fixtures, accessories)."""
     st = dict(last or {})
     rt = EM.room_type_from_roles(info.roles)
@@ -498,7 +450,7 @@ def plan_row(doc, sel, updated_ids, grow, all_infos):
         return plan
 
     for w in FilteredElementCollector(doc).OfClass(Wall):
-        if w.GroupId != ElementId.InvalidElementId or is_finish(w) or not TR.stands(w, sel.phase):
+        if grouped(w) or is_finish(w) or not TR.stands(w, sel.phase):
             continue
         ln = _wall_line(w)
         if ln is None:
@@ -544,7 +496,7 @@ def _doors_for(doc, inf):
     m = t + 24.0
     tagged, near, other = [], [], []
     for e in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Doors).OfClass(FamilyInstance):
-        if e.GroupId != ElementId.InvalidElementId or not isinstance(e.Host, Wall) or not TR.stands(e, inf.phase):
+        if grouped(e) or not isinstance(e.Host, Wall) or not TR.stands(e, inf.phase):
             continue
         pt = getattr(e.Location, "Point", None)
         if pt is None:
@@ -553,7 +505,7 @@ def _doors_for(doc, inf):
         if not (-m <= u <= W + m and -m <= v <= D + m) or abs(z) > 60.0:
             continue
         rid = B.parse_tag(e)[0]
-        if rid and rid == inf.rid and inf.grp is None and (PA.get_text(e, PA.RESTROOM_ID)):
+        if rid and rid == inf.rid and PA.get_text(e, PA.RESTROOM_ID):
             tagged.append(e)
         elif (-t <= u <= W + t and v >= D) or (u >= W and 0.0 <= v <= D):
             near.append(e)
@@ -604,7 +556,7 @@ def _door_target(lay, fr, bt):
 def _nearest_wall(doc, pt, max_ft, phase=None):
     best, bd = None, max_ft
     for w in FilteredElementCollector(doc).OfClass(Wall):
-        if w.GroupId != ElementId.InvalidElementId or is_finish(w) or not TR.stands(w, phase):
+        if grouped(w) or is_finish(w) or not TR.stands(w, phase):
             continue
         crv = getattr(w.Location, "Curve", None)
         if crv is None:
@@ -686,8 +638,7 @@ def whole(doc, info, infos):
     """(ids, notes) of everything to select to move a restroom: its contents, door, Room, clearances and what of
     yours stands in it - and, when it stands alone, its base walls and drain network."""
     notes = []
-    ids = [info.gid] if info.grp is not None else list(info.member_ids)
-    ids += _standing(doc, info)
+    ids = list(info.member_ids) + _standing(doc, info)
     ids += [d.Id for d in _doors_for(doc, info)] + [r.Id for r in _rooms_for(doc, info)]
     ids += _clearances_by_room(doc, [info])[info.gid]
     if _neighbours(doc, info, infos):
@@ -709,7 +660,7 @@ def whole(doc, info, infos):
 
 def _standing(doc, info, inside=False):
     """Ids of your own elements standing in the room that do not ride with a wall around it. inside: also those
-    the restroom knows as yours or that are in its (old-style) group - they are to be handled one by one."""
+    the restroom knows as yours - they are to be handled one by one."""
     items, _doors = RS.candidates(doc, *info.extent(), phase=info.phase)
     out = []
     for f in RS.measure(items, info.rm_frame(), info.W, info.D):
@@ -718,7 +669,7 @@ def _standing(doc, info, inside=False):
             continue
         if e.Id in info.ids and not (inside and (f.rid is None or (f.rec or {}).get("own"))):
             continue
-        if e.GroupId != ElementId.InvalidElementId and not (inside and e.Id in info.ids):
+        if grouped(e):
             continue
         host = getattr(e, "Host", None)
         if isinstance(host, Wall) and not is_finish(host):
@@ -730,10 +681,11 @@ def _standing(doc, info, inside=False):
 def _free(doc, infos):
     """A restroom you put in a group of your own cannot be rebuilt inside it."""
     for inf in infos:
-        for i in (inf.member_ids if inf.grp is None else ()):
-            e = doc.GetElement(i)
-            if e is not None and e.GroupId != ElementId.InvalidElementId:
-                g = _top_group(doc, e)
+        for e in (doc.GetElement(i) for i in inf.member_ids):
+            if e is not None and grouped(e):
+                g = doc.GetElement(e.GroupId)
+                while grouped(g):
+                    g = doc.GetElement(g.GroupId)
                 raise Exception(u"{0} is inside your group '{1}'. Ungroup it, then update.".format(
                     inf.name, B.elem_name(doc.GetElement(g.GetTypeId()))))
 
@@ -801,7 +753,7 @@ def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_wall
             notes.append(u"{0}: what you changed there now matches the edited room ({1}).".format(
                 inf.name, u", ".join(lost)))
     others = [i for i in same if i.gid not in upd_ids]
-    design = sel.design if (sel.grp is None and not others) else jobs[0].rid
+    design = sel.design if not others else jobs[0].rid
 
     kit = CL.get_kit(doc, notes) if opts.clearances else None
     tx = Transaction(doc, "ODI ADA Restroom - update")
@@ -852,7 +804,7 @@ def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_wall
         if wall_moves:
             notes.append(u"Moved {0} wall(s) to fit the new size.".format(len(wall_moves)))
         for inf, delta, ax in moved:
-            _move(doc, ([inf.gid] if inf.grp is not None else inf.member_ids) + along[inf.gid], delta)
+            _move(doc, inf.member_ids + along[inf.gid], delta)
             for dr in doors.get(inf.gid, []):
                 crv = getattr(dr.Host.Location, "Curve", None)
                 if isinstance(crv, Line) and abs(_dot(crv.Direction, ax)) > 0.98:
@@ -866,14 +818,6 @@ def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_wall
         doc.Regenerate()
 
         # 3. Every room: drop what the tool placed, keep yours, build anew.
-        was_group = sel.grp is not None
-        if was_group:                   # groups of earlier versions become plain elements
-            gt = sel.gt.Id
-            for inf in targets:
-                inf.member_ids = list(inf.grp.UngroupMembers())
-            doc.Regenerate()
-            _drop_group_type(doc, gt, notes)
-            notes.append(u"The restroom is no longer a group: its elements carry its ODI Restroom ID instead.")
         placed = []
         for job in jobs:
             fr = B.RoomFrame(new_origin[job.inf.gid], job.inf.frame[1], job.inf.frame[2], job.inf.level, t_new)
@@ -946,26 +890,19 @@ def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_wall
             "rooms": room_ids, "notes": notes, "dU": dU, "dV": dV}
 
 
-def _drop_group_type(doc, gt, notes):
-    """Remove the group type once no restroom uses it (UngroupMembers leaves an empty Group behind)."""
-    try:
-        if not [g for g in type_instances(doc, gt) if g.GetMemberIds().Count]:
-            for g in type_instances(doc, gt):
-                doc.Delete(g.Id)
-            if doc.GetElement(gt) is not None:
-                doc.Delete(gt)
-    except Exception as ex:
-        notes.append(u"Old group type not removed: {0}".format(ex))
-
-
 def _retag(doc, jobs):
-    """Base walls and drains that an earlier version tagged in Comments get the parameters."""
+    """Base walls and drains that an earlier version tagged in Comments get the parameters; those that have no unit
+    marker yet get it."""
     ids = dict((j.inf.rid, j.rid) for j in reversed(jobs))
     for rid, els in _tagged(doc).items():
         for e in els if rid in ids else ():
             role = B.parse_tag(e)[1] or ""
-            if (role == "base_wall" or role.startswith("dwv_")) and not PA.get_text(e, PA.RESTROOM_ID):
+            if role != "base_wall" and not role.startswith("dwv_"):
+                continue
+            if not PA.get_text(e, PA.RESTROOM_ID):
                 B.tag(e, ids[rid], role)
+            elif not PA.get_text(e, PA.UNIT_ID):
+                TR.stamp_unit(e, rid)
 
 
 def _rebuild(doc, job, fr, lay, opts, fams, calc, old_zones, notes, first):
@@ -984,10 +921,7 @@ def _rebuild(doc, job, fr, lay, opts, fams, calc, old_zones, notes, first):
         e = doc.GetElement(i)
         if e is None or B.eid_val(i) in stay:
             continue
-        if B.parse_tag(e)[1] is not None:
-            if not (TR.record(e) or {}).get("own"):
-                to_del.Add(i)
-        elif isinstance(e, ReferencePlane) and inf.grp is not None:
+        if B.parse_tag(e)[1] is not None and not (TR.record(e) or {}).get("own"):
             to_del.Add(i)
     for i in old_zones:
         if doc.GetElement(i) is not None:

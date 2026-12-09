@@ -26,6 +26,22 @@ key = P.get_text(elem, P.ITEM_KEY)
 All definitions live in `ODI_SharedParameters.txt` (group `ODI`, fixed GUIDs). Load that file in Revit
 (Manage > Shared Parameters) to put these parameters on a tag label or in a schedule by hand.
 
+## Units (`params.py`, `units.py`, `unitselect.py`)
+
+A placed unit (walk-in cooler, restroom, kitchen) is not a Revit group. Everything it is made of carries `ODI Unit ID`
+(`WIC-...`, `RR-...`, `CK-...`) and `ODI Unit`, its name. A tool that places a unit calls `P.ensure_unit_params(doc, app)` once and
+`P.stamp_unit(elem, unit_id, name)` on every element; the **Select Unit** button then lists it.
+
+```python
+from odishared import units as U
+for u in U.read(doc):                       # units copied by hand are listed one by one
+    U.select(uidoc, u.ids(["arch", "systems"]), add=True)
+```
+
+The parts are in `U.PARTS`; `U.part_of` sorts an element by its category. Coolers and restrooms placed before
+the parameter are found by their older tags. Reference planes and room separation lines cannot carry a parameter:
+`U.mark(elem, unit_id, name)` stores the ID in them, and sets the parameters on everything else.
+
 ## Placing a space in the model (`placing.py`)
 
 Every tool that lays out a space asks where it goes in the same way:

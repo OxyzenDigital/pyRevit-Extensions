@@ -3,7 +3,16 @@
 ## 1.4.0 — 2026-12-07
 
 ### Added
-- **Place in an existing room.** Placement in the model > In an existing room: pick the Room, then its wall along the
+- **Unit marker.** Everything a restroom is made of carries `ODI Unit ID` and `ODI Unit`, like the walk-in coolers:
+  walls, finishes, door, Room, fixtures, pipes and clearances. Restrooms already placed get it when updated.
+- **Select Unit** button (Modeling panel): select a restroom, cooler or kitchen, or only its architecture, equipment,
+  electrical, systems or clearances; add them to the selection, or save them as a Revit selection set. It also finds
+  units placed before the marker.
+- **Placing asks the same way as the other ODI tools.** A Room first: the one selected, or pick it. No Room (press Esc),
+  or a row of several: pick the insertion point, a second point along the corridor wall and the side the restroom is
+  on, with Revit's snaps. The line follows the wall you draw on and starts at its face. This replaces the 3 free
+  points; Pick the corridor wall, with offsets is still there.
+- **Place in an existing room.** Select or pick the Room, then its wall along the
   corridor. The layout is made for the real size between the walls, with the door that stands there and around
   anything already in the room, and goes in aligned to those walls. Place without picking first does it in one go
   when the layout passes; when it does not, the failing checks and fixes are shown before anything is placed.
@@ -49,7 +58,8 @@
     restroom gets an ID of its own when it is updated.
   - **Update all restrooms built alike** replaces group copies: a row, or copies of one, can be updated together.
   - Finish walls that are already right are not rebuilt, so dimensions to them survive an update.
-  - Restrooms placed as groups by earlier versions still open, and become separate elements when updated.
+  - Restrooms placed as groups by earlier versions are no longer converted: ungroup them first. A restroom inside a
+    group, yours or an old one, can be checked but not updated; the tool names the group to ungroup.
 - **Clearances are 3D zones**, the same `ODI - Clearance Zone` family the kitchen tools use, instead of the two
   restroom-only 2D detail items. They are transparent in 3D and dashed in plan, numbered, and listed in `ODI Clearances`.
   - Zones are linked to their fixture, door or room. After moving items, run

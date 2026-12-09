@@ -220,10 +220,6 @@ class Config(object):
         only = kw.get("only")
         self.only = frozenset(only) if only is not None else None
 
-    @property
-    def side_door_ok(self):
-        return "right" in self.door_walls
-
 
 class Layout(object):
     def __init__(self, cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None):
@@ -1392,20 +1388,6 @@ def fit_fixed(cfg, W, D):
     """Evaluate all allowed templates at a fixed canonical size; best passing or least-failing layout."""
     best = None
     for tpl in templates(cfg):
-        lay = evaluate(cfg, W, D, tpl)
-        key = (len(lay.failures),) + rank(cfg, lay)[1:]
-        if best is None or key < best[0]:
-            best = (key, lay)
-    return best[1] if best else None
-
-
-def fit_space(cfg, along, depth):
-    """Best layout in a given space: `along` the corridor wall x `depth` from it (the canonical W / D
-    depend on which wall the door is in)."""
-    best = None
-    for tpl in templates(cfg):
-        wall = parse_door(tpl[1])[0]
-        W, D = (along, depth) if wall in ("front", "back") else (depth, along)
         lay = evaluate(cfg, W, D, tpl)
         key = (len(lay.failures),) + rank(cfg, lay)[1:]
         if best is None or key < best[0]:

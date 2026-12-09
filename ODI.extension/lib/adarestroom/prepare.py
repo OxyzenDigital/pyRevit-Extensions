@@ -447,17 +447,18 @@ def prepare(doc, app, sym, slot, rec, resources_dir, m=None):
 # Restrooms placed before
 # ---------------------------------------------------------------------------
 def placed_items(doc, slot, infos=None):
-    """[(restroom, Found)] of the items of this slot the tool placed. Not in restrooms that are still groups (placed by
-    an earlier version): Update turns those into separate elements and uses the standard."""
+    """[(restroom, Found)] of the items of this slot the tool placed. Not those in a group of yours: Revit only
+    changes them while the group is edited."""
     out = []
     if infos is None:
         infos = E.all_infos(doc, FilteredElementCollector(doc).OfClass(Level).FirstElement())
     two = len([s for s in ST.SLOTS if s.key == slot.key]) > 1           # two kinds of WC / lavatory: only this kind
     for inf in infos:
-        if inf.grp is not None or (two and (inf.settings or {}).get(slot.key) not in (None, slot.opts[0].Key)):
+        if two and (inf.settings or {}).get(slot.key) not in (None, slot.opts[0].Key):
             continue
         for k, f in sorted(MS.read(doc, inf).tool.items()):
-            if k in slot.item_keys or (slot.key == "light" and k.startswith("light_")):
+            if (k in slot.item_keys or (slot.key == "light" and k.startswith("light_"))) \
+                    and not E.grouped(doc.GetElement(MS.eid(f.elem_id))):
                 out.append((inf, f))
     return out
 
@@ -591,8 +592,8 @@ def _is_joined(c):
 
 def fix_pipes(doc):
     """After the connectors moved: join the fixtures of placed restrooms to the pipes that meet them now."""
-    infos = [i for i in E.all_infos(doc, FilteredElementCollector(doc).OfClass(Level).FirstElement()) if i.grp is None]
-    fx = [e for i in infos for e in DWV.fixtures_of(doc, i)]
+    infos = E.all_infos(doc, FilteredElementCollector(doc).OfClass(Level).FirstElement())
+    fx = [e for i in infos for e in DWV.fixtures_of(doc, i) if not E.grouped(e)]
     if not fx:
         return 0
     t = Transaction(doc, u"ODI Restroom - reconnect pipes")

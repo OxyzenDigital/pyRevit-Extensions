@@ -30,7 +30,6 @@ from Autodesk.Revit.DB import (
     WallType,
     XYZ,
 )
-from Autodesk.Revit.DB.Architecture import Room, RoomTag
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.UI import TaskDialog
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
@@ -52,6 +51,7 @@ from adarestroom import rules as R
 from adarestroom import prepare as PF
 from adarestroom import sprites as SP
 from adarestroom import standards as ST
+from odishared import placing
 
 import copy
 
@@ -225,7 +225,7 @@ class CreateTab(object):
             "pnlSelPlace", "cbSelWall", "txtSelOffFrom", "tbSelOff", "btnSelReset", "pnlSelDrop", "cbSelDrop",
             "txtSelHint", "pnlWall", "txtWallInfo", "pnlFix", "txtFixHead", "spFixes",
             "btnFit", "btnZoomIn", "btnZoomOut", "txtWallDim", "tbWallDim",
-            "btnWallFree", "lbWallItems", "rbPlacePick", "rbPlaceWall", "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom",
+            "btnWallFree", "lbWallItems", "rbPlaceWall", "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom",
             "txtPickRoom", "gridPlaceWall", "tbOffAlong", "tbOffDepth",
             "expItems", "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtStepDoor", "txtStepWc",
             "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest"))
@@ -311,7 +311,7 @@ class CreateTab(object):
         c["btnWallFree"].Click += self._wall_free
         c["btnSmallest"].Click += self._smallest
         c["lbWallItems"].SelectionChanged += self._wall_item_picked
-        for k in ("rbPlacePick", "rbPlaceWall", "rbPlaceRoom"):
+        for k in ("rbPlaceWall", "rbPlaceRoom"):
             c[k].Checked += self._place_mode
         c["btnPickRoom"].Click += self._pick_room
         for name, _o, _k in STEP_COMBOS:
@@ -375,7 +375,7 @@ class CreateTab(object):
             self.fam_sel = dict(st.get("fam_subs") or {})
             self._fam_rows_key = None
             self.user_pins = dict(st.get("user_pins") or {})
-            c[{"wall": "rbPlaceWall", "pick": "rbPlacePick"}.get(st.get("place_mode"), "rbPlaceRoom")].IsChecked = True
+            c["rbPlaceWall" if st.get("place_mode") == "wall" else "rbPlaceRoom"].IsChecked = True
         finally:
             self._filling = False
 
@@ -619,10 +619,8 @@ class CreateTab(object):
                 sorted(f.name for f in self.reading.extra)))
         if inf.away:
             lines.append(u"{0} item(s) you moved out of the room are left alone.".format(len(inf.away)))
-        if inf.grp is not None:
-            lines.append(u"Placed as a group by an earlier version: Update turns it into separate elements.")
         if inf.legacy:
-            lines.append(u"Older restroom: settings were read from the model - check fixtures and finishes.")
+            lines.append(u"Its saved settings are gone: they were read from the model - check fixtures and finishes.")
         lines += getattr(self, "edit_problems", None) or []
         self.c["txtEditInfo"].Text = u"\n".join(lines)
 
@@ -689,7 +687,7 @@ class CreateTab(object):
         c["tbDeep"].IsEnabled = fit
         by_wall = self.chk("rbPlaceWall") and self.edit is None
         c["gridPlaceWall"].IsEnabled = by_wall
-        for k in ("rbPlacePick", "rbPlaceWall", "rbPlaceRoom"):
+        for k in ("rbPlaceWall", "rbPlaceRoom"):
             c[k].IsEnabled = self.edit is None
         c["pnlPlaceRoom"].Visibility = Visibility.Visible if self.chk("rbPlaceRoom") and self.edit is None else \
             Visibility.Collapsed
@@ -702,8 +700,12 @@ class CreateTab(object):
                 c[k].IsEnabled = sp is None or sp["door"] is None
             if sp is not None:
                 c["cbDoorFamily"].IsEnabled = sp["door"] is None
-        c["txtPickRoom"].Text = u"No room picked yet: Place asks for it, and places at once when the layout passes." \
-            if sp is None else space_text(sp)
+        row = self.in_row()
+        c["btnPickRoom"].IsEnabled = not row
+        c["txtPickRoom"].Text = space_text(sp) if sp is not None else (
+            u"A row: Place asks for a line along the corridor wall and the side the rooms are on." if row else
+            u"No room picked yet: Place takes the one selected, or asks. Esc there: draw a line along the corridor wall and "
+            u"pick the side instead.")
         if self.edit is not None:
             c["chkKeepMine"].IsEnabled = bool(self.review and self.review["keep"])
             c["chkSizeLock"].IsEnabled = not fit
@@ -785,13 +787,13 @@ class CreateTab(object):
 
     def _pick_room_in_revit(self):
         try:
-            ok = self._read_space(*(pick_room(HOST_APP.doc, HOST_APP.uidoc) or (None, None)))
+            ok = self._read_space(*pick_space(HOST_APP.uidoc))
         except OperationCanceledException:
             ok = False
         except Exception:
             ok = False
             forms.alert(u"Could not pick the room. Use a floor plan.\n\n" + traceback.format_exc())
-        self._done(u"Check the layout, then Place." if ok else u"No room picked.")
+        self._done(u"Check the layout, then Place." if ok else u"No room picked. Place asks again, or for a line.")
         if ok:
             self.recompute()
 
@@ -1786,7 +1788,7 @@ class CreateTab(object):
         self.app.Close()
 
     def _place(self, sender, args):
-        by_room = self.edit is None and self.chk("rbPlaceRoom")
+        by_room = self.edit is None and self.chk("rbPlaceRoom") and not self.in_row()
         if self._busy or ((self.layout is None or self._computing) and not by_room):
             return
         self._busy = True
@@ -1815,10 +1817,18 @@ class CreateTab(object):
             pass
 
     def _place_in_revit(self):
-        """Place: picks, families, build (Revit API context)."""
+        """Place along a line, or against a wall with offsets: picks, families, build (Revit API context)."""
         try:
             doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+            by_wall = self.chk("rbPlaceWall")
+            if not by_wall and getattr(doc.ActiveView, "GenLevel", None) is None:
+                forms.alert(u"Open a floor plan to place the restroom.")
+                return self._done(u"Not placed: open a floor plan.")
+            if self._computing or self.layout is None:
+                self._plan_now()
             lay = self.layout
+            if lay is None:
+                return self._done(u"Not placed: there is no layout yet.")
             self._save_last()
             if not _confirm_failures(lay, "Place"):
                 return self._done(u"Not placed.")
@@ -1832,14 +1842,18 @@ class CreateTab(object):
             base_t = opts.base_wall_type.Width / B.IN if (opts.base_walls and opts.base_wall_type) else opts.partition_in
             pitch = lay.W + 2.0 * t_in + base_t
             try:
-                if self.chk("rbPlaceWall"):
+                if by_wall:
                     frame = pick_frame_wall(doc, uidoc, lay, self.hand(), t_in, count, pitch,
                                             self.parse_length(self.c["tbOffAlong"].Text) or 0.0,
                                             self.parse_length(self.c["tbOffDepth"].Text) or 0.0)
                 else:
-                    frame = pick_frame(uidoc, lay, self.hand(), t_in, count, pitch)
+                    frame = frame_on_line(placing.pick_base(uidoc, u"restroom", u"corridor wall"), lay, self.hand(),
+                                          t_in, count, pitch)
             except OperationCanceledException:
                 return self._done(u"Placing cancelled.")
+            except ValueError as ex:
+                forms.alert(u"{0}".format(ex))
+                return self._done(u"Not placed.")
             except Exception:
                 forms.alert(u"Could not pick points in this view. Use a floor plan.\n\n" + traceback.format_exc())
                 return self._done(u"Not placed.")
@@ -1863,15 +1877,18 @@ class CreateTab(object):
             self._done(u"Not placed.")
 
     def _place_in_room(self):
-        """Place in an existing room: pick it (or read it again), lay it out, build (Revit API context)."""
+        """Place in an existing room: pick it (or read it again), lay it out, build (Revit API context). No room: along
+        a line."""
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         try:
             picked = self.space is None
             if picked:
                 try:
-                    room, wall = pick_room(doc, uidoc) or (None, None)
+                    room, wall = pick_space(uidoc)
                 except OperationCanceledException:
                     return self._done(u"Placing cancelled.")
+                if room is None:
+                    return self._place_in_revit()
                 was = None
             else:
                 was = dict(self.space)
@@ -1960,7 +1977,7 @@ class CreateTab(object):
         st["acc_drop"] = [k for k, dd in self.acc_drop.items() if dd.SelectedIndex == 1]
         st["fam_subs"] = dict(self.fam_sel)
         st["user_pins"] = dict(self.user_pins)
-        st["place_mode"] = "room" if self.chk("rbPlaceRoom") else ("wall" if self.chk("rbPlaceWall") else "pick")
+        st["place_mode"] = "wall" if self.chk("rbPlaceWall") else "room"
         if self.layout is not None:
             st["tpl"] = list(self.layout.tpl)
         return st
@@ -1979,7 +1996,7 @@ EDIT_LOCKED = ("tbCount", "chkMirror", "chkBaseWalls", "cbBaseWall", "chkRoom", 
                "cbStepDoor", "cbStepWc")
 # Controls of the context panel / placement: they act themselves, they don't just recompute.
 CONTEXT_CONTROLS = ("lbChecks", "lbPlumbing", "lbNotes", "cbSelFam", "lbSelChecks", "chkSelInclude", "cbSelWall",
-                    "tbSelOff", "cbSelDrop", "tbWallDim", "lbWallItems", "rbPlacePick", "rbPlaceWall", "tbOffAlong",
+                    "tbSelOff", "cbSelDrop", "tbWallDim", "lbWallItems", "rbPlaceWall", "tbOffAlong",
                     "tbOffDepth", "pnlThemes", "pnlPresets", "cbStepDoor", "cbStepWc", "cbStepLav",
                     "cbStepUrinal")
 CHECK_KEYS = ("chkMirror", "chkUrinal", "chkFloorDrain", "chkBaseWalls", "chkClearances", "chkRefPlanes", "chkPipes",
@@ -2061,42 +2078,20 @@ def finish_notes(lay, win):
 # ---------------------------------------------------------------------------
 # Placement
 # ---------------------------------------------------------------------------
-def pick_frame(uidoc, lay, hand, t_in, count=1, pitch_in=0.0):
-    """Picks seen from the corridor: the corner where the room starts on the corridor wall, the direction
-    the room (or row) runs along that wall, and the room side. Returns (origin, U, V) of the room frame
-    (base-wall face corner at u = v = -t, the builder's convention) or None."""
-    sel = uidoc.Selection
-    with forms.WarningBar(title="1/3  Pick the CORNER where the room starts, on the corridor wall (room-side face of the base wall)"):
-        a = sel.PickPoint("Pick the start corner on the corridor wall")
-    with forms.WarningBar(title="2/3  Pick a point ALONG the corridor wall, the way the room / row runs"):
-        b = sel.PickPoint("Pick a point along the corridor wall")
-    with forms.WarningBar(title="3/3  Pick any point INSIDE the room (away from the corridor)"):
-        c = sel.PickPoint("Pick a point inside the room")
-    return frame_from(a, b, c, lay, hand, t_in, count, pitch_in)
+def pick_space(uidoc):
+    """(Room, corridor wall): the Room selected or picked, then its wall. (None, None): Esc at the Room, there is none.
+    Esc at the wall raises OperationCanceledException."""
+    room = placing.selected_room(uidoc) or placing.pick_room(uidoc, u"restroom")
+    if room is None:
+        return None, None
+    with forms.WarningBar(title="Pick the room's CORRIDOR WALL (where its door is, or goes)"):
+        ref = uidoc.Selection.PickObject(ObjectType.Element, _WallsOnly(), "Pick the corridor wall")
+    return room, uidoc.Document.GetElement(ref.ElementId)
 
 
-class _RoomsOnly(ISelectionFilter):
-    def AllowElement(self, e):
-        return isinstance(e, (Room, RoomTag))
-
-    def AllowReference(self, ref, pt):
-        return False
-
-
-def pick_room(doc, uidoc):
-    """(Room, corridor wall) picked in the model. A Room already selected is taken as it is."""
-    sel = uidoc.Selection
-    rooms = [e for e in (doc.GetElement(i) for i in sel.GetElementIds()) if isinstance(e, Room)]
-    if len(rooms) == 1:
-        room = rooms[0]
-    else:
-        with forms.WarningBar(title="1/2  Pick the ROOM (or its tag) the restroom goes in"):
-            room = doc.GetElement(sel.PickObject(ObjectType.Element, _RoomsOnly(), "Pick the room").ElementId)
-        if isinstance(room, RoomTag):
-            room = room.Room
-    with forms.WarningBar(title="2/2  Pick the room's CORRIDOR WALL (where its door is, or goes)"):
-        wall = doc.GetElement(sel.PickObject(ObjectType.Element, _WallsOnly(), "Pick the corridor wall").ElementId)
-    return room, wall
+def frame_on_line(b, lay, hand, t_in, count=1, pitch_in=0.0):
+    """Room frame from a line along the corridor wall's room-side face (placing.Base)."""
+    return frame_from(b.origin, b.origin + b.along, b.origin + b.into, lay, hand, t_in, count, pitch_in)
 
 
 def space_text(sp):

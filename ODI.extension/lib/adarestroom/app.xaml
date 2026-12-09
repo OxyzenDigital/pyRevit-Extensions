@@ -569,16 +569,15 @@
                                                 <StackPanel>
                                                     <Border Style="{StaticResource Row}">
                                                         <StackPanel>
-                                                            <RadioButton x:Name="rbPlaceRoom" GroupName="pl" Content="In an existing room: pick the Room, then its corridor wall"
-                                                                         ToolTip="The layout is planned for the size between the walls that are there, around the door and what stands in the room. Your walls, door and Room stay."/>
-                                                            <RadioButton x:Name="rbPlacePick" GroupName="pl" Content="Pick 3 points (corner, direction, room side)" IsChecked="True"/>
+                                                            <RadioButton x:Name="rbPlaceRoom" GroupName="pl" Content="In a Room, or along a line when there is none" IsChecked="True"
+                                                                         ToolTip="Select or pick the Room, then its corridor wall: the layout is planned for the size between the walls that are there, around the door and what stands in the room. Your walls, door and Room stay.&#10;No Room (press Esc), or a row of several: pick the insertion point, a second point along the corridor wall, and the side the restroom is on. The line follows the wall you draw on and starts at its face."/>
                                                             <RadioButton x:Name="rbPlaceWall" GroupName="pl" Content="Pick the corridor wall, with offsets"/>
                                                         </StackPanel>
                                                     </Border>
                                                     <Border x:Name="pnlPlaceRoom" Style="{StaticResource Row}">
                                                         <StackPanel>
                                                             <Button x:Name="btnPickRoom" Content="Pick room and wall…" HorizontalAlignment="Left" Margin="0,2"
-                                                                    ToolTip="Shows the layout for the room first. Place without it picks the room and places at once when the layout passes."/>
+                                                                    ToolTip="Shows the layout for the room first. Place without it asks for the room and places at once when the layout passes."/>
                                                             <TextBlock x:Name="txtPickRoom" Style="{StaticResource Hint}" Text="No room picked yet: Place asks for it."/>
                                                         </StackPanel>
                                                     </Border>

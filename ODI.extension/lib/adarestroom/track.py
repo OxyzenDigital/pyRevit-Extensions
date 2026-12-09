@@ -5,12 +5,13 @@ A restroom is not a group: it is the elements that carry its ID.
   ODI Restroom ID   one ID per placed room             (shared parameters, odishared.params: schedule
   ODI Item Key      what it is: wc, lav, finish_wall... them, filter views by them)
   ODI Item Source   'ADA Restroom'; empty on your own elements the tool only took note of
+  ODI Unit ID, ODI Unit   the same marker every ODI unit has (coolers too): what Select Unit works with
 Each element also stores a record (extensible storage, not visible): where it stood in the room's frame, which way
 it faced, its family and type. Comparing it with the element now tells what you moved, turned or swapped. Comments
 is yours. The restroom's settings and frame are on two reference planes (the frame markers).
 
-Restrooms placed by earlier versions were groups tagged in Comments; those tags are still read, and replaced by
-the parameters when the restroom is updated. (Revit / IronPython.)"""
+Earlier versions tagged the elements in Comments (still done when the parameters cannot be bound); those tags are
+read, and replaced by the parameters when the restroom is updated. (Revit / IronPython.)"""
 
 import System
 
@@ -33,6 +34,7 @@ def ensure(doc, notes=None):
     model whose project standards someone else holds) - then the tags go to Comments as before."""
     try:
         P.bind_params(doc, doc.Application, PARAMS, P.item_categories(doc, EXTRA_CATS))
+        P.ensure_unit_params(doc, doc.Application)
         return True
     except Exception as ex:
         if notes is not None:
@@ -65,6 +67,11 @@ def _parse_comments(elem):
     return rid, role
 
 
+def stamp_unit(elem, rid):
+    """The marker all ODI units share (ODI Unit ID, ODI Unit)."""
+    return P.stamp_unit(elem, u"RR-{0}".format(rid), u"{0} {1}".format(SOURCE, rid))
+
+
 def tag(elem, rid, role, own=False):
     """Say what an element is and which restroom it belongs to. own: it is yours, the tool did not place it."""
     if isinstance(elem, ReferencePlane):
@@ -75,6 +82,7 @@ def tag(elem, rid, role, own=False):
     ok = P.set_value(elem, P.RESTROOM_ID, rid)
     ok = P.set_value(elem, P.ITEM_KEY, role) and ok
     P.set_value(elem, P.ITEM_SOURCE, u"" if own else SOURCE)
+    stamp_unit(elem, rid)
     p, txt = _comments(elem)
     if ok:
         if TAG_KEY + "=" in txt and not p.IsReadOnly:            # a tag of an earlier version: give Comments back
