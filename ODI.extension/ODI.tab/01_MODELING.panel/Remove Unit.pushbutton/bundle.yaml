@@ -1,0 +1,5 @@
+title: "Remove\nUnit"
+tooltip: "Take a restroom, walk-in cooler or kitchen placed by the ODI tools out of the model, the reverse of placing it: all its walls, floors, ceilings, Room, equipment, lights, pipes, ducts, clearances and reference planes, the groups it is in, a cooler's calculation view, and the systems and selection sets left empty. Can also purge the ODI types, families and materials nothing uses any more. One undo puts it all back."
+author: Oxyzen Digital Inc
+context: doc-project
+highlight: new

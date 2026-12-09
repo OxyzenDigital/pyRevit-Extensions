@@ -42,6 +42,15 @@ The parts are in `U.PARTS`; `U.part_of` sorts an element by its category. Cooler
 the parameter are found by their older tags. Reference planes and room separation lines cannot carry a parameter:
 `U.mark(elem, unit_id, name)` stores the ID in them, and sets the parameters on everything else.
 
+**Remove Unit** (`unitremove.py`) is the reverse of placing. `remove(doc, units, clean)` runs in the caller's
+transaction and deletes everything the units are made of. It also removes the groups they are in (a group that holds
+only the unit goes whole, a mixed one is ungrouped first), their group types, a cooler's calculation view, and the pipe
+and duct systems, circuits and selection sets left empty. Anything another unit still needs is kept and marked as that
+unit's: a shared wall that bounds its Room, or a host of its elements. `clean` also purges what nothing uses any more:
+`ODI ...` types, families, materials and patterns, and the families in the tools' `_Resources` folders. When the last
+unit is gone, it also removes the ODI materials Revit keeps for leftover subcategories, and the `ODI Clearances`
+schedule. The ODI shared parameters stay: every ODI tool uses them.
+
 ## Placing a space in the model (`placing.py`)
 
 Every tool that lays out a space asks where it goes in the same way:
