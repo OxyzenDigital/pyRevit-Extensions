@@ -1,5 +1,16 @@
 # Commercial Kitchen — Changelog
 
+## Unreleased
+
+### Added
+- **Prepare Family** (Kitchens menu): use a vendor family in place of an ODI one. Select it and say which item it is.
+  The family keeps everything it has, including its types, nested parts and connectors. It gets **ODI Family Item**,
+  so the tool knows what it is without going by its name. It also gets **ODI Width / Depth / Height** for each size a
+  parameter changes one for one; the tool tries each parameter to find out. It is saved to
+  `_Resources/Standards`, and every kitchen laid out from then on places it and plans with its real size. Loads,
+  pipe sizes, hood rules and clearances stay in the tool, by item.
+- A placed family whose **ODI Family Item** names a kitchen item is read as that item, whatever it is called.
+
 ## 1.5.0 — 2026-12-07
 
 ### Added

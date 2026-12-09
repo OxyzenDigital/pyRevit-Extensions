@@ -1,0 +1,6 @@
+title: "Prepare\nFamily"
+tooltip: "Use a vendor unit cooler or condensing unit in the cooler tool. Select one placed (or its type in the Project Browser) and say what it is: the tool finds which parameters change its width, depth and height, adds ODI Family Item and ODI Width / Depth / Height controls, makes it work-plane based, saves it to _Resources/Standards and uses it in every cooler from then on, a type per catalog model. Capacity, power and refrigerant stay in the tool."
+author: Oxyzen Digital Inc
+highlight: new
+engine:
+  clean: false

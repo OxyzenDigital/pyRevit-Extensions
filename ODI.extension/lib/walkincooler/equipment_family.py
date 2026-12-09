@@ -382,6 +382,8 @@ def build_condensing_unit_document(app, seed=None, voltage_key=None):
 # ---------------------------------------------------------------------------------------------------------------------
 def ensure_families(doc, app, resources_dir):
     """Load / build both families (outside any transaction). Returns {family name: how}."""
+    from walkincooler import prepare as PR
+    PR.use(resources_dir)                               # your prepared families, where you have them
     out = {}
     for name, fn in ((UNIT_COOLER_FAMILY, build_unit_cooler_document),
                      (CONDENSING_UNIT_FAMILY, build_condensing_unit_document)):
@@ -439,9 +441,13 @@ def _rebuild(doc, app, resources_dir, name, fn):
 
 
 def _type(doc, family_name, type_name):
-    fam = _cf.find_family_named(doc, family_name)
+    """(the type of that name, None) or (None, the type to make it from). A family made with Prepare Family stands
+    in for the ODI one."""
+    from walkincooler import prepare as PR
+    fam = PR.family(doc, family_name) or _cf.find_family_named(doc, family_name)
     if fam is None:
         return None, None
+    rec = next((PR.record(k) for k, n in PR.ODI.items() if n == family_name), None) or {}
     base = None
     for sid in fam.GetFamilySymbolIds():
         sym = doc.GetElement(sid)
@@ -449,8 +455,17 @@ def _type(doc, family_name, type_name):
             continue
         if _cf._type_name(sym) == type_name:
             return sym, None
-        base = base or sym
+        if base is None or _cf._type_name(sym) == rec.get("type"):
+            base = sym
     return None, base
+
+
+def _size(sym, w, d, h, names):
+    """The model's size: the ODI family's own parameters, or the ODI controls of a prepared one."""
+    for n, v in zip(names, (w, d, h)):
+        _set(sym, n, v * IN)
+    for n, v in (("ODI Width", w), ("ODI Depth", d), ("ODI Height", h)):
+        _set(sym, n, v * IN)
 
 
 def _set(sym, name, value):
@@ -472,9 +487,7 @@ def unit_cooler_type(doc, e):
     if sym is not None or base is None:
         return sym
     sym = base.Duplicate(name)
-    _set(sym, "Length", e.w_in * IN)
-    _set(sym, "Depth", e.d_in * IN)
-    _set(sym, "Height", e.h_in * IN)
+    _size(sym, e.w_in, e.d_in, e.h_in, ("Length", "Depth", "Height"))
     _set(sym, "Fan Count", int(e.fans))
     _set(sym, "Air Throw", e.throw_ft)
     _set(sym, "Cooling Capacity", internal(e.btuh_10td, UnitTypeId.BritishThermalUnitsPerHour))
@@ -496,9 +509,7 @@ def condensing_unit_type(doc, cu, voltage_key, refrigerant=None):
     if sym is None:
         return None
     va, volts, poles, rla, fan, mca, mocp = condensing_unit_values(cu, voltage_key)
-    _set(sym, "Width", cu.w_in * IN)
-    _set(sym, "Depth", cu.d_in * IN)
-    _set(sym, "Height", cu.h_in * IN)
+    _size(sym, cu.w_in, cu.d_in, cu.h_in, ("Width", "Depth", "Height"))
     _set(sym, "Cooling Capacity", internal(cu.btuh_rated, UnitTypeId.BritishThermalUnitsPerHour))
     _set(sym, "MCA", internal(mca, UnitTypeId.Amperes))
     _set(sym, "MOCP", internal(mocp, UnitTypeId.Amperes))

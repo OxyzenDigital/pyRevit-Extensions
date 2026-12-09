@@ -191,11 +191,11 @@ def symbol_width_in(sym):
 
 
 def first_symbol(doc, fam):
+    """The type to place: the one Prepare Family chose, else the first."""
     if fam is None:
         return None
-    for sid in fam.GetFamilySymbolIds():
-        return doc.GetElement(sid)
-    return None
+    from commkitchen import prepare as PF
+    return PF.symbol_of(doc, fam)
 
 
 def set_param(elem, name, value):
@@ -458,7 +458,11 @@ def place_at(doc, sym, fr, base):
                                         StructuralType.NonStructural)
     if abs(z) > 1e-6:
         set_offset(inst, z)
-    ang = rotate_to(doc, inst, XYZ(p.X, p.Y, fr.level.Elevation), fr.vec(nu, nv))
+    from commkitchen import prepare as PF
+    a = math.radians(PF.turn_of(sym.FamilyName))      # a prepared family whose front is not its -Y
+    n = fr.vec(nu, nv)
+    n = XYZ(n.X * math.cos(a) + n.Y * math.sin(a), -n.X * math.sin(a) + n.Y * math.cos(a), 0.0)
+    ang = rotate_to(doc, inst, XYZ(p.X, p.Y, fr.level.Elevation), n)
     return inst, ang
 
 
@@ -551,7 +555,9 @@ def _move(doc, inst, fr, base):
     u, v, z, nu, nv = base
     p = fr.pt(u, v, z)
     x = fr.vec(-nv, nu)                              # the family's +X
-    FW.move_to(doc, inst, (p.X / IN, p.Y / IN, p.Z / IN, math.degrees(math.atan2(x.Y, x.X))))
+    from commkitchen import prepare as PF
+    FW.move_to(doc, inst, (p.X / IN, p.Y / IN, p.Z / IN,
+                           math.degrees(math.atan2(x.Y, x.X)) - PF.turn_of(inst.Symbol.FamilyName)))
 
 
 def _mep(doc, mp, sc, fr, by_index, fams, res, tag):

@@ -1,0 +1,6 @@
+title: "Prepare\nFamily"
+tooltip: "Use a vendor family in the kitchen tool. Select one placed (or its type in the Project Browser) and say what it is: the tool finds which parameters change its width, depth and height, adds ODI Family Item and ODI Width / Depth / Height controls, saves it to _Resources/Standards, and places it, with its real size, in every kitchen from then on. Loads, pipes and hood rules stay in the tool."
+author: Oxyzen Digital Inc
+highlight: new
+engine:
+  clean: false

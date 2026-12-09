@@ -166,7 +166,8 @@ def _instances(doc, room, fr, W, D):
             pk = (P.get_text(e, P.ITEM_KEY) or u"").strip()
             if (pk and pk not in C.EQUIP) or name.startswith(MEP_PARTS):
                 continue                            # an ODI part that is not an item (trap, zone...)
-            key = pk if pk in C.EQUIP else C.recognize(name)
+            fk = (P.get_text(e.Symbol, P.FAMILY_ITEM) or u"").strip() if isinstance(e, FamilyInstance) else u""
+            key = pk if pk in C.EQUIP else fk if fk in C.EQUIP else C.recognize(name)
             if not inside:
                 cu, cv = fr.to_uv(c)
                 eqk = C.EQUIP.get(key) if key else None

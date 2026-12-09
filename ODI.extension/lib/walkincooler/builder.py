@@ -1437,6 +1437,24 @@ def evaporator_targets(plan, frame, z):
     return out
 
 
+def _hang(inst, z):
+    """A unit drawn standing on its origin (most vendor families; the ODI one hangs below it) would sit in the ceiling:
+    lower it on its host by what is above z."""
+    bb = inst.get_BoundingBox(None)
+    up = (bb.Max.Z - z) if bb is not None else 0.0
+    p = inst.get_Parameter(BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM)
+    if up < 0.05 or p is None or p.IsReadOnly:
+        return
+    was = p.AsDouble()
+    for v in (was + up, was - up):                      # the offset goes along the face's normal: either way down
+        p.Set(v)
+        doc.Regenerate()
+        bb = inst.get_BoundingBox(None)
+        if bb is not None and bb.Max.Z <= z + 0.05:
+            return
+    p.Set(was)
+
+
 def place_unit_cooler(symbol, ceiling, pt, disch):
     """Unit cooler on the underside of the ceiling, back at pt, blowing along disch."""
     ref, face = _host_face_ref(ceiling, XYZ(0.0, 0.0, -1.0))
@@ -1451,6 +1469,7 @@ def place_unit_cooler(symbol, ceiling, pt, disch):
     hand = disch.CrossProduct(XYZ(0.0, 0.0, -1.0)).Normalize()
     inst = doc.Create.NewFamilyInstance(ref, pt, hand, symbol)
     doc.Regenerate()
+    _hang(inst, pt.Z)
     try:
         if inst.FacingOrientation.DotProduct(disch) < 0.0:
             axis = Line.CreateBound(pt, XYZ(pt.X, pt.Y, pt.Z + 1.0))

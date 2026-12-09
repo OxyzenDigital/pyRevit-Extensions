@@ -1094,7 +1094,10 @@ def ensure(doc, resources_dir, names):
         def prog(i, n, name):
             pb.update_progress(i + 1, n)
         fams, how = F.ensure_families(doc, HOST_APP.app, resources_dir, names, prog)
-    return fams, [u"{0}: {1}".format(k, v) for k, v in how.items() if v.startswith("failed")]
+    from commkitchen import prepare as PF
+    notes = []
+    PF.resolve(doc, resources_dir, fams, notes)           # your prepared families, where you have them
+    return fams, [u"{0}: {1}".format(k, v) for k, v in how.items() if v.startswith("failed")] + notes
 
 
 def summary(res, failed):

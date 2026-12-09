@@ -87,6 +87,11 @@ class KitchenApp(forms.WPFWindow):
         self._filling = False
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
         self.resources_dir = resources_dir
+        try:
+            from commkitchen import prepare as PF
+            PF.apply(resources_dir)                     # plan with the real size of your prepared families
+        except Exception:
+            pass
         self.rr, self.room_id, self.after, self.ck_checks = None, None, None, []
         self.watch = set()
         self.ck_cfg, self.ck_opts = L.Config(), UpdateOpts()
