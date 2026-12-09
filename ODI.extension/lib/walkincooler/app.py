@@ -81,7 +81,8 @@ LEGEND = {False: u"Plan, seen from the sales floor. Click an item for its proper
                 u"unit on the roof. Pipes: blue suction, brown liquid, green condensate."}
 FIX_KEYS = ("panel_in", "refrigerant", "safety", "max_evaporators", "floor_insulated", "box_lights",
             "move_walls", "fit_room", "front_in", "entry_in", "minimums", "entry_side", "ref", "doors", "depth",
-            "turn", "entry_end", "doors2", "depth2", "add_missing", "share", "enter")
+            "turn", "entry_end", "doors2", "depth2", "add_missing", "share", "enter", "turn_lights", "reset_moves",
+            "accept")
 SIZE_KEYS = ("Shape", "Turn", "DoorsFace", "EntryEnd", "DoorCount", "DoorCount2", "ClearDepthFt", "ClearDepth2Ft")
 
 
@@ -289,6 +290,38 @@ class CoolerWindow(forms.WPFWindow):
                 self._say(text)
             except ValueError as ex:
                 self._say(u"{0}".format(ex))
+            finally:
+                self.dispatch(lambda: self._set_busy(False))
+                self.request_refresh()
+        if not self.run_in_revit(go):
+            self._set_busy(False)
+
+    def _model_fix(self, fix):
+        """Check tab: put something of the cooler shown back as designed, or note that the user leaves it."""
+        if self._busy:
+            return
+        self._set_busy(True)
+
+        def go():
+            try:
+                B.bind(self.resources_dir)
+                ctx = RD.find(self.check_ids)
+                if ctx is None:
+                    return
+                r = RD.read(ctx)
+                if "turn_lights" in fix:
+                    n = B.turn_lights(ctx, r.frame, r.vm)
+                    B.accept_finding(ctx, "lights_across", False)
+                    self._say(u"Turned {0} ceiling light{1} along the aisle.".format(n, u"" if n == 1 else u"s"))
+                elif "reset_moves" in fix:
+                    n = B.reset_moves(ctx, r.frame)
+                    B.accept_finding(ctx, "moved", False)
+                    self._say(u"Put {0} part{1} back as designed.".format(n, u"" if n == 1 else u"s"))
+                else:
+                    B.accept_finding(ctx, fix["accept"])
+                    if self.vm is not None and self.edit_ids and self.edit_ids == self.check_ids:
+                        self.vm.accepted = list(getattr(self.vm, "accepted", None) or []) + [fix["accept"]]
+                    self._say(u"Left as it is. Check shows it as a note from now on.")
             finally:
                 self.dispatch(lambda: self._set_busy(False))
                 self.request_refresh()
@@ -726,14 +759,19 @@ class CoolerWindow(forms.WPFWindow):
             st.Children.Add(_tb(f.detail, "#3C3C3C", size=11))
         if f.ref:
             st.Children.Add(_tb(f.ref, "#6B6B6B", size=10))
-        if with_fix and f.fix is not None and any(k in FIX_KEYS for k in f.fix[1]):
+        row = StackPanel()
+        row.Orientation = Orientation.Horizontal
+        for choice in (f.fix, getattr(f, "alt", None)) if with_fix else ():
+            if choice is None or not any(k in FIX_KEYS for k in choice[1]):
+                continue
             btn = Button()
-            btn.Content = f.fix[0]
-            btn.Margin = Thickness(0, 4, 0, 0)
-            btn.HorizontalAlignment = System.Windows.HorizontalAlignment.Left
-            fix = f.fix[1]
-            btn.Click += lambda s, e, fx=fix: self.apply_fix(fx)
-            st.Children.Add(btn)
+            btn.Content = choice[0]
+            btn.Margin = Thickness(0, 4, 6, 0)
+            btn.Padding = Thickness(6, 1, 6, 1)
+            btn.Click += lambda s, e, fx=choice[1]: self.apply_fix(fx)
+            row.Children.Add(btn)
+        if row.Children.Count:
+            st.Children.Add(row)
         b.Child = st
         return b
 
@@ -826,6 +864,9 @@ class CoolerWindow(forms.WPFWindow):
             return
         if "share" in fix or "enter" in fix:
             self._beside(fix)
+            return
+        if "turn_lights" in fix or "reset_moves" in fix or "accept" in fix:
+            self._model_fix(fix)
             return
         for k, v in fix.items():
             if k == "panel_in":

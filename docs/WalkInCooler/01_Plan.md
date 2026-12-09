@@ -245,6 +245,12 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - **Ceiling lights:** the count is the lumen method for the chosen level (4,000 lm fixture, CU 0.60, LLF 0.80). The
   4 ft fixtures run end to end along the door wall, in as few rows as hold them (4 ft 6 in per fixture), and the rows
   are spread over the aisle between the door shelving and the back shelving, not over the shelves.
+- **Fixture data:** lumens, length and watts come from the chosen lighting family type (its parameters, or the type
+  catalog in `_Resources` before it is loaded); 4,000 lm and 4 ft when it gives none. The count, the row length and
+  the footcandles on Check use them.
+- **Changed by hand (Check):** ceiling lights lying across the aisle ("Turn along the aisle" / "Leave them") and parts
+  moved from their place ("Put back as designed" / "Leave them"), each with a recommendation. What the user leaves
+  is stored with the unit (`Accepted`) and shows as a note afterwards.
 - **Light alignment:** a linear fixture is mounted with its length along the aisle. A family drawn with its length
   along its own y (the WTZ vapor-tight) is measured after placing and turned a quarter (`align_linear_lights`).
 - **Light switch and thermometer** (`device_family.py`): the switch outside beside the entry door at 48 in, the

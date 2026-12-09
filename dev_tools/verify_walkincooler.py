@@ -776,6 +776,20 @@ def test_light_rows():
         r = w.beyond()
         need = r.w * r.d / o.spacing_ft ** 2
         check(len(pts) >= need - 1e-6, "lights: enough fixtures for the level ({0})".format(o.Label))
+    vm.SelectedLightSpacing = vm.LightSpacingOptions[1]
+    w = SH.wings(vm)[0]
+    fam = VM.CatalogOption("2 ft", symbol_id=1, lumens=2000.0, length_ft=2.0)
+    n4 = len(LY.light_points(w, VM.light_spacing(vm), vm))
+    vm._lighting_family_options.append(fam)
+    vm.SelectedLightingFamily = fam
+    n2 = len(LY.light_points(w, VM.light_spacing(vm), vm))
+    area = w.beyond().w * w.beyond().d
+    check(n2 >= 2 * n4 - 1 and n2 * 2000.0 * 0.48 / area >= 20.0 - 1e-6,
+          "lights: a 2,000 lm fixture needs about twice as many ({0} against {1})".format(n2, n4))
+    f = R.check(LC.BoxDesign(14, 10, 8, "cooler"), LC.design(LC.BoxDesign(14, 10, 8, "cooler")),
+                E.electrical(LC.design(LC.BoxDesign(14, 10, 8, "cooler")), LC.BoxDesign(14, 10, 8, "cooler")),
+                R.Facts(box_lights=2, light_lumens=1000.0))
+    check([x.status for x in f if x.key == "lighting"] == [R.FAIL], "lights: footcandles use the fixture's own lumens")
     for kind in ("cooler", "freezer"):
         d = LC.BoxDesign(14, 10, 8, kind, display_doors=6, entry_doors=0)
         s = LC.design(d)

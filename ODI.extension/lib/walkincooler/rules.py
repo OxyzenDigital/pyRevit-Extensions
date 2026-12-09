@@ -21,13 +21,14 @@ ORDER = {FAIL: 0, WARN: 1, INFO: 2, PASS: 3}
 
 
 class Finding(object):
-    def __init__(self, key, status, title, detail=u"", ref_key=None, fix=None):
+    def __init__(self, key, status, title, detail=u"", ref_key=None, fix=None, alt=None):
         self.key = key
         self.status = status
         self.title = title
         self.detail = detail
         self.ref = C.REFS.get(ref_key, ref_key or u"")
         self.fix = fix            # (label, {name: value}) or None
+        self.alt = alt            # the other choice, the same way (leave it as it is)
 
     def __repr__(self):
         return "<Finding {0} {1}>".format(self.status, self.key)
@@ -41,12 +42,14 @@ class Facts(object):
     """Layout / model facts the checks use. None = unknown. Numbers are kept as floats (IronPython's str.format
     refuses "{0:.0f}" on an int)."""
 
-    _NUMBERS = ("light_lm_per_w", "lowest_shelf_in", "min_aisle_in", "charge_lb", "roof_above_grade_ft",
+    _NUMBERS = ("light_lm_per_w", "light_lumens", "lowest_shelf_in", "min_aisle_in", "charge_lb", "roof_above_grade_ft",
                 "roof_edge_ft", "intake_ft", "service_receptacle_ft", "evap_clear_in")
 
     def __init__(self, **kw):
         self.box_lights = kw.get("box_lights")              # count of box light fixtures
-        self.light_lm_per_w = kw.get("light_lm_per_w", C.BOX_LIGHT_LUMENS / C.BOX_LIGHT_W)
+        self.light_lumens = kw.get("light_lumens") or C.BOX_LIGHT_LUMENS      # of one fixture, from its family type
+        self.light_lm_per_w = kw.get("light_lm_per_w", self.light_lumens / (kw.get("light_watts") or (
+            C.BOX_LIGHT_W * self.light_lumens / C.BOX_LIGHT_LUMENS)))
         self.light_auto_off = kw.get("light_auto_off")      # occupancy sensor placed
         self.thermometer = kw.get("thermometer")
         self.lowest_shelf_in = kw.get("lowest_shelf_in")
@@ -153,12 +156,13 @@ def check(d, sel, elec, facts=None):
     n = facts.box_lights
     if n is None:
         n = E.estimate_box_lights(d)
-    fc = E.footcandles(n, d.floor_area)
+    fc = E.footcandles(n, d.floor_area, facts.light_lumens)
     if fc >= C.MIN_FC_AT_30IN:
-        add(Finding("lighting", PASS, _f(u"{0:.0f} fc at 30\" AFF ({1} fixture{2})", fc, n, u"s" if n != 1 else u""),
+        add(Finding("lighting", PASS, _f(u"{0:.0f} fc at 30\" AFF ({1} fixture{2} of {3:,.0f} lm)", fc, n,
+                                         u"s" if n != 1 else u"", facts.light_lumens),
                     u"Lumen method, shielded vapor-tight fixtures.", "lighting"))
     else:
-        need = E.lights_needed(d.floor_area)
+        need = E.lights_needed(d.floor_area, lumens=facts.light_lumens)
         add(Finding("lighting", FAIL, _f(u"{0:.1f} fc at 30\" AFF < 10 fc", fc), _f(u"{0} fixture(s) needed.", need),
                     "lighting", (_f(u"Use {0} box lights", need), {"box_lights": need})))
     if facts.thermometer is None:

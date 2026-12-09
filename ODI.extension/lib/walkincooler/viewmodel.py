@@ -103,6 +103,20 @@ def _light_level(label, fc):
     return CatalogOption(label, fc=fc, spacing_ft=math.sqrt(FIXTURE_LUMENS * LIGHT_CU * LIGHT_LLF / fc))
 
 
+def light_lumens(s):
+    """Lumens of one ceiling fixture of design s: the chosen family type's, 4,000 when it does not say."""
+    return float(getattr(getattr(s, "SelectedLightingFamily", None), "lumens", None) or FIXTURE_LUMENS)
+
+
+def light_spacing(s):
+    """Side of the square one fixture of design s lights to the chosen level."""
+    return math.sqrt(light_lumens(s) * LIGHT_CU * LIGHT_LLF / s.SelectedLightSpacing.fc)
+
+
+def light_length(s):
+    return float(getattr(getattr(s, "SelectedLightingFamily", None), "length_ft", None) or 4.0)
+
+
 LIGHT_SPACING_OPTIONS = [
     _light_level("10 fc (code minimum)", 10.0),
     _light_level("20 fc (Standard)", 20.0),
@@ -188,7 +202,7 @@ def format_feet_inches(feet_val):
 FIXTURE_RUN_FT = 4.5        # a 4 ft fixture and the gap to the next one in its row
 
 
-def compute_light_offsets(interior_width_ft, interior_depth_ft, spacing_ft, band=None):
+def compute_light_offsets(interior_width_ft, interior_depth_ft, spacing_ft, band=None, run_ft=FIXTURE_RUN_FT):
     """
     Vapor-tight fixture (x, y) offsets from the interior box corner (0, 0).
     As many fixtures as light the floor to the chosen level (one per spacing_ft x spacing_ft of floor). They run end to
@@ -199,7 +213,7 @@ def compute_light_offsets(interior_width_ft, interior_depth_ft, spacing_ft, band
         return []
 
     n = max(1, int(math.ceil(interior_width_ft * interior_depth_ft / (spacing_ft * spacing_ft) - 1e-6)))
-    per_row = max(1, int(interior_width_ft // FIXTURE_RUN_FT))
+    per_row = max(1, int(interior_width_ft // run_ft))
     ny = max(1, int(math.ceil(n / float(per_row))))
     nx = max(1, int(math.ceil(n / float(ny))))
     y0, y1 = band if band and band[1] - band[0] > 0.5 else (0.0, interior_depth_ft)
@@ -854,7 +868,7 @@ class WalkinCoolerViewModel(ViewModelBase):
         parts = []
         if self._add_lights:
             clear_w = self.get_bank_width_ft(door_count) + self._selected_hinge_side.left_ft + self._selected_hinge_side.right_ft
-            pts = compute_light_offsets(clear_w, clear_d, self._selected_light_spacing.spacing_ft)
+            pts = compute_light_offsets(clear_w, clear_d, light_spacing(self), None, light_length(self) + 0.5)
             has_sym = self._selected_lighting_family is not None and self._selected_lighting_family.available
             suffix = "" if has_sym else " (no family)"
             parts.append("{0} ceiling{1}".format(len(pts), suffix))
@@ -1150,6 +1164,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         d["Shared"] = dict(getattr(self, "shared", None) or {})         # {wall role: unit whose panel stands there}
         d["Serves"] = dict(getattr(self, "serves", None) or {})         # {wall role: unit that relies on this panel}
         d["Depth"] = self.ClearDepthFt
+        d["Accepted"] = list(getattr(self, "accepted", None) or [])     # Check findings the user chose to leave
         return d
 
     def apply_settings(self, d):
@@ -1172,6 +1187,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
                 setattr(self, n, d[n])
         self.room_ref = d.get("Room")
         self.shared, self.serves = dict(d.get("Shared") or {}), dict(d.get("Serves") or {})
+        self.accepted = list(d.get("Accepted") or [])
         if len(self.shared) > 1 and d.get("Depth"):                     # no side wall left to measure it from
             self.ClearDepthFt = d["Depth"]
 

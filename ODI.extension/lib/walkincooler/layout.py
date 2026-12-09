@@ -168,11 +168,12 @@ def light_points(w, spacing, s=None):
     without one); the corner square is lit by wing 1."""
     from walkincooler.viewmodel import compute_light_offsets   # light: no Revit needed
     r = w.beyond()
-    band = None
+    band, run = None, 4.5
     if s is not None:
+        from walkincooler.viewmodel import light_length
         b0, b1 = aisle_band(w, s)
-        band = (b0 - r.v0, b1 - r.v0)
-    return [(r.u0 + x, r.v0 + y) for x, y in compute_light_offsets(round(r.w, 7), round(r.d, 7), spacing, band)]
+        band, run = (b0 - r.v0, b1 - r.v0), light_length(s) + 0.5
+    return [(r.u0 + x, r.v0 + y) for x, y in compute_light_offsets(round(r.w, 7), round(r.d, 7), spacing, band, run)]
 
 
 def evap_side(w):
@@ -270,9 +271,12 @@ def _plan_wing(p, s, w, sel, k):
 
     # ceiling lights
     if s.AddLights:
-        for (x, y) in light_points(w, s.SelectedLightSpacing.spacing_ft, s):
+        from walkincooler.viewmodel import light_length, light_lumens, light_spacing
+        half = light_length(s) / 2.0
+        for (x, y) in light_points(w, light_spacing(s), s):
             p.lights.append(w.to_uv(x, y))
-            add("lights", "light", Rect(x - 2.0, y - 0.25, x + 2.0, y + 0.25), u"Vapor-tight light", "lighting")
+            add("lights", "light", Rect(x - half, y - 0.25, x + half, y + 0.25),
+                u"Vapor-tight light, {0:,.0f} lm".format(light_lumens(s)), "lighting")
 
     # proposed unit cooler(s): on the end wall without the entry door blowing along the wing, or on the back wall
     # above the shelving blowing toward the doors (loadcalc.select_evaporators decides by fit and air throw)
@@ -361,6 +365,8 @@ def counts(s, plan):
 def facts(s, plan):
     return R.Facts(
         box_lights=len(plan.lights) if s.AddLights else 0,
+        light_lumens=getattr(s.SelectedLightingFamily, "lumens", None),
+        light_watts=getattr(s.SelectedLightingFamily, "watts", None),
         light_auto_off=True,
         thermometer=None,
         lowest_shelf_in=plan.lowest_shelf_in,

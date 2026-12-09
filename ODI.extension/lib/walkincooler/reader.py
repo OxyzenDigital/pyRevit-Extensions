@@ -395,6 +395,7 @@ def read(ctx):
             u"Customer door 36 in clear, opens from inside without a key (safety release), level floor with no step, "
             u"5 ft turning space inside, lighted, the partition panels keep customers out of the stock side."
             + (u"" if cooled else u" Move a unit cooler into the cave or leave an air opening in a partition."), None))
+    _changed_by_hand(r, ctx)
     r.missing = B.missing_items(ctx)
     for role, have, want in r.missing:
         n = want - have
@@ -409,6 +410,59 @@ def read(ctx):
                                         u"Update pipes and clearances to match the cooler as it stands.", None))
     b.findings.sort(key=lambda f: R.ORDER[f.status])
     return r
+
+
+def _changed_by_hand(r, ctx):
+    """Findings for what differs from the design as the tool would build it, each with the choice to put it back
+    or to leave it: ceiling lights lying across the aisle, parts moved away from their place."""
+    b, fr = r.built, r.frame
+    accepted = set(getattr(r.vm, "accepted", None) or [])
+    try:
+        across = B.lights_across(B._unit_parts(ctx, ("CEIL_LIGHT",)), B._wing_along(fr, r.vm))
+    except Exception:
+        across = []
+    if across:
+        n, left = len(across), "lights_across" in accepted
+        b.findings.append(R.Finding(
+            "lights_across", R.INFO if left else R.WARN,
+            u"{0} ceiling light{1} across the aisle{2}".format(n, u" lies" if n == 1 else u"s lie",
+                                                              u" (left so)" if left else u""),
+            u"A linear fixture in a cooler is mounted with its length along the aisle, in a row over it: the light "
+            u"then reaches both shelf faces and the whole length of the aisle. Across the aisle its ends are over the "
+            u"shelves. Recommended: turn them. Leave them only where a fixture has to clear something on the ceiling.",
+            "light_rows", (u"Turn along the aisle", {"turn_lights": True}),
+            None if left else (u"Leave them", {"accept": "lights_across"})))
+    try:
+        moved = B.moved_now(ctx, fr)
+    except Exception:
+        moved = []
+    if moved:
+        names, out_of_box, off_aisle = {}, 0, 0
+        for m in moved:
+            names[m["role"]] = names.get(m["role"], 0) + 1
+            u, v = B._local(m["at"], fr)
+            if not b.plan.holds(u, v):
+                out_of_box += 1
+            elif m["role"] == "CEIL_LIGHT" and not any(
+                    w.aisle is not None and w.rect_uv(w.aisle).contains(u, v) for w in b.plan.wings):
+                off_aisle += 1
+        what = u", ".join(u"{0} {1}{2}".format(n, B.ROLE_NAMES[k], u"s" if n > 1 else u"")
+                          for k, n in sorted(names.items()))
+        bad = out_of_box + off_aisle
+        left = "moved" in accepted
+        why = []
+        if out_of_box:
+            why.append(u"{0} now outside the box".format(out_of_box))
+        if off_aisle:
+            why.append(u"{0} light{1} no longer over the aisle".format(off_aisle, u"" if off_aisle == 1 else u"s"))
+        b.findings.append(R.Finding(
+            "moved", R.WARN if bad and not left else R.INFO,
+            u"Moved by hand: {0}".format(what),
+            (u"Recommended: put them back ({0}).".format(u"; ".join(why)) if bad else
+             u"Recommended: leave them. They are inside the box and Update keeps them where they are.")
+            + u" Put back returns every moved part to where the layout had it.", None,
+            (u"Put back as designed", {"reset_moves": True}),
+            (u"Leave them", {"accept": "moved"}) if bad and not left else None))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

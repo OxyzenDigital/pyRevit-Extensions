@@ -78,6 +78,7 @@ from Autodesk.Revit.DB import (
     ElementMulticategoryFilter,
 )
 from Autodesk.Revit.DB.Electrical import ElectricalSystem, ElectricalSystemType
+from Autodesk.Revit.DB import StorageType
 from Autodesk.Revit.DB.Structure import StructuralType
 from Autodesk.Revit.Exceptions import OperationCanceledException
 
@@ -94,6 +95,7 @@ from walkincooler import layout as LY
 from walkincooler import roomfit as RO
 from walkincooler import shape as SH
 from walkincooler import loadcalc as LC
+from walkincooler.viewmodel import light_spacing as VM_light_spacing
 from walkincooler.viewmodel import CatalogOption, CoolerAppViewModel, HINGE_SIDE_OPTIONS, compute_light_offsets, format_feet_inches, outlet_count
 
 # The active document, bound by bind() at the start of every call made in Revit's API context: the window is
@@ -331,6 +333,9 @@ def load_needed_families(vm):
             sym = _load_resource(*o.resource)
             if sym is not None:
                 o.symbol_id, o.Label = sym.Id, _symbol_label(sym)      # the label a later Update reads back
+                if o is vm.SelectedLightingFamily and vm.AddLights:
+                    for k, v in light_data(sym).items():
+                        setattr(o, k, v)
         if shelf:
             _load_resource(BACK_SHELF_FAMILY)
         t.Commit()
@@ -1749,12 +1754,83 @@ def _symbol_label(sym):
     return "{0} : {1}".format(sym.FamilyName, get_element_name(sym)) if sym.FamilyName else get_element_name(sym)
 
 
-def _symbol_options(category, keep=None):
-    """[CatalogOption] of the category's loaded FamilySymbols. keep(family name in lower case) -> bool."""
+def _symbol_options(category, keep=None, light=False):
+    """[CatalogOption] of the category's loaded FamilySymbols. keep(family name in lower case) -> bool.
+    light: with the type's lumens, length_ft and watts where it gives them."""
     out = []
     for sym in FilteredElementCollector(doc).OfCategory(category).OfClass(FamilySymbol):
         if keep is None or keep((sym.FamilyName or "").lower()):
-            out.append(CatalogOption(_symbol_label(sym), symbol_id=sym.Id))
+            out.append(CatalogOption(_symbol_label(sym), symbol_id=sym.Id, **(light_data(sym) if light else {})))
+    return out
+
+
+def _named_number(sym, names, unit=None, bip=None):
+    """A positive number of a family type: the built-in parameter, else the first of the named ones."""
+    from Autodesk.Revit.DB import UnitUtils
+    ps = [sym.get_Parameter(bip)] if bip is not None else []
+    ps += [sym.LookupParameter(n) for n in names]
+    for p in ps:
+        try:
+            if p is not None and p.HasValue and p.StorageType == StorageType.Double:
+                v = p.AsDouble()
+                if unit is not None:
+                    v = UnitUtils.ConvertFromInternalUnits(v, unit)
+                if v > 1e-6:
+                    return v
+        except Exception:
+            pass
+    return None
+
+
+def light_data(sym):
+    """{lumens, length_ft, watts} a lighting family type gives (only what it has)."""
+    from Autodesk.Revit.DB import UnitTypeId
+    B_ = BuiltInParameter
+    vals = (("lumens", _named_number(sym, ("Luminous Flux", "Lumens", "Initial Lumens"), UnitTypeId.Lumens,
+                                     B_.FBX_LIGHT_LIMUNOUS_FLUX)),
+            ("length_ft", _named_number(sym, ("Length", "Fixture Length", "Nominal Length", "L"))),
+            ("watts", _named_number(sym, ("Wattage", "Input Watts"), UnitTypeId.Watts, B_.FBX_LIGHT_WATTAGE)))
+    out = dict((k, v) for k, v in vals if v)
+    if out.get("length_ft", 1.0) < 0.5 or out.get("length_ft", 1.0) > 12.0:
+        out.pop("length_ft", None)
+    return out
+
+
+def catalog_light_data(fam, type_name):
+    """The same from the family's type catalog (.txt) in _Resources, for a type that is not loaded yet."""
+    import io
+    path = _resource_path(fam)
+    txt = os.path.splitext(path)[0] + ".txt" if path else None
+    if not txt or not os.path.isfile(txt):
+        return {}
+    try:
+        with io.open(txt, "rb") as f:
+            raw = f.read()
+        if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            text = raw.decode("utf-16")
+        else:
+            try:
+                text = raw.decode("utf-8")
+            except Exception:
+                text = raw.decode("cp1252")
+        text = text.replace(u"\ufeff", u"").replace(u"\x00", u"")
+        rows = [ln.strip().split(u",") for ln in text.splitlines() if ln.strip()]
+    except Exception:
+        rows = []
+    if len(rows) < 2:
+        return {}
+    cols = [c.split(u"##")[0].strip().lower() for c in rows[0]]
+    out = {}
+    for row in rows[1:]:
+        if row[0].strip().strip(u'"') != type_name:
+            continue
+        for key, name in (("lumens", u"luminous flux"), ("length_ft", u"length"), ("watts", u"wattage")):
+            try:
+                v = float(row[cols.index(name)])
+                if v > 0:
+                    out[key] = v
+            except Exception:
+                pass
     return out
 
 
@@ -1768,7 +1844,9 @@ def _with_resources(options, resources):
         else:
             missing = [("{0} : {1}".format(fam, tn), tn) for tn in types if "{0} : {1}".format(fam, tn) not in have]
         if missing and _resource_path(fam):
-            options += [CatalogOption(label, symbol_id=None, resource=(fam, tn)) for label, tn in missing]
+            options += [CatalogOption(label, symbol_id=None, resource=(fam, tn),
+                                      **(catalog_light_data(fam, tn) if resources is RESOURCE_LIGHTS and tn else {}))
+                        for label, tn in missing]
     return options
 
 
@@ -1784,7 +1862,7 @@ def _is_curtain_family(fam):
 def family_options():
     """The window's family lists, as CoolerAppViewModel arguments."""
     C = BuiltInCategory
-    lights = _with_resources(_symbol_options(C.OST_LightingFixtures), RESOURCE_LIGHTS)
+    lights = _with_resources(_symbol_options(C.OST_LightingFixtures, None, True), RESOURCE_LIGHTS)
     side = _with_resources(_symbol_options(C.OST_Doors, lambda f: not _is_curtain_family(f)), RESOURCE_SIDE_DOORS)
     display = _symbol_options(C.OST_CurtainWallPanels) + _symbol_options(
         C.OST_Doors, lambda f: _is_curtain_family(f) or "cooler door" in f)
@@ -2922,8 +3000,8 @@ def _place_device(symbol, face_pt, facing, level, aff_ft):
     return inst
 
 
-def _long_side_is_y(inst):
-    """A placed fixture is longer along its own y than its x (a linear light drawn across the family's front)."""
+def _long_axis(inst):
+    """World direction of a placed fixture's length, None when it is not clearly longer one way (not linear)."""
     tr = inst.GetTransform()
     inv = tr.Inverse
     lo, hi = [1e9, 1e9], [-1e9, -1e9]
@@ -2940,29 +3018,99 @@ def _long_side_is_y(inst):
     try:
         walk(inst.get_Geometry(Options()))
     except Exception:
-        return False
-    return hi[0] > lo[0] and (hi[1] - lo[1]) > (hi[0] - lo[0]) * 1.2
+        return None
+    dx, dy = hi[0] - lo[0], hi[1] - lo[1]
+    if dx <= 0.0 or max(dx, dy) < 1.5 * min(dx, dy):
+        return None
+    return tr.BasisX if dx > dy else tr.BasisY
 
 
-def align_linear_lights(insts):
-    """Turn linear fixtures placed with their x along the aisle so that their length runs along it: a row of
-    vapor-tight fixtures down a cooler's aisle is mounted end to end, never across it."""
-    turned, long_y = 0, {}
+def lights_across(insts, along_of):
+    """The linear fixtures whose length is not along their aisle. along_of(inst) -> the aisle's direction."""
+    out = []
+    for inst in insts:
+        try:
+            v, a = _long_axis(inst), along_of(inst)
+            if v is not None and abs(v.X * a.X + v.Y * a.Y) < 0.7:
+                out.append(inst)
+        except Exception:
+            pass
+    return out
+
+
+def align_linear_lights(insts, along_of):
+    """Turn the linear fixtures that lie across their aisle so that their length runs along it: a row of vapor-tight
+    fixtures down a cooler's aisle is mounted end to end, never across it. Returns how many were turned."""
     if not insts:
         return 0
     doc.Regenerate()
-    for inst in insts:
-        key = get_id_val(inst.GetTypeId())
-        if key not in long_y:
-            long_y[key] = _long_side_is_y(inst)
-        if long_y[key]:
+    n = 0
+    for inst in lights_across(insts, along_of):
+        try:
+            pt = inst.Location.Point
+            v, a = _long_axis(inst), along_of(inst)
+            angle = math.atan2(a.Y, a.X) - math.atan2(v.Y, v.X)
+            ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(pt, pt + XYZ.BasisZ), angle)
+            n += 1
+        except Exception:
+            pass
+    return n
+
+
+def _unit_parts(ctx, roles):
+    els = [doc.GetElement(i) for i in list(ctx["delete_ids"]) + list(ctx.get("extra_ids") or [])]
+    return [e for e in els if e is not None and _parse_cooler_tag(e)[1] in roles]
+
+
+def _wing_along(frame, vm):
+    """along_of for lights_across: the door wall's direction of the wing a light belongs to."""
+    fs = [frame.wing(w) for w in SH.wings(vm)]
+    return lambda el: fs[min(wing_of(el), len(fs) - 1)].right_vec
+
+
+def turn_lights(ctx, frame, vm):
+    """Check tab: turn the ceiling lights that lie across the aisle. Own transaction. Returns how many."""
+    with Transaction(doc, "Walk-In Cooler: turn lights along the aisle") as t:
+        t.Start()
+        n = align_linear_lights(_unit_parts(ctx, ("CEIL_LIGHT",)), _wing_along(frame, vm))
+        t.Commit()
+    return n
+
+
+def moved_now(ctx, frame):
+    """moved_items of the unit as it stands, each with its element under "el"."""
+    out = []
+    for el in _unit_parts(ctx, MOVABLE):
+        for m in moved_items([el], frame):
+            m["el"] = el
+            out.append(m)
+    return out
+
+
+def reset_moves(ctx, frame):
+    """Check tab: put the parts the user moved back where the layout had them. Own transaction. Returns how many."""
+    n = 0
+    with Transaction(doc, "Walk-In Cooler: parts back as designed") as t:
+        t.Start()
+        for m in moved_now(ctx, frame):
             try:
-                pt = inst.Location.Point
-                ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(pt, pt + XYZ.BasisZ), 0.5 * math.pi)
-                turned += 1
+                p = _spot(m["el"])
+                du, dv = _local(p, frame)
+                d = frame.vec((m["gen"][0] - du, m["gen"][1] - dv))
+                ElementTransformUtils.MoveElement(doc, m["el"].Id, d)
+                n += 1
             except Exception:
                 pass
-    return turned
+        t.Commit()
+    return n
+
+
+def accept_finding(ctx, key, on=True):
+    """Remember with the unit that the user leaves a Check finding as it is (or no longer does)."""
+    def change(d):
+        acc = [k for k in d.get("Accepted") or [] if k != key]
+        d["Accepted"] = acc + [key] if on else acc
+    _edit_design(ctx["door_wall"], change)
 
 
 def _find_device_symbol(keywords):
@@ -3110,7 +3258,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
     panel_in = vm.SelectedPanelThickness.thickness_in
     panel_t = vm.SelectedPanelThickness.thickness_ft
     ceil_h = vm.SelectedCeilingHeight.height_ft
-    light_spacing = vm.SelectedLightSpacing.spacing_ft
+    light_spacing = VM_light_spacing(vm)
 
     mullions = estimate_door_frame_mullions(door_w, door_h)
     dims = compute_cooler_dims(vm, door_n, mullions)
@@ -3516,7 +3664,9 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                             placed_light_ids.Add(light_inst.Id)
                     except Exception:
                         pass
-                align_linear_lights([doc.GetElement(i) for i in placed_light_ids])
+                fs_ = dict((w.i, wf) for w, wf in zip(wings, frames))
+                align_linear_lights([doc.GetElement(i) for i in placed_light_ids],
+                                    lambda el: fs_.get(wing_of(el), frame).right_vec)
 
         # 10. Vertical door strip lights, one per mullion (between doors + ends), hosted on a
         # reference plane against the interior face of the mullions. Mullion faces don't
