@@ -45,6 +45,9 @@ REFS = {
     "front_space": u"IBC 1018.3, ADA 403.5.1",
     "entry_space": u"IBC 1010.1.5, ADA 404.2.4.1",
     "aisle": u"design practice (36\" min. aisle)",
+    "safety_release": u"OSHA 29 CFR 1910.36(d): a door on the way out opens from inside at all times",
+    "safety_practice": u"design practice; confirm with the box manufacturer and the local code",
+    "egress_light": u"IBC 1008 (means of egress illumination), where the local code asks for it",
 }
 
 # ---------------------------------------------------------------------------

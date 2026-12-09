@@ -186,6 +186,7 @@ Table per item: voltage/phase, VA, FLA/RLA, MCA, MOCP, breaker, conductor (310.1
 | 6 | Fit to a picked room (`roomfit.py`, `roomread.py`) | Tests on rectangular and L-shaped rooms; placed and updated in a throwaway project |
 | 7 | L-shaped cooler (`shape.py`): two wings with doors, shelving and unit coolers each | Tests for all four variants; placed, updated and fitted in throwaway projects; rectangles identical to before |
 | 8 | Units without groups, moved and missing parts, live updates, panel finishes, floors, light level | Throwaway projects: copy, move, delete, update; window run with simulated clicks |
+| 10 | Ceiling lights in rows over the aisle, switch beside the access door, safety notes on Check | Offline checks; throwaway projects (switch with a loaded switch family) |
 | 9 | Panel order, 36" access door, roof curb and clearance, connected pipe systems with insulation, shared panel between units, beer cave | Throwaway projects for each; not yet run from the ribbon with real clicks |
 
 Each phase is its own commit; phase 2 must not change what gets modelled.
@@ -241,6 +242,14 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
   panels and open the tool. The thicker panel stays (the first one picked when equal); the other unit stores that its
   wall is the neighbour's and is not built again. With a door, the freezer of the two is entered through the shared
   panel. Both drains then come down behind the shared wall, about 14" apart, for one floor sink (they are not teed).
+- **Ceiling lights:** the count is the lumen method for the chosen level (4,000 lm fixture, CU 0.60, LLF 0.80). The
+  4 ft fixtures run end to end along the door wall, in as few rows as hold them (4 ft 6 in per fixture), and the rows
+  are spread over the aisle between the door shelving and the back shelving, not over the shelves.
+- **Light switch:** outside beside the entry door at 48 in; with no entry door, on the front beside the 36" access
+  door. Only when the project has a switch family.
+- **Safety notes (Check, not modelled):** inside release on the door, pilot light on the switch, high-temperature
+  alarm, one light on emergency power; for a freezer also the alarm button inside, the heated pressure-relief port
+  and the heated door frame and threshold.
 - **Beer cave** (L only, a checkbox): the corner where the wings meet is closed off with two partition panels and gets
   a 36" customer door in wing 1's front; with the doors inside the L the cave takes 5 ft of wing 1's front beside the
   corner. Wing 1's display doors start past it. Check lists the basics (door opens from inside, level floor, 5 ft

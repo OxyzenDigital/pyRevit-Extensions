@@ -152,11 +152,27 @@ def back_row(w, s):
     return w.back_inside(BACK_SHELF_CORNER_FT if s.AddBackShelving else 0.0)
 
 
-def light_points(w, spacing):
-    """[(a, b)] of wing w's ceiling lights; the corner square is lit by wing 1."""
+def aisle_band(w, s):
+    """(b0, b1) of wing w's aisle as designed: from the door shelving to the back shelving."""
+    b0 = w.t
+    if s.AddDoorShelving:
+        b0 += DOOR_LIGHT_DEPTH_FT + s.get_door_shelf_spec()[0] / 12.0
+    b1 = w.depth - w.t
+    if s.AddBackShelving:
+        b1 -= BACK_SHELF_GAP_FT + BACK_SHELF_DEPTH_FT
+    return b0, b1
+
+
+def light_points(w, spacing, s=None):
+    """[(a, b)] of wing w's ceiling lights, in rows along the doors over the aisle of design s (the whole depth
+    without one); the corner square is lit by wing 1."""
     from walkincooler.viewmodel import compute_light_offsets   # light: no Revit needed
     r = w.beyond()
-    return [(r.u0 + x, r.v0 + y) for x, y in compute_light_offsets(round(r.w, 7), round(r.d, 7), spacing)]
+    band = None
+    if s is not None:
+        b0, b1 = aisle_band(w, s)
+        band = (b0 - r.v0, b1 - r.v0)
+    return [(r.u0 + x, r.v0 + y) for x, y in compute_light_offsets(round(r.w, 7), round(r.d, 7), spacing, band)]
 
 
 def evap_side(w):
@@ -254,7 +270,7 @@ def _plan_wing(p, s, w, sel, k):
 
     # ceiling lights
     if s.AddLights:
-        for (x, y) in light_points(w, s.SelectedLightSpacing.spacing_ft):
+        for (x, y) in light_points(w, s.SelectedLightSpacing.spacing_ft, s):
             p.lights.append(w.to_uv(x, y))
             add("lights", "light", Rect(x - 2.0, y - 0.25, x + 2.0, y + 0.25), u"Vapor-tight light", "lighting")
 

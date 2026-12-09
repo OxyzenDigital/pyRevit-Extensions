@@ -169,6 +169,32 @@ def check(d, sel, elec, facts=None):
     else:
         add(Finding("thermometer", FAIL, u"No ambient thermometer in the box", u"", "thermometer",
                     (u"Add a thermometer by the door", {"thermometer": True})))
+    # -- people inside: not modelled, the notes go on the drawings and to the box manufacturer -------
+    if d.entry_doors:
+        add(Finding("safety_release", INFO, u"Entry door: inside safety release that opens a locked door",
+                    u"Glow-in-the-dark push rod or handle; the padlock outside must not trap anyone.", "safety_release"))
+    else:
+        add(Finding("safety_release", INFO, u"No entry door: the 36\" access door must open from inside",
+                    u"Push-out release on that display door; the shelving behind it rolls clear on casters.",
+                    "safety_release"))
+    add(Finding("pilot_switch", INFO, u"Light switch with a pilot light, outside beside the door",
+                u"The pilot light shows that the lights are on and someone may be inside. Wet-location cover.",
+                "safety_practice"))
+    if d.box_type == "freezer":
+        add(Finding("entrapment_alarm", INFO, u"Freezer: lighted alarm button inside, sounder outside",
+                    u"Beside the door at 48 in, on a circuit that stays on when the lights are off.",
+                    "safety_practice"))
+        add(Finding("relief_port", INFO, u"Freezer: heated pressure-relief port in a wall panel",
+                    u"Lets the door open after it closes on warm air; high on a wall away from the unit cooler's air.",
+                    "safety_practice"))
+        add(Finding("heated_frame", INFO, u"Freezer: heated door frame and threshold",
+                    u"Keeps the gasket from freezing shut. The heater load is in the electrical summary.",
+                    "safety_practice"))
+    add(Finding("temp_alarm", INFO, u"High-temperature alarm with a remote contact",
+                _f(u"Alarms above {0:.0f} °F after a delay for defrost and door openings; to a phone or the "
+                   u"building alarm.", bt.max_f), "safety_practice"))
+    add(Finding("egress_light", INFO, u"One ceiling light on the emergency circuit or with a battery",
+                u"So the way to the door is lit when the power fails.", "egress_light"))
     if facts.lowest_shelf_in is not None:
         if facts.lowest_shelf_in >= C.MIN_SHELF_BOTTOM_IN:
             add(Finding("off_floor", PASS, _f(u"Lowest shelf {0:.0f}\" above floor", facts.lowest_shelf_in), u"",

@@ -760,6 +760,32 @@ def test_access_cave_ports():
     check(abs(low[0] - (20.0 - 0.4 - RF.DRAIN_IN)) < 1e-6, "shared drain: the drop is at the corner by the shared wall")
 
 
+def test_light_rows():
+    vm = VM.CoolerAppViewModel()
+    vm.DoorCount, vm.ClearDepthFt = "6", "12"
+    for o in vm.LightSpacingOptions:
+        vm.SelectedLightSpacing = o
+        w = SH.wings(vm)[0]
+        pts = LY.light_points(w, o.spacing_ft, vm)
+        b0, b1 = LY.aisle_band(w, vm)
+        rows = sorted(set(round(y, 6) for _x, y in pts))
+        check(len(pts) == len(LY.light_points(w, o.spacing_ft)), "lights: the aisle does not change the count ({0})".format(o.Label))
+        check(all(b0 < y < b1 for y in rows), "lights: every row is over the aisle ({0})".format(o.Label))
+        xs = sorted(x for x, y in pts if round(y, 6) == rows[0])
+        check(all(b - a >= 4.0 for a, b in zip(xs, xs[1:])), "lights: 4 ft fixtures in a row do not overlap ({0})".format(o.Label))
+        r = w.beyond()
+        need = r.w * r.d / o.spacing_ft ** 2
+        check(len(pts) >= need - 1e-6, "lights: enough fixtures for the level ({0})".format(o.Label))
+    for kind in ("cooler", "freezer"):
+        d = LC.BoxDesign(14, 10, 8, kind, display_doors=6, entry_doors=0)
+        s = LC.design(d)
+        keys = set(f.key for f in R.check(d, s, E.electrical(s, d)))
+        check("safety_release" in keys and "pilot_switch" in keys and "temp_alarm" in keys,
+              "safety notes: release, pilot switch and temperature alarm ({0})".format(kind))
+        check(("entrapment_alarm" in keys and "relief_port" in keys) == (kind == "freezer"),
+              "safety notes: alarm button and relief port for a freezer only ({0})".format(kind))
+
+
 def _hit(a, b, tol=1e-6):
     return min(a.u1, b.u1) - max(a.u0, b.u0) > tol and min(a.v1, b.v1) - max(a.v0, b.v0) > tol
 
@@ -964,6 +990,7 @@ if __name__ == "__main__":
     test_tables()
     test_panels()
     test_access_cave_ports()
+    test_light_rows()
     test_psychrometrics()
     test_hand_calc()
     test_heatcraft_tables()

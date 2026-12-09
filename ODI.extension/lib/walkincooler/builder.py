@@ -3232,6 +3232,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         half_t = 0.5 * panel_t
         in_room = bool(getattr(vm, "room_ref", None))
         door_walls = []
+        access_front = None                     # (front wall, wing, frame) of the wing with the 36" access door
         for w, wf in zip(wings, frames):
             (f0, f1), (b0, b1) = w.front_line(), w.back_line()
             lines = []
@@ -3251,6 +3252,8 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                 _ensure_exterior_facing(made[role], out_vec)
                 _tag_element(made[role], cooler_id, role, wing=w.i)
                 created_model_ids.Add(made[role].Id)
+            if w.access and access_front is None:
+                access_front = (made["FRONT_WALL"], w, wf)
 
             # 3. Front Curtain Wall (Cooler Doors)
             # Drawn right-to-left like the jambs/header (panels face outward natively).
@@ -3440,7 +3443,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
             if symbol is not None:
                 doc.Regenerate()
                 for w, wf, (la, lb) in [(w, wf, pt) for w, wf in zip(wings, frames)
-                                        for pt in LY.light_points(w, light_spacing)]:
+                                        for pt in LY.light_points(w, light_spacing, vm)]:
                     l_pt = wf.to_world(la, lb, z0 + ceil_h)
                     try:
                         light_inst = _place_hosted(
@@ -3700,6 +3703,24 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     switch_status = "Skipped ({0})".format(str(ex))
             else:
                 switch_status = "Skipped (no switch family in project)"
+        elif access_front is not None:
+            # no entry door: on the front, on the jamb beside the 36" access door
+            sw_sym = _find_device_symbol(("switch",))
+            if sw_sym is None:
+                switch_status = "Skipped (no switch family in project)"
+            else:
+                fw, w, wf = access_front
+                f0, f1 = w.front_line()
+                sw_u = 0.5 * (f0 + w.bank0) if w.access == "Left" else 0.5 * (w.bank1 + f1)
+                try:
+                    sw = _place_hosted(sw_sym, fw, wf.outward_vec, wf.to_world(sw_u, half_t, z0 + 4.0), XYZ.BasisZ,
+                                       level, 4.0, frame=wf)
+                    if sw is not None:
+                        _tag_element(sw, cooler_id, "SWITCH")
+                        created_model_ids.Add(sw.Id)
+                        switch_status = u"{0}, beside the access door".format(getattr(sw_sym, "FamilyName", "Switch"))
+                except Exception as ex:
+                    switch_status = "Skipped ({0})".format(str(ex))
 
         # 10e. Refrigeration equipment: unit cooler(s) under the ceiling (loadcalc selection, layout position),
         # condensing unit on the roof reference plane. The plane and the condensing unit stay outside the group:

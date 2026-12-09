@@ -1248,9 +1248,9 @@ class CoolerWindow(forms.WPFWindow):
                     return
                 ctx, notes = None, None
                 if edit_ids:
-                    live = [i for i in edit_ids if doc.GetElement(i) is not None]
-                    if live:
-                        ctx = B.detect_existing_cooler_selection(live)
+                    there = [i for i in edit_ids if doc.GetElement(i) is not None]
+                    if there:
+                        ctx = B.detect_existing_cooler_selection(there)
                     if ctx is None:
                         self.dispatch(lambda: setattr(vm, "StatusText",
                                                       u"The cooler being edited is gone: placing a new one."))
