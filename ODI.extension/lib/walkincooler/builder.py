@@ -1084,6 +1084,25 @@ KEEP_ROLES = {
     "COND_UNIT": "cu",
 }
 EQUIPMENT_ROLES = ("EVAP", "COND_UNIT")
+# Parts of the design that can be made again on their own (place(..., redo=roles)): key, button text, roles.
+CATEGORIES = (
+    ("lights", u"Ceiling lights", ("CEIL_LIGHT", "OCC_SENSOR")),
+    ("door_lights", u"Door lights", ("DOOR_LIGHT", "DOOR_OUTLET")),
+    ("shelving", u"Shelving", ("SHELVING", "DOOR_SHELF")),
+    ("equipment", u"Equipment", ("EVAP", "COND_UNIT")),
+    ("devices", u"Switch and thermometer", ("SWITCH", "THERMOMETER")),
+)
+ALL_REDO = tuple(r for _k, _t, roles in CATEGORIES for r in roles)
+
+
+def lights_to_turn(ctx, frame, vm):
+    """The ceiling lights across the aisle that the user did not choose to leave so."""
+    if "lights_across" in (getattr(vm, "accepted", None) or []):
+        return []
+    try:
+        return lights_across(_unit_parts(ctx, ("CEIL_LIGHT",)), _wing_along(frame, vm))
+    except Exception:
+        return []
 
 
 def plan_keep(members, sigs, cooler_id, want=None):
@@ -3349,8 +3368,13 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                             if rp.Name == name and get_id_val(rp.Id) not in have]
             old_frame = CoolerFrame(existing_ctx.get("old_origin") or existing_ctx.get("box_origin") or frame.origin,
                                     frame.right_vec, frame.back_vec)
-            moves = moved_items(members, old_frame)
+            redo = set(existing_ctx.get("redo") or ())
+            moves = [m for m in moved_items(members, old_frame) if m["role"] not in redo]
             keep = plan_keep(members, sigs, cooler_id, built_counts(existing_ctx))
+            for role in redo:
+                keep.pop(role, None)
+            if "CEIL_LIGHT" in redo:
+                vm.accepted = [k for k in getattr(vm, "accepted", None) or [] if k != "lights_across"]
             if not getattr(vm, "AddEquipment", True):
                 keep.pop("ROOF_PLANE", None)
             for m in members:
@@ -3646,7 +3670,9 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         for kid in kept_ceil_light_ids:
             created_model_ids.Add(kid)
         if "CEIL_LIGHT" in keep:
-            pass
+            if "lights_across" not in (getattr(vm, "accepted", None) or []):      # where they are, along the aisle
+                fs_ = dict((w.i, wf) for w, wf in zip(wings, frames))
+                align_linear_lights(keep["CEIL_LIGHT"], lambda el: fs_.get(wing_of(el), frame).right_vec)
         elif vm.AddLights and vm.SelectedLightingFamily and vm.SelectedLightingFamily.symbol_id is not None:
             symbol = doc.GetElement(vm.SelectedLightingFamily.symbol_id)
             if symbol is not None:
@@ -4398,9 +4424,11 @@ def line_frame(vm, b, walls=()):
     return right, back, origin_for
 
 
-def place(vm, existing_ctx=None, relocation_notes=None, at=None):
+def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None):
     """Place a new cooler (the user draws the line of its back wall) or update existing_ctx in place.
     at: (front-left exterior corner, right, back, level) worked out from the room it stands in (roomread.py).
+    redo: roles to make again as designed even when nothing of their design changed, where the user moved them
+    included (one of CATEGORIES, or ALL_REDO); everything else is treated as on any Update.
 
     Returns (result dict, summary text), or None when the user cancelled."""
     level = at[3] if at is not None else get_active_level(doc.ActiveView)
@@ -4471,7 +4499,8 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None):
         eq_sel, eq_plan = equipment_selection(vm) if getattr(vm, "AddEquipment", True) else (None, None)
         sigs = build_signatures(vm, frame, level, door_n, compute_cooler_dims(vm, door_n, mull), mull,
                                 eq_sel, eq_plan)
-        if stored_signature(existing_ctx) == sigs["all"] and not missing_items(existing_ctx):
+        if stored_signature(existing_ctx) == sigs["all"] and not missing_items(existing_ctx) and not redo \
+                and not lights_to_turn(existing_ctx, frame, vm):
             grp = existing_ctx.get("group")
             wall = existing_ctx.get("door_wall")
             return {
@@ -4510,6 +4539,8 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None):
         except Exception as ex:
             shelf_family_note = " (family could not be built: {0})".format(ex)
 
+    if existing_ctx is not None:
+        existing_ctx["redo"] = tuple(redo or ())
     result = build_walkin_cooler(vm, origin, level, right_vec=right_vec, back_vec=back_vec,
                                  existing_ctx=existing_ctx, door_n=door_n)
     kept_note = ", ".join(KEPT_LABELS.get(r, r) for r in result.get("kept") or []) or "nothing (all rebuilt)"

@@ -83,6 +83,8 @@ FIX_KEYS = ("panel_in", "refrigerant", "safety", "max_evaporators", "floor_insul
             "move_walls", "fit_room", "front_in", "entry_in", "minimums", "entry_side", "ref", "doors", "depth",
             "turn", "entry_end", "doors2", "depth2", "add_missing", "share", "enter", "turn_lights", "reset_moves",
             "accept")
+# The fixes that change the placed cooler itself: the only ones offered while checking one.
+MODEL_FIX_KEYS = ("add_missing", "share", "enter", "turn_lights", "reset_moves", "accept")
 SIZE_KEYS = ("Shape", "Turn", "DoorsFace", "EntryEnd", "DoorCount", "DoorCount2", "ClearDepthFt", "ClearDepth2Ft")
 
 
@@ -290,6 +292,56 @@ class CoolerWindow(forms.WPFWindow):
                 self._say(text)
             except ValueError as ex:
                 self._say(u"{0}".format(ex))
+            finally:
+                self.dispatch(lambda: self._set_busy(False))
+                self.request_refresh()
+        if not self.run_in_revit(go):
+            self._set_busy(False)
+
+    def _render_redo(self):
+        """Check tab: one button per part of the design, to make that part again as designed and nothing else."""
+        self.spBuilt.Children.Add(_tb(u"Make again as designed, one part at a time:", "#3C3C3C", size=11,
+                                      margin=(0, 8, 0, 0)))
+        from System.Windows.Controls import WrapPanel
+        wp = WrapPanel()
+        for key, text, roles in B.CATEGORIES + (("all", u"Everything", B.ALL_REDO),):
+            btn = Button()
+            btn.Content = text
+            btn.Margin = Thickness(0, 4, 6, 0)
+            btn.Padding = Thickness(6, 1, 6, 1)
+            btn.IsEnabled = not self._busy
+            btn.ToolTip = (u"Makes every part again where the layout has it, the ones you moved too."
+                           if key == "all" else
+                           u"Makes the {0} again where the layout has them. The rest of the cooler stays as it is, "
+                           u"with the parts you moved.".format(text.lower()))
+            btn.Click += lambda s, e, r=roles, t=text: self._redo(r, t)
+            wp.Children.Add(btn)
+        self.spBuilt.Children.Add(wp)
+
+    def _redo(self, roles, text):
+        """Check tab: make one part of the cooler shown again as designed (Revit API context)."""
+        if self._busy:
+            return
+        self._set_busy(True)
+
+        def go():
+            try:
+                B.bind(self.resources_dir)
+                ctx = RD.find(self.check_ids)
+                if ctx is None:
+                    return
+                vm, _n = B.new_viewmodel(ctx)
+                if len(roles) == len(B.ALL_REDO):
+                    vm.accepted = []
+                out = B.place(vm, ctx, None, None, roles)
+                if out is None:
+                    return
+                ids, _drawn = self._after_build(vm, out[0])
+                if ids:
+                    if self.edit_ids and self.edit_ids == self.check_ids:
+                        self.edit_ids = ids
+                    self.check_ids = ids
+                self._say(u"{0}: made again as designed.".format(text))
             finally:
                 self.dispatch(lambda: self._set_busy(False))
                 self.request_refresh()
@@ -761,8 +813,9 @@ class CoolerWindow(forms.WPFWindow):
             st.Children.Add(_tb(f.ref, "#6B6B6B", size=10))
         row = StackPanel()
         row.Orientation = Orientation.Horizontal
-        for choice in (f.fix, getattr(f, "alt", None)) if with_fix else ():
-            if choice is None or not any(k in FIX_KEYS for k in choice[1]):
+        allowed = FIX_KEYS if with_fix is True else (with_fix or ())
+        for choice in (f.fix, getattr(f, "alt", None)):
+            if choice is None or not any(k in allowed for k in choice[1]):
                 continue
             btn = Button()
             btn.Content = choice[0]
@@ -993,8 +1046,9 @@ class CoolerWindow(forms.WPFWindow):
             add(_tb(t[0].upper() + t[1:], "#3C3C3C"))
         due = r.due(RD.LINE_ROLE) or r.due(RD.ZONE_ROLE)
         self.btnSync.IsEnabled = bool(due) and not self._busy
+        self._render_redo()
         for f in b.findings:
-            self.spBuiltChecks.Children.Add(self._finding_row(f, with_fix=False))
+            self.spBuiltChecks.Children.Add(self._finding_row(f, with_fix=MODEL_FIX_KEYS))
 
     def _check_clicked(self, key):
         self.check_key = key

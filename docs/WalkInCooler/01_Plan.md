@@ -251,6 +251,11 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - **Changed by hand (Check):** ceiling lights lying across the aisle ("Turn along the aisle" / "Leave them") and parts
   moved from their place ("Put back as designed" / "Leave them"), each with a recommendation. What the user leaves
   is stored with the unit (`Accepted`) and shows as a note afterwards.
+- **One part at a time (Check):** the fix buttons of a finding show while checking a placed cooler (only the ones
+  that change the model). Below the summary, one button per part of the design (ceiling lights, door lights,
+  shelving, equipment, switch and thermometer, everything) makes that part again as designed with
+  `place(..., redo=roles)`; the rest keeps the parts the user moved. Update (top right) brings the whole cooler up
+  to date: it also turns lights lying across the aisle, unless the user chose to leave them, and keeps moved parts.
 - **Light alignment:** a linear fixture is mounted with its length along the aisle. A family drawn with its length
   along its own y (the WTZ vapor-tight) is measured after placing and turned a quarter (`align_linear_lights`).
 - **Light switch and thermometer** (`device_family.py`): the switch outside beside the entry door at 48 in, the
