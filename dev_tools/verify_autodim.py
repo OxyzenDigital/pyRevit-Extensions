@@ -792,6 +792,17 @@ t6 = TF.Text("f", (5.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.5, 1.5)
 mv5, st5 = TF.arrange([t5, t6], [(TF.line_box((0.0, 0.0), (10.0, 0.0), 0.02), 9)])
 check("e" not in mv5 and "f" in mv5 and not TF.overlap(t5.box(), t6.box(mv5["f"])),
       "texts of one string are kept apart; the string's own line does not count against them")
+# a wall under the text: moved clear of it; boxed in by walls on every side: stays clear of text, reported on model
+t7 = TF.Text("g", (5.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-5.0, 5.0), 0)
+rep = {}
+mv7, st7 = TF.arrange([t7], [], soft=[(0.0, 0.8, 10.0, 1.2)], report=rep)
+check("g" in mv7 and not TF.overlap(t7.box(mv7["g"]), (0.0, 0.8, 10.0, 1.2)) and not rep["on_model"],
+      "dimension text moves off a wall line when it can")
+t8 = TF.Text("h", (5.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.5, 1.5), 0)
+rep8 = {}
+mv8, st8 = TF.arrange([t8], [(3.0, 2.2, 7.0, 3.0)], soft=[(-50.0, -50.0, 50.0, 50.0)], report=rep8)
+check(not st8 and rep8["on_model"] == ["h"] and not TF.overlap(t8.box(mv8.get("h", t8.c)), (3.0, 2.2, 7.0, 3.0)),
+      "with no spot clear of the model, text still keeps clear of other text and says it sits on the model")
 
 # --- restroom plans ----------------------------------------------------------------------------------------------
 check(R.view_purpose(False, u"ENLARGED PLAN - W/C") == R.RESTROOM and

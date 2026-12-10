@@ -317,6 +317,19 @@ text and lines, and the text already placed, wins; others stay and are reported.
 from the note's insertion point, width and lines: Revit's bounding box for a one-line note is far larger.
 Not yet: model geometry (walls, stairs, door swings) as obstacles.
 
+### Text clear of the model (2026-12-10)
+
+Walls (straight ones, by footprint), plumbing fixtures, furniture, equipment, casework, doors with their swings,
+windows, stairs and columns are soft obstacles (`revit_io.model_obstacles`): a text takes the first spot clear of
+text, lines and the model; when there is none it takes the first spot clear of text and lines only, and the
+Apply report says how many were left on the model. More spots are tried: further off on both sides, and past
+either end of the string on both sides. Fixed on the way: Revit's TextPosition is the text's foot in its own
+reading frame (up the sheet, or to the left for text along a vertical line) on either side of the line, and a
+segment's Above / Below note (TYP., O.C.) stacks under its value, so both count in its box.
+
+W/C plan: no text on text; 6 of the 14 strings' texts still sit on a wall line or fixture where no spot is free
+(the shaft at the Women's lavatories, the exterior wall line above them, the Men's lavatory end wall).
+
 ## 12. Restroom plans (2026-12-10)
 
 A plan named W/C, RESTROOM, TOILET, WASHROOM or LAVATORY (after the furniture and finish words, before

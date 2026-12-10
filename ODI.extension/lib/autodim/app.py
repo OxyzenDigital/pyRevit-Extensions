@@ -305,6 +305,9 @@ def write_plan(doc, view, rs, plan, skip=(), add=()):
             doc.Regenerate()
             rep["text_cleared"], rep["text_stuck"] = IO.arrange_text(
                 doc, view, [e for _d, e in created if e is not None and e.IsValidObject])
+            if IO.LAST_TEXT.get("on_model"):
+                rep["notes"].append(u"{0} dimension text(s) had no spot clear of walls and fixtures; left clear of "
+                                    u"other text".format(IO.LAST_TEXT["on_model"]))
         except Exception as ex:
             rep["notes"].append(u"Text placement skipped: {0}".format(ex))
 
