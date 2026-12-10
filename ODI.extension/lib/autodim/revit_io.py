@@ -537,6 +537,11 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
             # a centre plane must lie across the string where the plan put it: some families assign
             # Center (Front/Back) to a plane that cannot hold this dimension, and Revit drops it at commit
             ref = _reference(r, grids, items, walls)
+            if frame is not None and len(r) > 2 and r[2] in ("T", "B"):     # the plane at the planned height first
+                exact = probe_reference(doc, view, items[r[1]], at_u[i], nrm, z, frame=frame)
+                if exact is not None:
+                    arr.Append(exact)
+                    continue
             if frame is not None and ref is not None and len(r) > 2 and r[2] in ("T", "B") and                     plane_at(doc, ref, at_u[i], nrm, tol=FRAME_REACH_FT, frame=frame):
                 arr.Append(ref)             # the family's own sill / head (Bottom / Top) plane near its box edge
                 continue

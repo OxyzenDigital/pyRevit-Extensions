@@ -169,6 +169,134 @@ def _dimension_missing_frame(doc, view, rs, data):
     return made, none, failed
 
 
+def _frame_bounds(view, boxes, levels, grids):
+    """What the elevation shows, in its frame: the crop when it is on, else the items, grids and levels."""
+    frame = IO.view_frame(view)
+    try:
+        if view.CropBoxActive:
+            cb = view.CropBox
+            pts = [IO.to2d(frame, cb.Transform.OfPoint(IO.XYZ(x, y, cb.Min.Z)))
+                   for x in (cb.Min.X, cb.Max.X) for y in (cb.Min.Y, cb.Max.Y)]
+            return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+    except Exception:
+        pass
+    xs = [b[0] for b in boxes] + [b[2] for b in boxes] + [g.p0[0] for g in grids]
+    ys = [b[1] for b in boxes] + [b[3] for b in boxes] + [g.p0[1] for g in levels]
+    if not xs or not ys:
+        return None
+    return (min(xs), min(ys), max(xs), max(ys))
+
+
+def _opening_box(doc, inst, frame):
+    """A door / window's opening in the view's frame from its parameters (width, sill and head heights above its
+    level), or None. The bounding box takes in the frame and trim; the dimensions go to the opening."""
+    from Autodesk.Revit.DB import BuiltInParameter as B
+
+    def val(e, *bips):
+        for bip in bips:
+            try:
+                p = e.get_Parameter(bip)
+                if p is not None and p.HasValue and p.AsDouble() > 0:
+                    return p.AsDouble()
+            except Exception:
+                continue
+        return None
+    try:
+        widths = (B.DOOR_WIDTH, B.WINDOW_WIDTH, B.FAMILY_WIDTH_PARAM)
+        w = val(inst, *widths) or val(inst.Symbol, *widths)
+        sill = val(inst, B.INSTANCE_SILL_HEIGHT_PARAM) or 0.0
+        head = val(inst, B.INSTANCE_HEAD_HEIGHT_PARAM)
+        lvl = doc.GetElement(inst.LevelId)
+        loc = inst.Location.Point
+    except Exception:
+        return None
+    if w is None or head is None or lvl is None or head <= sill:
+        return None
+    z0 = lvl.Elevation
+    c = IO.to2d(frame, loc)
+    lo = IO.to2d(frame, IO.XYZ(loc.X, loc.Y, z0 + sill))[1]
+    hi = IO.to2d(frame, IO.XYZ(loc.X, loc.Y, z0 + head))[1]
+    return (c[0] - w / 2.0, min(lo, hi), c[0] + w / 2.0, max(lo, hi))
+
+
+def _typ_types(doc, view):
+    """Family types a dimension in the view marks TYP. (the note under or over a segment): their heights are given."""
+    from Autodesk.Revit.DB import Dimension, FilteredElementCollector, FamilyInstance
+    out = set()
+    for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
+        try:
+            segs = list(d.Segments) if d.NumberOfSegments > 1 else [d]
+            if not any(u"TYP" in ((s.Below or u"") + (s.Above or u"") + (s.Suffix or u"")).upper() for s in segs):
+                continue
+            for r in d.References:
+                e = doc.GetElement(r.ElementId)
+                if isinstance(e, FamilyInstance):
+                    out.add(IO.eid(e.GetTypeId()))
+        except Exception:
+            continue
+    return out
+
+
+def elevation_strings(doc, view, disc, data=None, write=False):
+    """Elevations / sections: plan the strings (elev.plan) for what the check finds not yet located, leaving out
+    what the view's dimensions already measure. write (inside a transaction): place them.
+    Returns (dims, report lines)."""
+    from autodim import elev as EL
+    rs = R.RULESETS[disc]
+    if data is None:
+        _d, _a, tier, kind = profile(doc, view, disc)
+        data = run_check(doc, view, disc, tier, kind)
+    frame = IO.view_frame(view)
+    levels = [g for g in data["datums"] if PL.parallel(g.dir, (1.0, 0.0), 1e-3)]
+    grids = [g for g in data["datums"] if PL.parallel(g.dir, (0.0, 1.0), 1e-3)]
+    typ = _typ_types(doc, view)
+    items, elems = [], {}
+    for x in data["results"]:
+        if x.status == "covered":
+            continue
+        e = doc.GetElement(IO.to_id(x.item.id))
+        if e is None:
+            continue
+        ed = IO.bbox_edges(e, frame, [(1.0, 0.0), (0.0, 1.0)])
+        if not ed:
+            continue
+        elems[x.item.id] = e
+        box = (ed[0][0], ed[1][0], ed[0][1], ed[1][1])
+        if x.item.req in CV.BOTH_EDGES:
+            box = _opening_box(doc, e, frame) or box      # the opening, not its frame and trim
+        items.append({"id": x.item.id, "req": x.item.req, "box": box,
+                      "kind": "opening" if x.item.req in CV.BOTH_EDGES else "mount",
+                      "type": IO.eid(e.GetTypeId()), "typ": IO.eid(e.GetTypeId()) in typ})
+    bounds = _frame_bounds(view, [i["box"] for i in items], levels, grids)
+    if bounds is None:
+        return [], [u"Nothing to dimension in this view."]
+    p2m = R.paper_to_model
+    dims, lines = EL.plan(levels, grids, items, bounds, p2m(rs.first_string_in, view.Scale),
+                          p2m(rs.string_gap_in, view.Scale))
+    have = [k for k, _a, _b in IO.existing_dims(doc, view)]
+    dims = [d for d in dims if not any(d.key() <= k for k in have)]     # already measured by a dimension there
+    if not write:
+        return dims, lines
+    datum_el = {}
+    for g in data["datums"]:
+        e = doc.GetElement(IO.to_id(g.id))
+        if e is not None:
+            datum_el[g.id] = e
+    dim_type = IO.find_dim_type(doc, rs.dim_type)
+    created, failed = [], []
+    for d in dims:
+        try:
+            created.append(IO.create(doc, view, d, datum_el, elems, dim_type, 0.0))
+        except Exception as ex:
+            failed.append(u"{0}: {1}".format(d.rule_key, ex))
+    doc.Regenerate()
+    made = sum(1 for e in created if e is not None and e.IsValidObject)
+    out = [u"Placed {0} dimension string(s).".format(made)] + lines
+    if failed:
+        out.append(u"Could not place {0}: {1}".format(len(failed), u"; ".join(failed[:3])))
+    return dims, out
+
+
 def mark_unsure(doc, unsure):
     """Ask which discipline each unsure family belongs to, then write it into the families or on the elements.
     Returns a list of report lines."""

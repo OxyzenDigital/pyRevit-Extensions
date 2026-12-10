@@ -1029,6 +1029,37 @@ check(not fnone, "elevation: every missing item got a string")
 fd2, fnone2 = CVf.suggest_frame(rs_, [lv1, lv2], 0.5)
 check(not [d for d in fd2 if d.u == (1.0, 0.0)], "elevation: no grid, no string across (only the heights)")
 
+# elevations planned like plans (elev.plan)
+from autodim import elev as EL  # noqa: E402
+L0 = PNf.GridLine(1, (-5.0, 0.0), (40.0, 0.0)); L1 = PNf.GridLine(2, (-5.0, 12.0), (40.0, 12.0))
+L2 = PNf.GridLine(3, (-5.0, 24.0), (40.0, 24.0))
+G1 = PNf.GridLine(11, (0.0, -2.0), (0.0, 30.0)); G2 = PNf.GridLine(12, (30.0, -2.0), (30.0, 30.0))
+its = [{"id": 21, "req": "elev_openings", "kind": "opening", "box": (4.0, 3.0, 6.0, 6.5), "type": 5},
+       {"id": 22, "req": "elev_openings", "kind": "opening", "box": (10.0, 3.0, 12.0, 6.5), "type": 5},
+       {"id": 23, "req": "elev_openings", "kind": "opening", "box": (16.0, 0.0, 19.0, 7.0), "type": 6},
+       {"id": 24, "req": "accessory_heights", "kind": "mount", "box": (22.0, 2.75, 24.0, 3.25), "type": 7}]
+ed, en = EL.plan([L0, L1, L2], [G1, G2], its, (0.0, 0.0, 30.0, 24.0), 1.0, 0.5)
+by = {}
+for d in ed:
+    by.setdefault(d.rule_key, []).append(d)
+check(len(by.get("elev_levels", [])) == 1 and by["elev_levels"][0].at_u == [0.0, 12.0, 24.0] and
+      abs(by["elev_levels"][0].a[0] - 31.0) < 1e-9 and len(by.get("elev_overall", [])) == 1,
+      "elevation plan: level chain at the right, and the overall height for three levels")
+op = by.get("elev_openings", [])
+check(len(op) == 2 and op[0].at_u == [0.0, 3.0, 6.5] and op[0].note == u"TYP." and op[1].at_u == [0.0, 7.0]
+      and not op[1].note, "elevation plan: one sill / head string per window type, TYP. for repeats; a door: its head")
+check(len(by.get("elev_heights", [])) == 1 and by["elev_heights"][0].at_u == [0.0, 2.75],
+      "elevation plan: a grab bar's mounting height from the level below")
+ac = by.get("elev_across", [])
+check(len(ac) == 1 and ac[0].at_u == [0.0, 4.0, 6.0, 10.0, 12.0, 16.0, 19.0, 30.0] and abs(ac[0].a[1] + 1.0) < 1e-9
+      and len(by.get("elev_grids", [])) == 1, "elevation plan: grids and opening sides along the bottom, grids overall below")
+its_t = [dict(i, typ=(i["type"] == 5)) for i in its]
+ed3, _n3 = EL.plan([L0, L1, L2], [G1, G2], its_t, (0.0, 0.0, 30.0, 24.0), 1.0, 0.5)
+check([d.at_u for d in ed3 if d.rule_key == "elev_openings"] == [[0.0, 7.0]],
+      "elevation plan: a type already given TYP. in the view gets no height string again")
+ed2, en2 = EL.plan([], [], its, (0.0, 0.0, 30.0, 24.0), 1.0, 0.5)
+check(en2 and not [d for d in ed2 if d.u == (0.0, 1.0)], "elevation plan: no levels, no heights (and a note)")
+
 # --- restroom plans ----------------------------------------------------------------------------------------------
 check(R.view_purpose(False, u"ENLARGED PLAN - W/C") == R.RESTROOM and
       R.view_purpose(False, u"ENLARGED EQUIPMENT PLAN - LEVEL 01 - WC") == R.FURNITURE and

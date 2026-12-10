@@ -109,8 +109,19 @@ def _check_view(doc, view, disc):
             lines.append(u"{0}: none in view".format(r.label))
     if not data["reqs"]:
         lines.append(u"No requirements for this view type yet.")
-    lines += [u"", u"Auto Dimension places strings on plans only; here it checks."]
-    return {"check_only": True, "view": view.Name, "disc": d, "tier": tier, "kind": kind, "bad": rows, "n": n,
+    try:
+        planned, pnotes = CK.elevation_strings(doc, view, d, data)
+    except Exception as ex:
+        planned, pnotes = [], [u"Could not plan strings: {0}".format(ex)]
+    kinds = {}
+    for x in planned:
+        kinds[x.rule_key] = kinds.get(x.rule_key, 0) + 1
+    names = {"elev_levels": u"level chain", "elev_overall": u"overall height", "elev_openings": u"door / window "
+             u"heights", "elev_heights": u"mounting heights", "elev_across": u"grids and openings across",
+             "elev_grids": u"grids overall"}
+    lines += [u"", u"Place strings adds: " + (u", ".join(u"{0} {1}".format(v, names.get(k, k))
+                                                       for k, v in sorted(kinds.items())) or u"nothing")] + pnotes
+    return {"check_only": True, "planned": len(planned), "view": view.Name, "disc": d, "tier": tier, "kind": kind, "bad": rows, "n": n,
             "has_reqs": bool(data["reqs"]), "unsure": len(data["unsure"]), "report": u"\n".join(lines)}
 
 
@@ -787,6 +798,8 @@ class AssistantWindow(forms.WPFWindow):
         self.refresh()
 
     def _on_apply(self, sender, e):
+        if self.check is not None and not self.snap:
+            return self._apply_elevation()
         if not self.snap:
             return
         if self.mode == "tags":
@@ -850,10 +863,37 @@ class AssistantWindow(forms.WPFWindow):
         self.missing_btn.Visibility = Visibility.Visible
         self.missing_btn.IsEnabled = bool(chk["bad"])
         self.unsure_btn.Visibility = Visibility.Visible if chk["unsure"] else Visibility.Collapsed
-        self.apply_btn.IsEnabled = False
-        self.notes_text.Text = u"Dimension the missing adds each item's height from the level below (doors and " \
-                               u"windows: sill and head) and its place across from the nearest grid, in one undo."
+        self.apply_btn.IsEnabled = bool(chk.get("planned"))
+        self.apply_btn.Content = u"Place {0} string(s)".format(chk.get("planned", 0))
+        rep = chk["report"]
+        k = rep.find(u"Place strings adds")
+        self.notes_text.Text = rep[k:] if k >= 0 else u""      # what Place strings adds, and why not
         self._status(u"{0}: {1} item(s) to dimension.".format(chk["view"], len(chk["bad"])))
+
+    def _apply_elevation(self):
+        """Elevations / sections: place the planned strings (levels, openings, heights, across) in one undo."""
+        disc = self.check["disc"]
+
+        def work(uidoc):
+            from Autodesk.Revit.DB import Transaction
+            from autodim import check as CK
+            doc, view = uidoc.Document, uidoc.ActiveView
+            t = Transaction(doc, u"ODI Auto Dimension (elevation)")
+            t.Start()
+            try:
+                _dims, lines = CK.elevation_strings(doc, view, disc, write=True)
+                t.Commit()
+            except Exception:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+                raise
+            return lines
+
+        def done(lines):
+            self.notes_text.Text = u"\n".join(lines)
+            self._status(lines[0] if lines else u"")
+            self.refresh()
+        self._in_revit(u"Placing the strings...", work, done)
 
     def _on_unsure(self, sender, e):
         """Ask which discipline each unsure family belongs to (Dimension Check's question), then re-read."""

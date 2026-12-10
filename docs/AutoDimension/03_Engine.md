@@ -534,6 +534,14 @@ rule tables (`elev_openings`, `accessory_heights`, `fixture_heights`, `device_he
    chain and overall logic with levels as a family), a string per opening (level, sill, head), mounting-height
    strings with TYP. for repeats, a horizontal chain of grids and opening edges at the bottom. Add string works
    in the frame too.
+   *Done (2026-12-10).* `elev.plan` (pure) plans the level chain and overall, door / window heights (level,
+   sill, head) and mounting heights, one per type and height with TYP., and the grids and opening sides along
+   the bottom with the grids overall. `check.elevation_strings` reads what the check finds not located, takes
+   doors and windows from their width, sill and head parameters (the box takes in frame and trim), leaves out
+   types a TYP. string in the view already gives and strings whose references a dimension there already
+   measures, and writes them (one undo). The window's Apply reads *Place N strings* on elevations and sections.
+   Tested in a blank project, elevation and section: levels 12'-0", door 6'-8", windows 3'-0" / 3'-6" TYP.,
+   across 10'-9" 2'-6" 5'-9" 2'-0" 4'-0" 2'-0" 7'-0" = 34'-0"; a second run adds nothing.
 3. **Preview, tags and Clean Up in the frame.** Snapshot boxes and annotations read through `to2d`; clicking
    zooms through the frame; tags place by the same scoring with the frame's boxes.
 
