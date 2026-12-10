@@ -18,6 +18,18 @@ ODI Unit ID, ODI Unit   which placed unit (a walk-in cooler, a kitchen, a restro
 
 Clearance zone parameters (in the 'ODI - Clearance Zone' family, see clearance.py): CLEARANCE_PARAMS.
 
+Auto Dimension (bound by ensure_dim_params when the tool runs):
+    ODI Dim Rules    on views (text): which rule set dimensions the view - Architectural, Structural,
+                     Mechanical, Electrical or Plumbing. Filled in = no question asked.
+    ODI Dim Clear    on Rooms (yes/no): dimension the room finish face to finish face, with CLEAR.
+    ODI Dim Datum    on walls (yes/no): the wall callouts / enlarged plans dimension from.
+
+Discipline of elements in shared categories (generic models, specialty equipment, furniture, casework, ...):
+    ODI Discipline          on the element (project parameter on the shared categories): Architectural,
+                            Structural, Mechanical, Electrical or Plumbing. Overrides the family.
+    ODI Family Discipline   in the family, every type (written by prepfamily.mark_discipline): every placement
+                            of that family lands on that discipline's plans.
+
 The definition file is ODI_SharedParameters.txt next to this module; it is (re)written from DEFS when a
 definition is missing, so it can also be loaded by hand in Revit to add these parameters to tags and schedules.
 Everything here that touches Revit runs only when called; importing the module needs no Revit.
@@ -50,6 +62,14 @@ CL_ROUND = "ODI Clearance Round"
 CL_AREA = "ODI Clearance Area"
 CL_VOLUME = "ODI Clearance Volume"
 CL_LINK = "ODI Clearance Link"
+
+DIM_RULES = "ODI Dim Rules"
+DIM_CLEAR = "ODI Dim Clear"
+DIM_DATUM = "ODI Dim Datum"
+DISCIPLINE = "ODI Discipline"
+FAMILY_DISCIPLINE = "ODI Family Discipline"
+SHARED_CATEGORIES = ("OST_GenericModel", "OST_SpecialityEquipment", "OST_Furniture", "OST_Casework",
+                     "OST_FoodServiceEquipment", "OST_MedicalEquipment", "OST_Columns", "OST_Entourage")
 
 # name: (kind, GUID, description)
 DEFS = {
@@ -85,6 +105,16 @@ DEFS = {
     CL_VOLUME: ("volume", "3f0c5c5e-6d0b-4c39-9a55-5c1d0f5e7b21", "Volume the zone keeps clear."),
     CL_LINK: ("text", "b7a1f2d4-18ce-4e0f-8d3b-2f6f0a9c4e68",
               "Where the zone sits from its owner (written by the ODI tools; Update Clearances reads it)."),
+    DIM_RULES: ("text", "85c887ca-6832-4fec-925e-bcbd5f86383f",
+                "Auto Dimension rule set for this view: Architectural, Structural, Mechanical, Electrical, Plumbing."),
+    DIM_CLEAR: ("yesno", "0caa5bac-7775-4da9-a533-9b68c2bdbebc",
+                "Auto Dimension: dimension this room finish face to finish face, marked CLEAR."),
+    DIM_DATUM: ("yesno", "ec1cdbc9-29e1-49f5-925d-1d5c9e171cfb",
+                "Auto Dimension: callouts and enlarged plans dimension from this wall."),
+    DISCIPLINE: ("text", "9acad2fe-2c42-4efd-8e94-580b6bef4c10",
+                 "Discipline whose plans show this element: Architectural, Structural, Mechanical, Electrical, Plumbing."),
+    FAMILY_DISCIPLINE: ("text", "41157095-07b8-4986-9c65-9b58341287bd",
+                        "Discipline whose plans show this family (every type). ODI Discipline on an element overrides it."),
 }
 
 ITEM_PARAMS = [ITEM_KEY, ITEM_SOURCE, ITEM_PARENT, ITEM_OFFSET]
@@ -233,6 +263,31 @@ def bind_params(doc, app, names, cats):
         if t is not None and t.HasStarted() and not t.HasEnded():
             t.RollBack()
         raise
+
+
+def ensure_dim_params(doc, app):
+    """Bind the Auto Dimension parameters: ODI Dim Rules to views, ODI Dim Clear to Rooms, ODI Dim Datum to
+    walls (see bind_params). Returns the names newly bound."""
+    from Autodesk.Revit.DB import BuiltInCategory, Category
+    done = []
+    for name, bic in ((DIM_RULES, BuiltInCategory.OST_Views), (DIM_CLEAR, BuiltInCategory.OST_Rooms),
+                      (DIM_DATUM, BuiltInCategory.OST_Walls)):
+        c = Category.GetCategory(doc, bic)
+        if c is not None and c.AllowsBoundParameters:
+            done += bind_params(doc, app, [name], [c])
+    return done
+
+
+def ensure_discipline_param(doc, app):
+    """Bind ODI Discipline to the shared categories (see bind_params). Returns the names newly bound."""
+    from Autodesk.Revit.DB import BuiltInCategory, Category
+    cats = []
+    for n in SHARED_CATEGORIES:
+        bic = getattr(BuiltInCategory, n, None)
+        c = Category.GetCategory(doc, bic) if bic is not None else None
+        if c is not None and c.AllowsBoundParameters:
+            cats.append(c)
+    return bind_params(doc, app, [DISCIPLINE], cats) if cats else []
 
 
 def ensure_unit_params(doc, app):

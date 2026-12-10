@@ -288,6 +288,40 @@ def identify(fdoc, app, key):
     fm.CurrentType = was
 
 
+def mark_discipline(doc, app, family, discipline):
+    """ODI Family Discipline = discipline in every type of the family, and load it back (outside a transaction).
+    In-place families can't be edited this way: raises, so the caller marks their elements instead."""
+    if family.IsInPlace:
+        raise Exception(u"{0} is an in-place family".format(family.Name))
+    fdoc = doc.EditFamily(family)
+    try:
+        fm = fdoc.FamilyManager
+        t = Transaction(fdoc, "ODI Family Discipline")
+        t.Start()
+        try:
+            if fm.CurrentType is None:
+                fm.NewType(u"Standard")
+            p = next((p for p in fm.Parameters if p.Definition.Name == PA.FAMILY_DISCIPLINE), None)
+            if p is None:
+                p = PA.with_definitions(app, [PA.FAMILY_DISCIPLINE], lambda d: fm.AddParameter(
+                    d[PA.FAMILY_DISCIPLINE], GroupTypeId.IdentityData, False))
+            was = fm.CurrentType
+            for ty in list(fm.Types):
+                if (ty.Name or u"").strip():
+                    fm.CurrentType = ty
+                    fm.Set(p, discipline)
+            fm.CurrentType = was
+            if t.Commit() != TransactionStatus.Committed:
+                raise Exception(u"Revit did not accept the change to the family.")
+        except Exception:
+            if t.GetStatus() == TransactionStatus.Started:
+                t.RollBack()
+            raise
+        fdoc.LoadFamily(doc, _Reload())
+    finally:
+        fdoc.Close(False)
+
+
 def adopt(doc, app, found, key, turn, resources_dir, work_plane=False):
     """Give the family what the tool reads, save it with the standards, load it back. work_plane: placed on a face or
     plane (else stands on the level). Returns (record, [controls added])."""
