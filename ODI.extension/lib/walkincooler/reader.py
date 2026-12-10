@@ -335,8 +335,9 @@ def find(ids):
     return None
 
 
-def read(ctx):
-    """Reading of the cooler in ctx (builder.detect_existing_cooler_selection)."""
+def read(ctx, check=True):
+    """Reading of the cooler in ctx (builder.detect_existing_cooler_selection). check=False leaves out the clash
+    check: for a caller that only draws or fixes and shows no findings."""
     r = Reading(ctx)
     cid = ctx["cooler_id"]
     if cid not in B._unit_names:
@@ -397,8 +398,9 @@ def read(ctx):
             u"5 ft turning space inside, lighted, the partition panels keep customers out of the stock side."
             + (u"" if cooled else u" Move a unit cooler into the cave or leave an air opening in a partition."), None))
     _changed_by_hand(r, ctx)
-    from walkincooler import clash
-    b.findings.extend(clash.findings(r, ctx))
+    if check:
+        from walkincooler import clash
+        b.findings.extend(clash.findings(r, ctx))
     r.missing = B.missing_items(ctx)
     for role, have, want in r.missing:
         n = want - have

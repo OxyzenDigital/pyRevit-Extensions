@@ -149,7 +149,7 @@ The bore is the pipe with its insulation plus 1 in, up to the next 1/2 in; the s
 8 in above a roof. It is a DirectShape in Pipe Accessories with its size in Comments and does not cut the host. The caller
 marks the sleeves as its own and deletes them with its pipes.
 
-For pipes no tool owns, `sleeves.refresh(doc, pipes, remove_only=False)` replaces the sleeves of those pipes and
+For pipes no tool owns, `sleeves.refresh(doc, pipes, remove_only=False)` brings the sleeves of those pipes up to date (one that is still right is left as it is) and
 removes the ones whose pipe is gone; `sleeves.summary(result)` says what it did. This is the **Pipe Sleeves** button
 (Modeling > MEP). A sleeve stamped with a unit (`params.stamp_unit`) is left to that unit's tool. A pipe that runs
 inside a wall or slab (more than 3 ft, or 3 times a wall's thickness) gets no sleeve there. Every sleeve carries

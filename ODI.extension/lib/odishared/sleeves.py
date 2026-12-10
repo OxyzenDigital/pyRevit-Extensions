@@ -14,7 +14,8 @@ pipes. Nothing here knows about a particular tool.
 
 For pipes no tool owns there is `refresh` (the "Pipe Sleeves" button): it replaces the sleeves of the given pipes and
 removes the ones whose pipe is gone, and leaves a unit's sleeves to the unit's tool. Every sleeve carries APP_ID and
-its pipe's id (DirectShape.ApplicationId, ApplicationDataId), which is how they are found again."""
+its pipe's id with its place and size (DirectShape.ApplicationId, ApplicationDataId): that is how they are found
+again, and how a sleeve that is still right is left as it is."""
 import math
 
 from System import Int64
@@ -106,29 +107,43 @@ def _kind(el):
     return None, u"panel"
 
 
-def passes(doc, pipe):
+def _hosts_filter():
+    cats = List[BuiltInCategory]()
+    for c in HOSTS:
+        cats.Add(c)
+    return ElementMulticategoryFilter(cats)
+
+
+def passes(doc, pipe, cache=None):
     """[(host element, kind, t0, t1)]: the pieces of the pipe's centre line inside a wall, roof, floor or ceiling,
-    as distances along it."""
+    as distances along it. `cache` (a dict the caller keeps for one run) saves reading a host's geometry again for
+    every pipe that comes near it."""
+    cache = cache if cache is not None else {}
     curve = pipe.Location.Curve
     if not isinstance(curve, Line) or curve.Length < 1e-6:
         return []
     p0, p1 = curve.GetEndPoint(0), curve.GetEndPoint(1)
     box = Outline(XYZ(min(p0.X, p1.X) - 0.1, min(p0.Y, p1.Y) - 0.1, min(p0.Z, p1.Z) - 0.1),
                   XYZ(max(p0.X, p1.X) + 0.1, max(p0.Y, p1.Y) + 0.1, max(p0.Z, p1.Z) + 0.1))
-    cats = List[BuiltInCategory]()
-    for c in HOSTS:
-        cats.Add(c)
-    opt = SolidCurveIntersectionOptions()
-    opt.ResultType = SolidCurveIntersectionMode.CurveSegmentsInside
-    out = []
-    for host in FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(
-            ElementMulticategoryFilter(cats)).WherePasses(BoundingBoxIntersectsFilter(box)):
-        limit = MAX_THROUGH_FT
-        try:
-            limit = min(limit, 3.0 * host.Width)            # a wall
-        except Exception:
-            pass
-        for s in _solids(host):
+    flt = cache.get("filter")
+    if flt is None:
+        flt = cache["filter"] = _hosts_filter()
+        opt = cache["opt"] = SolidCurveIntersectionOptions()
+        opt.ResultType = SolidCurveIntersectionMode.CurveSegmentsInside
+    opt, length, out = cache["opt"], curve.Length, []
+    for host in FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(flt).WherePasses(
+            BoundingBoxIntersectsFilter(box)):
+        hid = _idv(host.Id)
+        info = cache.get(hid)
+        if info is None:
+            limit = MAX_THROUGH_FT
+            try:
+                limit = min(limit, 3.0 * host.Width)        # a wall
+            except Exception:
+                pass
+            info = cache[hid] = (_solids(host), limit, _kind(host))
+        solids, limit, kind = info
+        for s in solids:
             try:
                 res = s.IntersectWithCurve(curve, opt)
             except Exception:
@@ -136,8 +151,47 @@ def passes(doc, pipe):
             for k in range(res.SegmentCount):
                 seg = res.GetCurveSegment(k)
                 t0, t1 = sorted((seg.GetEndPoint(0).DistanceTo(p0), seg.GetEndPoint(1).DistanceTo(p0)))
-                if MIN_THROUGH_FT <= t1 - t0 <= limit and t1 - t0 < curve.Length - 1e-6:   # through, not along
-                    out.append((host, _kind(host), t0, t1))
+                if MIN_THROUGH_FT <= t1 - t0 <= limit and t1 - t0 < length - 1e-6:      # through, not along
+                    out.append((host, kind, t0, t1))
+    return out
+
+
+class Spec(object):
+    """One sleeve that is due: where, how big, and `sig`, the text that tells it from any other."""
+    __slots__ = ("pipe", "kind", "bore", "start", "axis", "length", "sig")
+
+
+def specs(doc, pipes, cache=None):
+    """The sleeves the pipes need, as Spec objects (nothing is drawn)."""
+    cache = cache if cache is not None else {}
+    out = []
+    for pipe in pipes:
+        if not isinstance(pipe, Pipe) or not pipe.IsValidObject:
+            continue
+        found = passes(doc, pipe, cache)
+        if not found:
+            continue
+        curve = pipe.Location.Curve
+        p0 = curve.GetEndPoint(0)
+        axis = (curve.GetEndPoint(1) - p0).Normalize()
+        od = pipe.get_Parameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER).AsDouble() / IN
+        bore = bore_in(od, _insulation_ft(doc, pipe) / IN)
+        pid, seen = _idv(pipe.Id), []
+        for _host, (bic, kind), t0, t1 in found:
+            if any(abs(t0 - a) < 0.02 and abs(t1 - b) < 0.02 for a, b in seen):
+                continue                                    # two solids of one panel
+            seen.append((t0, t1))
+            is_roof = bic == BuiltInCategory.OST_Roofs
+            if is_roof and axis.Z < 0.0:                    # the long end of a roof sleeve is the upper one
+                a, b = t0 - ROOF_UP_IN * IN, t1 + PAST_IN * IN
+            else:
+                a, b = span(t0, t1, is_roof)
+            sp = Spec()
+            sp.pipe, sp.kind, sp.bore, sp.axis, sp.length = pipe, kind, bore, axis, b - a
+            sp.start = q = p0 + axis.Multiply(a)
+            sp.sig = "{0}|{1:.3f},{2:.3f},{3:.3f}|{4:.3f},{5:.3f},{6:.3f}|{7:.3f}|{8:g}".format(
+                pid, q.X, q.Y, q.Z, axis.X, axis.Y, axis.Z, b - a, bore)
+            out.append(sp)
     return out
 
 
@@ -153,9 +207,61 @@ def _tube(p, axis, length, r_in, r_out):
     return GeometryCreationUtilities.CreateExtrusionGeometry(loops, axis, length)
 
 
+def text_of(sp):
+    return u"Pipe sleeve {0:g}\" x {1:.0f}\" through {2}".format(sp.bore, sp.length / IN, sp.kind)
+
+
+def draw(doc, wanted):
+    """Model the Specs, inside the caller's transaction. Returns [(sleeve element, description)]."""
+    made = []
+    if not wanted:
+        return made
+    cat = ElementId(BuiltInCategory.OST_PipeAccessory)
+    if not DirectShape.IsValidCategoryId(cat, doc):
+        cat = ElementId(BuiltInCategory.OST_GenericModel)
+    for sp in wanted:
+        try:
+            solid = _tube(sp.start, sp.axis, sp.length, 0.5 * sp.bore * IN, (0.5 * sp.bore + WALL_IN) * IN)
+            ds = DirectShape.CreateElement(doc, cat)
+            shape = List[GeometryObject]()
+            shape.Add(solid)
+            ds.SetShape(shape)
+            ds.Name = u"Pipe sleeve {0:g} in".format(sp.bore)
+            ds.ApplicationId = APP_ID
+            ds.ApplicationDataId = sp.sig
+            text = text_of(sp)
+            p = ds.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+            if p is not None and not p.IsReadOnly:          # a tool that owns the sleeve writes its own tag here
+                p.Set(text)
+        except Exception:
+            continue
+        made.append((ds, text))
+    return made
+
+
+def _kinds(wanted):
+    count = {}
+    for sp in wanted:
+        count[sp.kind] = count.get(sp.kind, 0) + 1
+    return count
+
+
+def place(doc, pipes):
+    """Sleeves for the pipes, inside the caller's transaction. Returns ([(sleeve element, description)],
+    {kind: how many})."""
+    wanted = specs(doc, pipes)
+    made = draw(doc, wanted)
+    return made, _kinds(wanted)
+
+
 def _idv(eid):
     v = getattr(eid, "Value", None)
     return v if v is not None else eid.IntegerValue
+
+
+def pipe_id_of(sleeve):
+    """Id (as text) of the pipe a sleeve was made for."""
+    return (sleeve.ApplicationDataId or "").split("|")[0]
 
 
 def all_sleeves(doc):
@@ -172,51 +278,67 @@ def of_unit(sleeve):
 
 
 def refresh(doc, pipes, remove_only=False):
-    """Sleeves for pipes no tool owns, inside the caller's transaction: the old ones of these pipes go, new ones are
-    placed; sleeves whose pipe is gone go too. A pipe whose sleeves belong to a unit is left alone.
-    Returns {"placed", "count" {kind: n}, "removed", "kept" (pipes left to their unit's tool), "pipes"}."""
+    """Sleeves for pipes no tool owns, inside the caller's transaction. A sleeve that is still right stays as it is;
+    one that is not is deleted, a missing one is made; sleeves whose pipe is gone go too. A pipe whose sleeves belong
+    to a unit is left alone.
+    Returns {"placed" (new), "same" (left as they were), "count" {kind: n} of all the pipes' sleeves, "removed",
+    "kept" (pipes left to their unit's tool), "pipes"}."""
     pipes = [p for p in pipes if isinstance(p, Pipe) and p.IsValidObject]
-    by_pipe, stale = {}, []
+    by_pipe, old = {}, []
     for s in all_sleeves(doc):
+        pid = pipe_id_of(s)
         if of_unit(s):
-            by_pipe.setdefault(s.ApplicationDataId, []).append(None)
+            by_pipe.setdefault(pid, []).append(None)
             continue
         try:
-            alive = doc.GetElement(ElementId(Int64(int(s.ApplicationDataId)))) is not None
+            alive = doc.GetElement(ElementId(Int64(int(pid)))) is not None
         except Exception:
             alive = False
         if alive:
-            by_pipe.setdefault(s.ApplicationDataId, []).append(s)
+            by_pipe.setdefault(pid, []).append(s)
         else:
-            stale.append(s)
-    todo, old, kept = [], list(stale), 0
+            old.append(s)
+    todo, kept, same, cache, new, count = [], 0, 0, {}, [], {}
     for p in pipes:
         have = by_pipe.get(str(_idv(p.Id)), [])
         if None in have:
             kept += 1
             continue
-        old += have
         todo.append(p)
-    removed = len(old)
+        if remove_only:
+            old += have
+            continue
+        want = dict((sp.sig, sp) for sp in specs(doc, [p], cache))
+        for sp in want.values():
+            count[sp.kind] = count.get(sp.kind, 0) + 1
+        for s in have:
+            if want.pop(s.ApplicationDataId, None) is None:
+                old.append(s)
+            else:
+                same += 1
+        new += want.values()
     if old:
         ids = List[ElementId]()
         for s in old:
             ids.Add(s.Id)
         doc.Delete(ids)
-    made, count = ([], {}) if remove_only else place(doc, todo)
-    return {"placed": len(made), "count": count, "removed": removed, "kept": kept, "pipes": len(todo)}
+    made = draw(doc, new)
+    return {"placed": len(made), "same": same, "count": count, "removed": len(old), "kept": kept,
+            "pipes": len(todo)}
 
 
 def summary(res, remove_only=False):
     """One or two sentences on what `refresh` did."""
     out = []
+    total = res["placed"] + res.get("same", 0)
     if remove_only:
         out.append(u"{0} sleeve(s) removed.".format(res["removed"]))
-    elif res["placed"]:
-        out.append(u"{0} sleeve(s) on {1} pipe(s): {2}.".format(res["placed"], res["pipes"], u", ".join(
+    elif total:
+        out.append(u"{0} sleeve(s) on {1} pipe(s): {2}.".format(total, res["pipes"], u", ".join(
             u"{0} {1}".format(n, k) for k, n in sorted(res["count"].items()))))
-        if res["removed"]:
-            out.append(u"{0} old sleeve(s) replaced or removed.".format(res["removed"]))
+        if res.get("same") or res["removed"]:
+            out.append(u"{0} new, {1} already right, {2} old removed.".format(
+                res["placed"], res.get("same", 0), res["removed"]))
     else:
         out.append(u"No pipe of the {0} passes through a wall, roof, floor or ceiling of this project.".format(
             res["pipes"]) if res["pipes"] else u"No pipes to work on.")
@@ -225,47 +347,3 @@ def summary(res, remove_only=False):
     if res["kept"]:
         out.append(u"{0} pipe(s) belong to a unit: its own tool draws their sleeves.".format(res["kept"]))
     return u" ".join(out)
-
-
-def place(doc, pipes):
-    """Sleeves for the pipes, inside the caller's transaction. Returns ([sleeve elements], {kind: how many})."""
-    made, count = [], {}
-    cat = ElementId(BuiltInCategory.OST_PipeAccessory)
-    if not DirectShape.IsValidCategoryId(cat, doc):
-        cat = ElementId(BuiltInCategory.OST_GenericModel)
-    for pipe in pipes:
-        if not isinstance(pipe, Pipe) or not pipe.IsValidObject:
-            continue
-        curve = pipe.Location.Curve
-        p0 = curve.GetEndPoint(0)
-        axis = (curve.GetEndPoint(1) - p0).Normalize()
-        od = pipe.get_Parameter(BuiltInParameter.RBS_PIPE_OUTER_DIAMETER).AsDouble() / IN
-        bore = bore_in(od, _insulation_ft(doc, pipe) / IN)
-        seen = []
-        for host, (bic, kind), t0, t1 in passes(doc, pipe):
-            if any(abs(t0 - a) < 0.02 and abs(t1 - b) < 0.02 for a, b in seen):
-                continue                                    # two solids of one panel
-            seen.append((t0, t1))
-            is_roof = bic == BuiltInCategory.OST_Roofs
-            up = axis.Z >= 0.0                              # the long end of a roof sleeve is the upper one
-            if is_roof and not up:
-                a, b = t0 - ROOF_UP_IN * IN, t1 + PAST_IN * IN
-            else:
-                a, b = span(t0, t1, is_roof)
-            try:
-                solid = _tube(p0 + axis.Multiply(a), axis, b - a, 0.5 * bore * IN, (0.5 * bore + WALL_IN) * IN)
-                ds = DirectShape.CreateElement(doc, cat)
-                shape = List[GeometryObject]()
-                shape.Add(solid)
-                ds.SetShape(shape)
-                ds.Name = u"Pipe sleeve {0:g} in".format(bore)
-                ds.ApplicationId = APP_ID
-                ds.ApplicationDataId = str(_idv(pipe.Id))
-                p = ds.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
-                if p is not None and not p.IsReadOnly:      # a tool that owns the sleeve writes its own tag here
-                    p.Set(u"Pipe sleeve {0:g}\" x {1:.0f}\" through {2}".format(bore, (b - a) / IN, kind))
-            except Exception:
-                continue
-            made.append((ds, u"Pipe sleeve {0:g}\" x {1:.0f}\" through {2}".format(bore, (b - a) / IN, kind)))
-            count[kind] = count.get(kind, 0) + 1
-    return made, count

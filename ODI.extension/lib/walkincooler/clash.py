@@ -23,6 +23,7 @@ from Autodesk.Revit.DB import (
     Outline,
     Solid,
     Transaction,
+    XYZ,
 )
 
 from odishared import clearance as CL
@@ -79,9 +80,18 @@ def _solids(el):
     return out
 
 
-def _overlap(a, b):
-    """Volume two elements share, None when it cannot be worked out."""
-    sa, sb = _solids(a), _solids(b)
+def _solids_of(el, cache):
+    if cache is None:
+        return _solids(el)
+    k = B.get_id_val(el.Id)
+    if k not in cache:
+        cache[k] = _solids(el)
+    return cache[k]
+
+
+def _overlap(a, b, cache=None):
+    """Volume two elements share, None when it cannot be worked out. `cache`: solids by element id, for one run."""
+    sa, sb = _solids_of(a, cache), _solids_of(b, cache)
     if not sa or not sb:
         return None
     vol, failed = 0.0, False
@@ -136,32 +146,64 @@ def find(r, ctx):
             return p is not None and mark in (p.AsString() or u"")
         except Exception:
             return False
+    # 1. everything that is not the unit's inside the box round all of the unit, screened once
+    boxes = []
     for el, role in own:
+        try:
+            bb = el.get_BoundingBox(None)
+        except Exception:
+            bb = None
+        if bb is not None:
+            boxes.append((el, role, bb))
+    if not boxes:
+        return [], 0
+    lo = XYZ(min(b.Min.X for _e, _r, b in boxes), min(b.Min.Y for _e, _r, b in boxes), min(b.Min.Z for _e, _r, b in boxes))
+    hi = XYZ(max(b.Max.X for _e, _r, b in boxes), max(b.Max.Y for _e, _r, b in boxes), max(b.Max.Z for _e, _r, b in boxes))
+    near = []
+    for o in FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(
+            BoundingBoxIntersectsFilter(Outline(lo, hi))).WherePasses(ExclusionFilter(mine)):
+        cat = o.Category
+        if cat is None or cat.CategoryType != CategoryType.Model or _cat_in(o, NOT_SOLID) or CL.is_zone(o):
+            continue
+        if is_mine(o):
+            continue
+        unit = B.PM.get_text(o, B.PM.UNIT_ID) or u""
+        if unit and any(p in unit or unit in p for p in partners):
+            continue                                        # the unit this one shares a panel with
+        try:
+            ob = o.get_BoundingBox(None)
+        except Exception:
+            ob = None
+        if ob is not None:
+            near.append((o, ob.Min, ob.Max, _cat_in(o, PASSED)))
+    if not near:
+        return [], 0
+    # 2. each part against the ones whose boxes meet its own, then solid against solid
+    solids = {}
+    for el, role, bb in boxes:
+        a, b = bb.Min, bb.Max
+        close = [n for n in near if n[1].X <= b.X and n[2].X >= a.X and n[1].Y <= b.Y and n[2].Y >= a.Y
+                 and n[1].Z <= b.Z and n[2].Z >= a.Z]
+        if not close:
+            continue
         try:
             if not ElementIntersectsElementFilter.IsElementSupported(el):
                 continue
-            bb = el.get_BoundingBox(None)
-            if bb is None:
-                continue
-            col = FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(
-                BoundingBoxIntersectsFilter(Outline(bb.Min, bb.Max))).WherePasses(ExclusionFilter(mine)).WherePasses(
-                ElementIntersectsElementFilter(el))
+            hits = ElementIntersectsElementFilter(el)
         except Exception:
             continue
         group = GROUP_OF.get(role, BOX)
-        for o in col:
+        for o, _lo, _hi, is_passed in close:
+            try:
+                if not hits.PassesFilter(o):
+                    continue
+            except Exception:
+                continue
             cat = o.Category
-            if cat is None or cat.CategoryType != CategoryType.Model or _cat_in(o, NOT_SOLID) or CL.is_zone(o):
-                continue
-            if is_mine(o):
-                continue
-            unit = B.PM.get_text(o, B.PM.UNIT_ID) or u""
-            if unit and any(p in unit or unit in p for p in partners):
-                continue                                    # the unit this one shares a panel with
-            if group == LINE and _cat_in(o, PASSED):
+            if group == LINE and is_passed:
                 passed.add(B.get_id_val(o.Id))
                 continue
-            vol = _overlap(el, o)
+            vol = _overlap(el, o, solids)
             if vol is not None and vol < (MIN_PIPE_FT3 if group in (LINE, SHELF) else MIN_FT3):
                 continue
             key = (group, B.get_id_val(o.Id))

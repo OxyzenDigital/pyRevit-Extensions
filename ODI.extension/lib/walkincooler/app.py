@@ -361,7 +361,7 @@ class CoolerWindow(forms.WPFWindow):
                 ctx = RD.find(self.check_ids)
                 if ctx is None:
                     return
-                r = RD.read(ctx)
+                r = RD.read(ctx, False)
                 if "turn_lights" in fix:
                     n = B.turn_lights(ctx, r.frame, r.vm)
                     B.accept_finding(ctx, "lights_across", False)
@@ -379,7 +379,7 @@ class CoolerWindow(forms.WPFWindow):
                     self._say(u"Removed {0} shelving unit{1}.".format(n, u"" if n == 1 else u"s"))
                 elif fix.get("clash_fix") == "drain_other":
                     label = CX.other_drain_end(ctx, r.vm)
-                    RD.sync(RD.read(RD.find(self.check_ids)))
+                    RD.sync(RD.read(RD.find(self.check_ids), False))
                     self._say(u"Drain: {0}. The pipes were drawn again.".format(label))
                 elif fix.get("clash_fix") == "move_cu":
                     vm, _n = B.new_viewmodel(ctx)
@@ -441,7 +441,7 @@ class CoolerWindow(forms.WPFWindow):
         ids, drawn = ([wall.Id] if wall is not None else None), []
         if ids:
             try:
-                drawn = RD.sync(RD.read(B.detect_existing_cooler_selection(ids)))
+                drawn = RD.sync(RD.read(B.detect_existing_cooler_selection(ids), False))
             except Exception as ex:
                 drawn = [u"Pipes and clearances could not be drawn: {0}".format(ex)]
         return ids, drawn
@@ -1180,7 +1180,7 @@ class CoolerWindow(forms.WPFWindow):
             if ctx is None:
                 self.request_refresh()
                 return
-            lines = RD.sync(RD.read(ctx)) or [u"Pipes and clearances already match the cooler."]
+            lines = RD.sync(RD.read(ctx, False)) or [u"Pipes and clearances already match the cooler."]
             self.dispatch(lambda: setattr(self.vm, "StatusText", u" ".join(lines)))
             self.request_refresh()
         if not self.run_in_revit(go):
