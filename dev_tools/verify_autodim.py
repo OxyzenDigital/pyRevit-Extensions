@@ -1102,5 +1102,14 @@ check(not rr["unlocated"] and all(r[0] != "grid" for d in rr["dims"] for r in d.
       "restroom plan: measured from the walls' finished faces")
 
 print("")
+# discipline from the view name: whole-word starts only
+check(R.detect_discipline("Architectural", u"", u"CONSTRUCTION PLAN - LEVEL 01") == (R.ARCH, False),
+      "CONSTRUCTION is not structural")
+check(R.detect_discipline("Architectural", u"", u"FRAMING PLAN - LEVEL 02")[0] == R.STRUCT, "FRAMING is structural")
+check(R.detect_discipline("Architectural", u"", u"STRUCTURAL PLAN")[0] == R.STRUCT, "STRUCTURAL is structural")
+check(R.detect_discipline("Architectural", u"", u"SELECTIVE DEMO PLAN")[0] == R.ARCH, "SELECTIVE is not electrical")
+check(R.detect_discipline("Coordination", u"", u"* Work - Level 01 Power")[0] == R.ELEC, "a Power view is electrical")
+check(R.detect_discipline("Architectural", u"", u"FLOOR PLAN - P-101")[0] == R.PLUMB, "a P- sheet prefix is plumbing")
+
 print("{0} failure(s)".format(len(FAILS)))
 sys.exit(1 if FAILS else 0)

@@ -53,6 +53,7 @@ PALETTE = {
         "limit": ("#DC2626", None), "crop": ("#9CA3AF", None), "value": ("#374151", None),
         "alt": ("#A8A29E", None), "hand_pick": ("#0EA5E9", "#330EA5E9"),
         "far": ("#2563EB", "#222563EB"),
+        "wall_old": ("#C4C4C4", "#E5E5E5"),
     },
     True: {
         "room": ("#00000000", "#10FFFFFF"), "circ": ("#00000000", "#3360A5FA"),
@@ -69,12 +70,13 @@ PALETTE = {
         "limit": ("#F87171", None), "crop": ("#6B7280", None), "value": ("#E5E7EB", None),
         "alt": ("#78716C", None), "hand_pick": ("#38BDF8", "#4438BDF8"),
         "far": ("#60A5FA", "#2260A5FA"),
+        "wall_old": ("#4B5563", "#374151"),
     },
 }
 LEGEND = [("ext", u"Exterior strings"), ("grid", u"Grid strings"), ("inner", u"Interior / CLEAR / callout"),
           ("item", u"Items to grid (centers)"), ("equip", u"Equipment edges"), ("dim_old", u"Existing dimensions"),
           ("skip", u"Left out"), ("alt", u"Alternative (click to add)"), ("ok", u"Item located both ways"), ("far", u"Item located in another view"), ("warn", u"Item located one way"),
-          ("bad", u"Item not located"), ("wall_datum", u"Datum wall"), ("circ", u"Circulation")]
+          ("bad", u"Item not located"), ("wall_datum", u"Datum wall"), ("wall_old", u"Existing wall"), ("circ", u"Circulation")]
 LAYER_BOX = {"base": "show_base", "emphasis": "show_emph", "purpose": "show_cover", "limits": "show_limits"}
 
 _bc = BrushConverter()
@@ -198,7 +200,8 @@ class AssistantWindow(forms.WPFWindow):
             row.Orientation = Orientation.Horizontal
             row.Margin = Thickness(0, 1, 0, 1)
             sw = Rectangle()
-            sw.Width, sw.Height = 18, 4 if slot not in ("ok", "far", "warn", "bad", "wall_datum", "circ") else 10
+            sw.Width, sw.Height = 18, 4 if slot not in ("ok", "far", "warn", "bad", "wall_datum", "wall_old",
+                                                       "circ") else 10
             st, fl = self._pal(slot)
             sw.Fill = _brush(fl or st)
             sw.Stroke = _brush(st)
@@ -1222,22 +1225,41 @@ class AssistantWindow(forms.WPFWindow):
             from autodim import revit_io as IO
             from autodim import cleanup as CU
             lst = List[ElementId]([IO.to_id(i) for i in ids])
-            zoomed = False
-            if pt is not None and vid is not None:
+            zoomed, why = None, None
+            view = uidoc.Document.GetElement(IO.to_id(vid)) if vid is not None else None
+            if view is not None:
                 try:
-                    view = uidoc.Document.GetElement(IO.to_id(vid))
-                    if view is not None:
-                        zoomed = CU.zoom_to(uidoc, view, CU.zoom_box(view, (pt[0], pt[1], pt[0], pt[1])))
-                except Exception:
-                    pass
-            if not zoomed and lst.Count:            # elevations, sections, items with no point: Revit's own zoom
+                    if pt is not None:
+                        box = (pt[0], pt[1], pt[0], pt[1])
+                    else:
+                        box = IO.elements_box(uidoc.Document, view, ids)
+                    if box is not None:
+                        zoomed = CU.zoom_to(uidoc, view, CU.zoom_box(view, box))
+                    else:
+                        why = u"not shown in the view"
+                except Exception as ex:
+                    why = u"{0}".format(ex)
+            if not zoomed and lst.Count:            # Revit's own zoom
                 try:
                     uidoc.ShowElements(lst)
-                except Exception:
-                    pass
+                    zoomed = "show"
+                except Exception as ex:
+                    why = why or u"{0}".format(ex)
             uidoc.Selection.SetElementIds(lst)
-            return len(ids)
-        self._in_revit(u"Selecting in Revit...", work, lambda n: self._summary())
+            return len(ids), zoomed, why
+
+        def done(out):
+            n, zoomed, why = out
+            if self.snap:
+                self._summary()
+            if zoomed in ("sheet", "view"):
+                self._status(u"Selected {0} and zoomed to it{1}.".format(
+                    u"{0} element(s)".format(n) if n != 1 else u"it", u" on the sheet" if zoomed == "sheet" else u""))
+            elif zoomed == "show":
+                self._status(u"Selected; Revit's Show Elements zoomed{0}.".format(u" ({0})".format(why) if why else u""))
+            else:
+                self._status(u"Selected, but could not zoom: {0}".format(why or u"no view"))
+        self._in_revit(u"Selecting in Revit...", work, done)
 
     # ------------------------------------------------------------------ tags
     def _on_tab(self, sender, e):

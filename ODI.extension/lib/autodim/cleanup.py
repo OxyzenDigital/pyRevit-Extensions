@@ -271,16 +271,26 @@ def zoom_to(uidoc, view, box):
     uvs = _ui_views(uidoc)
     vid = IO.eid(view.Id)
     sheet, vp = _sheet_of(doc, view)
+    aid = IO.eid(act.Id)
     if sheet is not None:
         sid = IO.eid(sheet.Id)
-        on_sheet = IO.eid(act.Id) == sid or (IO.eid(act.Id) == vid and vid not in uvs)   # sheet, or activated
-        if on_sheet and sid in uvs:
-            pts = [IO.sheet_point(vp, view, (x, y)) for x in (x0, x1) for y in (y0, y1)]
+        pts = [IO.sheet_point(vp, view, (x, y)) for x in (x0, x1) for y in (y0, y1)]
+        if aid == sid and sid in uvs:                       # the sheet is the active view
             a = XYZ(min(q.X for q in pts), min(q.Y for q in pts), 0)
             b = XYZ(max(q.X for q in pts), max(q.Y for q in pts), 0)
             uvs[sid].ZoomAndCenterRectangle(a, b)
             return "sheet"
-    if IO.eid(act.Id) != vid:
+        if aid != vid and aid in uvs and sid not in uvs:
+            # Another viewport of this sheet is activated: Revit lists the activated view's window (in its model
+            # space), not the sheet's. Through the sheet into that view, rather than leaving the activated viewport.
+            a_sheet, a_vp = _sheet_of(doc, act)
+            if a_sheet is not None and IO.eid(a_sheet.Id) == sid:
+                ms = [IO.from_sheet(a_vp, act, q) for q in pts]
+                lo = XYZ(min(q.X for q in ms), min(q.Y for q in ms), min(q.Z for q in ms))
+                hi = XYZ(max(q.X for q in ms), max(q.Y for q in ms), max(q.Z for q in ms))
+                uvs[aid].ZoomAndCenterRectangle(lo, hi)
+                return "sheet"
+    if aid != vid:
         uidoc.ActiveView = view
         uvs = _ui_views(uidoc)
     uv = uvs.get(vid)

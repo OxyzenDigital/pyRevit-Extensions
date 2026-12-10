@@ -69,10 +69,13 @@ def _picked(disc, tier, kind, keys):
 def _wall_records(doc, pwalls):
     out = []
     for w in pwalls:
+        ph = getattr(w, "phase", "new")
+        if ph == "demolished":
+            continue                            # gone in this phase
         e = doc.GetElement(IO.to_id(w.id))
         tname = e.WallType.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_NAME).AsString() if e else u""
         out.append({"id": w.id, "poly": S.wall_poly(w), "exterior": w.exterior, "structural": w.structural,
-                    "datum": w.datum, "type": tname or u"Wall"})
+                    "datum": w.datum, "type": tname or u"Wall", "phase": ph})
     return out
 
 
@@ -112,9 +115,12 @@ def _rooms(doc, view):
     opts = SpatialElementBoundaryOptions()
     opts.SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish
     out = []
+    phase = IO.view_phase_id(view)
     for rm in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType():
         if not isinstance(rm, Room) or rm.Area <= 0 or rm.LevelId != lvl.Id or rm.Location is None:
             continue
+        if not IO.room_in_phase(rm, phase):
+            continue                            # another phase's room: the view does not show it
         name = rm.get_Parameter(BuiltInParameter.ROOM_NAME).AsString() or u""
         flagged = IO._yes(rm, R.ROOM_CLEAR_PARAM)
         loops = []

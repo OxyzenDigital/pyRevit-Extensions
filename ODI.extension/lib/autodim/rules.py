@@ -221,10 +221,12 @@ def detect_discipline(view_discipline, sub_discipline=u"", view_name=u"", odi_ru
         for d in DISCIPLINES:
             if odi_rules.strip().lower() == d.lower():
                 return d, False
+    import re
     text = u" " + u" ".join([sub_discipline or u"", view_name or u""]).upper()
     for disc, words in _NAME_HINTS:
         for w in words:
-            if w in text:
+            # at the start of a word only: CONSTRUCTION is not STRUCTural, SELECT not ELECtrical
+            if re.search(u"(?<![A-Z0-9])" + re.escape(w.strip()), text):
                 return disc, False
     disc = _VIEW_DISCIPLINE.get(str(view_discipline or ""))
     if disc is None:

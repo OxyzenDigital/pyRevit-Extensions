@@ -100,6 +100,8 @@ def read_items(doc, view, categories):
         col = (FilteredElementCollector(doc, view.Id).OfCategory(bic)
                .WhereElementIsNotElementType().OfClass(FamilyInstance))
         for inst in col:
+            if not is_new(inst, view):
+                continue                        # existing to remain / demolished: not set out here
             tr = inst.GetTransform()
             it = PL.Item(eid(inst.Id), (tr.Origin.X, tr.Origin.Y),
                          (tr.BasisX.X, tr.BasisX.Y), (tr.BasisY.X, tr.BasisY.Y), name)
@@ -271,6 +273,33 @@ def sheet_point(vp, view, p2):
     bc = vp.GetBoxCenter()
     cx, cy = (cb.Min.X + cb.Max.X) / 2.0, (cb.Min.Y + cb.Max.Y) / 2.0
     return XYZ(bc.X + (q.X - cx) / s, bc.Y + (q.Y - cy) / s, 0.0)
+
+
+def from_sheet(vp, view, s):
+    """A sheet point back in the view's model space (sheet_point's inverse): where an activated viewport's
+    window zooms."""
+    cb = view.CropBox
+    sc = float(view.Scale or 1)
+    if vp.HasViewportTransforms():
+        q = vp.GetProjectionToSheetTransform().Inverse.OfPoint(s)
+        return cb.Transform.OfPoint(XYZ(q.X * sc, q.Y * sc, 0.0))
+    bc = vp.GetBoxCenter()
+    cx, cy = (cb.Min.X + cb.Max.X) / 2.0, (cb.Min.Y + cb.Max.Y) / 2.0
+    return cb.Transform.OfPoint(XYZ(cx + (s.X - bc.X) * sc, cy + (s.Y - bc.Y) * sc, 0.0))
+
+
+def elements_box(doc, view, ids):
+    """The 2D box (view frame) of the elements as the view shows them, or None."""
+    fr = view_frame(view)
+    bs = []
+    for i in ids:
+        e = doc.GetElement(to_id(i))
+        b = box2d(fr, e.get_BoundingBox(view)) if e is not None else None
+        if b is not None:
+            bs.append(b)
+    if not bs:
+        return None
+    return (min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs))
 
 
 _CFG = "ODI_AutoDimension"
@@ -1074,9 +1103,12 @@ def read_rooms(doc, view, clear_param=None, is_clear=None):
     opts = SpatialElementBoundaryOptions()
     opts.SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish
     out = []
+    phase = view_phase_id(view)
     for rm in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType():
         if not isinstance(rm, Room) or rm.Area <= 0 or rm.LevelId != lvl.Id or rm.Location is None:
             continue
+        if not room_in_phase(rm, phase):
+            continue                            # another phase's room: the view does not show it
         name = rm.get_Parameter(BuiltInParameter.ROOM_NAME).AsString() or u""
         flagged = _yes(rm, clear_param)
         clear = is_clear(name, flagged) if is_clear else flagged
@@ -1445,6 +1477,8 @@ def read_required(doc, view, reqs, R, key_param=None, family_key_param=None):
                 i = eid(w.Id)
                 if i in taken or w.WallType.Kind != WallKind.Basic or w.WallType.Function == WallFunction.Exterior:
                     continue
+                if not is_new(w, view):
+                    continue
                 c = getattr(w.Location, "Curve", None)
                 if not isinstance(c, Line):
                     continue
@@ -1461,7 +1495,7 @@ def read_required(doc, view, reqs, R, key_param=None, family_key_param=None):
                    .OfClass(FamilyInstance))
             for inst in col:
                 i = eid(inst.Id)
-                if i in taken:
+                if i in taken or not is_new(inst, view):
                     continue
                 if r.kind == "opening":
                     if frame is not None:
@@ -1715,6 +1749,31 @@ def bbox_edges(inst, frame, dirs):
         vals = [PL.dot(p, u) for p in pts]
         out.append((min(vals), max(vals)))
     return out
+
+
+def view_phase_id(view):
+    """The view's phase id, or None (views with no phase)."""
+    try:
+        pid = view.get_Parameter(BuiltInParameter.VIEW_PHASE).AsElementId()
+        return pid if pid != ElementId.InvalidElementId else None
+    except Exception:
+        return None
+
+
+def room_in_phase(rm, phase_id):
+    """Is the room one of the view's phase (Revit shows only those)? True when either has no phase."""
+    if phase_id is None:
+        return True
+    try:
+        return rm.get_Parameter(BuiltInParameter.ROOM_PHASE).AsElementId() == phase_id
+    except Exception:
+        return True
+
+
+def is_new(elem, view):
+    """Built in the view's phase - what the plan is to set out. Existing (to remain) elements are shown, not
+    dimensioned or required; demolished ones are left out."""
+    return wall_phase(elem, view) == "new"
 
 
 def wall_phase(elem, view):

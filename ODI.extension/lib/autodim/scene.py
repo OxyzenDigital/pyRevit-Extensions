@@ -153,9 +153,12 @@ def build(snap, skip=(), round_in=0.5, labels=None, cover_rows=None, add=(), sho
         style = "wall_ext" if w["exterior"] else ("wall_str" if w["structural"] else "wall")
         if w.get("datum"):
             style = "wall_datum"
+        if w.get("phase") == "existing":
+            style = "wall_old"                  # existing to remain: shown grey, as the view halftones it
         L["base"].append(Prim("poly", w["poly"], style, ("wall", w["id"]),
-                              tip=u"{0}{1}{2}".format(w["type"], u", exterior" if w["exterior"] else u"",
-                                                      u", ODI Dim Datum" if w.get("datum") else u"")))
+                              tip=u"{0}{1}{2}{3}".format(w["type"], u", exterior" if w["exterior"] else u"",
+                                                         u", ODI Dim Datum" if w.get("datum") else u"",
+                                                         u", existing" if w.get("phase") == "existing" else u"")))
 
     for op in snap.get("openings", []):
         major = op["width"] >= 6.0 or op["exterior"]
