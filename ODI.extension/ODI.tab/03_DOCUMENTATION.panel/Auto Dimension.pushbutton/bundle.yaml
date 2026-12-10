@@ -1,5 +1,0 @@
-title: "Auto\nDimension"
-tooltip: "Opens the Auto Dimension assistant over the active plan: a drawing of the plan with what this plan type must show (extents, grids, major openings, required items by coverage) and the planned dimension strings on top. Pick the rules, click a string to leave it out, click a room for CLEAR, right-click a wall to make it the datum; nothing is written until Apply, and Apply is one undo. The discipline is read from the view (change it at the top). Shift-click: the quick rule picker without the window. Rules live in lib/autodim/rules.py."
-author: Oxyzen Digital Inc
-context: doc-project
-highlight: new

@@ -972,6 +972,39 @@ got5, _l = PL.Placer(SC, ink=ink5).place([PL.Label(1, TW, TH, [fix]), PL.Label(2
 check(sorted((ink5.under(c.box), c.leader) for c in got5.values()) == [(0, False), (0, True)],
       "placer: a tag whose clear spot a neighbour takes gets a leader, not linework")
 
+# align: short strings along one wall onto the first one's line
+s1 = TD.Str(1, (1.0, 0.0), 22.0, 0.0, 10.0, side=-1)
+s2 = TD.Str(2, (1.0, 0.0), 23.5, 12.0, 20.0, side=-1)
+s3 = TD.Str(3, (-1.0, 0.0), -21.0, -30.0, -22.0, side=1)      # drawn the other way, at y = 21
+mv, why = TD.align([s1, s2, s3], [1, 2, 3])
+check(why is None and abs(mv[2][1] + 1.5) < 1e-9 and abs(mv[3][1] - 1.0) < 1e-9 and 1 not in mv,
+      "align: parallel strings in a row move onto the first one's line (either drawing direction)")
+mv, why = TD.align([s1, TD.Str(4, (1.0, 0.0), 24.0, 5.0, 15.0)], [1, 4])
+check(not mv and why, "align: strings over the same stretch are refused (they would sit on each other)")
+mv, why = TD.align([s1, TD.Str(5, (0.0, 1.0), 3.0, 0.0, 5.0)], [1, 5])
+check(not mv and why, "align: strings at an angle to each other are refused")
+mv, why = TD.align([s1, TD.Str(6, (1.0, 0.0), 25.0, 12.0, 20.0, movable=False)], [1, 6])
+check(not mv and why, "align: a pinned string that would have to move is refused")
+
+# a string picked by hand: two walls and a fixture between them
+from autodim import planner as PN  # noqa: E402
+def _pw(i, x):     # a wall along y at x, 6" thick, core 4"
+    return PN.PWall(i, (x, 0.0), (x, 20.0), (1.0, 0.0), {"ext": x + 0.25, "int": x - 0.25, "core_ext": x + 1.0 / 6, "core_int": x - 1.0 / 6}, 0.5)
+pw = {1: _pw(1, 0.0), 2: _pw(2, 12.0)}
+pit = {9: PN.PickItem(9, (5.0, 8.0))}
+d, why = PN.pick_string([("wall", 1), ("item", 9), ("wall", 2)], pw, {}, pit, 1.0)
+check(why is None and [r[0] for r in d.refs] == ["wall", "item", "wall"] and
+      abs(d.at_u[0] - 1.0 / 6) < 1e-9 and abs(d.at_u[-1] - (12.0 - 1.0 / 6)) < 1e-9 and d.refs[1][2] == "LR",
+      "hand string: each wall at its core face toward the rest, the fixture at its centre")
+check(why is None and abs(d.a[1] - 8.0) < 1e-9, "hand string: the line runs through the fixture where the walls overlap")
+d2, why2 = PN.pick_string([("wall", 1), ("item", 9), ("wall", 2)], pw, {}, pit, 1.0, others=[((0.0, 8.0), (12.0, 8.0))])
+check(why2 is None and abs(abs(d2.a[1] - 8.0) - 1.0) < 1e-9, "hand string: moved one gap off a parallel string on that line")
+pw[3] = PN.PWall(3, (0.0, 5.0), (12.0, 5.0), (0.0, 1.0), {"ext": 0.25, "int": -0.25, "core_ext": 0.1, "core_int": -0.1}, 0.5)
+d3, why3 = PN.pick_string([("wall", 1), ("wall", 3)], pw, {}, pit, 1.0)
+check(d3 is None and why3, "hand string: walls at an angle to each other are refused")
+d4, why4 = PN.pick_string([("wall", 1)], pw, {}, pit, 1.0)
+check(d4 is None and why4, "hand string: one pick is not a string")
+
 # --- restroom plans ----------------------------------------------------------------------------------------------
 check(R.view_purpose(False, u"ENLARGED PLAN - W/C") == R.RESTROOM and
       R.view_purpose(False, u"ENLARGED EQUIPMENT PLAN - LEVEL 01 - WC") == R.FURNITURE and

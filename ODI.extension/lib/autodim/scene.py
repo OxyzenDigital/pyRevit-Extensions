@@ -19,7 +19,7 @@ from autodim import planner as PL
 
 # rule kind -> palette slot (the window maps slots to brushes for light and dark themes)
 KIND_SLOT = {"exterior": "ext", "grid_chain": "grid", "grid_overall": "grid", "interior": "inner",
-             "callout": "inner", "to_grid": "item", "to_edge": "equip"}
+             "callout": "inner", "to_grid": "item", "to_edge": "equip", "hand": "inner"}
 CIRCULATION = (u"corridor", u"hall", u"exit", u"stair", u"vestibule", u"lobby", u"egress", u"ramp")
 STATUS_SLOT = {"covered": "ok", "partial": "warn", "missing": "bad"}
 

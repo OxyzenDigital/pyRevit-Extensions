@@ -222,6 +222,7 @@ Equipment and items locate to the nearest grid. Interior partition strings start
 | Coverage list **after Apply** (existing dimensions + grids + enlarged plans + the planned strings not left out), with today's counts; updates as strings are left out | Built |
 | Apply: pending parameter edits and the strings, **one transaction, one undo**; string identities stable between plans | Built, tested in Revit 2027 |
 | Dimension the missing (Dimension Check) from the window | Built |
+| Dimension Check folded in (2026-12-10): elevations and sections open as a check-only view (requirements, located / one way / missing, click to select); *Set discipline of unsure elements* asks per family as Dimension Check did. The Dimension Check button is retired; Auto Dimension and Clean Up Annotations sit in one **Dimensions** pulldown | Built |
 | **Themes** (Lean, Layout, Schematic, Enlarged, or the classic rules) driving the locate-everything engine (`03_Engine.md`): partitions, doors in partitions, columns and items located once each, with a score line (located n of m, strings, segments, lanes, short segments, not located) | Built, tested in Revit 2027 |
 | **Alternatives**: the best other strings per target, drawn dotted; click to add (pending, part of the one-undo Apply) | Built, tested in Revit 2027 |
 | Drag a string, box-select an area, override the corner datum, reconcile existing dimensions, roof purpose layer, raster underlay, curved walls in the backdrop | Not built |

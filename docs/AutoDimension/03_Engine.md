@@ -397,6 +397,32 @@ moved apart, 9 texts moved; 6 texts stay on a wall or fixture for want of a clea
   across itself only, dimension text anywhere. Clean Up leaves a hand-placed item where it was put, and the tag
   placer skips pinned or hand-placed tags.
 
+### 13.2 What is annotated, what is missing, sheets (2026-12-10)
+
+- The preview is the view as an annotation map: rooms tinted (click one to select it), each tag and note with its
+  own text and a dashed line to the element it tags (outlined when element-sized), dimension values in place
+  (vertical ones turned), and a red ring on each element the tag rules say still needs a tag. Hover shows what a
+  tag says and what it is on. Clicking no longer re-zooms the preview; it zooms Revit.
+- The list starts with the untagged elements, then the moves, then items with no clear spot. *Add the missing
+  tags* places them as Auto Dimension's Tags tab does (one undo).
+- Clicking a tag selects the tag and the element it tags (a TYP. note: the note and its tag's element).
+- Sheets: on a sheet the window works on the selected viewport's view, the only view, or one picked from a list;
+  clicking an item zooms the sheet to it (viewport projection to sheet). The window follows the active view
+  (switching views reads the new one; a sheet with several views waits for a viewport to be selected).
+
+### 13.3 Align, Add string, zoom (2026-12-10)
+
+- **Align** (Clean Up): Ctrl+click dimension strings on the preview, then *Align strings*. They move onto the
+  first one's line (`tidy.align`), one undo. Refused: strings at an angle, strings over the same stretch (they
+  would sit on each other), a pinned string that would have to move. Aligned strings count as placed by hand.
+- **Add string** (Auto Dimension): click walls, grids, fixtures or doors in order, then Done or Enter (Esc
+  cancels). `planner.pick_string` measures each wall at its core face toward the rest of the string, a grid at
+  its line, an item at its centre plane (LR / FB by its family axes); the line crosses the picks where their runs
+  overlap, moved a string gap off any parallel string there. It joins the plan (rule `hand`) and previews, can be
+  left out, and is written with Apply.
+- **Zoom**: clicking an item in either window zooms Revit (the sheet, when the view is on the active sheet), not
+  the preview (`cleanup.zoom_to`). Elevations and sections use Revit's own Show Elements.
+
 ## 14. Tags (2026-12-10)
 
 The Auto Dimension window has two tabs: Dimensions (as before) and Tags. The Tags tab works out what the view's

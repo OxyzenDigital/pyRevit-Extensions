@@ -966,3 +966,112 @@ def clear_path(boxes, bands, margin_ft, tries=8, limit=None):
             bands = bands + [((bx.lo[0] + best[0], bx.lo[1] + best[1]), (1.0, 0.0), (0.0, 1.0),
                               0.0, w, 0.0, h, None)]
     return moves, stuck
+
+
+# ---------------------------------------------------------------------------
+# A string picked by hand (the window's Add string): the elements in the order clicked
+
+
+class PickItem(object):
+    """An element picked for a hand string: centre and family axes."""
+
+    def __init__(self, eid, pt, bx=(1.0, 0.0), by=(0.0, 1.0)):
+        self.id = eid
+        self.pt = pt
+        self.bx = unit(bx)
+        self.by = unit(by)
+
+
+def pick_string(picks, walls, grids, items, gap_ft, others=(), rule_key="hand", tol=1.0 / 256.0):
+    """One Dim through the picked elements: picks [(kind, id)] with kind "wall", "grid" or "item"; walls
+    {id: PWall}, grids {id: GridLine}, items {id: PickItem}. The string measures across the walls and grids
+    (their faces / lines) and the items' centres; a wall is measured at its core face toward the rest of the
+    string. Its line crosses the picks where their runs overlap (else through their middle), moved off any
+    parallel string in `others` [(a, b)] closer than gap_ft. Returns (Dim, None) or (None, why not)."""
+    rows = []
+    for k, i in picks:
+        if k == "wall" and i in walls:
+            rows.append(("wall", walls[i]))
+        elif k == "grid" and i in grids:
+            rows.append(("grid", grids[i]))
+        elif k == "item" and i in items:
+            rows.append(("item", items[i]))
+    if len(rows) < 2:
+        return None, u"Pick two or more walls, grids, fixtures or doors."
+    # the direction measured (n): across the first wall or grid, else from the first item toward the last
+    n = None
+    for k, o in rows:
+        if k in ("wall", "grid"):
+            d = o.dir if k == "wall" else o.dir
+            n = canon(normal(d))
+            break
+    if n is None:
+        a, b = rows[0][1].pt, rows[-1][1].pt
+        v = (b[0] - a[0], b[1] - a[1])
+        if math.hypot(v[0], v[1]) < tol:
+            return None, u"The picked items are in one spot."
+        it = rows[0][1]
+        n = canon(it.bx if abs(dot(v, it.bx)) >= abs(dot(v, it.by)) else it.by)
+    u = (-n[1], n[0])
+    for k, o in rows:
+        if k in ("wall", "grid") and not parallel(o.dir, u, 1e-3):
+            return None, u"A picked wall or grid is at an angle to the others: pick parallel ones."
+    # each pick's position along n, its reference, and its run along u (for the line's place)
+    mids = []
+    for k, o in rows:
+        if k == "wall":
+            mids.append(o.face_n("core_ext", n))
+        elif k == "grid":
+            mids.append(dot(o.p0, n))
+        else:
+            mids.append(dot(o.pt, n))
+    pts, runs = [], []
+    for idx, (k, o) in enumerate(rows):
+        rest = [m for j, m in enumerate(mids) if j != idx]
+        mean = sum(rest) / float(len(rest))
+        if k == "wall":
+            name, pos = o.facing(n, 1 if mean > mids[idx] else -1)
+            ref = ("wall", o.id, name)
+            runs.append(o.span(u))
+        elif k == "grid":
+            pos, ref = dot(o.p0, n), ("grid", o.id)
+            runs.append(tuple(sorted((dot(o.p0, u), dot(o.p1, u)))))
+        else:
+            pos = dot(o.pt, n)
+            if parallel(o.bx, n, 1e-3):
+                ref = ("item", o.id, "LR")
+            elif parallel(o.by, n, 1e-3):
+                ref = ("item", o.id, "FB")
+            else:
+                return None, u"A picked item is turned at an angle to the string."
+            t = dot(o.pt, u)
+            runs.append((t, t))
+        pts.append((pos, ref))
+    row = {}
+    for pos, ref in sorted(pts, key=lambda p: p[0]):
+        row.setdefault(round(pos / tol), (pos, ref))     # two picks in line measure once
+    row = sorted(row.values(), key=lambda p: p[0])
+    if len(row) < 2:
+        return None, u"The picks are all in line: nothing to measure between them."
+    lo, hi = max(r[0] for r in runs), min(r[1] for r in runs)
+    t0 = (lo + hi) / 2.0 if hi >= lo - tol else sum((r[0] + r[1]) / 2.0 for r in runs) / len(runs)
+    # off any parallel string over the same stretch closer than the gap
+    a_n, b_n = row[0][0], row[-1][0]
+    near = []
+    for a, b in others:
+        v = (b[0] - a[0], b[1] - a[1])
+        if math.hypot(v[0], v[1]) < tol or not parallel(v, n, 1e-3):
+            continue
+        e = sorted((dot(a, n), dot(b, n)))
+        if e[1] < a_n + tol or b_n < e[0] + tol:
+            continue
+        near.append(dot(a, u))
+    t = t0
+    for k in range(0, 13):
+        cand = t0 + gap_ft * ((k + 1) // 2) * (1 if k % 2 else -1)
+        if all(abs(cand - p) >= gap_ft - tol for p in near):
+            t = cand
+            break
+    d = Dim(rule_key, [r[1] for r in row], at(a_n, n, t, u), at(b_n, n, t, u))
+    d.u, d.at_u = n, [r[0] for r in row]
+    return d, None

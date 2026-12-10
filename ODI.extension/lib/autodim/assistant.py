@@ -51,7 +51,7 @@ PALETTE = {
         "ext": ("#2563EB", None), "inner": ("#059669", None), "item": ("#C026D3", None),
         "equip": ("#EA580C", None), "skip": ("#BDBDBD", None),
         "limit": ("#DC2626", None), "crop": ("#9CA3AF", None), "value": ("#374151", None),
-        "alt": ("#A8A29E", None),
+        "alt": ("#A8A29E", None), "hand_pick": ("#0EA5E9", "#330EA5E9"),
     },
     True: {
         "room": ("#00000000", "#10FFFFFF"), "circ": ("#00000000", "#3360A5FA"),
@@ -66,7 +66,7 @@ PALETTE = {
         "ext": ("#60A5FA", None), "inner": ("#34D399", None), "item": ("#E879F9", None),
         "equip": ("#FB923C", None), "skip": ("#525252", None),
         "limit": ("#F87171", None), "crop": ("#6B7280", None), "value": ("#E5E7EB", None),
-        "alt": ("#78716C", None),
+        "alt": ("#78716C", None), "hand_pick": ("#38BDF8", "#4438BDF8"),
     },
 }
 LEGEND = [("ext", u"Exterior strings"), ("grid", u"Grid strings"), ("inner", u"Interior / CLEAR / callout"),
@@ -80,6 +80,38 @@ _bc = BrushConverter()
 
 def _brush(hexs):
     return _bc.ConvertFromString(hexs) if hexs else None
+
+
+def _check_view(doc, view, disc):
+    """An elevation or section for the window: Dimension Check's result, as plain data (Revit API context)."""
+    from autodim import check as CK
+    from autodim import coverage as CV
+    d, _ask, tier, kind = CK.profile(doc, view, disc)
+    data = CK.run_check(doc, view, d, tier, kind)
+    req_by = dict((r.key, r) for r in data["reqs"])
+    n = {"covered": 0, "partial": 0, "missing": 0}
+    for x in data["results"]:
+        n[x.status] = n.get(x.status, 0) + 1
+    bad = [x for x in data["results"] if x.status != "covered"]
+    bad.sort(key=lambda x: (not req_by[x.item.req].required, x.status != "missing", x.item.req))
+    rows = []
+    for x in bad:
+        need = u", ".join(u"height" if abs(v[1]) > 0.5 else u"across" for v in x.missing)
+        rows.append((x.item.id, x.item.label + (u"" if req_by[x.item.req].required else u" (optional)"), need))
+    lines = [u"{0}: {1} rules, {2} scale".format(view.Name, d, tier), u""]
+    found = set()
+    for r, c, p, m in data["summary"]:
+        found.add(r.key)
+        lines.append(u"{0}{1}: located {2}, one way {3}, missing {4}".format(
+            r.label, u"" if r.required else u" (optional)", c, p, m))
+    for r in data["reqs"]:
+        if r.key not in found:
+            lines.append(u"{0}: none in view".format(r.label))
+    if not data["reqs"]:
+        lines.append(u"No requirements for this view type yet.")
+    lines += [u"", u"Auto Dimension places strings on plans only; here it checks."]
+    return {"check_only": True, "view": view.Name, "disc": d, "tier": tier, "kind": kind, "bad": rows, "n": n,
+            "has_reqs": bool(data["reqs"]), "unsure": len(data["unsure"]), "report": u"\n".join(lines)}
 
 
 def _ui_doc():
@@ -107,8 +139,10 @@ class AssistantWindow(forms.WPFWindow):
         self.add = set()              # alternatives the user added
         self.theme = "lean"           # lean.THEMES key; None = the classic rules
         self.pending = {"clear": {}, "datum": {}}
+        self.hand_pick = None         # Add string: [(kind, id)] clicked so far; None = not picking
         self.busy = False
         self.cover_rows, self.n_now, self.n_after = [], {}, {}
+        self.check = None             # elevation / section: the check alone (no strings planned)
         self.mode = "dims"            # "dims" / "tags": the left tab
         self.tsnap = None             # tags_io.snapshot
         self.tag_keys = None          # tag rule keys; None = the view's defaults
@@ -162,9 +196,12 @@ class AssistantWindow(forms.WPFWindow):
     def _wire(self):
         self.refresh_btn.Click += lambda s, e: self.refresh()
         self.fit_btn.Click += lambda s, e: self.fit()
+        self.hand_btn.Click += self._on_hand
+        self.PreviewKeyDown += self._on_key
         self.apply_btn.Click += self._on_apply
         self.discard_btn.Click += self._on_discard
         self.missing_btn.Click += self._on_missing
+        self.unsure_btn.Click += self._on_unsure
         self.disc_combo.SelectionChanged += self._on_disc
         self.theme_combo.SelectionChanged += self._on_theme
         for name in ("show_base", "show_emph", "show_cover", "show_old", "show_plan", "show_alts", "show_values",
@@ -249,7 +286,9 @@ class AssistantWindow(forms.WPFWindow):
         def work(uidoc):
             doc, view = uidoc.Document, uidoc.ActiveView
             if not IO.is_plan(view):
-                return {"error": u"Open a floor, ceiling or structural plan view, then Refresh."}
+                if IO.is_checkable(view):
+                    return _check_view(doc, view, disc)
+                return {"error": u"Open a plan, elevation or section view, then Refresh."}
             d, ask, tier, kind = AIO.view_profile(doc, view, disc)
             rows = AIO.rule_rows(d, tier, kind)
             keys = picked if picked is not None else [r.key for r, b in rows if b and r.on]
@@ -265,6 +304,10 @@ class AssistantWindow(forms.WPFWindow):
             return snap
 
         def done(snap):
+            if snap.get("check_only"):
+                return self._show_check(snap)
+            self.check = None
+            self.mode_tabs.IsEnabled = True
             if snap.get("error"):
                 self.empty_text.Text = snap["error"]
                 self.empty_text.Visibility = Visibility.Visible
@@ -390,8 +433,8 @@ class AssistantWindow(forms.WPFWindow):
         else:
             self.cover_sum.Text = u"Nothing this plan type requires is in the view."
         if snap.get("unsure"):
-            self.cover_sum.Text += u" {0} element(s) of unknown discipline: Dimension Check can mark them.".format(
-                snap["unsure"])
+            self.cover_sum.Text += u" {0} element(s) of unknown discipline: set it below.".format(snap["unsure"])
+        self.unsure_btn.Visibility = Visibility.Visible if snap.get("unsure") else Visibility.Collapsed
         self.missing_btn.IsEnabled = bool(self.n_now.get("partial") or self.n_now.get("missing"))
         notes = list(snap.get("notes", []))
         if snap.get("spacing", 1.0) < 1.0:
@@ -407,7 +450,9 @@ class AssistantWindow(forms.WPFWindow):
             return self._summary_tags()
         snap = self.snap
         live = [p for p in snap["planned"] if p["id"] not in self.skip]
-        edits = len(self.pending["clear"]) + len(self.pending["datum"])
+        edits = len(self.pending["clear"]) + len(self.pending["datum"]) + len(self.pending.get("hand") or [])
+        if self.hand_pick is not None:
+            return self._hand_status()
         self._status(u"{0} string(s) to place{1}{2}{3}. Apply writes them as one undo.".format(
             len(live) + len(self.add), u", {0} left out".format(len(self.skip)) if self.skip else u"",
             u", {0} alternative(s) added".format(len(self.add)) if self.add else u"",
@@ -447,6 +492,12 @@ class AssistantWindow(forms.WPFWindow):
                 self._add(p)
         if self.mode == "tags":
             self._draw_tags()
+        if self.hand_pick:
+            on = set(self.hand_pick)
+            for layer in ("base", "emphasis"):
+                for p in self.layers.get(layer, []):
+                    if p.key in on and p.kind != "text":
+                        self._add(S.Prim(p.kind, p.pts, "hand_pick", p.key, width=4.0, size=p.size))
         self._apply_transform()
 
     def _geom(self, p):
@@ -593,6 +644,16 @@ class AssistantWindow(forms.WPFWindow):
         if not key:
             return
         kind = key[0]
+        if self.hand_pick is not None:
+            if kind in ("wall", "grid", "item"):
+                k = (kind, key[1])
+                if k in self.hand_pick:
+                    self.hand_pick.remove(k)
+                else:
+                    self.hand_pick.append(k)
+                self._hand_status()
+                self.draw()
+            return
         if kind == "alt":
             if key[1] in self.add:
                 self.add.discard(key[1])
@@ -621,6 +682,47 @@ class AssistantWindow(forms.WPFWindow):
             self._toggle_room(key[1])
         elif kind == "item":
             self._select([key[1]])
+
+    # ------------------------------------------------------------------ Add string: picked by hand
+    def _on_hand(self, sender, e):
+        if self.hand_pick is None:
+            if not self.snap or self.mode != "dims" or self.check:
+                return
+            self.hand_pick = []
+            self.hand_btn.Content = u"Done"
+            self._hand_status()
+        else:
+            self._hand_end(True)
+
+    def _on_key(self, sender, e):
+        if self.hand_pick is None:
+            return
+        from System.Windows.Input import Key
+        if e.Key in (Key.Enter, Key.Return):
+            self._hand_end(True)
+            e.Handled = True
+        elif e.Key == Key.Escape:
+            self._hand_end(False)
+            e.Handled = True
+
+    def _hand_status(self):
+        n = len(self.hand_pick or [])
+        self._status(u"Add string: click walls, grids, fixtures or doors in order ({0} picked; click again to "
+                     u"drop one). Done or Enter adds it, Esc cancels.".format(n))
+
+    def _hand_end(self, keep):
+        picks, self.hand_pick = self.hand_pick, None
+        self.hand_btn.Content = u"Add string"
+        if keep and picks and len(picks) >= 2:
+            self.pending.setdefault("hand", []).append(list(picks))
+            self._status(u"Placing the picked string in the plan...")
+            self.refresh()
+            return
+        if keep and picks:
+            self._status(u"A string needs two or more picks: nothing added.")
+        else:
+            self._summary() if self.snap else None
+        self.draw()
 
     def _on_right(self, sender, e):
         src = e.OriginalSource
@@ -677,6 +779,7 @@ class AssistantWindow(forms.WPFWindow):
         self.refresh()
 
     def _on_discard(self, sender, e):
+        self._hand_end(False)
         self.pending = {"clear": {}, "datum": {}}
         self.skip = set()
         self.add = set()
@@ -710,6 +813,63 @@ class AssistantWindow(forms.WPFWindow):
             self._status(lines[0] if lines else u"")
         self._in_revit(u"Placing the strings...", work, done)
 
+    # ------------------------------------------------------------------ elevations and sections: check only
+    def _show_check(self, chk):
+        """An elevation or section: what its type must dimension, what is located and what is missing. Auto
+        Dimension plans strings on plans only, so here it is the check, a list to select from, and disciplines."""
+        self.check = chk
+        self.snap, self.tsnap = None, None
+        self.cover_rows = []
+        if self.mode_tabs.SelectedItem is not self.tab_dims:
+            self.mode = "dims"
+            self.mode_tabs.SelectedItem = self.tab_dims
+        self.mode_tabs.IsEnabled = False
+        self.world.Children.Clear()
+        self.overlay.Children.Clear()
+        self.view_title.Text = chk["view"]
+        self.view_sub.Text = u"{0} rules, {1} scale, {2}: check only".format(chk["disc"], chk["tier"], chk["kind"])
+        self.empty_text.Text = chk["report"]
+        self.empty_text.Visibility = Visibility.Visible
+        self.right_header.Text = u"Required items"
+        self.cover_list.Items.Clear()
+        for iid, label, need in chk["bad"]:
+            li = ListBoxItem()
+            tb = TextBlock()
+            tb.Text = u"{0}\n{1} missing".format(label, need)
+            tb.FontSize = 11
+            tb.TextWrapping = System.Windows.TextWrapping.Wrap
+            tb.MaxWidth = 240
+            li.Content = tb
+            li.Tag = iid
+            self.cover_list.Items.Add(li)
+        self.cover_sum.Text = (u"Located {0}, one way {1}, not located {2}. Click an item to select it in Revit."
+                               .format(chk["n"]["covered"], chk["n"]["partial"], chk["n"]["missing"])
+                               if chk["has_reqs"] else u"No requirements for this view type yet.")
+        if chk["unsure"]:
+            self.cover_sum.Text += u" {0} element(s) of unknown discipline: set it below.".format(chk["unsure"])
+        self.missing_btn.Visibility = Visibility.Collapsed
+        self.unsure_btn.Visibility = Visibility.Visible if chk["unsure"] else Visibility.Collapsed
+        self.apply_btn.IsEnabled = False
+        self.notes_text.Text = u"Elevations and sections are checked, not dimensioned: dimension the missing " \
+                               u"items by hand, then Refresh."
+        self._status(u"{0}: {1} item(s) to dimension.".format(chk["view"], len(chk["bad"])))
+
+    def _on_unsure(self, sender, e):
+        """Ask which discipline each unsure family belongs to (Dimension Check's question), then re-read."""
+        disc = self.disc
+
+        def work(uidoc):
+            from autodim import check as CK
+            doc, view = uidoc.Document, uidoc.ActiveView
+            d, _ask, tier, kind = CK.profile(doc, view, disc)
+            data = CK.run_check(doc, view, d, tier, kind)
+            return CK.mark_unsure(doc, data["unsure"]) or [u"Nothing changed."]
+
+        def done(lines):
+            self.notes_text.Text = u"\n".join(lines)
+            self.refresh()
+        self._in_revit(u"Asking for disciplines...", work, done)
+
     def _on_missing(self, sender, e):
         if not self.snap:
             return
@@ -730,21 +890,46 @@ class AssistantWindow(forms.WPFWindow):
             return
         c = [x for x in self.cover_rows if x["id"] == it.Tag] if self.mode != "tags" else \
             ([{"pt": self.tag_rows[it.Tag]}] if it.Tag in self.tag_rows else [])
-        if c:
-            pt = c[0]["pt"]
-            w, h = self.host.ActualWidth, self.host.ActualHeight
-            self.s = max(self.s, 20.0)
-            self.tx = w / 2.0 - self.s * pt[0]
-            self.ty = h / 2.0 + self.s * pt[1]
-            self._apply_transform()
-        self._select([it.Tag])
+        self._select([it.Tag], c[0]["pt"] if c else None)     # Revit zooms to it; the preview stays
 
-    def _select(self, ids):
+    def _point_of(self, i):
+        """Where an element is on the preview (coverage, marks, openings), or None."""
+        snap = self.snap or {}
+        for r in list(self.cover_rows or []) + list(snap.get("marks", [])):
+            if r.get("id") == i and r.get("pt"):
+                return r["pt"]
+        for op in snap.get("openings", []):
+            if op.get("id") == i and op.get("span"):
+                a, b = op["span"][0], op["span"][-1]
+                return ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0)
+        return None
+
+    def _select(self, ids, pt=None):
+        """Select the elements in Revit and zoom Revit to them (the sheet, when the view is on the active sheet)."""
+        if pt is None and len(ids) == 1:
+            pt = self._point_of(ids[0])
+        vid = (self.snap or self.tsnap or {}).get("view_id")
+
         def work(uidoc):
             from System.Collections.Generic import List
             from Autodesk.Revit.DB import ElementId
             from autodim import revit_io as IO
+            from autodim import cleanup as CU
             lst = List[ElementId]([IO.to_id(i) for i in ids])
+            zoomed = False
+            if pt is not None and vid is not None:
+                try:
+                    view = uidoc.Document.GetElement(IO.to_id(vid))
+                    if view is not None:
+                        CU.zoom_to(uidoc, view, CU.zoom_box(view, (pt[0], pt[1], pt[0], pt[1])))
+                        zoomed = True
+                except Exception:
+                    pass
+            if not zoomed and lst.Count:            # elevations, sections, items with no point: Revit's own zoom
+                try:
+                    uidoc.ShowElements(lst)
+                except Exception:
+                    pass
             uidoc.Selection.SetElementIds(lst)
             return len(ids)
         self._in_revit(u"Selecting in Revit...", work, lambda n: self._summary())
@@ -753,6 +938,8 @@ class AssistantWindow(forms.WPFWindow):
     def _on_tab(self, sender, e):
         if getattr(e, "OriginalSource", None) is not self.mode_tabs:
             return                      # a combo or list inside the tab changed, not the tab
+        if self.check is not None:
+            return                      # elevation / section: the check only
         mode = "tags" if self.mode_tabs.SelectedItem is self.tab_tags else "dims"
         if mode == self.mode:
             return
@@ -875,6 +1062,7 @@ class AssistantWindow(forms.WPFWindow):
         from autodim import tags as TG
         self.right_header.Text = u"Missing tags"
         self.missing_btn.Visibility = Visibility.Collapsed
+        self.unsure_btn.Visibility = Visibility.Collapsed
         self.cover_list.Items.Clear()
         self.tag_rows = {}
         ts = self.tsnap or {}
@@ -930,7 +1118,7 @@ class AssistantWindow(forms.WPFWindow):
     # ------------------------------------------------------------------ Revit events
     def on_view_changed(self, sender, args):
         def show():
-            if self.snap:
+            if self.snap or self.check:
                 self._banner(u"The active view changed: Refresh to work on it.")
         self._ui(show)
 

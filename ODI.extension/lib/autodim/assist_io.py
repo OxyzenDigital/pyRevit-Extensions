@@ -187,7 +187,7 @@ def _coverage(doc, view, disc, tier, kind, r_ft, tol):
     return cov, [], len(data["unsure"])
 
 
-LEAN_KINDS = {"lean_doors": "interior", "lean_walls": "interior", "lean_columns": "to_grid"}
+LEAN_KINDS = {"lean_doors": "interior", "lean_walls": "interior", "lean_columns": "to_grid", "hand": "hand"}
 
 
 def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):
@@ -203,7 +203,7 @@ def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):
     t.Start()
     try:
         snap["notes"] += _apply_pending(doc, pending)
-        plan = A.plan_view(doc, view, rs, picked, tier, theme)
+        plan = A.plan_view(doc, view, rs, picked, tier, theme, pending.get("hand") or ())
         rep = plan["rep"]
         pw = plan["pwalls"]
         if not pw:
@@ -254,7 +254,8 @@ def apply(doc, view, disc, picked_keys, pending, skip, theme=None, add=()):
     t.Start()
     try:
         lines += _apply_pending(doc, pending)
-        rep = A.dimension_view(doc, view, rs, picked, tier, skip, theme, add)
+        hand = pending.get("hand") or ()
+        rep = A.dimension_view(doc, view, rs, picked, tier, skip, theme, add, hand)
         t.Commit()
     except Exception:
         if t.HasStarted() and not t.HasEnded():
@@ -269,6 +270,8 @@ def apply(doc, view, disc, picked_keys, pending, skip, theme=None, add=()):
         lines.append(u"Left out: {0}".format(len(skip)))
     if add:
         lines.append(u"Alternatives added: {0}".format(len(add)))
+    if hand:
+        lines.append(u"Strings picked by hand: {0}".format(len(hand)))
     if rep["grids_moved"]:
         lines.append(u"Grid ends moved out: {0}".format(rep["grids_moved"]))
     if rep["tags_moved"] or rep["tags_stuck"]:

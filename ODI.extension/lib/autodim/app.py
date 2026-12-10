@@ -105,12 +105,12 @@ def run(shift_click=False):
     forms.alert(u"\n".join(lines), title=u"Auto Dimension")
 
 
-def dimension_view(doc, view, rs, picked, tier, skip=(), theme=None, add=()):
+def dimension_view(doc, view, rs, picked, tier, skip=(), theme=None, add=(), hand=()):
     """Plan and place the picked rules in the view. Call inside an open transaction. Returns a report dict.
     skip: dim_id()s of planned strings to leave out; add: dim_id()s of alternatives to place as well (the
     assistant window's choices). theme: a lean.THEMES key - the locate-everything engine plans the partitions,
     doors, columns and items instead of the separate partition and item-to-grid rules."""
-    return write_plan(doc, view, rs, plan_view(doc, view, rs, picked, tier, theme), skip, add)
+    return write_plan(doc, view, rs, plan_view(doc, view, rs, picked, tier, theme, hand), skip, add)
 
 
 def dim_id(d):
@@ -127,7 +127,7 @@ FURNITURE_KINDS = ("to_grid",)
 RESTROOM_KINDS = ("to_grid", "interior", "callout")   # a restroom plan also sets out its partitions      # rule kinds a furniture plan keeps: its items (the engine places them)
 
 
-def plan_view(doc, view, rs, picked, tier, theme=None):
+def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
     """Read the view and plan the strings, writing nothing (the reads make throw-away dimensions, so call it
     inside a transaction; the window rolls that back). Returns a plan dict for write_plan / the preview.
 
@@ -253,6 +253,11 @@ def plan_view(doc, view, rs, picked, tier, theme=None):
         if lean_out.get("skipped"):
             rep["notes"].append(u"Not for this plan (ceiling-mounted, drains, downpipes): {0} element(s)".format(
                 len(lean_out["skipped"])))
+    if hand:                      # strings picked by hand in the window (Add string)
+        hd, hn = hand_dims(doc, view, rs, hand, pwalls, wall_refs, grids, item_by_id, z,
+                           [(d.a, d.b) for d in placed] + [(a, b) for _k, a, b in existing])
+        placed += hd
+        rep["notes"] += hn
     return {"rep": rep, "placed": placed, "grid_dims": [d for d in placed if d in grid_dims], "outline": outline,
             "alternates": alternates, "lean": lean_out["metrics"] if lean_out else None,
             "unlocated": lean_out["unlocated"] if lean_out else [],
@@ -319,6 +324,40 @@ def write_plan(doc, view, rs, plan, skip=(), add=()):
         rep["tags_moved"] = IO.move_annotations(doc, moves)
         rep["tags_stuck"] = len(stuck)
     return rep
+
+
+def hand_dims(doc, view, rs, hand, pwalls, wall_refs, grids, item_by_id, z, others):
+    """Strings picked by hand: hand = [[(kind, element id), ...], ...] in the order clicked. Reads the walls when
+    the plan did not, and the picked fixtures / doors. Returns (dims, notes)."""
+    from Autodesk.Revit.DB import FamilyInstance
+    if not pwalls and any(k == "wall" for h in hand for k, _i in h):
+        pw, refs, _n = IO.read_walls(doc, view, z, R.WALL_DATUM_PARAM)
+        pwalls[:] = pw
+        wall_refs.update(refs)
+    walls = dict((w.id, w) for w in pwalls)
+    gr = dict((g.id, g) for g in grids)
+    items = {}
+    for h in hand:
+        for k, i in h:
+            if k != "item" or i in items:
+                continue
+            e = doc.GetElement(IO.to_id(i))
+            if isinstance(e, FamilyInstance):
+                tr = e.GetTransform()
+                items[i] = PL.PickItem(i, (tr.Origin.X, tr.Origin.Y), (tr.BasisX.X, tr.BasisX.Y),
+                                       (tr.BasisY.X, tr.BasisY.Y))
+                item_by_id[i] = e
+    gap = R.paper_to_model(rs.string_gap_in, view.Scale)
+    dims, notes = [], []
+    for n, h in enumerate(hand):
+        d, why = PL.pick_string(list(h), walls, gr, items, gap, others, rule_key="hand")
+        if d is None:
+            notes.append(u"Hand string {0}: {1}".format(n + 1, why))
+            continue
+        d.hand = n
+        others = list(others) + [(d.a, d.b)]
+        dims.append(d)
+    return dims, notes
 
 
 def _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds):

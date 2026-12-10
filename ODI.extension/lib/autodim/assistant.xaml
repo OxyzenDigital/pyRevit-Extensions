@@ -350,6 +350,8 @@
                     <ComboBox x:Name="theme_combo" Width="150" Margin="0,0,14,0"/>
                     <TextBlock Text="Rules:" VerticalAlignment="Center" Margin="0,0,6,0"/>
                     <ComboBox x:Name="disc_combo" Width="140"/>
+                    <Button x:Name="hand_btn" Content="Add string" Margin="8,0,0,0"
+                            ToolTip="Click walls, grids, fixtures or doors in the order to dimension, then Done (or Enter). The tool picks the faces and where the line goes. Esc cancels."/>
                     <Button x:Name="fit_btn" Content="Fit" Margin="8,0,0,0"/>
                     <Button x:Name="refresh_btn" Content="Refresh" Margin="6,0,0,0"
                             ToolTip="Read the active plan view again"/>
@@ -437,7 +439,10 @@
                 <TextBlock x:Name="cover_sum" DockPanel.Dock="Top" Style="{StaticResource Hint}"/>
                 <StackPanel DockPanel.Dock="Bottom">
                     <Button x:Name="missing_btn" Content="Dimension the missing" Margin="0,8,0,0"
-                            ToolTip="Dimension Check: the missing directions to the nearest grid (one undo)"/>
+                            ToolTip="The missing directions to the nearest grid (one undo)"/>
+                    <Button x:Name="unsure_btn" Content="Set discipline of unsure elements" Margin="0,6,0,0"
+                            Visibility="Collapsed"
+                            ToolTip="Generic models, specialty equipment and other shared categories count only once their discipline is known: say which, per family (saved in the family or on the elements)"/>
                     <TextBlock Style="{StaticResource Header}" Text="Notes"/>
                     <TextBlock x:Name="notes_text" Style="{StaticResource Hint}"/>
                 </StackPanel>

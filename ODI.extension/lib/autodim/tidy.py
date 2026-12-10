@@ -112,6 +112,33 @@ def _shifted(t, d):
     return t2
 
 
+def align(strings, ids, tol=1e-3):
+    """Move the strings `ids` onto the line of the first: ({string id: (dx, dy)}, None) or ({}, why not).
+    They must be parallel, movable, and not run over the same stretch (they would sit on each other)."""
+    by = dict((s.id, s) for s in strings)
+    ss = [by[i] for i in ids if i in by]
+    if len(ss) < 2:
+        return {}, u"Pick two or more dimension strings."
+    t = ss[0]
+    moves, spans = {}, []
+    for s in ss:
+        d = s.u[0] * t.u[0] + s.u[1] * t.u[1]
+        if abs(abs(d) - 1.0) > 1e-3:
+            return {}, u"Only parallel strings line up."
+        sg = 1 if d > 0 else -1
+        spans.append(((s.a, s.b) if sg > 0 else (-s.b, -s.a), s))
+        k = t.pos - s.pos * sg                      # along t.n
+        if abs(k) > tol:
+            if not s.movable:
+                return {}, u"A pinned string can't move: unpin it or click it first (the line others join)."
+            moves[s.id] = (k * t.n[0], k * t.n[1])
+    spans.sort(key=lambda x: x[0][0])
+    for (e1, _s1), (e2, _s2) in zip(spans, spans[1:]):
+        if e2[0] < e1[1] - tol:
+            return {}, u"Two of these run over the same stretch: on one line they would sit on each other."
+    return moves, None
+
+
 def _ring(box, step, rings, dirs=16):
     """Offsets (dx, dy) around a box, nearest first: rings of `dirs` directions, `step` apart."""
     import math

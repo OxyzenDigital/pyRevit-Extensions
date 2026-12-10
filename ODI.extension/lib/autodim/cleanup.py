@@ -17,12 +17,15 @@ clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
 from System.Windows import Point
 from System.Windows.Controls import ComboBoxItem, ListBoxItem, TextBlock, Canvas
-from System.Windows.Media import BrushConverter, DoubleCollection, PathFigure, PathGeometry, PolyLineSegment
-from System.Windows.Shapes import Path
+from System.Windows.Media import (BrushConverter, DoubleCollection, PathFigure, PathGeometry, PolyLineSegment,
+                                  RotateTransform)
+from System.Windows.Shapes import Path, Ellipse
+from System.Windows.Input import Keyboard, ModifierKeys
 
 from pyrevit import forms, revit, script, HOST_APP
 from pyrevit.revit import events
 
+from autodim import tidy as TD
 from autodim import tidy_io as TI
 from autodim import textfit as TF
 
@@ -35,10 +38,12 @@ _bc = BrushConverter()
 COLORS = {
     False: {"model": "#D1D5DB", "line_old": "#A3A3A3", "line_new": "#2563EB", "text_ok": "#16A34A",
             "text_bad": "#DC2626", "text_model": "#D97706", "ann_old": "#A3A3A3", "ann_new": "#C026D3",
-            "arrow": "#C026D3"},
+            "arrow": "#C026D3", "room": "#E5E7EB", "host": "#0EA5E9", "link": "#0EA5E9", "missing": "#DC2626",
+            "label": "#111827", "room_fill": "#1460A5FA", "room_pick": "#3360A5FA"},
     True: {"model": "#4B5563", "line_old": "#737373", "line_new": "#60A5FA", "text_ok": "#4ADE80",
            "text_bad": "#F87171", "text_model": "#FBBF24", "ann_old": "#737373", "ann_new": "#E879F9",
-           "arrow": "#E879F9"},
+           "arrow": "#E879F9", "room": "#374151", "host": "#38BDF8", "link": "#38BDF8", "missing": "#F87171",
+           "label": "#F3F4F6", "room_fill": "#1A60A5FA", "room_pick": "#4060A5FA"},
 }
 SPACINGS = ((u'1/4"', 0.25), (u'3/8"', 0.375), (u'1/2"', 0.5))
 ENVVAR_KEY = "ODI_CLEANUP_ANNOTATIONS"
@@ -67,11 +72,29 @@ def _labels(data):
             except Exception:
                 continue
         t = (t or u"").replace(u"\r", u" ").replace(u"\n", u" ").strip()
+        room = None
+        for attr in ("TaggedLocalRoomId", "TaggedLocalSpaceId", "TaggedLocalAreaId"):   # room / space / area tags
+            try:
+                rid = getattr(e, attr)
+                room = e.Document.GetElement(rid) if rid is not None else None
+                if room is not None:
+                    break
+            except Exception:
+                continue
+        if room is not None:
+            try:
+                from Autodesk.Revit.DB import BuiltInParameter as _B
+                nm = room.get_Parameter(_B.ROOM_NAME)
+                no = room.get_Parameter(_B.ROOM_NUMBER)
+                t = u" ".join(x for x in ((nm.AsString() if nm else u""), (no.AsString() if no else u"")) if x) or t
+            except Exception:
+                pass
         try:
             cat = e.Category.Name
         except Exception:
             cat = u"Annotation"
         out[("annot", i)] = u"{0}: {1}".format(cat, t[:40]) if t else cat
+        out[("raw", i)] = t
     for st in data["strings"]:
         vals = []
         for t in st.texts:
@@ -82,6 +105,7 @@ def _labels(data):
             except Exception:
                 pass
             out[("text", t.key)] = u"Dimension text " + (v or u"")
+            out[("raw", t.key)] = v or u""
             vals.append(v)
         out[("string", st.id)] = u"Dimension string " + u", ".join(x for x in vals[:3] if x) + \
             (u", ..." if len(vals) > 3 else u"")
@@ -110,16 +134,23 @@ BODY = u"""
                     <CheckBox x:Name="do_text" Content="Dimension text clear" IsChecked="True" Margin="0,2"/>
                     <CheckBox x:Name="do_annots" Content="Tags and text notes clear" IsChecked="True" Margin="0,2"/>
                     <CheckBox x:Name="only_sel" Content="Only the selected elements" IsChecked="False" Margin="0,8,0,2"/>
+                    <TextBlock Style="{StaticResource Header}" Text="Align"/>
+                    <TextBlock x:Name="align_hint" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                               Text="Ctrl+click dimension strings on the preview (the first is the line the others join), then Align."/>
+                    <Button x:Name="align_btn" Content="Align strings" Margin="0,4,0,0" IsEnabled="False"
+                            ToolTip="Move the picked parallel strings onto the first one's line (one undo). Strings over the same stretch are refused."/>
                     <TextBlock Style="{StaticResource Header}" Text="Result"/>
                     <TextBlock x:Name="summary" Style="{StaticResource Hint}"/>
-                    <TextBlock Style="{StaticResource Header}" Text="Moves - click one to zoom to it in Revit"/>
+                    <TextBlock Style="{StaticResource Header}" Text="To fix - click one to see it in Revit"/>
+                    <Button x:Name="add_tags_btn" Content="Add the missing tags" Margin="0,0,0,6"
+                            ToolTip="Tag the untagged elements the tag rules ask for (as Auto Dimension's Tags tab), each placed clear of the others. One undo."/>
                     <ListBox x:Name="moves_list" MaxHeight="260" Background="{DynamicResource ControlBrush}"
                              BorderBrush="{DynamicResource BorderBrush}" Foreground="{DynamicResource TextBrush}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
                     <TextBlock Style="{StaticResource Header}" Text="Legend"/>
                     <StackPanel x:Name="legend_panel"/>
                     <TextBlock Style="{StaticResource Header}" Text="Rules"/>
-                    <TextBlock Style="{StaticResource Hint}" Text="Pinned elements never move.&#x0a;Strings over the same stretch are stacked out from what they measure, nearest one first.&#x0a;Text goes clear of other text and lines, and of walls and fixtures where a spot allows.&#x0a;A tag moved far from its element gets a leader.&#x0a;Wheel: zoom. Drag empty space: pan.&#x0a;Click an item: zoom Revit to it.&#x0a;Drag an item: move it in Revit; Clean Up then leaves it there."/>
+                    <TextBlock Style="{StaticResource Hint}" Text="Pinned elements never move.&#x0a;Strings over the same stretch are stacked out from what they measure, nearest one first.&#x0a;Text goes clear of other text and lines, and of walls and fixtures where a spot allows.&#x0a;A tag moved far from its element gets a leader.&#x0a;Wheel: zoom. Drag empty space: pan.&#x0a;Click an item: Revit zooms to it and selects it (a tag with the element it tags).&#x0a;Drag an item: move it in Revit; Clean Up then leaves it there.&#x0a;The window follows the active view; on a sheet, select a viewport."/>
                 </StackPanel>
             </ScrollViewer>
         </Border>
@@ -143,6 +174,150 @@ BODY = u"""
 """
 
 
+def _ok_view(v):
+    from Autodesk.Revit.DB import ViewType
+    try:
+        return not v.IsTemplate and v.ViewType not in (ViewType.ThreeD, ViewType.Schedule, ViewType.DrawingSheet,
+                                                       ViewType.ProjectBrowser, ViewType.SystemBrowser,
+                                                       ViewType.Internal, ViewType.Undefined)
+    except Exception:
+        return False
+
+
+def resolve_view(uidoc, ask=True):
+    """(view, None) or (None, why). The active view; on a sheet, the view of the selected viewport, else the sheet's
+    only view, else (ask) the one picked from a list."""
+    from Autodesk.Revit.DB import ViewType
+    doc = uidoc.Document
+    v = uidoc.ActiveView
+    if v.ViewType != ViewType.DrawingSheet:
+        return (v, None) if _ok_view(v) else (None, u"Open a plan, section, elevation or detail view, or a sheet.")
+    vps = [doc.GetElement(i) for i in v.GetAllViewports()]
+    views = [(vp, doc.GetElement(vp.ViewId)) for vp in vps if vp is not None]
+    views = [(vp, x) for vp, x in views if x is not None and _ok_view(x)]
+    if not views:
+        return None, u"This sheet has no plan, section, elevation or detail view on it."
+    sel = set(i.Value for i in uidoc.Selection.GetElementIds())
+    pick = [x for vp, x in views if vp.Id.Value in sel]
+    if len(pick) == 1:
+        return pick[0], None
+    if len(views) == 1:
+        return views[0][1], None
+    if not ask:
+        return None, u"This sheet has {0} views: select a viewport, then Refresh.".format(len(views))
+    names = sorted(x.Name for _vp, x in views)
+    got = forms.SelectFromList.show(names, title=u"Clean Up Annotations: which view on this sheet?",
+                                    button_name=u"Clean up this view")
+    if not got:
+        return None, u"No view picked."
+    return [x for _vp, x in views if x.Name == got][0], None
+
+
+def _sheet_of(doc, view):
+    """(sheet, viewport) the view is placed on, or (None, None)."""
+    from Autodesk.Revit.DB import FilteredElementCollector, Viewport
+    for vp in FilteredElementCollector(doc).OfClass(Viewport):
+        if vp.ViewId == view.Id:
+            return doc.GetElement(vp.SheetId), vp
+    return None, None
+
+
+def _element_name(doc, eid):
+    from Autodesk.Revit.DB import BuiltInParameter
+    from autodim import revit_io as IO
+    e = doc.GetElement(IO.to_id(eid))
+    if e is None:
+        return u"element {0}".format(eid)
+    try:
+        cat = e.Category.Name
+    except Exception:
+        cat = u"Element"
+    name = u""
+    for bip in (BuiltInParameter.ROOM_NAME, BuiltInParameter.ALL_MODEL_TYPE_NAME,
+                BuiltInParameter.SYMBOL_NAME_PARAM, BuiltInParameter.ELEM_TYPE_PARAM):
+        try:
+            p = e.get_Parameter(bip)
+            if p is not None and p.HasValue:
+                name = p.AsString() or p.AsValueString() or u""
+                if name:
+                    break
+        except Exception:
+            continue
+    return u"{0}: {1}".format(cat, name) if name else cat
+
+
+def zoom_box(view, box):
+    """A model box grown to at least ZOOM_MIN_IN on paper, with ZOOM_PAD_IN around it: (x0, y0, x1, y1)."""
+    ft = view.Scale / 12.0             # model feet per paper inch
+    pad, half = ZOOM_PAD_IN * ft, ZOOM_MIN_IN * ft / 2.0
+    cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
+    return (min(box[0] - pad, cx - half), min(box[1] - pad, cy - half),
+            max(box[2] + pad, cx + half), max(box[3] + pad, cy + half))
+
+
+def zoom_to(uidoc, view, box):
+    """Zoom Revit to a model box (x0, y0, x1, y1) of the view: on the sheet when the active view is the sheet
+    showing it (through the viewport), else in the view itself (made active)."""
+    from Autodesk.Revit.DB import XYZ, ViewType
+    doc = uidoc.Document
+    x0, y0, x1, y1 = box
+    act = uidoc.ActiveView
+    if act.ViewType == ViewType.DrawingSheet:
+        sheet, vp = _sheet_of(doc, view)
+        if sheet is not None and sheet.Id == act.Id:
+            tr = vp.GetProjectionToSheetTransform()
+            pts = [tr.OfPoint(XYZ(x, y, 0)) for x in (x0, x1) for y in (y0, y1)]
+            a = XYZ(min(q.X for q in pts), min(q.Y for q in pts), 0)
+            b = XYZ(max(q.X for q in pts), max(q.Y for q in pts), 0)
+            for uv in uidoc.GetOpenUIViews():
+                if uv.ViewId == act.Id:
+                    uv.ZoomAndCenterRectangle(a, b)
+                    return
+    if act.Id != view.Id:
+        uidoc.ActiveView = view
+    for uv in uidoc.GetOpenUIViews():
+        if uv.ViewId == view.Id:
+            uv.ZoomAndCenterRectangle(XYZ(x0, y0, 0), XYZ(x1, y1, 0))
+            return
+
+
+def read_view(doc, view):
+    """Everything the window shows (Revit API context): Clean Up's data, names for the list, each tag's host
+    (element tagged), and the elements the tag rules say still need a tag (plans)."""
+    data = TI.read(doc, view)
+    labels = _labels(data)
+    hosts = {}
+    for t, rec in (data.get("place") or {}).items():
+        eid, ebox = rec[0], rec[1]
+        hosts[t] = (eid, ebox)
+        if ("host", eid) not in labels:
+            labels[("host", eid)] = _element_name(doc, eid)
+    for t, n in (data.get("typ") or {}).items():
+        if t in hosts:
+            hosts[n] = hosts[t]
+    for rid in (data.get("loops") or {}):
+        labels[("room", rid)] = _element_name(doc, rid)
+    missing, disc, rules = [], None, []
+    try:
+        from autodim import assist_io as AIO, tags_io as TGI, tags as TG, revit_io as IO
+        if IO.is_plan(view):
+            disc = AIO.view_profile(doc, view)[0]
+            snap = TGI.snapshot(doc, view, disc)
+            for key, label, on, _miss, _done, note in snap["rows"]:
+                if not on or note:
+                    continue
+                rules.append(key)
+                todo, _m, _d = TG.needed(TG.RULE_BY_KEY[key], snap["targets"].get(key, []))
+                for tg in todo:
+                    n = len(getattr(tg, "members", None) or []) or 1
+                    missing.append({"rule": label, "eid": tg.eid, "pt": tuple(tg.pt[:2]), "box": tg.box,
+                                    "label": tg.label, "n": n})
+                    labels[("host", tg.eid)] = tg.label or _element_name(doc, tg.eid)
+    except Exception:
+        pass
+    return {"data": data, "labels": labels, "hosts": hosts, "missing": missing, "disc": disc, "tag_rules": rules}
+
+
 def _xaml():
     """The Auto Dimension window's resources (brushes, styles) with this window's body."""
     src = open(os.path.join(os.path.dirname(__file__), "assistant.xaml"), "rb").read().decode("utf-8")
@@ -161,20 +336,19 @@ class CleanupWindow(forms.WPFWindow):
     def apply_contrast_foregrounds(self):
         """Off: our brushes are set by the theme."""
 
-    def __init__(self, doc, view, data, selection):
+    def __init__(self, doc, view, bundle, selection):
         forms.WPFWindow.__init__(self, _xaml(), literal_string=True, handle_esc=True, set_owner=True)
-        self.doc, self.view, self.data, self.selection = doc, view, data, selection
+        self.doc, self.view, self.selection = doc, view, selection
         self.view_id = view.Id
         self.doc_title = doc.Title
-        self.labels = _labels(data)
+        self.fixed = set()              # items placed by hand: Clean Up leaves them
+        self._take(view, bundle)
         self.closing = False
         self.busy = False
         self.picked = None              # the item clicked: highlighted in the preview
         self.down_at = None             # (point, item key or None) where the mouse went down
         self.drag_key = None            # the item being dragged, and its offset (model feet)
         self.drag_off = (0.0, 0.0)
-        self.fixed = set()              # items placed by hand: Clean Up leaves them
-        self._mark_fixed(data)
         self.res = None
         self.opts = {}
         self.dark = False
@@ -203,7 +377,14 @@ class CleanupWindow(forms.WPFWindow):
         self.refresh_btn.Click += self._refresh
         self.cancel_btn.Click += lambda s, e: self.Close()
         self.moves_list.SelectionChanged += self._on_list
+        self.add_tags_btn.Click += self._add_tags
+        self.align_btn.Click += self._align
+        self.multi = []                 # string ids Ctrl+clicked for Align, in order
         self.Closed += self._on_closed
+        try:
+            events.handle("view-activated")(self._on_view_activated)
+        except Exception:
+            pass
         try:
             script.restore_window_position(self, WINDOW_POS_KEY)
         except Exception:
@@ -215,10 +396,21 @@ class CleanupWindow(forms.WPFWindow):
         self.host.MouseLeftButtonUp += self._up
         self._compute()
 
+    def _take(self, view, b):
+        """Use a fresh read of `view` (read_view's bundle)."""
+        self.view = view
+        self.data, self.labels, self.hosts = b["data"], b["labels"], b["hosts"]
+        self.missing, self.disc, self.tag_rules = b["missing"], b["disc"], b["tag_rules"]
+        self._mark_fixed(self.data)
+        self.multi = [i for i in getattr(self, "multi", []) if any(st.id == i for st in self.data["strings"])]
+
     def _titles(self):
         self.view_title.Text = self.view.Name
-        self.view_sub.Text = u"{0} dimension strings, {1} tags and notes, 1:{2}".format(
-            len(self.data["strings"]), len(self.data["annots"]), self.view.Scale)
+        self.view_sub.Text = u"{0} dimension strings, {1} tags and notes, {2} untagged, 1:{3}".format(
+            len(self.data["strings"]), len(self.data["annots"]), len(self.missing), self.view.Scale)
+        self.add_tags_btn.Visibility = System.Windows.Visibility.Visible if self.missing else \
+            System.Windows.Visibility.Collapsed
+        self.add_tags_btn.Content = u"Add the missing tags ({0})".format(len(self.missing))
 
     def _on_closed(self, sender, args):
         self.closing = True
@@ -316,6 +508,8 @@ class CleanupWindow(forms.WPFWindow):
         r = self.res
         self.moves_list.Items.Clear()
         rows = []
+        for k, m in enumerate(self.missing):
+            rows.append((("missing", k), u"Untagged ({0}): ".format(m["rule"])))
         for i in r["annots"]:
             rows.append((("annot", i), u""))
         for k in r["texts"]:
@@ -335,9 +529,18 @@ class CleanupWindow(forms.WPFWindow):
                 seen.add(key)
         for key, pre in rows:
             it = ListBoxItem()
-            it.Content = pre + self.labels.get(key, u"{0} {1}".format(key[0], key[1]))
+            it.Content = pre + self._name(key)
             it.Tag = key
             self.moves_list.Items.Add(it)
+
+    def _name(self, key):
+        if key[0] == "missing":
+            m = self.missing[key[1]]
+            return m["label"] + (u" (row of {0})".format(m["n"]) if m["n"] > 1 else u"")
+        name = self.labels.get(key, u"{0} {1}".format(key[0], key[1]))
+        if key[0] == "annot" and key[1] in self.hosts:
+            name += u"  \u2192  " + self.labels.get(("host", self.hosts[key[1]][0]), u"")
+        return name
 
     # ---------------------------------------------------------------- drawing
     def _legend(self):
@@ -345,7 +548,8 @@ class CleanupWindow(forms.WPFWindow):
         for key, text in (("model", u"Walls, fixtures, doors"), ("line_old", u"Before (where it is now)"),
                           ("line_new", u"Dimension line after"), ("text_ok", u"Dimension text after"),
                           ("text_model", u"Text on a wall or fixture"), ("text_bad", u"No clear spot"),
-                          ("ann_new", u"Tag or note after")):
+                          ("ann_new", u"Tag or note after"), ("host", u"Element a tag is on (line to its tag)"),
+                          ("missing", u"Needs a tag (tag rules)")):
             tb = TextBlock()
             tb.Text = u"■  " + text
             tb.Foreground = _brush(c[key])
@@ -360,6 +564,9 @@ class CleanupWindow(forms.WPFWindow):
         for a in self.data["annots"]:
             xs += [a.box[0], a.box[2]]
             ys += [a.box[1], a.box[3]]
+        for m in self.missing:
+            xs.append(m["pt"][0])
+            ys.append(m["pt"][1])
         if not xs:
             return None
         return min(xs), min(ys), max(xs), max(ys)
@@ -397,9 +604,47 @@ class CleanupWindow(forms.WPFWindow):
         if dash:
             p.StrokeDashArray = DoubleCollection([3.0, 3.0])
         self.world.Children.Add(p)
+        return p
 
-    def _box(self, b, color, thick=1.0, dash=False, fill=None):
-        self._poly([(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])], color, True, thick, dash, fill)
+    def _box(self, b, color, thick=1.0, dash=False, fill=None, tip=None):
+        p = self._poly([(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])], color, True, thick, dash, fill)
+        if tip:
+            p.ToolTip = tip
+            if not fill:
+                p.Fill = _brush("#01000000")        # hit-testable inside, for the tooltip
+        return p
+
+    def _text(self, b, text, color):
+        """The annotation's own text, sized to its box (skipped when too small to read)."""
+        if not text:
+            return
+        wpx, hpx = (b[2] - b[0]) * self.s, (b[3] - b[1]) * self.s
+        vert = hpx > 1.5 * wpx                     # vertical dimension text reads up the page
+        long_, short = (hpx, wpx) if vert else (wpx, hpx)
+        fs = min(short * 0.72, long_ / (0.56 * max(len(text), 1)), 22.0)
+        if fs < 6:
+            return
+        tb = TextBlock()
+        tb.Text = text
+        tb.FontSize = fs
+        tb.Foreground = _brush(color)
+        tb.IsHitTestVisible = False
+        lead = (short - fs * 1.3) / 2.0
+        if vert:
+            tb.RenderTransform = RotateTransform(-90)
+            p = self._p(b[0], b[1])
+            Canvas.SetLeft(tb, p.X + max(lead, 0))
+            Canvas.SetTop(tb, p.Y - 1)
+        else:
+            p = self._p(b[0], b[3])
+            Canvas.SetLeft(tb, p.X + 1)
+            Canvas.SetTop(tb, p.Y + max(lead, 0))
+        self.world.Children.Add(tb)
+
+    def _after_box(self, a):
+        mv = self.res["annots"].get(a.id) if self.res else None
+        b = a.box
+        return (b[0] + mv[0], b[1] + mv[1], b[2] + mv[0], b[3] + mv[1]) if mv else b
 
     def _draw(self):
         if self.res is None:
@@ -407,6 +652,13 @@ class CleanupWindow(forms.WPFWindow):
         c = COLORS[self.dark]
         self.world.Children.Clear()
         bb = self._bounds()
+        for rid, loops in (self.data.get("loops") or {}).items():
+            pick = self.picked == ("room", rid)
+            for lp in loops or []:
+                if len(lp) > 2:
+                    p = self._poly(list(lp), c["host"] if pick else c["room"], True, 2.0 if pick else 1.0,
+                                   fill=c["room_pick"] if pick else c["room_fill"])
+                    p.ToolTip = self.labels.get(("room", rid), u"Room")
         for b in self.data["soft"]:
             if bb is None or TF.overlap(b, (bb[0], bb[1], bb[2], bb[3])):
                 self._box(b, c["model"], 0.6)
@@ -440,6 +692,55 @@ class CleanupWindow(forms.WPFWindow):
                 self._poly([ca, (ca[0] + mv[0], ca[1] + mv[1])], c["arrow"], closed=False, thick=1.0)
             else:
                 self._box(a.box, c["text_bad"] if a.id in stuck else c["ann_old"], 1.0)
+        # what each tag is on: a line from the tag to it, its outline when it is an element-sized thing (not a
+        # whole wall or room) or the clicked tag's, the tag's text, and a tooltip
+        drawn = set()
+        big = 8.0 * self.view.Scale / 48.0          # 2" on paper
+        for a in self.data["annots"]:
+            nb = self._after_box(a)
+            h = self.hosts.get(a.id)
+            tip = self._name(("annot", a.id))
+            if h is not None and h[1] is not None:
+                eb = h[1]
+                small = max(eb[2] - eb[0], eb[3] - eb[1]) <= big
+                is_pick = self.picked is not None and self.picked[0] == "annot" and                     self.hosts.get(self.picked[1], (None,))[0] == h[0]
+                if (small or is_pick) and h[0] not in drawn:
+                    drawn.add(h[0])
+                    self._box(eb, c["host"], 2.0 if is_pick else 1.0, tip=self.labels.get(("host", h[0]), u""))
+                ca = ((nb[0] + nb[2]) / 2.0, (nb[1] + nb[3]) / 2.0)
+                ce = (min(max(ca[0], eb[0]), eb[2]), min(max(ca[1], eb[1]), eb[3]))     # nearest point on it
+                if ce == ca:
+                    ce = ((eb[0] + eb[2]) / 2.0, (eb[1] + eb[3]) / 2.0)
+                self._poly([ca, ce], c["link"], closed=False, thick=0.8, dash=True)
+            self._box(nb, c["ann_new"] if a.id in r["annots"] else c["ann_old"], 0.1, tip=tip)
+            self._text(nb, self.labels.get(("raw", a.id), u""), c["label"])
+        for s in self.data["strings"]:
+            mv = r["strings"].get(s.id)
+            for t in s.texts:
+                if t.key in r["texts"]:
+                    tb = t.box(r["texts"][t.key])
+                elif mv:
+                    tb = t.box((t.c[0] + mv[0], t.c[1] + mv[1]))
+                else:
+                    tb = t.box()
+                self._text(tb, self.labels.get(("raw", t.key), u""), c["label"])
+        # elements that still need a tag
+        for k, m in enumerate(self.missing):
+            q = self._p(*m["pt"])
+            dot = Ellipse()
+            dot.Width = dot.Height = 12
+            dot.Stroke = _brush(c["missing"])
+            dot.StrokeThickness = 2
+            dot.Fill = _brush("#33DC2626")
+            dot.ToolTip = u"Needs a tag ({0}): {1}".format(m["rule"], self._name(("missing", k)))
+            Canvas.SetLeft(dot, q.X - 6)
+            Canvas.SetTop(dot, q.Y - 6)
+            self.world.Children.Add(dot)
+        # strings picked for Align: the first heavier
+        for k, sid in enumerate(getattr(self, "multi", [])):
+            st = [x for x in self.data["strings"] if x.id == sid]
+            if st:
+                self._box(st[0].line_box(), c["host"], 3.0 if k == 0 else 2.0)
         # the item clicked, and the one being dragged (where it will land)
         for key, col, off in ((self.picked, c["line_new"], (0.0, 0.0)),
                               (self.drag_key if self.drag_key and self.drag_key[0] != "pan" else None,
@@ -473,8 +774,8 @@ class CleanupWindow(forms.WPFWindow):
         p0, key = self.down_at
         if self.drag_key is None and abs(p.X - p0.X) + abs(p.Y - p0.Y) < 4:
             return                      # not a drag yet: may still be a click
-        if key is not None and not self.busy:
-            self.drag_key = key         # an item: drag it
+        if key is not None and key[0] not in ("room", "missing") and not self.busy:
+            self.drag_key = key         # an item: drag it (a room or an untagged element pans)
             self.drag_off = ((p.X - p0.X) / self.s, -(p.Y - p0.Y) / self.s)
             self._draw()
             return
@@ -491,11 +792,63 @@ class CleanupWindow(forms.WPFWindow):
         if down is None:
             return
         if key is None:                 # a click
-            if down[1] is not None:
-                self._go_to(down[1])
+            k = down[1]
+            if k is not None and (Keyboard.Modifiers & ModifierKeys.Control) == ModifierKeys.Control and                     k[0] in ("string", "text"):
+                self._toggle_multi(k[1] if k[0] == "string" else k[1][0])
+                return
+            if k is not None:
+                self._go_to(k)
             return
-        if key[0] != "pan":
+        if key[0] in ("missing", "room"):
+            self._go_to(key)
+        elif key[0] != "pan":
             self._drop(key, off)
+
+    # ---------------------------------------------------------------- align
+    def _toggle_multi(self, sid):
+        if sid in self.multi:
+            self.multi.remove(sid)
+        else:
+            self.multi.append(sid)
+        n = len(self.multi)
+        self.align_btn.IsEnabled = n >= 2 and not self.busy
+        self.align_btn.Content = u"Align strings ({0})".format(n) if n else u"Align strings"
+        if n:
+            _mv, why = TD.align(self.data["strings"], self.multi)
+            self.align_hint.Text = (why if (why and n >= 2) else
+                                    u"{0} picked; the first is the line the others join.".format(n))
+        else:
+            self.align_hint.Text = u"Ctrl+click dimension strings on the preview (the first is the line the "                                    u"others join), then Align."
+        self._draw()
+
+    def _align(self, sender, e):
+        moves, why = TD.align(self.data["strings"], self.multi)
+        if why:
+            self.align_hint.Text = why
+            return
+        ids = list(self.multi)
+        one = {"strings": moves, "texts": {}, "annots": {}, "leader": {}}
+        data = self.data
+
+        def work(uidoc):
+            doc = self._same_doc(uidoc)
+            if moves:
+                TI.write(doc, data, one, self.opts, name=u"ODI Clean Up: align dimensions")
+            view = doc.GetElement(self.view_id)
+            return view, read_view(doc, view)
+
+        def done(out):
+            view, b = out
+            for i in ids:                       # lined up by hand: spacing leaves them on that line
+                self.fixed.add(("string", i))
+            self._take(view, b)
+            self.multi = []
+            self.align_btn.IsEnabled = False
+            self.align_btn.Content = u"Align strings"
+            self.align_hint.Text = u"Lined up {0} string(s) (Ctrl+Z in Revit undoes it). Clean Up keeps them "                                    u"on that line.".format(len(ids))
+            self._compute()
+            self._draw()
+        self._in_revit(u"Aligning in Revit...", work, done)
 
     # ---------------------------------------------------------------- moving by hand
     def _mark_fixed(self, data):
@@ -553,14 +906,12 @@ class CleanupWindow(forms.WPFWindow):
             doc = self._same_doc(uidoc)
             TI.write(doc, data, one, self.opts, name=u"ODI Clean Up: move by hand")
             view = doc.GetElement(self.view_id)
-            fresh = TI.read(doc, view)
-            return fresh, _labels(fresh), view
+            return view, read_view(doc, view)
 
         def done(out):
-            fresh, labels, view = out
+            view, b = out
             self.fixed.add(fix)
-            self._mark_fixed(fresh)
-            self.data, self.labels, self.view = fresh, labels, view
+            self._take(view, b)
             self.picked = key
             self._compute()
             self._draw()
@@ -572,6 +923,18 @@ class CleanupWindow(forms.WPFWindow):
     def _boxes(self, key):
         """(box now, box after) of an item in model feet."""
         r, kind = self.res, key[0]
+        if kind == "room":
+            pts = [q for lp in (self.data.get("loops") or {}).get(key[1], []) for q in lp]
+            if not pts:
+                return None, None
+            return (min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts),
+                    max(q[1] for q in pts)), None
+        if kind == "missing":
+            m = self.missing[key[1]]
+            if m.get("box"):
+                return m["box"], None
+            d = 6.0 / max(self.s, 1e-6)
+            return (m["pt"][0] - d, m["pt"][1] - d, m["pt"][0] + d, m["pt"][1] + d), None
         if kind == "annot":
             a = [x for x in self.data["annots"] if x.id == key[1]]
             if not a:
@@ -593,15 +956,28 @@ class CleanupWindow(forms.WPFWindow):
                         return t.box(), None
         return None, None
 
-    def _element_id(self, key):
-        return key[1][0] if key[0] == "text" else key[1]
+    def _element_ids(self, key):
+        """What to select in Revit: a tag with the element it tags (a TYP. note with its tag's element), a
+        dimension text's dimension, an untagged element."""
+        if key[0] == "missing":
+            return [self.missing[key[1]]["eid"]]
+        if key[0] == "room":
+            return [key[1]]
+        if key[0] == "text":
+            return [key[1][0]]
+        ids = [key[1]]
+        h = self.hosts.get(key[1]) if key[0] == "annot" else None
+        if h is not None and h[0] not in ids:
+            ids.append(h[0])
+        return ids
 
     def _hit(self, px, py):
         """The item under a click on the preview: tags and notes first, then dimension text, then strings."""
         x, y = (px - self.tx) / self.s, (self.ty - py) / self.s
         pad = 4.0 / self.s
         best = None
-        keys = [("annot", a.id) for a in self.data["annots"]]
+        keys = [("missing", k) for k in range(len(self.missing))]
+        keys += [("annot", a.id) for a in self.data["annots"]]
         keys += [("text", t.key) for st in self.data["strings"] for t in st.texts]
         keys += [("string", st.id) for st in self.data["strings"]]
         for rank, key in enumerate(keys):
@@ -610,9 +986,14 @@ class CleanupWindow(forms.WPFWindow):
                     continue
                 if b[0] - pad <= x <= b[2] + pad and b[1] - pad <= y <= b[3] + pad:
                     area = (b[2] - b[0]) * (b[3] - b[1])
-                    order = 0 if key[0] == "annot" else (1 if key[0] == "text" else 2)
+                    order = {"missing": 0, "annot": 0, "text": 1}.get(key[0], 2)
                     if best is None or (order, area) < best[0]:
                         best = ((order, area), key)
+        if best is None:                        # inside a room: the room
+            from autodim import placer as PLC
+            for rid, loops in (self.data.get("loops") or {}).items():
+                if loops and PLC.in_room((x, y), loops):
+                    return ("room", rid)
         return best[1] if best else None
 
     def _on_list(self, sender, e):
@@ -621,7 +1002,8 @@ class CleanupWindow(forms.WPFWindow):
             self._go_to(it.Tag, from_list=True)
 
     def _go_to(self, key, from_list=False):
-        """Highlight the item, centre the preview on it, and zoom Revit to it (now and after) with it selected."""
+        """Highlight the item and zoom Revit to it (where it is and where it goes), selecting it - a tag with the
+        element it tags. The preview stays as it is. On a sheet that shows the view, the sheet zooms."""
         b0, b1 = self._boxes(key)
         if b0 is None:
             return
@@ -636,40 +1018,32 @@ class CleanupWindow(forms.WPFWindow):
                     self.moves_list.ScrollIntoView(it)
                     self.moves_list.SelectionChanged += self._on_list
                     break
-        w, h = self.host.ActualWidth, self.host.ActualHeight
-        if w > 0 and h > 0:
-            span = max(box[2] - box[0], box[3] - box[1], 1e-6)
-            self.s = max(self.s, min(w, h) / (span * 4.0))
-            cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
-            self.tx = w / 2.0 - self.s * cx
-            self.ty = h / 2.0 + self.s * cy
         self._draw()
-        eid = self._element_id(key)
-        ft = self.view.Scale / 12.0             # model feet per paper inch
-        pad = ZOOM_PAD_IN * ft
-        half = ZOOM_MIN_IN * ft / 2.0
-        cx, cy = (box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0
-        x0, x1 = min(box[0] - pad, cx - half), max(box[2] + pad, cx + half)
-        y0, y1 = min(box[1] - pad, cy - half), max(box[3] + pad, cy + half)
-        name = self.labels.get(key, u"")
+        ids = self._element_ids(key)
+        if key[0] == "annot" and key[1] in self.hosts and self.hosts[key[1]][1] is not None:
+            eb = self.hosts[key[1]][1]                  # the tag and its element both in the zoom
+            box = (min(box[0], eb[0]), min(box[1], eb[1]), max(box[2], eb[2]), max(box[3], eb[3]))
+        x0, y0, x1, y1 = zoom_box(self.view, box)
+        name = self._name(key)
 
         def work(uidoc):
             from System.Collections.Generic import List
-            from Autodesk.Revit.DB import ElementId, XYZ
+            from Autodesk.Revit.DB import ElementId, XYZ, ViewType
             from autodim import revit_io as IO
             doc = self._same_doc(uidoc)
-            view = doc.GetElement(self.view_id)
-            if uidoc.ActiveView.Id != self.view_id:
-                uidoc.ActiveView = view
-            for uv in uidoc.GetOpenUIViews():
-                if uv.ViewId == self.view_id:
-                    uv.ZoomAndCenterRectangle(XYZ(x0, y0, 0), XYZ(x1, y1, 0))
-                    break
-            uidoc.Selection.SetElementIds(List[ElementId]([IO.to_id(eid)]))
-            return True
+            zoom_to(uidoc, doc.GetElement(self.view_id), (x0, y0, x1, y1))
+            try:
+                uidoc.Selection.SetElementIds(List[ElementId]([IO.to_id(i) for i in ids]))
+                picked = True
+            except Exception:
+                picked = False
+            return on_sheet, picked
 
-        self._in_revit(u"Zooming to it in Revit...", work,
-                       lambda _r: self._done_status(u"Zoomed to " + name + u" (selected in Revit)."))
+        def done(out):
+            on_sheet, picked = out
+            self._done_status(u"Zoomed to " + name + (u" on the sheet" if on_sheet else u"") +
+                              (u" (selected in Revit)." if picked else u"."))
+        self._in_revit(u"Zooming to it in Revit...", work, done)
 
     def _done_status(self, text):
         self.status_text.Text = text
@@ -684,12 +1058,11 @@ class CleanupWindow(forms.WPFWindow):
             doc = self._same_doc(uidoc)
             n = TI.write(doc, data, res, opts)
             view = doc.GetElement(self.view_id)
-            fresh = TI.read(doc, view)
-            return n, fresh, _labels(fresh), view
+            return n, view, read_view(doc, view)
 
         def done(out):
-            n, fresh, labels, view = out
-            self.data, self.labels, self.view = fresh, labels, view
+            n, view, b = out
+            self._take(view, b)
             self.picked = None
             self._titles()
             self._compute()
@@ -699,22 +1072,25 @@ class CleanupWindow(forms.WPFWindow):
                                          n["strings"], n["texts"], n["annots"], n["leaders"], self._n_moves()))
         self._in_revit(u"Applying in Revit...", work, done)
 
-    def _refresh(self, sender, e):
+    def _refresh(self, sender, e, ask=True):
         def work(uidoc):
             doc = uidoc.Document
-            view = doc.ActiveView
-            from Autodesk.Revit.DB import ViewType
-            if view.ViewType in (ViewType.ThreeD, ViewType.Schedule, ViewType.DrawingSheet,
-                                 ViewType.ProjectBrowser):
-                raise Exception(u"Open a plan, section, elevation or detail view first.")
+            view, why = resolve_view(uidoc, ask)
+            if view is None:
+                return why
             sel = [i.Value for i in uidoc.Selection.GetElementIds()]
-            fresh = TI.read(doc, view)
-            return doc, view, fresh, _labels(fresh), sel
+            return doc, view, read_view(doc, view), sel
 
         def done(out):
-            doc, view, fresh, labels, sel = out
-            self.doc, self.view, self.data, self.labels, self.selection = doc, view, fresh, labels, sel
+            if not isinstance(out, tuple):
+                self._done_status(out)
+                return
+            doc, view, b, sel = out
+            if doc.Title != self.doc_title or view.Id != self.view_id:
+                self.fixed = set()
+            self.doc, self.selection = doc, sel
             self.view_id, self.doc_title = view.Id, doc.Title
+            self._take(view, b)
             self.picked = None
             self.only_sel.IsEnabled = bool(sel)
             self.only_sel.IsChecked = bool(sel) and bool(self.only_sel.IsChecked)
@@ -723,24 +1099,62 @@ class CleanupWindow(forms.WPFWindow):
             self._fit_and_draw()
         self._in_revit(u"Reading the view...", work, done)
 
+    def _on_view_activated(self, sender, args):
+        """Follow the active view: read it when it is another view (on a sheet, the selected or only viewport)."""
+        if self.closing:
+            return
+
+        def go():
+            if self.closing or self.busy:
+                return
+            try:
+                uidoc = _ui_doc()
+                act = uidoc.ActiveView if uidoc is not None else None
+                if act is not None and act.Id == self.view_id and uidoc.Document.Title == self.doc_title:
+                    return
+            except Exception:
+                pass
+            self._refresh(None, None, ask=False)
+        self._ui(go)
+
+    def _add_tags(self, sender, e):
+        """Tag what the tag rules say is untagged (as Auto Dimension's Tags tab), then read the view again."""
+        disc, keys = self.disc, list(self.tag_rules)
+        if not disc or not keys:
+            return
+
+        def work(uidoc):
+            from autodim import tags_io as TGI
+            doc = self._same_doc(uidoc)
+            view = doc.GetElement(self.view_id)
+            lines = TGI.apply(doc, view, disc, keys)
+            return lines, view, read_view(doc, view)
+
+        def done(out):
+            lines, view, b = out
+            self._take(view, b)
+            self.picked = None
+            self._titles()
+            self._compute()
+            self._draw()
+            self.status_text.Text = u" ".join(lines[:3]) + u" Ctrl+Z in Revit undoes it."
+        self._in_revit(u"Adding the missing tags...", work, done)
+
 
 def show():
     if forms.activate_open_window(ENVVAR_KEY):
         return
     doc = revit.doc
-    view = doc.ActiveView
-    try:
-        from Autodesk.Revit.DB import ViewType
-        if view.ViewType in (ViewType.ThreeD, ViewType.Schedule, ViewType.DrawingSheet, ViewType.ProjectBrowser):
-            forms.alert(u"Open a plan, section, elevation or detail view first.")
-            return
-    except Exception:
-        pass
-    sel = [i.Value for i in revit.uidoc.Selection.GetElementIds()]
-    data = TI.read(doc, view)
-    if not data["strings"] and not data["annots"]:
-        forms.alert(u"No dimensions, tags or text notes in this view.")
+    view, why = resolve_view(revit.uidoc, ask=True)
+    if view is None:
+        forms.alert(why)
         return
-    w = CleanupWindow(doc, view, data, sel)
+    sel = [i.Value for i in revit.uidoc.Selection.GetElementIds()]
+    b = read_view(doc, view)
+    data = b["data"]
+    if not data["strings"] and not data["annots"] and not b["missing"]:
+        forms.alert(u"No dimensions, tags or text notes in {0}.".format(view.Name))
+        return
+    w = CleanupWindow(doc, view, b, sel)
     script.set_envvar(ENVVAR_KEY, w)
     w.show(modal=False)
