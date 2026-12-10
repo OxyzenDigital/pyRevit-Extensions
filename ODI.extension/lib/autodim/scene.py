@@ -21,7 +21,7 @@ from autodim import planner as PL
 KIND_SLOT = {"exterior": "ext", "grid_chain": "grid", "grid_overall": "grid", "interior": "inner",
              "callout": "inner", "to_grid": "item", "to_edge": "equip", "hand": "inner"}
 CIRCULATION = (u"corridor", u"hall", u"exit", u"stair", u"vestibule", u"lobby", u"egress", u"ramp")
-STATUS_SLOT = {"covered": "ok", "partial": "warn", "missing": "bad"}
+STATUS_SLOT = {"covered": "ok", "partial": "warn", "missing": "bad", "elsewhere": "far"}
 
 
 class Prim(object):
@@ -188,7 +188,8 @@ def build(snap, skip=(), round_in=0.5, labels=None, cover_rows=None, add=(), sho
 
     # purpose: required items by coverage
     for it in (cover_rows if cover_rows is not None else snap.get("coverage", [])):
-        slot = STATUS_SLOT.get(it["status"], "bad")
+        slot = STATUS_SLOT.get("elsewhere" if it.get("where") and it["status"] == "covered" else it["status"],
+                               "bad")
         L["purpose"].append(Prim("circle", [it["pt"]], slot, ("item", it["id"]), size=it.get("r", 0.75),
                                  width=2.5, tip=u"{0}: {1}".format(it["label"], it["text"])))
 
@@ -247,9 +248,11 @@ def planned_record(d, rule_kinds, dim_id):
 ORDER = {"missing": 0, "partial": 1, "covered": 2}
 
 
-def coverage(snap, skip=(), add=()):
+def coverage(snap, skip=(), add=(), others=True):
     """Required items as they will be after Apply: located by the dimensions already in the view, grids,
-    enlarged plans, and the planned strings not left out. Returns (rows, now counts, after counts)."""
+    enlarged plans (others=False: this view alone), and the planned strings not left out. Returns (rows, now
+    counts, after counts); a row's "where" lists the other views locating it [(name, view id, [dimension ids])],
+    and the counts have "elsewhere": located, but some of it only in another view."""
     cov = snap.get("cov")
     if not cov:
         return [], {}, {}
@@ -259,20 +262,35 @@ def coverage(snap, skip=(), add=()):
     planned = [CV.DimRec(p["ids"], p["u"]) for p in live
                if p.get("ids") and (abs(p["u"][0]) + abs(p["u"][1])) > 1e-9]
     items = cov["items"]
-    now = CV.check(items, cov["dims"], cov["datums"], cov["others"], cov["tol"])
-    after = CV.check(items, cov["dims"] + planned, cov["datums"], cov["others"], cov["tol"])
+    oth = cov["others"] if others else []
+    now = CV.check(items, cov["dims"], cov["datums"], oth, cov["tol"])
+    after = CV.check(items, cov["dims"] + planned, cov["datums"], oth, cov["tol"])
     rows, n_now, n_after = [], {}, {}
     for a, b in zip(now, after):
         n_now[a.status] = n_now.get(a.status, 0) + 1
         n_after[b.status] = n_after.get(b.status, 0) + 1
+        where = {}
+        for x in b.by:
+            if x and x[0] == "view":
+                w = where.setdefault(x[1], (x[1], x[2], []))
+                if x[3] is not None and x[3] not in w[2]:
+                    w[2].append(x[3])
+        where = sorted(where.values())
+        if where and b.status == "covered":
+            n_after["elsewhere"] = n_after.get("elsewhere", 0) + 1
+        if any(x and x[0] == "view" for x in a.by) and a.status == "covered":
+            n_now["elsewhere"] = n_now.get("elsewhere", 0) + 1
         pt = cov["pts"].get(b.item.id)
         if pt is None:
             continue
         miss = b.missing
         text = u"located" if not miss else u"needs " + u", ".join(CV.direction_name(u) for u in miss)
+        if where:
+            text += u" - in " + u"; ".join(w[0] for w in where)
         if a.status != b.status:
             text += u" (after Apply)"
         rows.append({"id": b.item.id, "pt": pt, "status": b.status, "label": b.item.label, "text": text,
-                     "req": b.item.req, "r": cov.get("r", 0.75), "by_plan": a.status != b.status})
+                     "req": b.item.req, "r": cov.get("r", 0.75), "by_plan": a.status != b.status,
+                     "where": where})
     rows.sort(key=lambda c: (ORDER.get(c["status"], 3), c["label"]))
     return rows, n_now, n_after

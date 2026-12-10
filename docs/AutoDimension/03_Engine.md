@@ -564,3 +564,18 @@ project (saved per project in the pyRevit config; *Default* = the rule set's typ
 default). Beside it, *Select N other* selects the view's dimensions in another type, to change in Properties
 (its tooltip lists them by type). `revit_io.find_dim_type` reads the pick; `dim_type_usage` reads the view.
 
+### 16.2 Located in other views (2026-12-10)
+
+A plan's required item counts as located by a dimension in another plan of the same level only when that
+plan is at a larger scale, cropped, on a sheet, and sets things out: a construction or enlarged dimension plan
+(walls, doors and items), or a furniture / equipment plan (items only, never walls or doors) - the same plans
+`lean.deferred` leaves them to. Working copies, unplaced views, RCPs, finish and demolition plans count for
+nothing (`revit_io.enlarged_dim_records`, `OWNER_PURPOSES`).
+
+The window says where: items located only through another view are blue, their row reads "located - in
+VIEW (sheet)", and the summary counts them. Picking one shows *Open VIEW*: it opens that view, zooms to the
+item and selects the dimension. *Count other views* (on by default, lean) off makes the view stand alone:
+everything must be dimensioned in it. For a drawing that must carry it all, *Copy N dimension(s) and their
+tags here* copies those dimensions, and those views' tags of anything this view shows that is not tagged here
+yet, into the view (Revit's view-to-view copy, one undo; `check.copy_from_views`); Clean Up then spaces them.
+

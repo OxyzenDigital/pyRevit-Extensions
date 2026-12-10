@@ -437,7 +437,14 @@
             <DockPanel Margin="12,0,12,12">
                 <TextBlock x:Name="right_header" DockPanel.Dock="Top" Style="{StaticResource Header}" Text="Required items"/>
                 <TextBlock x:Name="cover_sum" DockPanel.Dock="Top" Style="{StaticResource Hint}"/>
+                <CheckBox x:Name="others_chk" DockPanel.Dock="Top" Content="Count other views" IsChecked="True"
+                          Margin="0,6,0,0"
+                          ToolTip="On: a dimension in a larger-scale plan of this level that is on a sheet (construction, enlarged dimension, furniture / equipment plans) locates the item here. Off: everything must be dimensioned in this view."/>
                 <StackPanel DockPanel.Dock="Bottom">
+                    <Button x:Name="open_view_btn" Content="Open view" Margin="0,8,0,0" Visibility="Collapsed"
+                            ToolTip="Open the view whose dimension locates the picked item, zoom to it and select the dimension"/>
+                    <Button x:Name="copy_here_btn" Content="Copy into this view" Margin="0,6,0,0" Visibility="Collapsed"
+                            ToolTip="For a drawing that must stand on its own: copy the dimensions other views locate these items with, and those views' tags of what this view shows, into this view (one undo). Clean Up can then space them."/>
                     <Button x:Name="missing_btn" Content="Dimension the missing" Margin="0,8,0,0"
                             ToolTip="The missing directions to the nearest grid (one undo)"/>
                     <Button x:Name="unsure_btn" Content="Set discipline of unsure elements" Margin="0,6,0,0"

@@ -1500,9 +1500,9 @@ def read_required(doc, view, reqs, R, key_param=None, family_key_param=None):
     return out, unsure
 
 
-def dim_records(doc, view, name=None, rect=None):
+def dim_records(doc, view, name=None, rect=None, purpose=None):
     """Every linear dimension in the view as coverage DimRecs (ids it references, its direction in the view's
-    frame)."""
+    frame; for another view, its name, crop, id and purpose, and the dimension's id)."""
     from autodim import coverage as CV
     frame = view_frame(view)
     out = []
@@ -1517,13 +1517,18 @@ def dim_records(doc, view, name=None, rect=None):
         u = dir2d(frame, crv.Direction)
         if abs(u[0]) + abs(u[1]) < 1e-6:
             continue
-        out.append(CV.DimRec([eid(r.ElementId) for r in refs], u, name, rect))
+        out.append(CV.DimRec([eid(r.ElementId) for r in refs], u, name, rect, eid(view.Id), eid(d.Id), purpose))
     return out
 
 
+OWNER_PURPOSES = ("construction", "enlarged", "furniture")     # plans whose dimensions count here (lean.deferred)
+
+
 def enlarged_dim_records(doc, view):
-    """Plans: dimensions in the enlarged plans of this plan (plan views on the same level at a larger scale),
-    each counting only inside its crop. Elevations / sections: none."""
+    """Plans: dimensions in the larger-scale plans of this level that are on a sheet and set things out
+    (construction, enlarged dimension, furniture / equipment plans - not RCPs, finish, demolition or working
+    views), each counting only inside its crop. Elevations / sections: none."""
+    from autodim import rules as R
     lvl = view.GenLevel if is_plan(view) else None
     out = []
     if lvl is None:
@@ -1533,12 +1538,16 @@ def enlarged_dim_records(doc, view):
             continue
         if v.Scale >= view.Scale:
             continue
+        sheet = _sheet_label(v)
+        if sheet is None:
+            continue                            # not printed: it locates nothing
+        purpose = R.view_purpose(is_ceiling(v), v.Name)
+        if purpose not in OWNER_PURPOSES:
+            continue
         rect = crop_box_rect(v)
         if rect is None:
             continue
-        sheet = v.get_Parameter(BuiltInParameter.VIEWPORT_SHEET_NUMBER)
-        nm = v.Name + (u" (sheet {0})".format(sheet.AsString()) if sheet and sheet.AsString() else u"")
-        out += dim_records(doc, v, nm, rect)
+        out += dim_records(doc, v, u"{0} ({1})".format(v.Name, sheet), rect, purpose)
     return out
 
 

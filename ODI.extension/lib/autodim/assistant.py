@@ -52,6 +52,7 @@ PALETTE = {
         "equip": ("#EA580C", None), "skip": ("#BDBDBD", None),
         "limit": ("#DC2626", None), "crop": ("#9CA3AF", None), "value": ("#374151", None),
         "alt": ("#A8A29E", None), "hand_pick": ("#0EA5E9", "#330EA5E9"),
+        "far": ("#2563EB", "#222563EB"),
     },
     True: {
         "room": ("#00000000", "#10FFFFFF"), "circ": ("#00000000", "#3360A5FA"),
@@ -67,11 +68,12 @@ PALETTE = {
         "equip": ("#FB923C", None), "skip": ("#525252", None),
         "limit": ("#F87171", None), "crop": ("#6B7280", None), "value": ("#E5E7EB", None),
         "alt": ("#78716C", None), "hand_pick": ("#38BDF8", "#4438BDF8"),
+        "far": ("#60A5FA", "#2260A5FA"),
     },
 }
 LEGEND = [("ext", u"Exterior strings"), ("grid", u"Grid strings"), ("inner", u"Interior / CLEAR / callout"),
           ("item", u"Items to grid (centers)"), ("equip", u"Equipment edges"), ("dim_old", u"Existing dimensions"),
-          ("skip", u"Left out"), ("alt", u"Alternative (click to add)"), ("ok", u"Item located both ways"), ("warn", u"Item located one way"),
+          ("skip", u"Left out"), ("alt", u"Alternative (click to add)"), ("ok", u"Item located both ways"), ("far", u"Item located in another view"), ("warn", u"Item located one way"),
           ("bad", u"Item not located"), ("wall_datum", u"Datum wall"), ("circ", u"Circulation")]
 LAYER_BOX = {"base": "show_base", "emphasis": "show_emph", "purpose": "show_cover", "limits": "show_limits"}
 
@@ -196,7 +198,7 @@ class AssistantWindow(forms.WPFWindow):
             row.Orientation = Orientation.Horizontal
             row.Margin = Thickness(0, 1, 0, 1)
             sw = Rectangle()
-            sw.Width, sw.Height = 18, 4 if slot not in ("ok", "warn", "bad", "wall_datum", "circ") else 10
+            sw.Width, sw.Height = 18, 4 if slot not in ("ok", "far", "warn", "bad", "wall_datum", "circ") else 10
             st, fl = self._pal(slot)
             sw.Fill = _brush(fl or st)
             sw.Stroke = _brush(st)
@@ -218,6 +220,11 @@ class AssistantWindow(forms.WPFWindow):
         self.discard_btn.Click += self._on_discard
         self.missing_btn.Click += self._on_missing
         self.dimtype_combo.SelectionChanged += self._on_dimtype
+        self.others_chk.Checked += self._on_others
+        self.others_chk.Unchecked += self._on_others
+        self.open_view_btn.Click += self._open_other_view
+        self.copy_here_btn.Click += self._copy_here
+        self.far_pick = None          # (row) of the item picked that another view locates
         self.other_types_btn.Click += self._select_other_types
         self.types = None             # {"names", "chosen", "default", "usage", "doc"} of the last read
         self.unsure_btn.Click += self._on_unsure
@@ -434,15 +441,15 @@ class AssistantWindow(forms.WPFWindow):
         cov = self.cover_rows
         n = {"covered": 0, "partial": 0, "missing": 0}
         n.update(self.n_after)
-        for c in cov:
-            if c["status"] == "covered":
-                continue
+        far = [c for c in cov if c["status"] == "covered" and c.get("where")]
+        for c in [c for c in cov if c["status"] != "covered"] + far:
             li = ListBoxItem()
             row = StackPanel()
             row.Orientation = Orientation.Horizontal
             dot = Ellipse()
             dot.Width = dot.Height = 9
-            dot.Fill = _brush(self._pal("bad" if c["status"] == "missing" else "warn")[0])
+            dot.Fill = _brush(self._pal("bad" if c["status"] == "missing" else
+                                        ("warn" if c["status"] == "partial" else "far"))[0])
             dot.Margin = Thickness(0, 0, 6, 0)
             dot.VerticalAlignment = System.Windows.VerticalAlignment.Center
             tb = TextBlock()
@@ -461,8 +468,17 @@ class AssistantWindow(forms.WPFWindow):
                                    u"In the view now: located {3}, one way {4}, not located {5}.".format(
                                        n["covered"], n["partial"], n["missing"], now.get("covered", 0),
                                        now.get("partial", 0), now.get("missing", 0)))
+            if self.others_chk.IsChecked:
+                self.cover_sum.Text += (u"\n{0} of those located only through other views (blue; click one to "
+                                        u"open its view).".format(now.get("elsewhere", 0))
+                                        if now.get("elsewhere") else u"\nAll located in this view.")
+            else:
+                self.cover_sum.Text += u"\nThis view alone: other views not counted."
         else:
             self.cover_sum.Text = u"Nothing this plan type requires is in the view."
+        n_dims = len(self._far_sources()[1])
+        self.copy_here_btn.Visibility = Visibility.Visible if n_dims else Visibility.Collapsed
+        self.copy_here_btn.Content = u"Copy {0} dimension(s) and their tags here".format(n_dims)
         if snap.get("unsure"):
             self.cover_sum.Text += u" {0} element(s) of unknown discipline: set it below.".format(snap["unsure"])
         self.unsure_btn.Visibility = Visibility.Visible if snap.get("unsure") else Visibility.Collapsed
@@ -507,7 +523,8 @@ class AssistantWindow(forms.WPFWindow):
         labels = dict((k, l) for k, l, _b, _o in self.snap.get("rows", []))
         labels.update({"lean_doors": u"Doors in partitions", "lean_columns": u"Columns",
                        "lean_walls": u"Walls"})
-        self.cover_rows, self.n_now, self.n_after = S.coverage(self.snap, self.skip, self.add)
+        self.cover_rows, self.n_now, self.n_after = S.coverage(self.snap, self.skip, self.add,
+                                                               others=bool(self.others_chk.IsChecked))
         self.layers = S.build(self.snap, self.skip, labels=labels, cover_rows=self.cover_rows, add=self.add,
                               show_alts=bool(self.show_alts.IsChecked and self.show_plan.IsChecked))
         for layer in ("base", "emphasis", "purpose", "plan", "limits"):
@@ -1076,7 +1093,110 @@ class AssistantWindow(forms.WPFWindow):
             return
         c = [x for x in self.cover_rows if x["id"] == it.Tag] if self.mode != "tags" else \
             ([{"pt": self.tag_rows[it.Tag]}] if it.Tag in self.tag_rows else [])
+        self._show_far(c[0] if c and c[0].get("where") else None)
         self._select([it.Tag], c[0]["pt"] if c else None)     # Revit zooms to it; the preview stays
+
+    # ------------------------------------------------------------------ located in other views
+    def _on_others(self, sender, e):
+        if self.snap and self.mode != "tags":
+            self._show_far(None)
+            self.draw()
+            self._fill_right()
+
+    def _show_far(self, row):
+        """The Open view button for an item another view locates (first view when several)."""
+        self.far_pick = row
+        if row is None:
+            self.open_view_btn.Visibility = Visibility.Collapsed
+            return
+        name = row["where"][0][0]
+        self.open_view_btn.Content = u"Open {0}".format(name if len(name) <= 48 else name[:45] + u"...")
+        self.open_view_btn.ToolTip = u"Open the view, zoom to {0} and select the dimension{1}.".format(
+            row["label"], u"" if len(row["where"]) == 1 else
+            u" (also located in: " + u"; ".join(w[0] for w in row["where"][1:]) + u")")
+        self.open_view_btn.Visibility = Visibility.Visible
+
+    def _far_sources(self):
+        """What other views locate this view's items with, whether or not they count now: ({view id: [dimension
+        ids]}, all dimension ids, item ids)."""
+        rows, _a, _b = S.coverage(self.snap, self.skip, self.add, others=True) if self.snap else ([], 0, 0)
+        src, dims, items = {}, set(), set()
+        for r in rows:
+            for _nm, vid, dids in r.get("where") or []:
+                src.setdefault(vid, set()).update(dids)
+                dims.update(dids)
+                items.add(r["id"])
+        return dict((k, sorted(v)) for k, v in src.items()), dims, items
+
+    def _copy_here(self, sender, e):
+        sources, dims, items = self._far_sources()
+        if not dims:
+            return
+        if not forms.alert(u"Copy {0} dimension(s) from {1} other view(s) into this view, with the tags those views "
+                           u"have for its items? One undo.".format(len(dims), len(sources)),
+                           title=u"ODI Auto Dimension", yes=True, no=True):
+            return
+        vid = self.snap["view_id"]
+
+        def work(uidoc):
+            from Autodesk.Revit.DB import Transaction
+            from autodim import check as CK
+            from autodim import revit_io as IO
+            doc = uidoc.Document
+            view = doc.GetElement(IO.to_id(vid))
+            t = Transaction(doc, u"ODI Auto Dimension: copy from other views")
+            t.Start()
+            try:
+                out = CK.copy_from_views(doc, view, sources, items)
+                t.Commit()
+            except Exception:
+                t.RollBack()
+                raise
+            return out
+
+        def done(out):
+            nd, nt, notes = out
+            self.others_chk.IsChecked = False       # this view now stands on its own
+            self._status(u"Copied {0} dimension(s) and {1} tag(s) into this view (Ctrl+Z undoes it). "
+                         u"Run Clean Up to space them.".format(nd, nt))
+            if notes:
+                self.notes_text.Text = u"\n".join(notes)
+            self.refresh()
+        self._in_revit(u"Copying from other views...", work, done)
+
+    def _open_other_view(self, sender, e):
+        row = self.far_pick
+        if row is None:
+            return
+        _name, vid, dids = row["where"][0]
+        pt, iid = row["pt"], row["id"]
+
+        def work(uidoc):
+            from System.Collections.Generic import List
+            from Autodesk.Revit.DB import ElementId
+            from autodim import revit_io as IO
+            from autodim import cleanup as CU
+            doc = uidoc.Document
+            view = doc.GetElement(IO.to_id(vid))
+            if view is None:
+                raise Exception(u"That view is gone; Refresh.")
+            ids = [IO.to_id(i) for i in dids] + [IO.to_id(iid)]
+            box = CU.zoom_box(view, (pt[0], pt[1], pt[0], pt[1]))
+            for i in dids:                          # the zoom takes in the dimension too
+                d = doc.GetElement(IO.to_id(i))
+                bb = d.get_BoundingBox(view) if d is not None else None
+                if bb is not None:
+                    box = (min(box[0], bb.Min.X), min(box[1], bb.Min.Y), max(box[2], bb.Max.X), max(box[3], bb.Max.Y))
+            uidoc.ActiveView = view
+            if not CU.zoom_to(uidoc, view, box):
+                uidoc.ShowElements(List[ElementId](ids))
+            uidoc.Selection.SetElementIds(List[ElementId](ids))
+            return view.Name
+
+        def done(nm):
+            self._status(u"Opened {0}: the dimension and {1} are selected. Refresh here to read that view."
+                         .format(nm, row["label"]))
+        self._in_revit(u"Opening the view...", work, done)
 
     def _point_of(self, i):
         """Where an element is on the preview (coverage, marks, openings), or None."""

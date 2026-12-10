@@ -7,7 +7,10 @@ item and each direction, what locates it:
     ("dim", None)      a dimension in this view references the item, measured along that direction
     ("grid", name)     its center (center items) or one of its edges (edge items) sits on a grid / level line
                        running across that direction
-    ("view", name)     a dimension in an enlarged view of this plan that shows the item locates it
+    ("view", name, view id, dimension id)
+                       a dimension in a larger-scale plan of this level, on a sheet, that shows the item locates it
+                       (walls and doors: construction / enlarged plans; other items also furniture / equipment
+                       plans - the plans Auto Dimension leaves them to, lean.deferred)
     None               nothing: missing
 
 A dimension counts whoever placed it - the tool or a person - as long as one of its references is the item
@@ -35,11 +38,14 @@ class DimRec(object):
     """An existing linear dimension: the element ids it references and its direction. view / rect: for
     dimensions in another (enlarged) view, that view's name and its crop as a plan rect (None = whole view)."""
 
-    def __init__(self, ids, u, view=None, rect=None):
+    def __init__(self, ids, u, view=None, rect=None, vid=None, did=None, purpose=None):
         self.ids = frozenset(ids)
         self.u = PL.unit(u)
         self.view = view
         self.rect = rect
+        self.vid = vid              # the other view's id, to open it
+        self.did = did              # the dimension's id, to select it there
+        self.purpose = purpose      # rules.view_purpose of the other view
 
 
 def _inside(pt, rect):
@@ -76,9 +82,12 @@ def located(item, u, dims, grids=(), others=(), tol=1.0 / 256.0, ang=1e-3, edge_
             e = _edges_along(item, u)
             if e is not None and min(abs(e[0] - gp), abs(e[1] - gp)) <= edge_tol:
                 return ("grid", g.name)
+    wall_like = getattr(item, "kind", None) in ("wall", "opening")
     for d in others:
+        if wall_like and d.purpose not in (None, "construction", "enlarged"):
+            continue                # a furniture / equipment plan does not set out walls and doors
         if item.id in d.ids and PL.parallel(d.u, u, ang) and _inside(item.pt, d.rect):
-            return ("view", d.view)
+            return ("view", d.view, d.vid, d.did)
     return None
 
 

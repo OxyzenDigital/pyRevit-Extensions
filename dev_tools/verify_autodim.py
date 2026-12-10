@@ -369,7 +369,24 @@ check(st == {101: "covered", 102: "partial", 103: "covered", 104: "missing", 105
 r2 = [r for r in res if r.item.id == 102][0]
 check(len(r2.missing) == 1 and CV.direction_name(r2.missing[0]) == u"N-S", "a partial item names the direction still missing")
 check([r for r in res if r.item.id == 103][0].by == [("grid", u"2"), ("grid", u"B")], "an item on two grids needs no dimension")
-check([r for r in res if r.item.id == 105][0].by[0] == ("view", u"A-501"), "covered in the enlarged view that shows it")
+check([r for r in res if r.item.id == 105][0].by[0] == ("view", u"A-501", None, None), "covered in the enlarged view that shows it")
+# a furniture / equipment plan locates items, not walls or doors
+fw = CV.CItem(106, "partitions", (50, 30), [(1, 0)])
+fw.kind = "wall"
+fi = CV.CItem(107, "floor_sink", (50, 30), [(1, 0)])
+FP = [CV.DimRec([106, 107], (1, 0), u"FURN (A-112)", ((40, 25), (60, 40)), 9, 99, "furniture")]
+rf = dict((r.item.id, r) for r in CV.check([fw, fi], [], [], FP))
+check(rf[106].status == "missing" and rf[107].by[0] == ("view", u"FURN (A-112)", 9, 99),
+      "a furniture plan's dimension locates a fixture, not a wall")
+# the window's rows: where it is located, and this view alone
+from autodim import scene as SC
+snap_c = {"cov": {"items": [fi], "dims": [], "datums": [], "others": FP, "tol": 0.01, "pts": {107: (50, 30)}, "r": 1.0},
+          "planned": [], "alternates": []}
+rows_c, now_c, _ = SC.coverage(snap_c)
+check(rows_c[0]["where"] == [(u"FURN (A-112)", 9, [99])] and now_c.get("elsewhere") == 1 and u"A-112" in rows_c[0]["text"],
+      "a row says which view locates it")
+rows_c, now_c, _ = SC.coverage(snap_c, others=False)
+check(rows_c[0]["status"] == "missing" and not rows_c[0]["where"], "Count other views off: this view alone")
 check([r for r in res if r.item.id == 104][0].by == [None, None], "an enlarged view that doesn't show the item doesn't count")
 edge = CV.CItem(106, "grease_int", (30, 20), [(1, 0), (0, 1)], measure="edge")
 check(CV.check([edge], [], GC)[0].status == "missing", "an edge item on a grid line is not located by the grid")

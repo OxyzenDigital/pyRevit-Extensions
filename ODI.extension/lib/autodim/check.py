@@ -35,6 +35,9 @@ def run_check(doc, view, disc, tier, kind):
     """Read and check. Returns a dict: reqs, results, unsure, summary, grids (planner datums)."""
     reqs = R.requirements(disc, tier, kind)
     items, unsure = IO.read_required(doc, view, reqs, R, P.ITEM_KEY, P.FAMILY_ITEM)
+    req_by = dict((r.key, r) for r in reqs)
+    for it in items:                            # walls / doors count only from construction / enlarged plans
+        it.kind = getattr(req_by.get(it.req), "kind", None)
     datums = IO.read_datums(doc, view, IO.view_frame(view))
     results = CV.check(items, IO.dim_records(doc, view), datums, IO.enlarged_dim_records(doc, view),
                        R.RULESETS[disc].tol_ft)
@@ -322,6 +325,56 @@ def elevation_strings(doc, view, disc, data=None, write=False, skip=()):
     if failed:
         out.append(u"Could not place {0}: {1}".format(len(failed), u"; ".join(failed[:3])))
     return dims, out
+
+
+def copy_from_views(doc, view, sources, item_ids, tags=True):
+    """For a drawing that must stand on its own: copy into `view` the dimensions other views locate its items
+    with (sources {view id: [dimension ids]}), and - tags=True - those views' tags of anything this view shows
+    that is not tagged here yet (doors, rooms, fixtures..., not only the required items). Revit's view-to-view copy (same level, so no transform); call inside a transaction. Returns
+    (dimensions copied, tags copied, notes)."""
+    from System.Collections.Generic import List
+    from Autodesk.Revit.DB import (CopyPasteOptions, ElementId, ElementTransformUtils, FilteredElementCollector,
+                                   IndependentTag, Transform)
+    items = set(item_ids)
+    items.update(IO.eid(i) for i in FilteredElementCollector(doc, view.Id).WhereElementIsNotElementType()
+                 .ToElementIds())
+    tagged_here = set()
+    for g in FilteredElementCollector(doc, view.Id).OfClass(IndependentTag):
+        try:
+            tagged_here.update(IO.eid(i) for i in g.GetTaggedLocalElementIds())
+        except Exception:
+            continue
+    n_dim, n_tag, notes = 0, 0, []
+    for vid, dids in sorted(sources.items()):
+        src = doc.GetElement(IO.to_id(vid))
+        if src is None:
+            continue
+        ids = [IO.to_id(i) for i in sorted(set(dids))]
+        tag_ids = []
+        if tags:
+            for g in FilteredElementCollector(doc, src.Id).OfClass(IndependentTag):
+                try:
+                    hosts = set(IO.eid(i) for i in g.GetTaggedLocalElementIds())
+                except Exception:
+                    continue
+                if hosts & items and not hosts & tagged_here:
+                    tag_ids.append(g.Id)
+                    tagged_here.update(hosts)
+        for group, is_tag in ((ids, False), (tag_ids, True)):
+            if not group:
+                continue
+            try:
+                got = ElementTransformUtils.CopyElements(src, List[ElementId](group), view, Transform.Identity,
+                                                         CopyPasteOptions())
+            except Exception as ex:
+                notes.append(u"{0}: {1} could not be copied ({2})".format(
+                    src.Name, u"tags" if is_tag else u"dimensions", ex))
+                continue
+            if is_tag:
+                n_tag += got.Count
+            else:
+                n_dim += got.Count
+    return n_dim, n_tag, notes
 
 
 ELEV_KINDS = {"elev_levels": "exterior", "elev_overall": "exterior", "elev_openings": "interior",
