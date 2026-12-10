@@ -683,6 +683,47 @@ def model_obstacles(doc, view):
     return out
 
 
+def dim_texts(d, scale):
+    """A linear dimension's segment texts as textfit.Texts: ([(Text, segment, up, h, z)], line box) or None.
+    Revit reads text left to right, or bottom to top: its "up" is fixed by the line's direction, and TextPosition
+    is the text's foot in that frame, whichever side of the line the text sits on."""
+    from autodim import textfit as TF
+    try:
+        crv = d.Curve
+    except Exception:
+        return None
+    if not isinstance(crv, Line):
+        return None
+    u = crv.Direction.Normalize()
+    segs = [d.Segments.get_Item(i) for i in range(d.NumberOfSegments)] if d.NumberOfSegments > 1 else [d]
+    h, g = _dim_text_size(d, scale)
+    out, ends = [], []
+    for i, s in enumerate(segs):
+        v, o, tp = s.Value, s.Origin, s.TextPosition
+        if v is None or o is None or tp is None:
+            continue
+        ends += [o - u.Multiply(v / 2.0), o + u.Multiply(v / 2.0)]
+        ur = u if (u.X > 1e-6 or (abs(u.X) <= 1e-6 and u.Y > 0)) else u.Negate()
+        up = XYZ(-ur.Y, ur.X, 0)
+        c = tp + up.Multiply(h / 2.0)
+        side = XYZ(-u.Y, u.X, 0)
+        if (c - o).DotProduct(side) < 0:
+            side = side.Negate()
+        note = _seg_below(s)
+        w = 0.62 * h * max(len(_seg_text(s)), len(note), 1)
+        a = (c - o).DotProduct(u)
+        t = TF.Text((eid(d.Id), i), (c.X, c.Y), (u.X, u.Y), (side.X, side.Y), w, h,
+                    (c - o).DotProduct(side), (-v / 2.0 - a, v / 2.0 - a),
+                    2 if len(segs) == 1 else (-1 if i == 0 else (1 if i == len(segs) - 1 else 0)), eid(d.Id),
+                    below=2.0 * h if note else 0.0, down=(-up.X, -up.Y))
+        out.append((t, s, up, h, tp.Z))
+    line = None
+    if ends:
+        xs = sorted(ends, key=lambda p: p.DotProduct(u))
+        line = TF.line_box((xs[0].X, xs[0].Y), (xs[-1].X, xs[-1].Y), 0.02 * h)
+    return out, line
+
+
 def arrange_text(doc, view, new_dims, gap_in=1.0 / 32, write=True):
     """Move the text of the new dimensions off other text, tags and dimension lines in the view, and where a
     spot allows it off walls, fixtures and door swings too (textfit). Existing dimensions and annotations stay put
@@ -706,45 +747,18 @@ def arrange_text(doc, view, new_dims, gap_in=1.0 / 32, write=True):
             if bb is not None:
                 obstacles.append((bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y))
     for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
-        try:
-            crv = d.Curve
-        except Exception:
+        got = dim_texts(d, scale)
+        if got is None:
             continue
-        if not isinstance(crv, Line):
-            continue
-        u = crv.Direction.Normalize()
-        segs = [d.Segments.get_Item(i) for i in range(d.NumberOfSegments)] if d.NumberOfSegments > 1 else [d]
-        h, g = _dim_text_size(d, scale)
         new = eid(d.Id) in new_ids
-        ends = []
-        for i, s in enumerate(segs):
-            v, o, tp = s.Value, s.Origin, s.TextPosition
-            if v is None or o is None or tp is None:
-                continue
-            ends += [o - u.Multiply(v / 2.0), o + u.Multiply(v / 2.0)]
-            # Revit reads text left to right, or bottom to top: its "up" is fixed by the line's direction, and
-            # TextPosition is the text's foot in that frame, whichever side of the line the text sits on
-            ur = u if (u.X > 1e-6 or (abs(u.X) <= 1e-6 and u.Y > 0)) else u.Negate()
-            up = XYZ(-ur.Y, ur.X, 0)
-            c = tp + up.Multiply(h / 2.0)
-            side = XYZ(-u.Y, u.X, 0)
-            if (c - o).DotProduct(side) < 0:
-                side = side.Negate()
-            note = _seg_below(s)
-            w = 0.62 * h * max(len(_seg_text(s)), len(note), 1)
-            a = (c - o).DotProduct(u)
-            t = TF.Text((eid(d.Id), i), (c.X, c.Y), (u.X, u.Y), (side.X, side.Y), w, h,
-                        (c - o).DotProduct(side), (-v / 2.0 - a, v / 2.0 - a),
-                        2 if len(segs) == 1 else (-1 if i == 0 else (1 if i == len(segs) - 1 else 0)), eid(d.Id),
-                        below=2.0 * h if note else 0.0, down=(-up.X, -up.Y))
+        for t, s, up, h, z in got[0]:
             if new and s.IsTextPositionAdjustable():
                 texts.append(t)
-                where[t.key] = (s, up, h, tp.Z)
+                where[t.key] = (s, up, h, z)
             else:
                 obstacles.append(t.box())
-        if ends:
-            xs = sorted(ends, key=lambda p: p.DotProduct(u))
-            obstacles.append((TF.line_box((xs[0].X, xs[0].Y), (xs[-1].X, xs[-1].Y), 0.02 * h), eid(d.Id)))
+        if got[1] is not None:
+            obstacles.append((got[1], eid(d.Id)))
     rep = {}
     moved, stuck = TF.arrange(texts, obstacles, gap_in / 12.0 * scale, soft=model_obstacles(doc, view), report=rep)
     LAST_TEXT["on_model"] = len(rep.get("on_model", ()))

@@ -366,3 +366,23 @@ Fixed after the first Apply:
 - An element counts as aligned only with one of the same room and at least its importance.
 - Running again adds nothing already covered: a TYP. dimension locates every instance of that type, and an
   "n @" segment the elements of its category between its ends (`given_dims`).
+
+## 13. Clean Up Annotations (2026-12-10)
+
+A button of its own (Documentation panel) for any plan, section, elevation or detail view: dimensions, tags and
+text notes free of each other and at legible distances. `tidy.py` is the logic (pure, tested offline), `tidy_io.py`
+reads and writes Revit, `cleanup.py` is the preview window.
+
+| Pass | What moves | How |
+|---|---|---|
+| 1. Strings apart | parallel linear dimensions over a common stretch | stacked out from what they measure (the side their references lie on), nearest stays, each next one at least the spacing (3/8" on paper; 1/4" or 1/2" in the window) beyond; only the line moves |
+| 2. Dimension text | every unpinned dimension's segment text | `textfit`, as in section 11: clear of text and lines, of walls and fixtures where a spot allows |
+| 3. Tags and notes | tags, room / area / space tags, keynotes, generic annotations, text notes | if on a line, text or another annotation: the nearest clear spot, ring by ring (1/16" steps, up to 1"); if only on a wall or fixture: moved only within 3/16"; a tag moved more than 3/8" gets a leader |
+
+Pinned elements never move. With elements selected, "Only the selected elements" moves only those. A tag with a
+leader is measured by its head (the leader switched off in a transaction that is rolled back). The preview draws
+before (dashed) and after for every move and counts overlaps before and after; Apply is one transaction.
+
+Blank project: three strings 0.3' and 0.2' apart and a note on a line: strings end exactly 3/8" apart on paper,
+overlaps 9 -> 0, a second run moves nothing. W/C plan (preview only): 25 strings, overlaps 6 -> 0, 2 strings
+moved apart, 9 texts moved; 6 texts stay on a wall or fixture for want of a clear spot.

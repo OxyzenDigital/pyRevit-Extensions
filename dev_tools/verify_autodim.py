@@ -804,6 +804,33 @@ mv8, st8 = TF.arrange([t8], [(3.0, 2.2, 7.0, 3.0)], soft=[(-50.0, -50.0, 50.0, 5
 check(not st8 and rep8["on_model"] == ["h"] and not TF.overlap(t8.box(mv8.get("h", t8.c)), (3.0, 2.2, 7.0, 3.0)),
       "with no spot clear of the model, text still keeps clear of other text and says it sits on the model")
 
+# --- clean up annotations (tidy) -------------------------------------------------------------------------------
+from autodim import tidy as TD
+# three horizontal strings over the same stretch, elements below (side -1), 0.1 and 0.3 apart; spacing 1.0
+sa = TD.Str("a", (1.0, 0.0), 1.0, 0.0, 10.0, side=-1)
+sb = TD.Str("b", (1.0, 0.0), 1.1, 2.0, 8.0, side=-1)
+sc = TD.Str("c", (-1.0, 0.0), -1.4, -9.0, -3.0, side=1)     # drawn the other way: n points down, elements below
+sd = TD.Str("d", (1.0, 0.0), 1.2, 20.0, 30.0, side=-1)      # another stretch: stays
+sh = TD.respace([sa, sb, sc, sd], 1.0)
+check("a" not in sh and abs(sh.get("b", 0) - 0.9) < 1e-6 and abs(sh.get("c", 0) - (-1.6)) < 1e-6 and "d" not in sh,
+      "parallel strings over a common stretch are stacked a spacing apart, outward from what they measure")
+sp = TD.Str("p", (1.0, 0.0), 1.05, 0.0, 10.0, side=-1, movable=False)
+sh2 = TD.respace([TD.Str("z", (1.0, 0.0), 0.9, 0.0, 10.0, side=-1, movable=False), sp], 1.0)
+check(not sh2, "a pinned string never moves")
+sh3 = TD.respace([TD.Str("p", (1.0, 0.0), 1.0, 0.0, 10.0, side=-1, movable=False),
+                  TD.Str("q", (1.0, 0.0), 1.2, 0.0, 10.0, side=-1)], 1.0)
+check(abs(sh3.get("q", 0) - 0.8) < 1e-6 and "p" not in sh3, "a string next to a pinned one moves out from it")
+# a tag on a dimension line moves to the nearest clear spot; one clear of everything stays
+s1 = TD.Str("s", (1.0, 0.0), 0.0, 0.0, 10.0, side=-1, h=0.5)
+tag = TD.Annot(7, (4.0, -0.3, 6.0, 0.3))
+free = TD.Annot(8, (4.0, 5.0, 6.0, 5.6))
+r = TD.plan([s1], [tag, free], spacing=1.0, gap=0.05, step=0.25, reach=3.0, soft_reach=0.5)
+nb = TD._move_box(tag.box, r["annots"].get(7, (0, 0)))
+check(7 in r["annots"] and 8 not in r["annots"] and not TF.overlap(nb, s1.line_box(), 0.05) and r["after"] < r["before"],
+      "a tag on a dimension line moves to the nearest clear spot; one in the clear stays")
+r2 = TD.plan([s1], [tag], spacing=1.0, gap=0.05, step=0.25, reach=3.0, only={8})
+check(not r2["annots"], "with a selection, only the selected move")
+
 # --- restroom plans ----------------------------------------------------------------------------------------------
 check(R.view_purpose(False, u"ENLARGED PLAN - W/C") == R.RESTROOM and
       R.view_purpose(False, u"ENLARGED EQUIPMENT PLAN - LEVEL 01 - WC") == R.FURNITURE and
