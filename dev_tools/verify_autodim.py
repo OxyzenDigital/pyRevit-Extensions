@@ -1192,5 +1192,74 @@ r3 = TD.plan([], [tm], gap=0.0625, step=0.05, reach=1.5, marks=[((4.8, 4.8, 6.2,
 b3 = TD._move_box(tm.box, r3["annots"].get("t3", (0, 0)))
 check("t3" in r3["annots"] and not TF2.overlap(b3, (4.8, 4.8, 6.2, 5.8)), "a tag on an elevation marker moves off it")
 
+# Clean Up: an inner segment's text on a crossing string steps past its witness lines
+from autodim import textfit as TF3
+tx = TF3.Text(("v", 1), (0.0, 5.0), (0.0, 1.0), (-1.0, 0.0), 0.6, 0.2, 0.15, (-0.05, 0.05), end=0, owner="v")
+cross = (-30.0, 4.97, 30.0, 5.03)                     # a horizontal string's line through the text
+mv, st = TF3.arrange([tx], [(cross, "h")], 0.05)
+nb = tx.box(mv.get(("v", 1), tx.c))
+check(("v", 1) not in st and not TF3.overlap(nb, cross) and abs(nb[0] - tx.box()[0]) < 0.31,
+      "a tiny inner segment's text on a crossing line steps past its witness line, on the same side")
+
+# Wall end conditions: free ends located along the wall's run
+from autodim import planner as PLW
+def _pw(i, p0, p1, w, o=None, ends=None):
+    d = (p1[0] - p0[0], p1[1] - p0[1])
+    L = (d[0] ** 2 + d[1] ** 2) ** 0.5
+    nn = (-d[1] / L, d[0] / L) if o is None else o
+    mid = ((p0[0] + p1[0]) / 2.0) * nn[0] + ((p0[1] + p1[1]) / 2.0) * nn[1]
+    faces = {"ext": mid + w / 2.0, "int": mid - w / 2.0, "core_ext": mid + w / 2.0, "core_int": mid - w / 2.0}
+    return PLW.PWall(i, p0, p1, nn, faces, w, ends=ends)
+ext = _pw("ext", (40.0, -11.56), (70.0, -11.56), 0.64)                 # exterior wall under the WC
+top = _pw("top", (56.3, -3.33), (65.1, -3.33), 0.54)                   # partition above
+part = _pw("part", (56.31, -11.56), (56.31, -2.85), 0.54)              # partition on the left
+t1 = _pw("t1", (56.6, -11.24), (56.6, -7.45), 0.04, ends={"end0": -11.24, "end1": -7.45})   # tile, stops at door
+t2 = _pw("t2", (56.6, -4.12), (56.6, -3.58), 0.04, ends={"end0": -4.12, "end1": -3.58})     # tile, past the door
+fl = _pw("fl", (56.63, -11.22), (64.88, -11.22), 0.04)                 # tile on the floor-side wall
+check(PLW.free_end(t1, "end1", [ext, top, part, t1, t2, fl]) and not PLW.free_end(t1, "end0", [ext, top, part, t1, t2, fl])
+      and not PLW.free_end(t2, "end1", [ext, top, part, t1, t2, fl]),
+      "a wall end is free unless it sits in or against another wall (joined or not)")
+wd = PLW.wall_ends([ext, top, part, t1, t2, fl], "k")
+mine = [d for d in wd if any(r[1] in ("t1", "t2") for r in d.refs)]
+check(len(mine) == 1 and [r[1] for r in mine[0].refs] == ["fl", "t1", "t2", "top"]
+      and mine[0].refs[1][2] == "end1" and mine[0].refs[2][2] == "end0",
+      "an opening between two collinear walls: wall across behind, both free ends, wall across beyond")
+check(abs(mine[0].a[0] - mine[0].b[0]) < 1e-9 and mine[0].a[0] > 56.6,
+      "the end string runs along the wall, on the side the walls across reach into")
+stub = _pw("stub", (10.0, 0.0), (10.0, 6.0), 0.4, ends={"end0": 0.0, "end1": 6.0})
+base = _pw("base", (0.0, -0.2), (20.0, -0.2), 0.4)
+sd = PLW.wall_ends([stub, base], "k")
+check(len(sd) == 1 and [r[1] for r in sd[0].refs] == ["base", "stub"], "a stub wall: from the wall it starts on to its end")
+check(PLW.wall_ends([base, _pw("b2", (0.0, 10.0), (20.0, 10.0), 0.4)], "k") == [], "walls with no end faces read: nothing")
+
+# Wall end conditions: door / window / curtain wall openings on the line, curtain walls stop ends
+pa = _pw("pa", (10.0, 0.0), (10.0, 20.0), 0.4)                       # interior partition, wall to wall
+bot = _pw("bot", (0.0, -0.2), (20.0, -0.2), 0.4)
+topw = _pw("topw", (0.0, 20.2), (20.0, 20.2), 0.4)
+dr = PLW.Opening("d1", "pa", (10.0, 8.0), 3.0, (0.0, 1.0))
+od = PLW.wall_ends([pa, bot, topw], "k", ops=[dr])
+check(len(od) == 1 and [r[1] for r in od[0].refs] == ["bot", "d1", "d1", "topw"]
+      and abs(od[0].refs[1][3] - 6.5) < 1e-9 and abs(od[0].refs[2][3] - 9.5) < 1e-9,
+      "a door in a partition: wall across, both jambs, wall across")
+extw = _pw("extw", (0.0, 30.0), (0.0, 50.0), 0.6); extw.exterior = True
+check(PLW.wall_ends([extw], "k", ops=[PLW.Opening("d2", "extw", (0.0, 40.0), 3.0, (0.0, 1.0))]) == [],
+      "openings in exterior walls are left to the exterior strings")
+cw = _pw("cw", (56.29, -1.64), (56.29, 26.07), 0.08); cw.curtain = True
+pan = _pw("pan", (56.29, -2.85), (56.29, -1.64), 0.42, ends={"end1": -1.64})
+check(not PLW.free_end(pan, "end1", [pan, cw]), "a wall ending on a curtain wall is not a free end")
+cd = [PLW.Opening("c%d" % k, "cw", (56.29, 1.0 + 2.5 * k), 2.4, (0.0, 1.0), curtain=True) for k in range(3)]
+low = _pw("low", (50.0, -3.0), (60.0, -3.0), 0.4)
+hi_ = _pw("hi_", (50.0, 27.0), (60.0, 27.0), 0.4)
+cs = PLW.wall_ends([pan, cw, low, hi_], "k", ops=cd)
+check(len(cs) == 1 and len(cs[0].refs) == 8 and cs[0].refs[0][1] == "low" and cs[0].refs[-1][1] == "hi_",
+      "curtain wall doors: every panel edge on one string, from the wall across to the wall across")
+
+mid_ = _pw("mid_", (0.0, 10.0), (20.0, 10.0), 0.4)                    # a wall across the partition's line
+d_lo = PLW.Opening("dlo", "pa", (10.0, 4.0), 3.0, (0.0, 1.0))
+d_hi = PLW.Opening("dhi", "pa", (10.0, 15.0), 3.0, (0.0, 1.0))
+bd = PLW.wall_ends([pa, bot, topw, mid_], "k", ops=[d_lo, d_hi])
+check(sorted([[r[1] for r in d.refs] for d in bd]) == [["bot", "dlo", "dlo", "mid_"], ["mid_", "dhi", "dhi", "topw"]],
+      "a wall across the line splits it into bays: a string per bay, none through a wall")
+
 print("{0} failure(s)".format(len(FAILS)))
 sys.exit(1 if FAILS else 0)

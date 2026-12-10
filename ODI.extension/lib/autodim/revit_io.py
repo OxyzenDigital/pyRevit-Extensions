@@ -1025,9 +1025,50 @@ def _type_name(wt):
     return p.AsString() if p else str(eid(wt.Id))
 
 
+def _end_faces(w, p0, p1, near_ft=0.15):
+    """A straight wall's end faces: {"end0" / "end1": (position along its canonical run direction, Reference)}
+    for each end of its location line that has a planar face across the run there (a free or butt end)."""
+    from Autodesk.Revit.DB import Options, Solid, GeometryInstance
+    d = (p1[0] - p0[0], p1[1] - p0[1])
+    L = (d[0] ** 2 + d[1] ** 2) ** 0.5
+    if L < 1e-6:
+        return {}
+    u = PL.canon((d[0] / L, d[1] / L))
+    t0, t1 = p0[0] * u[0] + p0[1] * u[1], p1[0] * u[0] + p1[1] * u[1]
+    opt = Options()
+    opt.ComputeReferences = True
+    try:
+        geo = w.get_Geometry(opt)
+    except Exception:
+        return {}
+    found = {}
+
+    def walk(g):
+        for o in g:
+            if isinstance(o, GeometryInstance):
+                walk(o.GetInstanceGeometry())
+            elif isinstance(o, Solid):
+                for f in o.Faces:
+                    if not isinstance(f, PlanarFace) or f.Reference is None:
+                        continue
+                    nv = f.FaceNormal
+                    if abs(nv.X * u[0] + nv.Y * u[1]) < 0.999:
+                        continue
+                    pos = f.Origin.X * u[0] + f.Origin.Y * u[1]
+                    for k, t in (("end0", t0), ("end1", t1)):
+                        if abs(pos - t) <= near_ft and (k not in found or abs(pos - t) < abs(found[k][0] - t)):
+                            found[k] = (pos, f.Reference)
+    try:
+        walk(geo)
+    except Exception:
+        return {}
+    return found
+
+
 def read_walls(doc, view, z, datum_param=None):
     """Straight basic walls in the view -> (PWalls, {(wall id, face name): Reference}, notes).
-    Face names: "ext", "int" (finish faces), "core_ext", "core_int" (core boundary faces).
+    Face names: "ext", "int" (finish faces), "core_ext", "core_int" (core boundary faces), "end0" / "end1" (the
+    end faces, where Revit has one at that end of the location line).
     Must run inside a transaction (the per-type check makes a throw-away dimension)."""
     pwalls, refs, notes = [], {}, []
     checked, noted = {}, set()
@@ -1083,9 +1124,13 @@ def read_walls(doc, view, z, datum_param=None):
         p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
         prm = w.get_Parameter(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT)
         structural = bool(prm and prm.AsInteger() == 1)
+        ends = {}
+        for k, (pos, ref) in _end_faces(w, (p0.X, p0.Y), (p1.X, p1.Y)).items():
+            ends[k] = pos
+            refs[(wid, k)] = ref
         pwalls.append(PL.PWall(wid, (p0.X, p0.Y), (p1.X, p1.Y), o, faces, w.Width,
                                exterior=(wt.Function == WallFunction.Exterior), structural=structural,
-                               datum=_yes(w, datum_param), phase=wall_phase(w, view)))
+                               datum=_yes(w, datum_param), phase=wall_phase(w, view), ends=ends))
     if curved:
         notes.append(u"curved walls skipped: {0}".format(curved))
     return pwalls, refs, notes
@@ -1150,6 +1195,79 @@ def read_openings(doc, view, wall_ids):
                     break
             tr = inst.GetTransform()
             op = PL.Opening(eid(inst.Id), eid(host.Id), (p.X, p.Y), width, (tr.BasisX.X, tr.BasisX.Y))
+            out.append(op)
+            by_id[op.id] = inst
+    return out, by_id
+
+
+def read_curtain_walls(doc, view):
+    """Straight curtain walls in the view as planner PWalls (curtain = True): they stop other walls' ends and
+    carry the doors and panels set in them; their faces are not measured to."""
+    out = []
+    for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+        try:
+            if w.WallType.Kind != WallKind.Curtain:
+                continue
+            c = w.Location.Curve
+            if not isinstance(c, Line):
+                continue
+        except Exception:
+            continue
+        p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
+        o = (w.Orientation.X, w.Orientation.Y)
+        mid = ((p0.X + p1.X) / 2.0) * o[0] + ((p0.Y + p1.Y) / 2.0) * o[1]
+        half = w.Width / 2.0
+        faces = {"ext": mid + half, "int": mid - half, "core_ext": mid + half, "core_int": mid - half}
+        pw = PL.PWall(eid(w.Id), (p0.X, p0.Y), (p1.X, p1.Y), o, faces, w.Width, phase=wall_phase(w, view))
+        pw.curtain = True
+        out.append(pw)
+    return out
+
+
+def read_wall_openings(doc, view):
+    """Every door and window in the view with a wall host -> (Openings, {id: instance}): those with a location
+    point by their width, doors and panels set in a curtain wall by their extent along the wall."""
+    out, by_id = [], {}
+    for bic in (BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows):
+        for inst in (FilteredElementCollector(doc, view.Id).OfCategory(bic)
+                     .WhereElementIsNotElementType().OfClass(FamilyInstance)):
+            host = inst.Host
+            if host is None or not isinstance(host, Wall):
+                continue
+            try:
+                curtain = host.WallType.Kind == WallKind.Curtain
+                hc = host.Location.Curve
+                if not isinstance(hc, Line):
+                    continue
+            except Exception:
+                continue
+            d = hc.Direction
+            dv = (d.X, d.Y)
+            if isinstance(inst.Location, LocationPoint) and not curtain:
+                p = inst.Location.Point
+                width = 0.0
+                for bip in (BuiltInParameter.DOOR_WIDTH, BuiltInParameter.WINDOW_WIDTH,
+                            BuiltInParameter.FAMILY_WIDTH_PARAM, BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM):
+                    prm = inst.Symbol.get_Parameter(bip) or inst.get_Parameter(bip)
+                    if prm and prm.HasValue and prm.AsDouble() > 0:
+                        width = prm.AsDouble()
+                        break
+                tr = inst.GetTransform()
+                op = PL.Opening(eid(inst.Id), eid(host.Id), (p.X, p.Y), width, (tr.BasisX.X, tr.BasisX.Y))
+            else:
+                # a door / panel in a curtain wall: centred on its origin, as wide as its panel (its box takes in
+                # the swing and runs into the next panel)
+                org = inst.GetTransform().Origin
+                width = 0.0
+                for bip in (BuiltInParameter.CURTAIN_WALL_PANELS_WIDTH, BuiltInParameter.DOOR_WIDTH,
+                            BuiltInParameter.FAMILY_WIDTH_PARAM):
+                    prm = inst.get_Parameter(bip) or inst.Symbol.get_Parameter(bip)
+                    if prm and prm.HasValue and prm.AsDouble() > 0:
+                        width = prm.AsDouble()
+                        break
+                if width <= 0:
+                    continue
+                op = PL.Opening(eid(inst.Id), eid(host.Id), (org.X, org.Y), width, dv, curtain=True)
             out.append(op)
             by_id[op.id] = inst
     return out, by_id

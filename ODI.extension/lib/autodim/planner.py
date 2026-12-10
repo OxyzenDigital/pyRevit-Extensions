@@ -360,12 +360,13 @@ class FWall(object):
 class Opening(object):
     """A door / window in an exterior wall: center point and width along the wall."""
 
-    def __init__(self, oid, host, pt, width, bx=(1.0, 0.0)):
+    def __init__(self, oid, host, pt, width, bx=(1.0, 0.0), curtain=False):
         self.id = oid
         self.host = host
         self.pt = pt
         self.width = width
         self.bx = unit(bx)   # family X axis: the family's Left reference is on its -X side
+        self.curtain = curtain  # a door / panel set in a curtain wall
 
 
 def same_dir(a, b, tol=1e-3):
@@ -560,8 +561,11 @@ class PWall(object):
     """Any straight wall in plan. faces: {name: position along o} for "ext" / "int" (finish faces) and
     "core_ext" / "core_int" (core boundary faces). o: exterior side (Revit Orientation)."""
 
-    def __init__(self, wid, p0, p1, o, faces, width, exterior=False, structural=False, datum=False, phase="new"):
+    def __init__(self, wid, p0, p1, o, faces, width, exterior=False, structural=False, datum=False, phase="new",
+                 ends=None):
         self.id = wid
+        self.ends = dict(ends or {})    # {"end0" / "end1": position of that end face along dir} where Revit has one
+        self.curtain = False            # a curtain wall: stops other walls' ends and carries openings; no face refs
         self.phase = phase          # in the view's phase: "new", "existing" (to remain) or "demolished"
         self.p0 = p0
         self.p1 = p1
@@ -751,6 +755,128 @@ def interior(walls, rule_key, mode="corner", fams=(), bounds=None, tol=1.0 / 256
             if len(row) < 2:
                 continue
             dims.append(Dim(rule_key, [r[1] for r in row], at(row[0][0], n, t, u), at(row[-1][0], n, t, u)))
+    return dims
+
+
+def _mid_n(w, n):
+    """The wall's centre line position along n."""
+    return dot(((w.p0[0] + w.p1[0]) / 2.0, (w.p0[1] + w.p1[1]) / 2.0), n)
+
+
+def free_end(w, k, walls, tol=1.0 / 12.0):
+    """Is end k ("end0" / "end1") of wall w free - not inside or against another wall's body (joined or not: a
+    tile finish wall stopping on a partition is not free)?"""
+    p = w.p0 if k == "end0" else w.p1
+    for o in walls:
+        if o.id == w.id:
+            continue
+        on = canon(normal(o.dir))
+        lo, hi = o.span(o.dir)
+        t, m = dot(p, o.dir), dot(p, on)
+        if parallel(o.dir, w.dir, 1e-3) and abs(m - _mid_n(o, on)) > (o.width + w.width) / 4.0:
+            continue        # running alongside (a finish on a partition): does not stop the end
+        if lo - w.width / 2.0 - tol <= t <= hi + w.width / 2.0 + tol and                 abs(m - _mid_n(o, on)) <= o.width / 2.0 + w.width / 2.0 + tol:
+            return False
+    return True
+
+
+def wall_ends(walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0, min_seg_ft=1.0 / 24.0, ops=()):
+    """Wall end conditions: where a wall stops short of other walls (a stub, a finish wall at a door opening, a
+    partition ending in a room), or has doors, windows or curtain wall openings in it, a string along its run
+    locates them - from the face of the nearest wall across its line behind the first, through every free end
+    and both edges of every opening on that line, to the nearest wall across it beyond. Collinear walls share
+    one string (two ends at an opening read as the opening). Exterior walls' openings are left to the exterior
+    strings. The string runs off_ft off the wall, on the side the walls across it reach into. ops: Openings
+    (host = wall id). Returns dims."""
+    dims = []
+    groups = []
+    for w in walls:
+        if w.phase == "demolished":
+            continue
+        n = canon(normal(w.dir))
+        hit = None
+        for g in groups:
+            # one line: collinear walls, and walls whose faces touch (a tile finish on its partition)
+            if parallel(g["u"], w.dir, 1e-3) and any(
+                    abs(_mid_n(w, g["n"]) - _mid_n(x, g["n"])) <= (w.width + x.width) / 2.0 + tol for x in g["walls"]):
+                hit = g
+                break
+        if hit is None:
+            groups.append({"u": w.dir, "n": n, "walls": [w]})
+        else:
+            hit["walls"].append(w)
+    for g in groups:
+        ms = [(_mid_n(x, g["n"]) - x.width / 2.0, _mid_n(x, g["n"]) + x.width / 2.0) for x in g["walls"]]
+        g["lo"], g["hi"] = min(a for a, _b in ms), max(b for _a, b in ms)
+        g["m"], g["w"] = (g["lo"] + g["hi"]) / 2.0, g["hi"] - g["lo"]
+    for g in groups:
+        u, n, m = g["u"], g["n"], g["m"]
+        ends = []
+        for w in g["walls"]:
+            sgn = 1.0 if dot(w.dir, u) > 0 else -1.0
+            for k in ("end0", "end1"):
+                if k in w.ends and free_end(w, k, walls):
+                    ends.append((w.ends[k] * sgn, ("wall", w.id, k)))
+        hosts = set(w.id for w in g["walls"])
+        if not any(w.exterior for w in g["walls"]):
+            nv = (u[0], u[1])
+            for op in ops:
+                if op.host not in hosts or op.width <= 0:
+                    continue
+                c = dot(op.pt, u)
+                lo, hi = ("L", "R") if dot(op.bx, u) >= 0 else ("R", "L")
+                ends.append((c - op.width / 2.0, ("open", op.id, lo, c - op.width / 2.0, nv)))
+                ends.append((c + op.width / 2.0, ("open", op.id, hi, c + op.width / 2.0, nv)))
+        if not ends:
+            continue
+        ends.sort(key=lambda e: e[0])
+        across = []
+        reach = 0.0
+        for o in walls:
+            if o.phase == "demolished" or o.curtain or not parallel(o.dir, n, 1e-3):
+                continue
+            lo, hi = o.span(n)
+            if not (lo - g["w"] / 2.0 - 1.0 / 12.0 <= m <= hi + g["w"] / 2.0 + 1.0 / 12.0):
+                continue
+            across.append(o)
+            reach += (hi - m) - (m - lo)            # > 0: the walls across reach toward +n
+        # bays: the stretches of the line between walls across it; each bay's ends and openings get their own
+        # string, from the wall across behind them to the wall across beyond (a string never runs through a wall)
+        walls_across = []
+        for o in across:
+            lo_name, lo_pos = o.facing(u, -1, "finish")     # its face looking toward -u
+            hi_name, hi_pos = o.facing(u, 1, "finish")      # ... toward +u
+            walls_across.append((lo_pos, hi_pos, ("wall", o.id, lo_name), ("wall", o.id, hi_name)))
+        bays = {}
+        for e in ends:
+            before = after = None
+            for lo_pos, hi_pos, lo_ref, hi_ref in walls_across:
+                if hi_pos < e[0] - tol and (before is None or hi_pos > before[0]):
+                    before = (hi_pos, hi_ref)
+                if lo_pos > e[0] + tol and (after is None or lo_pos < after[0]):
+                    after = (lo_pos, lo_ref)
+            key = (round(before[0], 4) if before else None, round(after[0], 4) if after else None)
+            bays.setdefault(key, [before, after, []])[2].append(e)
+        side = 1.0 if reach >= 0 else -1.0
+        line = m + side * (g["w"] / 2.0 + off_ft)
+        if bounds is not None:
+            lo_n, hi_n = _t_range(bounds, n)
+            if not (lo_n < line < hi_n):
+                line = m - side * (g["w"] / 2.0 + off_ft)
+                if not (lo_n < line < hi_n):
+                    continue
+        for key in sorted(bays, key=lambda k: min(e[0] for e in bays[k][2])):
+            before, after, es = bays[key]
+            row = ([before] if before else []) + sorted(es, key=lambda e: e[0]) + ([after] if after else [])
+            clean = []
+            for r in row:
+                if clean and r[0] - clean[-1][0] < min_seg_ft:
+                    continue                        # a sliver: the same line
+                clean.append(r)
+            if len(clean) < 2:
+                continue
+            dims.append(Dim(rule_key, [r[1] for r in clean], at(clean[0][0], u, line, n),
+                            at(clean[-1][0], u, line, n)))
     return dims
 
 

@@ -627,3 +627,22 @@ level (`numbering.py` pure, `numbering_io.py` Revit).
 - **Between annotations** tags and notes keep 3/32 in on paper (`annot_gap_in`); walls keep the placer's own
   1/32 in, so wall tags stay against their wall.
 
+## 18. Wall ends and openings along a wall (`planner.wall_ends`)
+
+With a partition or callout rule on, every wall line is also located along its run:
+
+- **Lines.** Walls on one line - collinear walls, and walls whose faces touch (a tile finish on its partition) -
+  share it. Curtain walls join lines too; they stop other walls' ends and carry their doors and panels, but
+  are not measured to.
+- **What is located.** Each free end (an end face Revit has - `revit_io._end_faces` - that does not sit in or
+  against a wall across or continuing the line; a wall running alongside does not count), and both edges of
+  every door, window and curtain wall door / panel on the line (`read_wall_openings`; curtain panels by their
+  origin and panel width, as their box takes in the swing). Exterior walls' openings stay on the exterior
+  strings; with the locate-everything engine on, only curtain wall openings are added (it locates the rest).
+- **Bays.** Walls across the line split it into bays; each bay with something to locate gets one string, from
+  the finish face of the wall across behind to the one beyond, so no string runs through a wall.
+- **Placement.** The string runs one string offset off the assembly, on the side the walls across reach into.
+
+Free ends come from the wall's own geometry: Revit removes the end face where walls join, so a joined end
+has none.
+

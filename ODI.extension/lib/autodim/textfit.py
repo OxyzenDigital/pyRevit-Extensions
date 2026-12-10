@@ -17,6 +17,9 @@ lines is taken (text over a wall line still reads; text on text does not). A tex
 stays where it was and is reported."""
 
 
+PAST_STEPS = 4      # how many text widths a segment's text may step past its witness lines
+
+
 class Text(object):
     """One segment's text. c: centre (x, y); u: unit vector along the dimension line; side: unit normal toward
     the side the text sits on; w, h: text width and height (model feet); off: distance from the line to the
@@ -79,8 +82,22 @@ class Text(object):
             out.append(at(t, 0.0))
         for t in ends:                                             # ... and on the other side of the line
             out.append(at(t, -2.0 * self.off))
+        # past the segment's witness lines, stepping out along the string (a tiny segment, or a crossing line
+        # at its middle): next to the segment first, then further, on its side and then the other
+        step = self.w + gap
+        past = []
+        for k in range(PAST_STEPS):
+            for t in (self.seg[1] + self.w / 2.0 + gap + k * step, self.seg[0] - self.w / 2.0 - gap - k * step):
+                if t not in ends:
+                    past.append(t)
+        for t in past:
+            out.append(at(t, 0.0))
+        for t in past:
+            out.append(at(t, -2.0 * self.off))
         out.append(at(0.0, 3 * (self.h + gap)))                    # last: well off the line
         for t in ends:
+            out.append(at(t, self.h + gap))
+        for t in past:
             out.append(at(t, self.h + gap))
         return out
 
