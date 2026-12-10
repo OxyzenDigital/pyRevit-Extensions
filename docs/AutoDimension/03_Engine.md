@@ -430,3 +430,37 @@ Furniture overall 125 (no furniture / casework tag family loaded); Area D enlarg
 - A rule whose tag category is hidden in the view (by the view or its template) starts off: "hidden in this view".
   A room partly in view is tagged on its part in view; a tag crossing the annotation crop is moved inside it.
 - W/C plan: 76 tags on their elements -> 36 tags (10 with TYP.) beside them; 0 missing.
+
+## 15. Placing tags: candidates scored, chosen together (2026-12-10)
+
+`placer.py` (pure, tested offline) and `place_io.py` (Revit side) replace the first-fit ring search for tags,
+in Auto Tag (Tags tab Apply) and in Clean Up Annotations. Method: point-feature label placement as in
+Christensen, Marks & Shieber (1995): candidate spots per label, a cost, most-constrained first, then local search.
+
+- Candidates: 8 positions around the element (sides centred and slid, corners) at 1/32", 1/8" and 1/4" with no
+  leader; at 3/8" and 1/2" with a leader; on the element itself when it is bigger than the tag. A TYP. row's
+  block (tag + note) is tried on every member. Clean Up also keeps the tag's current spot as a candidate (a small
+  bonus to stay).
+- Hard rules: inside the annotation crop; inside the element's room (wall-hung items: the room they face; doors
+  and windows: none); clear of dimension text, notes and other tags; no tag on a dimension line (a leader may
+  cross one); a leader crosses no room boundary, no text or tag and no other leader; at most 1/2" away.
+- Cost: 10 per paper inch away; leader 2 + 4 per inch; 0.4 per 1/32" cell of model linework under the tag (the
+  plan's real lines: wall faces, fixture / door / equipment geometry as drawn, not boxes); 0.1 per step down
+  right / above / left / below; 3 when the tag is nearer another element of the same kind than its own.
+- Nowhere allowed: the tag stays on its element and is listed "needs a hand", rather than sent far away.
+- W/C plan, the 31 tags from section 14.1, Clean Up plan read-only: in the wrong room 5 -> 0; 1/4" or more away
+  10 -> 5; farthest 0.91" -> 0.5"; leaders 8 -> 2; linework under tags 149 -> 102 cells.
+
+### 15.1 Walls, stacked TYP., slides and a leader fallback (2026-12-10)
+
+- Spots slide along every side in 1/16" steps (about 3x the spots of the first version).
+- A TYP. block has two shapes: note right of the tag, or note under it (narrow stalls). Clean Up recognises both.
+- Straight walls are hard obstacles: no tag on a wall, no leader across one. Angled walls stay in the ink grid.
+- Room tags go through the placer, centred on their room point when it is free, never outside the room.
+- Linework costs 0.4 a cell plus 4 for touching any at all, so one line through a tag is not "cheap".
+- When no spot within 1/2" is clear of linework, leader spots at 5/8" and 3/4" are added.
+- A tag with no allowed spot keeps the old ring move (off text and other tags) and is listed "needs a hand".
+- Auto Tag ends with a second pass, as Clean Up: each new tag against where the others ended up.
+- W/C plan, 36 tags re-placed: wrong room 0, leaders 0, farthest 0.39", linework under tags 81 -> 31 cells,
+  no tag on a wall. Left for a hand: the Women's E55 TYP. (3'-1" stalls, every spot within 3/4" touches a toilet,
+  partition or dimension) and the Men's PB-08 TYP. (the urinal side is taken by the "5 @ 3'-1"" string and EQ text).

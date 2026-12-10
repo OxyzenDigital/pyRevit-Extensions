@@ -876,6 +876,102 @@ check(nb[2] <= 2.5 and nb[3] <= 2.5, "the tag stays inside the view's crop")
 pl = TG.plan([rd], {"tag_doors": dts}, skip={3})
 check([t.eid for t in pl["tag_doors"][0]] == [2], "a missing tag the user leaves out is not placed")
 
+# --- tag placement: candidates scored, chosen together (placer) ------------------------------------------------
+from autodim import placer as PL
+SC = 48                                   # 1/4" = 1'-0": 1 paper inch = 4 ft
+ft = lambda i: i / 12.0 * SC
+TW, TH = ft(0.3), ft(0.12)                # a tag 0.3" x 0.12"
+fix = PL.Anchor(1, (0.0, 0.0, 1.0, 1.0), kind="fix")
+pz = PL.Placer(SC)
+got, left = pz.place([PL.Label(1, TW, TH, [fix])])
+c = got[1]
+check(c.box[0] >= 1.0 and not c.leader and abs(pz.inch(c.dist) - 1.0 / 32) < 1e-6,
+      "placer: an unhindered tag sits just right of its element, no leader")
+room = [[(-3.0, -2.0), (1.0, -2.0), (1.0, 3.0), (-3.0, 3.0)]]          # the room ends at the element's right side
+fixr = PL.Anchor(1, (0.0, 0.0, 1.0, 1.0), room=room, kind="fix")
+got, left = PL.Placer(SC).place([PL.Label(1, TW, TH, [fixr])])
+check(got[1].box[2] <= 1.0 + 1e-9, "placer: the tag stays in its element's room")
+ink = PL.Ink(ft(1.0 / 32))
+for k in range(5):                                                      # lines through the right-hand spots
+    ink.add_segment((1.0 + k * 0.3, -1.0), (1.0 + k * 0.3, 2.0))
+got, left = PL.Placer(SC, ink=ink).place([PL.Label(1, TW, TH, [fix])])
+check(got[1].box[2] <= 1.0 + 1e-9 or got[1].box[1] >= 1.0 or got[1].box[3] <= 0.0,
+      "placer: a spot clear of linework beats one with lines through it, at the same distance")
+hard = [(1.0, -3.0, 1.0 + ft(0.3), 4.0), (-ft(0.3), -3.0, 0.0, 4.0), (-3.0, 1.0, 4.0, 1.0 + ft(0.3)),
+        (-3.0, -ft(0.3), 4.0, 0.0)]                                      # a 0.3" band of text all round
+got, left = PL.Placer(SC, lines=hard).place([PL.Label(1, TW, TH, [fix])])
+check(1 in got and got[1].leader, "placer: boxed in by dimension lines, the tag goes past them on a leader")
+got, left = PL.Placer(SC, hard=hard).place([PL.Label(1, TW, TH, [fix])])
+check(left == [1], "placer: boxed in by text: no leader through text, no far spot -> left for a hand")
+a2 = PL.Anchor(2, (1.0 + ft(0.05), 0.0, 2.0, 1.0), kind="fix")
+labs = [PL.Label(1, TW, TH, [fix]), PL.Label(2, TW, TH, [a2])]
+got, left = PL.Placer(SC, kinds={"fix": [fix.box, a2.box]}).place(labs)
+b1, b2 = got[1].box, got[2].box
+check(not left and not PL.overlap(b1, b2) and PL.gap_between(b1, fix.box) <= PL.gap_between(b1, a2.box) + 1e-9
+      and PL.gap_between(b2, a2.box) <= PL.gap_between(b2, fix.box) + 1e-9,
+      "placer: two close elements: both tagged, apart, each tag nearer its own element")
+wall_room = [[(-5.0, -5.0), (5.0, -5.0), (5.0, 1.5), (-5.0, 1.5)]]
+far = PL.Anchor(3, (0.0, 0.0, 1.0, 1.0), room=wall_room)
+c = PL.Placer(SC, hard=hard).candidates(PL.Label(3, TW, TH, [far]))
+check(all(PL.in_room(((x.box[0] + x.box[2]) / 2, (x.box[1] + x.box[3]) / 2), wall_room) for x in c),
+      "placer: no candidate outside the room")
+row = [PL.Anchor(10 + k, (k * 3.0, 0.0, k * 3.0 + 1.0, 1.0), kind="fix") for k in range(3)]
+blocked = [(-1.0, -3.0, 4.5, 4.0)]                                       # text over the first two
+got, left = PL.Placer(SC, hard=blocked).place([PL.Label(9, TW, TH, row)])
+check(got[9].anchor.eid == 12, "placer: a TYP. row's tag goes on the member with room for it")
+
+cur = (1.0 + ft(0.1), 0.2, 1.0 + ft(0.1) + TW, 0.2 + TH)                  # already 0.1" right of it
+got, left = PL.Placer(SC).place([PL.Label(1, TW, TH, [fix], current=(cur, False))])
+check(got[1].box == cur, "placer (Clean Up): a tag already in a good spot stays")
+cur = (5.0, 5.0, 5.0 + TW, 5.0 + TH)                                       # far off
+got, left = PL.Placer(SC).place([PL.Label(1, TW, TH, [fix], current=(cur, True))])
+check(got[1].box != cur and PL.gap_between(got[1].box, fix.box) <= ft(0.5),
+      "placer (Clean Up): a tag too far from its element comes back near it")
+
+# a narrow gap between two stall partitions (lines on the ink grid): the wide tag + TYP. block does not fit beside,
+# the stacked one does
+ink2 = PL.Ink(ft(1.0 / 32))
+stall = PL.Anchor(1, (0.0, 0.0, 0.4, 0.4), kind="acc")
+for x in (-0.5, 0.9):
+    ink2.add_segment((x, -3.0), (x, 3.0))
+ink2.add_segment((-3.0, 1.0), (3.0, 1.0))
+ink2.add_segment((-3.0, -0.6), (3.0, -0.6))
+shapes = PL.typ_shapes(ft(0.3), ft(0.12), ft(0.25), ft(0.1), ft(1.0 / 32))
+lab = PL.Label(1, shapes[0][0], shapes[0][1], [stall], shapes=shapes)
+got, left = PL.Placer(SC, ink=ink2).place([lab])
+check(got[1].shape == PL.BELOW and ink2.under(got[1].box) == 0,
+      "placer: in a narrow stall the tag takes its TYP. under it, clear of the partitions")
+t, n = PL.typ_layout(PL.BELOW, (0.0, 0.0, 1.0, 1.0), 0.6, 0.3, 0.4, 0.25, 0.05)
+check(abs(t[3] - 1.0) < 1e-9 and abs(n[3] - (1.0 - 0.35)) < 1e-9 and abs((n[0] + n[2]) / 2 - 0.5) < 1e-9,
+      "placer: TYP. under the tag sits centred below it")
+
+rp = PL.Anchor(5, (3.0, 3.0, 3.0, 3.0), (3.0, 3.0), [[(0.0, 0.0), (6.0, 0.0), (6.0, 6.0), (0.0, 6.0)]])
+got, left = PL.Placer(SC).place([PL.Label(5, TW, TH, [rp], leader_ok=False, inside_ok=False, on_point=True)])
+check(abs((got[5].box[0] + got[5].box[2]) / 2 - 3.0) < 1e-9, "placer: a room tag stays centred on its room point")
+
+ink3 = PL.Ink(ft(1.0 / 32))
+for k in range(61):                            # linework everywhere within ~0.55" (2.2') of the element
+    ink3.add_segment((-2.2, -2.2 + k * 0.09), (3.2, -2.2 + k * 0.09))
+c3 = PL.Placer(SC, ink=ink3).candidates(PL.Label(1, TW, TH, [fix]))
+far = [c for c in c3 if c.dist > ft(0.5) + 1e-9]
+check(far and all(c.leader for c in far) and max(PL.Placer(SC).inch(c.dist) for c in far) <= 0.75 + 1e-9,
+      "placer: nothing clear within 1/2\" -> leader spots out to 3/4\" are offered")
+got4, _l = PL.Placer(SC).place([PL.Label(1, TW, TH, [fix])])
+check(got4[1].dist <= ft(0.5) + 1e-9, "placer: with a clear spot near, the pick is within 1/2\"")
+# one clear spot, two tags chosen together: the one that loses it takes a leader, not linework
+ink5 = PL.Ink(ft(1.0 / 32))
+for k in range(61):                            # linework all round, but one tag-sized window just above
+    y = -2.2 + k * 0.09
+    if 1.0 < y < 1.8:
+        ink5.add_segment((-2.2, y), (-0.15, y))
+        ink5.add_segment((1.15, y), (3.2, y))
+    else:
+        ink5.add_segment((-2.2, y), (3.2, y))
+fx2 = PL.Anchor(2, (0.0, 0.0, 1.0, 1.0), None, None, "x")
+got5, _l = PL.Placer(SC, ink=ink5).place([PL.Label(1, TW, TH, [fix]), PL.Label(2, TW, TH, [fx2])])
+check(sorted((ink5.under(c.box), c.leader) for c in got5.values()) == [(0, False), (0, True)],
+      "placer: a tag whose clear spot a neighbour takes gets a leader, not linework")
+
 # --- restroom plans ----------------------------------------------------------------------------------------------
 check(R.view_purpose(False, u"ENLARGED PLAN - W/C") == R.RESTROOM and
       R.view_purpose(False, u"ENLARGED EQUIPMENT PLAN - LEVEL 01 - WC") == R.FURNITURE and

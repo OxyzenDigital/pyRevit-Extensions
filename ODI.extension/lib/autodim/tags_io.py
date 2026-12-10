@@ -416,13 +416,16 @@ def apply(doc, view, disc, keys, skip=(), add=(), opts=None):
                     failed.append(u"{0} {1}: {2}".format(r.label, tg.label, ex))
         doc.Regenerate()
         moved = 0
+        hand = []
         region = visible_region(view)
         margin = R.paper_to_model(1 / 16.0, view.Scale)
         if made:
             fit_inside(doc, view, list(made.keys()), region, margin)
             doc.Regenerate()
-            side = set(i for i, tg in made.items()
-                       if tg.box is not None and getattr(TG.RULE_BY_KEY.get(tg.rule), "beside", False))
+            def scored(tg):
+                r = TG.RULE_BY_KEY.get(tg.rule)
+                return r is not None and not r.linear and (tg.box is not None or tg.room_pts or r.room_tag)
+            side = set(i for i, tg in made.items() if scored(tg))
             rest = set(made.keys()) - side
             # 1. rooms, walls, doors, windows, runs: where they start, moved just clear of other annotations
             if rest:
@@ -435,10 +438,26 @@ def apply(doc, view, disc, keys, skip=(), add=(), opts=None):
                 res = TI.plan(data, dict(opts or {}, space=False, text=False, annots=True))
                 moved += _write_moves(doc, data, res, opts)["annots"]
                 doc.Regenerate()
-            # 2. fixtures, equipment, furniture: beside the element, off it and off everything else
+            # 2. everything else: candidate spots near the element scored, chosen together (placer)
             if side:
-                moved += _place_beside(doc, view, made, side, region, margin, opts)
+                n_moved, hand, stuck = _place_scored(doc, view, made, side, region, margin, snap["targets"])
+                moved += n_moved
                 doc.Regenerate()
+                if stuck:                       # no allowed spot: at least off text and other tags (rings)
+                    data = TI.read(doc, view)
+                    data["only"] = set(stuck)
+                    res = TI.plan(data, dict(opts or {}, space=False, text=False, annots=True, place=False))
+                    _write_moves(doc, data, res, opts)
+                    doc.Regenerate()
+                # 3. a second look, as Clean Up would: each new tag against where the others now are
+                data = TI.read(doc, view)
+                new = set(i for i in made if i in (data.get("place") or {}))
+                new |= set(n for i, n in (data.get("typ") or {}).items() if i in new)
+                if new:
+                    data["only"] = new
+                    res = TI.plan(data, dict(opts or {}, space=False, text=False, annots=True))
+                    _write_moves(doc, data, res, opts)
+                    doc.Regenerate()
             fit_inside(doc, view, list(made.keys()), region, margin)
         t.Commit()
     except Exception:
@@ -451,13 +470,13 @@ def apply(doc, view, disc, keys, skip=(), add=(), opts=None):
         lines.append(u"Rows of identical items tagged once with TYP.: {0}".format(rows_))
     if moved:
         lines.append(u"Moved clear of dimensions, text and other tags: {0}".format(moved))
+    if hand:
+        lines.append(u"No clear spot within 1/2\" - left on the element, needs a hand: {0}".format(len(hand)))
+        lines += [u"  " + h for h in hand[:12]]
     if no_type:
         lines.append(u"No tag family loaded for: " + u", ".join(no_type))
     lines += failed[:10]
     return lines
-
-
-BESIDE_LEADER_IN = 0.25     # a tag farther than this (paper inches) from its element gets a leader
 
 
 def _box(e, view):
@@ -471,107 +490,123 @@ def _typ_note(doc, view, at):
     return TextNote.Create(doc, view.Id, XYZ(at[0], at[1], 0), u"TYP.", tid)
 
 
-def _place_typ(doc, view, made, i, box, taken, soft, gap, step, rings, inner, lead):
-    """A row of identical items: one tag + a TYP. note to its right, as one block, beside whichever member has a
-    clear spot nearest it (the tag moves to that member). Returns (tag id, note id, moved)."""
-    from Autodesk.Revit.DB import ElementTransformUtils
-    tg = made[i]
-    tag = doc.GetElement(IO.to_id(i))
-    note = _typ_note(doc, view, (box[2], box[3]))
-    doc.Regenerate()
-    nb = IO._note_box(note, view.Scale) or _box(note, view)
-    nw, nh = nb[2] - nb[0], nb[3] - nb[1]
-    ngap = gap / 2.0
-    cy = (box[1] + box[3]) / 2.0
-    comb = (box[0], min(box[1], cy - nh / 2.0), box[2] + ngap + nw, max(box[3], cy + nh / 2.0))
-    best = None
+def _anchors(doc, view, tg, rule, loops):
+    """placer.Anchors for one new tag: each member of a TYP. row, or its element; a type tag for a room is
+    anchored at its point in that room and kept there."""
+    from autodim import place_io as PIO
+    from autodim import placer as PL
+    if rule.room_tag:
+        q = tg.pt
+        return [PL.Anchor(tg.eid, (q[0], q[1], q[0], q[1]), q, loops.get(tg.eid), rule.key)]
+    if rule.mode == TG.TYPE_ROOM and tg.room_pts:
+        q = tg.room_pts.get(tg.tag_room) or list(tg.room_pts.values())[0]
+        rid = tg.tag_room if tg.tag_room in loops else PIO.room_at(loops, q)
+        return [PL.Anchor(tg.eid, (q[0], q[1], q[0], q[1]), q, loops.get(rid), rule.key)]
+    out = []
+    in_wall = any(c in ("OST_Doors", "OST_Windows", "OST_CurtainWallPanels") for c in rule.cats)
     for m in (tg.members or [tg]):
         if m.box is None:
             continue
-        sx, sy = m.pt[0] - tg.pt[0], m.pt[1] - tg.pt[1]
-        cb = (comb[0] + sx, comb[1] + sy, comb[2] + sx, comb[3] + sy)
-        mv = TG.beside(cb, m.box, taken, soft, gap, step, rings, inner)
-        if mv is None:
-            continue
-        key = (mv[3], mv[2])
-        if best is None or key < best[0]:
-            best = (key, m, cb, mv)
-    if best is None:
-        taken.append(comb)
-        return i, IO.eid(note.Id), False
-    _k, m, cb, (dx, dy, dist, _n) = best
-    if m.eid != tg.eid:                     # tag the member with room for it instead
-        rule = TG.RULE_BY_KEY[tg.rule]
-        e = doc.GetElement(IO.to_id(m.eid))
-        new = _create(doc, view, rule, e, m, tag.GetTypeId())
-        doc.Delete(tag.Id)
-        del made[i]
-        tag = new
-        i = IO.eid(tag.Id)
-        import copy
-        m2 = copy.copy(m)
-        m2.members = tg.members
-        made[i] = m2
-        doc.Regenerate()
-    tb = _box(tag, view) or box
-    want = (cb[0] + dx, (cb[1] + cb[3]) / 2.0 + dy)          # block's left, middle
-    ElementTransformUtils.MoveElement(doc, tag.Id, XYZ(want[0] - tb[0], want[1] - (tb[1] + tb[3]) / 2.0, 0))
-    ElementTransformUtils.MoveElement(doc, note.Id, XYZ(want[0] + (tb[2] - tb[0]) + ngap - nb[0],
-                                                        want[1] - (nb[1] + nb[3]) / 2.0, 0))
-    taken.append((cb[0] + dx, cb[1] + dy, cb[2] + dx, cb[3] + dy))
-    if dist > lead:
-        try:
-            tag.HasLeader = True
-        except Exception:
-            pass
-    return i, IO.eid(note.Id), True
+        rid = None
+        if not in_wall:
+            e = doc.GetElement(IO.to_id(m.eid))
+            rid = PIO.element_room(e, m.box, loops) if rule.mode != TG.TYPE_ROOM else tg.tag_room
+        out.append(PL.Anchor(m.eid, m.box, None, loops.get(rid) if rid is not None else None, rule.key))
+    return out
 
 
-def _place_beside(doc, view, made, ids, region, margin, opts=None):
-    """Move each tag in ids beside its element (tags.beside); a TYP. row's tag gets its note. Returns how many
-    moved."""
+def _place_scored(doc, view, made, ids, region, margin, targets_by_rule, opts=None):
+    """Place the new tags in ids by placer: candidates near each element, scored, chosen together. A TYP. row's
+    tag and its note move as one block onto the member with the best spot. Returns (moved, [needs a hand],
+    [their tag ids])."""
     from Autodesk.Revit.DB import ElementTransformUtils
-    o = dict(TI.DEFAULTS)
-    o.update(opts or {})
+    from autodim import place_io as PIO
+    from autodim import placer as PL
+    sc = view.Scale
+    cell = R.paper_to_model(PL.DEFAULTS["cell_in"], sc)
+    loops = PIO.room_loops(doc, view)
+    ink = PIO.ink(doc, view, cell)
+    notes, size = {}, {}
+    for i in ids:
+        tag = doc.GetElement(IO.to_id(i))
+        b = _box(tag, view)
+        if b is None:
+            continue
+        size[i] = b
+        if len(made[i].members or ()) > 1:
+            notes[i] = _typ_note(doc, view, (b[2], b[3]))
+    doc.Regenerate()
     data = TI.read(doc, view)
-    sc = data["scale"]
-    gap, step = TI._ft(o["gap_in"], sc), TI._ft(o["step_in"], sc)
-    rings = int(round(o["reach_in"] / o["step_in"]))
-    lead = TI._ft(BESIDE_LEADER_IN, sc)
-    taken = []
-    for st in data["strings"]:
-        taken.append(st.line_box())
-        taken += [t.box() for t in st.texts]
-    boxes = dict((a.id, a.box) for a in data["annots"])
-    taken += [b for i, b in boxes.items() if i not in ids]
+    skip = set(ids) | set(IO.eid(n.Id) for n in notes.values())
+    hard, lines = PIO.obstacles(data, skip)
+    hard += PIO.wall_boxes(doc, view)
+    kinds = {}
+    for key, ts in targets_by_rule.items():
+        kinds[key] = [t.box for t in ts if t.box is not None]
     inner = None
     if region is not None:
         inner = (region[0] + margin, region[1] + margin, region[2] - margin, region[3] - margin)
-    order = sorted([i for i in ids if i in boxes], key=lambda i: (-made[i].box[3], made[i].box[0]))
-    n = 0
-    for i in order:
-        tg, box = made[i], boxes[i]
-        if tg.members:
-            _i, _n, ok = _place_typ(doc, view, made, i, box, taken, data["soft"], gap, step, rings, inner, lead)
-            n += 1 if ok else 0
+    pz = PL.Placer(sc, inner, hard, ink, kinds, opts, lines)
+    ngap = R.paper_to_model(1 / 32.0, sc)
+    labels, nbox = [], {}
+    for i in ids:
+        if i not in size:
             continue
-        mv = TG.beside(box, tg.box, taken, data["soft"], gap, step, rings, inner)
-        if mv is None:
-            taken.append(box)
+        tg, rule = made[i], TG.RULE_BY_KEY[made[i].rule]
+        b = size[i]
+        w, h = b[2] - b[0], b[3] - b[1]
+        shapes = None
+        if i in notes:
+            nb = IO._note_box(notes[i], sc) or _box(notes[i], view)
+            nbox[i] = nb
+            shapes = PL.typ_shapes(w, h, nb[2] - nb[0], nb[3] - nb[1], ngap)
+            w, h = shapes[0][0], shapes[0][1]
+        anchors = _anchors(doc, view, tg, rule, loops)
+        if not anchors:
             continue
-        dx, dy, dist, _s = mv
-        e = data["tags"].get(i)
-        if e is None:
-            continue
-        ElementTransformUtils.MoveElement(doc, e.Id, XYZ(dx, dy, 0))
-        n += 1
-        taken.append((box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy))
-        if dist > lead:
+        is_wall_type = (rule.mode == TG.TYPE_ROOM and bool(tg.room_pts)) or bool(rule.room_tag)
+        labels.append(PL.Label(i, w, h, anchors, leader_ok=not is_wall_type, inside_ok=not is_wall_type,
+                               shapes=shapes, on_point=bool(rule.room_tag)))
+    picked, left = pz.place(labels)
+    moved, hand = 0, []
+    for i, c in picked.items():
+        tg = made[i]
+        tag = doc.GetElement(IO.to_id(i))
+        if c.anchor.eid != tg.eid:              # a TYP. row: tag the member with the spot
+            rule = TG.RULE_BY_KEY[tg.rule]
+            m = [x for x in tg.members if x.eid == c.anchor.eid][0]
+            new = _create(doc, view, rule, doc.GetElement(IO.to_id(m.eid)), m, tag.GetTypeId())
+            doc.Delete(tag.Id)
+            import copy
+            m2 = copy.copy(m)
+            m2.members = tg.members
+            del made[i]
+            tag = new
+            made[IO.eid(tag.Id)] = m2
+            doc.Regenerate()
+        tb = _box(tag, view) or size[i]
+        if i in notes:
+            nb = nbox[i]
+            want_t, want_n = PL.typ_layout(c.shape, c.box, tb[2] - tb[0], tb[3] - tb[1], nb[2] - nb[0],
+                                           nb[3] - nb[1], ngap)
+            ElementTransformUtils.MoveElement(doc, tag.Id, XYZ(want_t[0] - tb[0], want_t[1] - tb[1], 0))
+            ElementTransformUtils.MoveElement(doc, notes[i].Id, XYZ(want_n[0] - nb[0], want_n[1] - nb[1], 0))
+        else:
+            ElementTransformUtils.MoveElement(doc, tag.Id, XYZ(c.box[0] - tb[0], c.box[1] - tb[1], 0))
+        if c.leader:
             try:
-                e.HasLeader = True
+                tag.HasLeader = True
             except Exception:
                 pass
-    return n
+        moved += 1
+    for i in left:
+        tg = made[i]
+        hand.append(u"{0} {1}".format(TG.RULE_BY_KEY[tg.rule].label, tg.label))
+        if i in notes:                          # keep the TYP. beside the tag where it is
+            tb, nb = size[i], nbox[i]
+            ElementTransformUtils.MoveElement(doc, notes[i].Id, XYZ(tb[2] + ngap - nb[0],
+                                                                    (tb[1] + tb[3]) / 2.0 - (nb[1] + nb[3]) / 2.0, 0))
+    return moved, hand, list(left)
 
 
 def _write_moves(doc, data, res, opts=None):
@@ -587,6 +622,14 @@ def _write_moves(doc, data, res, opts=None):
             continue
         ElementTransformUtils.MoveElement(doc, e.Id, XYZ(dx, dy, 0))
         n["annots"] += 1
+        want = res.get("leader", {}).get(i)
+        if want is not None:
+            try:
+                if bool(e.HasLeader) != want:
+                    e.HasLeader = want
+            except Exception:
+                pass
+            continue
         if (dx * dx + dy * dy) ** 0.5 > lead and not isinstance(e, TextNote):
             try:
                 if not e.HasLeader:

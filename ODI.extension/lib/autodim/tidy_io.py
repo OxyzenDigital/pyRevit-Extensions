@@ -139,8 +139,14 @@ def read(doc, view, selection=None):
     only = None
     if selection:
         only = set(selection)
-    return {"strings": strings, "annots": annots, "soft": IO.model_obstacles(doc, view), "scale": scale,
+    data = {"strings": strings, "annots": annots, "soft": IO.model_obstacles(doc, view), "scale": scale,
             "dims": dims, "tags": tags, "frames": frames, "only": only}
+    try:
+        from autodim import place_io as PIO
+        PIO.read_tags(doc, view, data)
+    except Exception:
+        data["place"] = None            # placement by tidy's rings only
+    return data
 
 
 def plan(data, opts=None):
@@ -149,10 +155,14 @@ def plan(data, opts=None):
     o.update(opts or {})
     sc = data["scale"]
     strings = data["strings"]
-    return TD.plan(strings, data["annots"], data["soft"], spacing=_ft(o["spacing_in"], sc),
-                   gap=_ft(o["gap_in"], sc), step=_ft(o["step_in"], sc), reach=_ft(o["reach_in"], sc),
-                   soft_reach=_ft(o["soft_reach_in"], sc), do_space=o.get("space", True),
-                   do_text=o.get("text", True), do_annots=o.get("annots", True), only=data.get("only"))
+    res = TD.plan(strings, data["annots"], data["soft"], spacing=_ft(o["spacing_in"], sc),
+                  gap=_ft(o["gap_in"], sc), step=_ft(o["step_in"], sc), reach=_ft(o["reach_in"], sc),
+                  soft_reach=_ft(o["soft_reach_in"], sc), do_space=o.get("space", True),
+                  do_text=o.get("text", True), do_annots=o.get("annots", True), only=data.get("only"))
+    if o.get("annots", True) and o.get("place", True) and data.get("place"):
+        from autodim import place_io as PIO
+        PIO.replan(data, res)           # tags: near their element, in its room (placer)
+    return res
 
 
 def write(doc, data, res, opts=None, name=u"ODI Clean Up Annotations"):
@@ -186,6 +196,15 @@ def write(doc, data, res, opts=None, name=u"ODI Clean Up Annotations"):
                 continue
             ElementTransformUtils.MoveElement(doc, e.Id, XYZ(dx, dy, 0))
             n["annots"] += 1
+            want = res.get("leader", {}).get(i)
+            if want is not None:
+                try:
+                    if bool(e.HasLeader) != want:
+                        e.HasLeader = want
+                        n["leaders"] += 1 if want else 0
+                except Exception:
+                    pass
+                continue
             if (dx * dx + dy * dy) ** 0.5 > lead and not isinstance(e, TextNote):
                 try:
                     if not e.HasLeader:
