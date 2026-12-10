@@ -179,6 +179,29 @@ class Form(object):
         self.fields.append((load, store))
         return c
 
+    def compass(self, obj, attr):
+        """The waste-water compass (odishared.compass): the attribute holds the direction in the model (flow.py),
+        the compass shows it as the active Revit view does."""
+        from odishared import compass as CP
+        from odishared import flow as FL
+        host = StackPanel()
+        self._border(host)
+
+        def changed(_b):
+            if not self.filling:
+                self._changed()
+        cp = CP.Compass(host, changed)
+        self.ctl[attr] = cp
+
+        def load():
+            v = getattr(obj(), attr)
+            cp.set(None if v is None else FL.to_view(v, *FL.VIEW))
+
+        def store():
+            setattr(obj(), attr, None if cp.value is None else FL.to_world(cp.value, *FL.VIEW))
+        self.fields.append((load, store))
+        return cp
+
     def length(self, obj, attr, label, tip=None, blank=False, default=None):
         b = self.row(label, self._box(), tip)
         self.ctl[attr] = b

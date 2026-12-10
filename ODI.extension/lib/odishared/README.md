@@ -51,6 +51,20 @@ unit's: a shared wall that bounds its Room, or a host of its elements. `clean` a
 unit is gone, it also removes the ODI materials Revit keeps for leftover subcategories, and the `ODI Clearances`
 schedule. The ODI shared parameters stay: every ODI tool uses them.
 
+## Where the waste water goes (`flow.py`, `compass.py`, `flowdraw.py`)
+
+Every tool that builds a drain takes the same direction. `flow.py` holds it as a plan angle in the model (degrees
+counter-clockwise from the project X axis) and turns it into each tool's terms: `row_outlet(world, U, V)` gives a
+restroom row the end its main leaves from and the bend after it, `exit_wall(world, walls)` gives a kitchen the outside
+wall its sewer leaves through and the bend outside. A bend is rounded to the fittings there are (`snap_turn`: 0, 22.5,
+45, 90 degrees), and `Exit.note()` says when that is not exactly the way asked. `to_world` / `to_view` convert
+between that angle and a bearing on a compass drawn as the active view shows the plan (`VIEW`, kept by
+`refresh_view(doc)` in API context).
+
+`compass.Compass(panel, on_change)` is the WPF control (click a point, drag for any angle, Shift 5-degree steps, type
+the bearing, Auto); `flowdraw.draw(canvas, runs, out)` draws a drain with arrows the way it flows and the leg to the
+sewer. `dev_tools/verify_flow.py` checks the rules and a kitchen's sewer in CPython.
+
 ## Placing a space in the model (`placing.py`)
 
 Every tool that lays out a space asks where it goes in the same way:

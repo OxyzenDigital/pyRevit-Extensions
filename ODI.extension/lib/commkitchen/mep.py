@@ -890,6 +890,12 @@ def _depth(cfg, wall, W, D):
     return D if S.horiz(wall) else W
 
 
+def _turned(turn, length):
+    """(along, depth) of a leg `length` long leaving a wall turned `turn` degrees from straight out (depth < 0: out)."""
+    t = math.radians(turn)
+    return (length * math.sin(t), -length * math.cos(t))
+
+
 def _dir_toward(wall, sgn):
     """Room direction of increasing depth from `wall` (sgn +1) or toward it (-1)."""
     nu, nv = S.wall_normal(wall)
@@ -1261,8 +1267,10 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
             net.attach_to(gout, ("port", gk, gq[4]))
             ga, gy = _wall_xy(wall, gout[0], gout[1], W, D)
             jpt = P(ga, gy - 24.0, gout[2] - s * 24.0)
-            end = P(ga, gy - 72.0, gout[2] - s * 72.0)
-            net.path([gout, jpt, end], main_dia, "building sewer")
+            ta, ty = _turned(LY.sewer_turn(cfg), 36.0)         # toward the sewer, as the waste water is set to go:
+            bend = P(ga, gy - 36.0, gout[2] - s * 36.0)       # straight on past the sanitary line's tee, then the bend
+            end = P(ga + ta, gy - 36.0 + ty, gout[2] - s * 72.0)
+            net.path([gout, jpt, bend, end] if ta else [gout, jpt, end], main_dia, "building sewer")
             net.end(end, "open", u"To the building sewer / public main")
             mp.data["ggi_join"] = (jpt, ga, gy - 24.0)
     elif join is not None and "ggi_join" in mp.data:
@@ -1284,8 +1292,10 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
             net.path([P(e_x, y_s, zs(e_x)), P(e_x, gy, z1), jpt], main_dia, "building drain")
         mp.data.setdefault("joins", []).append((net.key, join.key, jpt))
     else:
-        end = P(e_x, -(t_wall + 60.0), zo - s * 60.0)
-        net.path([out0, end], main_dia, "building drain")
+        ta, ty = _turned(LY.sewer_turn(cfg), 36.0)
+        bend = P(e_x, -(t_wall + 24.0), zo - s * 24.0)
+        end = P(e_x + ta, -(t_wall + 24.0) + ty, zo - s * 60.0)
+        net.path([out0, bend, end] if ta else [out0, end], main_dia, "building drain")
         net.end(end, "open", u"To the building sewer")
 
 

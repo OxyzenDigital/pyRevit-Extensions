@@ -18,11 +18,28 @@ from System.Windows.Controls import Canvas, TextBlock
 from System.Windows.Input import Cursors, Key, Keyboard, ModifierKeys, Mouse, MouseButton, MouseButtonState
 from System.Windows.Media import DoubleCollection, PointCollection, SolidColorBrush
 from System.Windows.Media import Color as WColor
-from System.Windows.Shapes import Ellipse, Line as WLine, Polyline, Rectangle
+from System.Windows.Shapes import Ellipse, Line as WLine, Polygon, Polyline, Rectangle
 
 from commkitchen import catalog as C
 from commkitchen import layout as L
 from commkitchen import sprites as S
+from odishared import flow as FL
+from odishared import flowdraw as FD
+
+VIEW = FL.VIEW                      # the active Revit view's right and up, shared by every plan drawing
+refresh_view = FL.refresh_view
+
+
+def turn_of(U, V):
+    """The plan drawing's (u, v) -> (x, y) for a kitchen standing with these U and V in the model, as the Revit view
+    shows it; None (as planned, hood wall at the top) when U is None."""
+    if U is None:
+        return None
+    U = (U.X, U.Y) if hasattr(U, "X") else U
+    V = (V.X, V.Y) if hasattr(V, "X") else V
+    r, up = VIEW
+    return ((U[0] * r[0] + U[1] * r[1], V[0] * r[0] + V[1] * r[1]),
+            (U[0] * up[0] + U[1] * up[1], V[0] * up[0] + V[1] * up[1]))
 
 WALL_T = 6.0
 RED = (220, 38, 38)
@@ -74,6 +91,8 @@ class PlanCanvas(object):
         self.show_mep = True
         self.show_top = False                         # ceiling and roof items over the plan
         self.zoom, self.pan, self._drag = 1.0, (0.0, 0.0), None
+        self.M = ((1.0, 0.0), (0.0, 1.0))             # (u, v) -> (x, y) up the screen: turn_of, as Revit shows it
+        self.view_note = None
         canvas.SizeChanged += lambda s, e: self.draw()
         canvas.MouseWheel += self._wheel
         canvas.MouseDown += self._down
@@ -113,8 +132,11 @@ class PlanCanvas(object):
         if a is None or not self._movable():
             return
         e.Handled = True
-        if (a[0] == "u") == (S.horiz(self.selected.wall)):
-            self.on_move(a[1], (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
+        sx, sy = self._vec(*S.wall_dir(self.selected.wall))      # the wall on the screen, as the plan is turned
+        across = abs(sx) >= abs(sy)
+        if (a[0] == "u") == across:
+            d = a[1] * (1 if (sx if across else -sy) > 0 else -1)
+            self.on_move(d, (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift)
 
     def _arrows(self, it):
         """The two round buttons in front of the selected item."""
@@ -123,8 +145,11 @@ class PlanCanvas(object):
             u, v = S.wall_point(it.wall, it.along, it.y0 + it.d, self.sc.W, self.sc.D)
             nu, nv = S.wall_normal(it.wall)
             du, dv = S.wall_dir(it.wall)
-            x = self.ox + u * self.k + nu * 17.0 + du * d * 15.0
-            y = self.oy - v * self.k - nv * 17.0 - dv * d * 15.0
+            p, n_, a_ = self.xy(u, v), self._vec(nu, nv), self._vec(du, dv)
+            x = p.X + n_[0] * 17.0 + a_[0] * d * 15.0
+            y = p.Y + n_[1] * 17.0 + a_[1] * d * 15.0
+            gx, gy = a_[0] * d, a_[1] * d                   # the way it points on the screen, as the plan is turned
+            t = (u"▶" if gx > 0 else u"◀") if abs(gx) >= abs(gy) else (u"▼" if gy > 0 else u"▲")
             s = Ellipse()
             s.Width = s.Height = 24.0
             s.Fill, s.Stroke, s.StrokeThickness = brush((255, 255, 255)), brush(SEL), 1.5
@@ -175,6 +200,21 @@ class PlanCanvas(object):
         self.cv.ReleaseMouseCapture()
         self.cv.Cursor = None
 
+    def turn(self, M, note=None):
+        """Draw (u, v) through M (turn_of; None: as planned) and say so in a corner."""
+        self.M = M or ((1.0, 0.0), (0.0, 1.0))
+        self.view_note = note
+
+    def xy(self, u, v):
+        """Screen point of a room point."""
+        (a, b), (c, d) = self.M
+        return Point(self.ox + (a * u + b * v) * self.k, self.oy - (c * u + d * v) * self.k)
+
+    def _vec(self, du, dv):
+        """Screen direction (px per unit) of a room direction."""
+        (a, b), (c, d) = self.M
+        return (a * du + b * dv, -(c * du + d * dv))
+
     def show(self, sc, checks=(), selected=None):
         self.sc = sc
         self.checks = list(checks or [])
@@ -206,6 +246,19 @@ class PlanCanvas(object):
             d = sc.door
             r = S.wall_rect(d.wall, d.lo, d.hi, -t - d.leaf / d.leaves - 4.0, 0.0, sc.W, sc.D)
             u0, v0, u1, v1 = min(u0, r[0]), min(v0, r[1]), max(u1, r[2]), max(v1, r[3])
+        mp = self._mp(sc) if self.show_mep else None      # drains shown: fit the interceptor and the sewer leg too
+        far = [((i.body[0], i.body[1]), (i.body[2], i.body[3])) for i in sc.insts
+               if mp is not None and i.eq.mount in (C.EXTERIOR, C.BURIED)]
+        for n in (mp.nets if mp is not None else ()):
+            if n.key in ("grease", "san"):              # the leg to the sewer, wherever it goes
+                far += [(n.pts[i][:2],) for i, kd in n.ends.items() if kd == "open"]
+        for pts in far:
+            for q in pts:
+                u0, v0, u1, v1 = min(u0, q[0] - 24.0), min(v0, q[1] - 24.0), max(u1, q[0] + 24.0), max(v1, q[1] + 24.0)
+        (ma, mb), (mc, md) = self.M
+        xs = [ma * u + mb * v for u in (u0, u1) for v in (v0, v1)]
+        ys = [mc * u + md * v for u in (u0, u1) for v in (v0, v1)]
+        u0, u1, v0, v1 = min(xs), max(xs), min(ys), max(ys)            # now the plan's x and y as drawn
         span_u, span_v = u1 - u0, v1 - v0
         z = self.zoom
         k = min((cv.ActualWidth - 20.0) / span_u, (cv.ActualHeight - 20.0) / span_v) * z
@@ -300,24 +353,36 @@ class PlanCanvas(object):
             self._mep(sc)
         if self._movable():
             self._arrows(self.selected)
+        if self.view_note:
+            self._note(self.view_note)
+
+    def _note(self, txt):
+        tb = TextBlock()
+        tb.Text, tb.FontSize, tb.Foreground, tb.IsHitTestVisible = txt, 9.5, brush((107, 114, 128)), False
+        Canvas.SetLeft(tb, 8.0)
+        Canvas.SetTop(tb, 6.0)
+        self.cv.Children.Add(tb)
+
+    def _mp(self, sc):
+        """The piping and ducts of the scene: as planned, or as built (a scene read from a model); None: none."""
+        from commkitchen import mep as M
+        built = getattr(sc, "built", None)
+        try:
+            if built is not None:
+                return built.mp()
+            if not sc.insts or not (getattr(sc, "replan", False) or
+                                    all(i.source in ("plan", "exterior") for i in sc.insts)):
+                return None
+            return M.get(sc)
+        except Exception:
+            return None
 
     def _mep(self, sc):
         """The piping and ducts, thin lines by system: as planned, or as built (a scene read from a model)."""
         from commkitchen import mep as M
-        built = getattr(sc, "built", None)
-        if built is not None:
-            try:
-                mp = built.mp()
-            except Exception:
-                return
-        elif not sc.insts or not (getattr(sc, "replan", False) or
-                                  all(i.source in ("plan", "exterior") for i in sc.insts)):
+        mp = self._mp(sc)
+        if mp is None:
             return
-        else:
-            try:
-                mp = M.get(sc)
-            except Exception:
-                return
         for n in mp.nets:
             if n.key in ("cool_sup", "cool_ret", "mua", "exhaust") and not self.show_top:
                 continue
@@ -328,6 +393,29 @@ class PlanCanvas(object):
                     continue                          # vertical: a dot in plan
                 w = 0.6 if n.kind == M.PIPE else 1.0
                 self._line(pa[:2], pb[:2], rgb, w, dash=(r == "flex" or n.key == "vent"))
+            if n.key in ("grease", "san"):
+                self._flow(n)
+
+    def _flow(self, n):
+        """Where the waste water goes: arrows down the slope of the drain, and the open end to the sewer."""
+        runs = []
+        for a, b, _d, r in n.edges:
+            pa, pb = n.pts[a], n.pts[b]
+            if r == "cleanout" or (abs(pa[0] - pb[0]) < 0.05 and abs(pa[1] - pb[1]) < 0.05):
+                continue
+            if abs(pa[2] - pb[2]) < 1e-6:
+                continue                              # level: no way to tell which way it runs
+            hi, lo = (pa, pb) if pa[2] > pb[2] else (pb, pa)
+            runs.append([self.xy(hi[0], hi[1]), self.xy(lo[0], lo[1])])
+        out = None
+        for i, kind in n.ends.items():
+            if kind != "open":
+                continue
+            e = n.pts[i]
+            prev = [n.pts[b if a == i else a] for a, b, _d, _r in n.edges if i in (a, b)]
+            if prev:
+                out = [self.xy(prev[0][0], prev[0][1]), self.xy(e[0], e[1])]
+        FD.draw(self.cv, runs, out)
 
     def _item(self, it, bad, sel):
         m = it.eq.mount
@@ -382,6 +470,22 @@ class PlanCanvas(object):
         return shape
 
     def _rect(self, r, fill=None, stroke=None, w=1.0, dash=False, tag=None):
+        if self.M != ((1.0, 0.0), (0.0, 1.0)):       # turned: a polygon through its four corners
+            s = Polygon()
+            pc = PointCollection()
+            for u, v in ((r[0], r[1]), (r[2], r[1]), (r[2], r[3]), (r[0], r[3])):
+                pc.Add(self.xy(u, v))
+            s.Points = pc
+            if fill is not None:
+                s.Fill = brush(fill)
+            elif tag is not None:
+                s.Fill = brush((255, 255, 255), 1)
+            if stroke is not None:
+                s.Stroke = brush(stroke)
+                s.StrokeThickness = w
+            if dash:
+                s.StrokeDashArray = dashes(4, 3)
+            return self._tagged(s, tag)
         k, ox, oy = self.k, self.ox, self.oy
         x0, y0 = ox + min(r[0], r[2]) * k, oy - max(r[1], r[3]) * k
         rw, rh = max(abs(r[2] - r[0]) * k, 1.0), max(abs(r[3] - r[1]) * k, 1.0)
@@ -408,14 +512,15 @@ class PlanCanvas(object):
         s.Stroke = brush(stroke)
         s.StrokeThickness = w
         s.StrokeDashArray = dashes(3, 2)
-        Canvas.SetLeft(s, self.ox + cu * k - s.Width / 2.0)
-        Canvas.SetTop(s, self.oy - cv * k - s.Height / 2.0)
+        p = self.xy(cu, cv)
+        Canvas.SetLeft(s, p.X - s.Width / 2.0)
+        Canvas.SetTop(s, p.Y - s.Height / 2.0)
         return self._tagged(s, tag)
 
     def _line(self, a, b, rgb, w=1.0, dash=False):
-        k, ox, oy = self.k, self.ox, self.oy
         s = WLine()
-        s.X1, s.Y1, s.X2, s.Y2 = ox + a[0] * k, oy - a[1] * k, ox + b[0] * k, oy - b[1] * k
+        pa, pb = self.xy(a[0], a[1]), self.xy(b[0], b[1])
+        s.X1, s.Y1, s.X2, s.Y2 = pa.X, pa.Y, pb.X, pb.Y
         s.Stroke = brush(rgb)
         s.StrokeThickness = w
         if dash:
@@ -424,11 +529,10 @@ class PlanCanvas(object):
         self.cv.Children.Add(s)
 
     def _poly(self, pts, rgb, w=1.0, dash=False):
-        k, ox, oy = self.k, self.ox, self.oy
         s = Polyline()
         pc = PointCollection()
         for p in pts:
-            pc.Add(Point(ox + p[0] * k, oy - p[1] * k))
+            pc.Add(self.xy(p[0], p[1]))
         s.Points = pc
         s.Stroke = brush(rgb)
         s.StrokeThickness = w
@@ -447,8 +551,9 @@ class PlanCanvas(object):
         if centre:
             tb.Measure(Size(1e4, 1e4))
             dx, dy = tb.DesiredSize.Width / 2.0, tb.DesiredSize.Height / 2.0
-        Canvas.SetLeft(tb, self.ox + at[0] * self.k - dx)
-        Canvas.SetTop(tb, self.oy - at[1] * self.k - dy)
+        p = self.xy(at[0], at[1])
+        Canvas.SetLeft(tb, p.X - dx)
+        Canvas.SetTop(tb, p.Y - dy)
         self.cv.Children.Add(tb)
 
     def _label(self, it, cu, cv, small=False):
@@ -459,6 +564,7 @@ class PlanCanvas(object):
         tb.Foreground = brush(INK)
         tb.IsHitTestVisible = False
         tb.Measure(Size(1e4, 1e4))
-        Canvas.SetLeft(tb, self.ox + cu * self.k - tb.DesiredSize.Width / 2.0)
-        Canvas.SetTop(tb, self.oy - cv * self.k - tb.DesiredSize.Height / 2.0)
+        p = self.xy(cu, cv)
+        Canvas.SetLeft(tb, p.X - tb.DesiredSize.Width / 2.0)
+        Canvas.SetTop(tb, p.Y - tb.DesiredSize.Height / 2.0)
         self.cv.Children.Add(tb)

@@ -8,6 +8,10 @@ import traceback
 
 from System import Action, TimeSpan
 from System.Threading import Thread, ThreadStart
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
 from System.Windows import FontWeights, HorizontalAlignment, TextWrapping, Thickness, Visibility
 from System.Windows.Controls import Button, CheckBox, ComboBox, Dock, DockPanel, StackPanel, TextBlock
 from System.Windows.Threading import DispatcherTimer
@@ -289,7 +293,8 @@ class CreateTab(object):
         f.check(cfg, "grease_int", u"Grease interceptor outside")
         f.num(cfg, "gi_min_gal", u"Interceptor minimum (gal)", lo=0.0, whole=True)
         f.num(cfg, "gi_gal", u"Interceptor size (gal)", u"Blank: from the fixture units", blank=True, whole=True)
-        f.combo(cfg, "sewer_wall", u"Sewer leaves through", SEWERS)
+        f.compass(cfg, "flow_world")
+        f.combo(cfg, "sewer_wall", u"On Auto, the sewer leaves through", SEWERS)
 
         f.cat("fin", u"13  Finishes and cooling", False)
         f.check(cfg, "ss_finish", u"Stainless wall at the hood, 18\" past each end")
@@ -315,6 +320,15 @@ class CreateTab(object):
         cb.SelectionChanged += self._room_picked
         self.cbRoom = cb
         FM.fill(cb, [(-1, u"A new room")])
+        bt = Button()
+        bt.Content = u"Draw the hood wall now…"
+        bt.HorizontalAlignment = HorizontalAlignment.Left
+        bt.ToolTip = (u"A new room: draw the line of its hood wall and pick the side now, to see the plan and the sewer as "
+                      u"Revit will show them. Place then builds there.")
+        bt.Click += self._pick_line
+        f._border(bt)
+        self.btnLine = bt
+        self.line_base = None                           # the hood wall's line, drawn before Place (placing.Base)
 
     # -- the equipment list -----------------------------------------------------------------------------
     def _fill_equip(self):
@@ -522,6 +536,14 @@ class CreateTab(object):
                 cb.IsEnabled = not self.in_room and (ell or not w.startswith("end"))
             for k in ("door", "walls", "bend"):
                 self.steps[k][1].IsEnabled = not self.in_room
+            self.form.ctl["sewer_wall"].IsEnabled = self.cfg.flow_world is None
+            ex = L.flow_exit(self.engine_cfg()) if self.cfg.flow_world is not None else None
+            self.form.ctl["flow_world"].note(
+                u"" if self.cfg.flow_world is None else
+                u"Draw the hood wall or pick the room to see the wall it leaves through." if ex is None else
+                u"Leaves through the {0} wall{1}.{2}".format(
+                    {"back": u"hood"}.get(ex.side, ex.side), u", then a {0:g}° bend".format(abs(ex.turn))
+                    if ex.turn else u" straight out", (u" " + ex.note()) if ex.note() else u""))
             self._fill_equip()
         finally:
             self._filling = was
@@ -566,7 +588,55 @@ class CreateTab(object):
         c = L.Config.from_dict(json.loads(json.dumps(self.cfg.to_dict())))
         if not self.fixed and not self.in_room:
             c.W = c.D = None
+        c.sewer_frame = self._frame_of(self.room_turn)
         return c
+
+    # -- where it stands, the way the waste water goes, the plan as Revit shows it ---------------------------
+    def _frame_of(self, q):
+        """((Ux, Uy), (Vx, Vy)) of the kitchen in the model when it is known where it goes (a room, a line drawn)."""
+        if self.in_room and self.room_info is not None and q is not None and q >= 0:
+            fr = self.room_info["frames"][q][0]
+            return ((fr.U.X, fr.U.Y), (fr.V.X, fr.V.Y))
+        if not self.in_room and self.line_base is not None:
+            _o, U, V = self.line_base.frame(1.0)
+            return ((U.X, U.Y), (V.X, V.Y))
+        return None
+
+    def _pick_line(self, s, e):
+        if self._busy:
+            return
+        self._busy = True
+        self.w.statusLabel.Text = u"Draw the hood wall's line in Revit…"
+        if not self.app.run_in_revit(self._pick_line_in_revit, self._done):
+            self._done(u"Revit is busy: try again.")
+
+    def _pick_line_in_revit(self):
+        PV.refresh_view(HOST_APP.doc)
+        try:
+            b = placing.pick_base(HOST_APP.uidoc, u"kitchen", u"hood wall")
+        except OperationCanceledException:
+            return u"Nothing drawn."
+        self.line_base = b
+
+        def go():
+            if self.in_room:
+                FM.pick(self.cbRoom, -1)                # a new room, along this line
+            self.recompute()
+        self.app.dispatch(go)
+        return u"Along that line: check the plan, then Place."
+
+    def view_changed(self):
+        """Another view, or one turned differently: the compass keeps the model direction, the plan turns."""
+        self.show_cfg()
+        if self.sc is not None:
+            self._turn_plan()
+            self.plan.draw()
+
+    def _turn_plan(self):
+        fr = self._frame_of(self.room_turn)
+        self.plan.turn(PV.turn_of(*fr) if fr else None,
+                       u"As in the Revit view" if fr else u"As planned, hood wall at the top: pick the room or draw the "
+                                                          u"hood wall to see it as in Revit")
 
     def wall_t(self):
         """Thickness (in) of the walls it will stand in: the pipes shown are the ones built."""
@@ -581,6 +651,8 @@ class CreateTab(object):
         turns = [(self.room_turn, c)]
         if self.in_room and self.turn_auto and not AR.active(c):
             turns = [(q, self._to_room(L.Config.from_dict(c.to_dict()), q)) for q in self._turns()]
+        for q, tc in turns:
+            tc.sewer_frame = self._frame_of(q)
         self._want = (self._gen, turns, self.in_room, self.wall_t())
         self.ready = False
         self.w.btnPlace.IsEnabled = False
@@ -695,6 +767,7 @@ class CreateTab(object):
         self.w.txtChecks.Foreground = PV.brush((107, 107, 107))
         self.plan.show_mep = False
         self._plan_gen = self._gen
+        self._turn_plan()
         self.selected = self._again()
         self.plan.show(sc, [], self.selected)
         self.w.pnlFix.Visibility = Visibility.Collapsed
@@ -1074,9 +1147,16 @@ class CreateTab(object):
                 forms.alert(u"Open a floor plan to place the kitchen.")
                 return u"Not placed: open a floor plan."
             try:
-                origin, U, V = placing.pick_base(uidoc, u"kitchen", u"hood wall").frame(sc.W * B.IN)
+                b = self.line_base or placing.pick_base(uidoc, u"kitchen", u"hood wall")
             except OperationCanceledException:
                 return u"Placing cancelled."
+            if self.line_base is None and self.cfg.flow_world is not None:
+                # the sewer's wall follows the way the waste water goes, and that is known only now: plan again first
+                self.line_base = b
+                self.app.dispatch(self.recompute)
+                return u"The plan now has the sewer going the way you set: check it, then Place."
+            origin, U, V = b.frame(sc.W * B.IN)
+            self.line_base = None                       # used: the next one asks again
         mp = None
         if opts.duct:
             from commkitchen import mep as M

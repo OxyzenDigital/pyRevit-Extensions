@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- **Waste-water compass** (12 Gas, water and drains; and the Check tab's design settings). Say which way the waste
+  water leaves, as in the Revit view: click a point, drag the arrow round for any angle (Shift: 5° steps) or type the
+  bearing. The sewer, and the grease interceptor with it, go out through the outside wall that faces that way most,
+  and the leg to the sewer bends toward it (22.5°, 45° or 90°) past the sanitary line's tee. **Auto** keeps "Sewer
+  leaves through".
+- **The plan as Revit shows it.** With a room picked, or the hood wall drawn first (**Draw the hood wall now…**), the
+  plan is turned as in the active Revit view; so is the Check tab's. Drains show arrows the way the waste water flows,
+  through the interceptor to "TO SEWER", and the drawing is fitted to them. The arrow keys move the selected item the
+  way they point on the screen.
 - **Prepare Family** (Kitchens menu): use a vendor family in place of an ODI one. Select it and say which item it is.
   The family keeps everything it has, including its types, nested parts and connectors. It gets **ODI Family Item**,
   so the tool knows what it is without going by its name. It also gets **ODI Width / Depth / Height** for each size a

@@ -107,6 +107,7 @@ class RestroomApp(forms.WPFWindow):
         self.overlay = OV.Overlay(HOST_APP.uidoc)
         self._filling = False
 
+        PV.refresh_view(HOST_APP.doc)          # plans are drawn as this view shows the model
         self.plan = PV.PlanCanvas(self.cvCheck, self._plan_clicked)
         self.btnRefresh.Click += lambda s, e: self.request_refresh()
         self.btnCkFit.Click += lambda s, e: self.plan.zoom_fit()
@@ -292,6 +293,8 @@ class RestroomApp(forms.WPFWindow):
                 self.rr, self.room_id = None, None
                 self._dispatch(lambda: self._set_status(u"No active document."))
                 return
+            if PV.refresh_view(doc):            # another view, turned differently: draw the plans as it shows them
+                self._dispatch(self._view_turned)
             if self._doc_key(doc) != self.doc_key:
                 try:
                     self.overlay.close()
@@ -306,6 +309,11 @@ class RestroomApp(forms.WPFWindow):
                     self._dispatch(lambda: self._set_status(u"Select a room, or anything standing in it."))
         except Exception:
             pass
+
+    def _view_turned(self):
+        self.create.view_changed()
+        if self.rr is not None:
+            self.plan.show(self.plan_data(), self._plan_ids())
 
     # -- UI events -----------------------------------------------------------------------------
     def _dispatch(self, fn):
@@ -647,7 +655,7 @@ class RestroomApp(forms.WPFWindow):
     def plan_data(self):
         rr = self.rr
         fr, sc = rr.frame, rr.scene
-        f = PV.rotation_view(lambda u, v: RM.from_frame(fr, u, v), sc)
+        f = PV.as_in_view(lambda u, v: RM.from_frame(fr, u, v))       # as the Revit view shows it
         co = rr.corridor
         corridor = None
         if co is not None:

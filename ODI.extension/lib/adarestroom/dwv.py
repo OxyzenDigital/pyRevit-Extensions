@@ -39,6 +39,7 @@ from adarestroom import builder as B
 from adarestroom import catalog as C
 from adarestroom import dwvmath as D
 from adarestroom import fittings as FT
+from odishared import flow as F
 
 IN = B.IN
 DWV_TYPE_NAME = "ODI - DWV"
@@ -755,7 +756,8 @@ def options_of(doc, info, infos):
     return {"outlet": "hi" if a > (kw["a_lo"] + kw["a_hi"]) / 2.0 else "lo", "invert": num("tbInvert", 0.0) or None,
             "slope": dict((o.Key, o.slope) for o in C.DWV_SLOPES).get(st.get("dwv_slope"), 0.25),
             "vent_run_ft": num("tbVentRun", 25.0), "pipe_type": st.get("dwv_pipe_type") or None,
-            "ceiling_h": cw[st["ceiling_h"]].inches if st.get("ceiling_h") in cw else 96.0}
+            "ceiling_h": cw[st["ceiling_h"]].inches if st.get("ceiling_h") in cw else 96.0,
+            "flow": st.get("flow_world")}           # the way the waste water was set to go, if it was
 
 
 def _auto_fittings(doc, ids):
@@ -801,6 +803,12 @@ def build_row(doc, row, wye_sym, opt, rid=None):
     rf, fixtures, kw, gnotes, ref = gather(doc, row, opt.get("ceiling_h", 96.0))
     notes += gnotes
     kw.update(dict((k, opt[k]) for k in ("outlet", "invert", "slope", "vent_run_ft", "cover") if opt.get(k) is not None))
+    ex = None
+    if opt.get("flow") is not None:                 # the way the waste water goes: the row end, and the turn after it
+        ex = F.row_outlet(opt["flow"], (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y))
+        kw["outlet"] = ex.side
+        if ex.note():
+            notes.append(ex.note())
     res = D.plan(fixtures, D.Options(**kw))
     out = {"res": res, "ids": [], "notes": notes, "failed": [], "rf": rf, "log": []}
     if "main" not in res:
@@ -831,8 +839,15 @@ def build_row(doc, row, wye_sym, opt, rid=None):
         net.pipe("san", placed[k - 1][3], placed[k][2], m, "dwv_main")
     if placed:
         net.pipe("san", placed[-1][3], co_c[0], m, "dwv_main")
-    net.pipe("san", co_c[1], res["out_end"], m, "dwv_outlet",
-             u'Connect to building sewer: {0:g}" at invert {1:g}" below floor'.format(m, res["invert"]))
+    sewer = u'Connect to building sewer: {0:g}" at invert {1:g}" below floor'.format(m, res["invert"])
+    if ex is None or not ex.turn:
+        net.pipe("san", co_c[1], res["out_end"], m, "dwv_outlet", sewer)
+    else:                                           # straight on past the cleanout, one bend, then toward the sewer
+        bend, leg = out_leg(res["out_end"], ex, kw.get("slope", 0.25))
+        res["out_leg"] = leg
+        o1 = net.pipe("san", co_c[1], bend, m, "dwv_outlet")
+        o2 = net.pipe("san", bend, leg, m, "dwv_outlet", sewer)
+        net.elbow(o1, o2, bend, "dwv_outlet")
     # upper-end cleanout: bend up to the floor, plug
     rz = net.pipe("san", res["up_end"], (res["up_end"][0], res["up_end"][1], co_h), m, "dwv_cleanout")
     net.elbow(up, rz, res["up_end"], "dwv_cleanout")
@@ -999,6 +1014,19 @@ def report(r):
     lines.append(u"  {0} pipes / fittings placed (ODI Item Key dwv_*).".format(len(r["ids"])))
     lines += [u"  - " + n for n in r["notes"]]
     return lines
+
+
+STRAIGHT = 12.0                                     # inches straight on past the main's end, to the bend
+LEG = 36.0                                          # inches of drain after the bend toward the sewer
+
+
+def out_leg(end, ex, slope):
+    """(bend, leg end): STRAIGHT inches on from the main's end, then LEG inches turned ex.turn, falling at `slope`."""
+    along = 1.0 if ex.side == "hi" else -1.0
+    bend = (end[0] + along * STRAIGHT, end[1], end[2] - slope * STRAIGHT / 12.0)
+    t = math.radians(abs(ex.turn))
+    da, dp = along * math.cos(t), math.copysign(math.sin(t), ex.turn)
+    return bend, (bend[0] + da * LEG, bend[1] + dp * LEG, bend[2] - slope * LEG / 12.0)
 
 
 def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):

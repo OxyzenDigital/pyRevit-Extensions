@@ -21,10 +21,12 @@ Order (each step sees everything placed before it):
 Pure Python (CPython-testable). Inches.
 """
 
+import json
 import math
 
 from commkitchen import catalog as C
 from commkitchen import sprites as S
+from odishared import flow as FL
 
 TOL = 0.01
 
@@ -90,6 +92,8 @@ class Config(object):
         self.gi_min_gal = C.GI_MIN_GAL
         self.gi_gal = None                # force a size (None: DFU table, not below gi_min_gal)
         self.sewer_wall = "auto"          # the building sewer / GGI side; auto: along the cleaning sinks
+        self.flow_world = None            # the way the waste water goes in the model (odishared.flow); None: sewer_wall
+        self.sewer_frame = None           # ((Ux, Uy), (Vx, Vy)) in the model once it is known where the kitchen goes
         self.roof_h = None                # roof deck height (None: ceiling + 6 ft, ROOF_ABOVE_CEILING)
         self.staff = 2
         self.gas_meter_ft = C.GAS_METER_FT
@@ -225,7 +229,8 @@ def sewer(cfg, W, D, insts=()):
     """The wall the sewer leaves through (an L: one of the two outside walls). Auto: where the interceptor is, else the hood
     wall, or a side wall when fewer of the floor and mop sinks stand behind each other from there."""
     outer = [w for w in (("back", outer_side(cfg)) if is_ell(cfg) else S.WALLS)]
-    n = cfg.sewer_wall
+    ex = flow_exit(cfg)
+    n = ex.side if ex is not None else cfg.sewer_wall
     if n not in S.WALLS:
         n = next((i.wall for i in insts if i.key == "grease_int"), None)
         if n is None:
@@ -236,6 +241,27 @@ def sewer(cfg, W, D, insts=()):
                 return len([1 for x, y in zip(a, a[1:]) if y - x < 14.0])
             n = min([w for w in outer if w == "back" or w in ("left", "right") and cfg.stands(w)], key=behind)
     return wall(cfg, n if n in outer else "back", W, D)
+
+
+def flow_exit(cfg):
+    """flow.Exit of the sewer (the outside wall it leaves through, the turn outside it) when the waste water is set
+    to go a way and it is known where the kitchen stands; None otherwise."""
+    fw, fr = getattr(cfg, "flow_world", None), getattr(cfg, "sewer_frame", None)
+    if fw is None or fr is None:
+        return None
+    U, V = fr
+    walls = {}
+    for w in (("back", outer_side(cfg)) if is_ell(cfg) else S.WALLS):
+        nu, nv = S.wall_normal(w)                   # into the room
+        du, dv = S.wall_dir(w)
+        walls[w] = ((-(nu * U[0] + nv * V[0]), -(nu * U[1] + nv * V[1])), (du * U[0] + dv * V[0], du * U[1] + dv * V[1]))
+    return FL.exit_wall(fw, walls)
+
+
+def sewer_turn(cfg):
+    """Degrees the building sewer turns once outside the wall (+ toward the wall's +along)."""
+    ex = flow_exit(cfg)
+    return ex.turn if ex is not None else 0.0
 
 
 def line_walls(cfg):
@@ -396,31 +422,33 @@ class Packer(object):
         self._refresh()
         return self._keeps
 
-    def floor_ok(self, it, hood=None):
-        """Can `it` (a floor / wall item) stand where it is?"""
+    def floor_ok(self, it, hood=None, checked=False):
+        """Can `it` (a floor / wall item) stand where it is? checked: spots() has already seen that its body is in the
+        room, clear of the solids, the keep-clear zones and (for a no-hood item) the hood, far enough from what it must
+        not splash on, and closes no aisle."""
         W, D = self.W, self.D
         b = it.body
-        if not inside(b, W, D) or (self.out is not None and overlaps(b, self.out)):
+        if (not checked and not inside(b, W, D)) or (self.out is not None and overlaps(b, self.out)):
             return False
         sol = self.solid_insts()
-        for o in sol:
-            if overlaps(b, o.body):
+        if not checked:
+            for o in sol:
+                if overlaps(b, o.body):
+                    return False
+                if self.gap and splashes(it.eq, o.eq) and rect_dist(b, o.body) < self.gap - TOL:
+                    return False
+            if hits_any(b, self.keeps()):
                 return False
-            if self.gap and splashes(it.eq, o.eq) and rect_dist(b, o.body) < self.gap - TOL:
-                return False
-        for k in self.keeps():
-            if overlaps(b, k):
-                return False
-        hood = hood or self.hood()
-        if hood is not None and it.eq.hood == "no" and overlaps(b, hood.body):
-            return False                       # only hood appliances (or hood-ok items) under the hood
+            hood = hood or self.hood()
+            if hood is not None and it.eq.hood == "no" and overlaps(b, hood.body):
+                return False                   # only hood appliances (or hood-ok items) under the hood
         wz = it.zones.get("work")
         if wz is not None:
             if not inside(wz, W, D) or (self.out is not None and overlaps(wz, self.out)):
                 return False
             if free_width(wz, it.wall, [o.body for o in sol]) < need_width(it) - TOL:
                 return False
-        return not self.closes_aisle(b, sol)
+        return checked or not self.closes_aisle(b, sol)
 
     def closes_aisle(self, b, sol=None):
         """Would a body at rect `b` close the work aisle of an item already placed?"""
@@ -469,13 +497,22 @@ class Packer(object):
             h = self.hood()
             if h is not None:
                 blockers.append(h.body)        # only hood appliances (or hood-ok items) under the hood
+        wet = [i.body for i in sol if splashes(eq, i.eq)] if self.gap else []
+        gap = self.gap - TOL
         out = []
         for a in self.candidates(wall, eq.w, rects):
             b = S.wall_rect(wall, a - eq.w / 2.0, a + eq.w / 2.0, 0.0, eq.d, W, D)
-            if not inside(b, W, D) or hits_any(b, blockers) or self.closes_aisle(b, sol):
+            if not inside(b, W, D) or hits_any(b, blockers):
+                continue
+            near = False
+            for o in wet:
+                if rect_dist(b, o) < gap:
+                    near = True
+                    break
+            if near or self.closes_aisle(b, sol):
                 continue
             it = make(key, wall, a, W, D, self.cfg)
-            if self.floor_ok(it):
+            if self.floor_ok(it, checked=True):
                 out.append(it)
         return out
 
@@ -2074,15 +2111,38 @@ def by_hood(cfg, W, D):
     return pt_rect_dist(S.wall_point(d.wall, d.along, 0.0, W, D), (a - L / 2.0, 0.0, a + L / 2.0, C.HOOD_DEPTH)) < C.PULL_MIN / 2.0
 
 
+_PLANS = {}                                    # settings -> what the search chose (the window asks again and again)
+PLANS_MAX = 96
+
+
+def _plan_key(cfg):
+    sizes = tuple(sorted((k, e.w, e.d, e.h) for k, e in C.EQUIP.items()))   # prepared families change the sizes
+    return json.dumps(cfg.to_dict(), sort_keys=True, default=repr), sizes
+
+
 def plan(cfg):
     """Layout for the config: the smallest room, or packed in the fixed W x D. Where the way in and the cleaning group go
-    is searched too, unless set. The Scene's cfg has what was chosen."""
+    is searched too, unless set. The Scene's cfg has what was chosen. A search is done once per settings: asked
+    again, only the chosen room is packed (a new Scene each time)."""
     if is_arranged(cfg):                       # the room it was arranged in: nothing to search
         from commkitchen import arrange as AR
         c = AR.settled(cfg)
         c.W, c.D = AR.size(cfg)
         sc = pack(c, c.W, c.D)
         return sc, {"ok": fits(sc), "evals": 1, "why": {}, "door_pos": c.door_pos}
+    key = _plan_key(cfg)
+    got = _PLANS.get(key)
+    if got is not None:
+        d, W, D, info = got
+        return pack(Config.from_dict(json.loads(d)), W, D), dict(info)
+    sc, info = _search(cfg)
+    if len(_PLANS) >= PLANS_MAX:
+        _PLANS.clear()
+    _PLANS[key] = (json.dumps(sc.cfg.to_dict()), sc.W, sc.D, dict(info))
+    return sc, info
+
+
+def _search(cfg):
     tries = [choose(cfg, d, w) for d in door_options(cfg) for w in wash_options(cfg)]
     n = 0
     if cfg.W and cfg.D:

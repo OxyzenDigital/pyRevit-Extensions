@@ -3,6 +3,7 @@
 restroom (or a placed one being edited), drawn with the same plan as the Check tab, and placed / updated in
 the model from Revit's API context. (Revit / IronPython.)"""
 
+import math
 import traceback
 
 import clr
@@ -52,6 +53,8 @@ from adarestroom import prepare as PF
 from adarestroom import sprites as SP
 from adarestroom import standards as ST
 from odishared import placing
+from odishared import compass as CP
+from odishared import flow as FL
 
 import copy
 
@@ -215,7 +218,7 @@ class CreateTab(object):
             "cbWallFinish", "cbFloorFinish", "cbCeiling", "cbCeilingH", "cbLight",
             "chkBaseWalls", "cbBaseWall", "cbDoorFamily", "tbPartition", "chkClearances", "chkRefPlanes", "chkRoom",
             "chkShowFams", "txtFamHint", "famPanel",
-            "chkPipes", "tbPsi", "tbElev", "tbLoss", "chkDwv", "gridDwv", "cbDwvOutlet", "tbInvert", "cbDwvSlope",
+            "chkPipes", "tbPsi", "tbElev", "tbLoss", "chkDwv", "gridDwv", "pnlFlow", "cbDwvOutlet", "tbInvert", "cbDwvSlope",
             "tbVentRun", "cbDwvPipeType",
             "txtHeadline", "txtSub", "cvPlan", "lbWhy", "pnlTarget", "lbTarget", "txtChecks", "expChecks",
             "lbChecks", "lbPlumbing", "lbNotes", "statusLabel", "btnCancel", "btnPlace",
@@ -286,6 +289,9 @@ class CreateTab(object):
         self.fam_combos = {}
 
         self.plan = PV.PlanCanvas(c["cvPlan"], self._plan_clicked)
+        self.flow_world = None        # the way the waste water goes, in the model (flow.py); None: Auto
+        self.line_base = None         # a line picked before Place (placing.Base)
+        self.compass = CP.Compass(c["pnlFlow"], self._flow_changed)
         self._wire(None)
         for k in LENGTH_KEYS:
             c[k].LostFocus += self._length_tidy
@@ -376,13 +382,15 @@ class CreateTab(object):
             self._fam_rows_key = None
             self.user_pins = dict(st.get("user_pins") or {})
             c["rbPlaceWall" if st.get("place_mode") == "wall" else "rbPlaceRoom"].IsChecked = True
+            self.flow_world = st.get("flow_world")
+            self.compass.set(None if self.flow_world is None else FL.to_view(self.flow_world, *PV.VIEW))
         finally:
             self._filling = False
 
     def start_new(self):
         """Create mode: a new restroom with the last-used settings."""
         self.edit, self.reading, self.review, self.edit_in_row = None, None, None, False
-        self.space = None
+        self.space, self.line_base = None, None
         try:
             last = dict(getattr(self.cfg_store, "last", {}) or {})
         except Exception:
@@ -421,7 +429,7 @@ class CreateTab(object):
         rd = MS.read(doc, info)
         self.edit_problems = []
         self._as_built(st, info, rd)
-        self.edit, self.space = info, None
+        self.edit, self.space, self.line_base = info, None, None
         self.edit_alike = len(E.alike(info, infos))
         self.edit_in_row = E.in_row(doc, info, infos)
         self.pick = tuple(st.get("tpl") or ()) or None
@@ -681,6 +689,7 @@ class CreateTab(object):
         c["btnSmallest"].IsEnabled = self.edit is None
         c["cbDoorFamily"].IsEnabled = self.chk("chkBaseWalls") or self.edit is not None
         c["gridDwv"].IsEnabled = self.chk("chkDwv")
+        c["cbDwvOutlet"].IsEnabled = self.flow_world is None
         c["tbTarget"].IsEnabled = self.chk("chkTarget")
         fit = self.chk("chkFitSpace") and self.space is None
         c["tbAlong"].IsEnabled = fit
@@ -701,9 +710,10 @@ class CreateTab(object):
             if sp is not None:
                 c["cbDoorFamily"].IsEnabled = sp["door"] is None
         row = self.in_row()
-        c["btnPickRoom"].IsEnabled = not row
         c["txtPickRoom"].Text = space_text(sp) if sp is not None else (
-            u"A row: Place asks for a line along the corridor wall and the side the rooms are on." if row else
+            u"Along the line you drew: Place builds there." if self.line_base is not None else
+            u"A row: Place asks for a line along the corridor wall and the side the rooms are on. Pick it now to see "
+            u"the plan as in Revit." if row else
             u"No room picked yet: Place takes the one selected, or asks. Esc there: draw a line along the corridor wall and "
             u"pick the side instead.")
         if self.edit is not None:
@@ -786,16 +796,86 @@ class CreateTab(object):
             self._done(u"Revit is busy - try again.")
 
     def _pick_room_in_revit(self):
+        """The room and its corridor wall; Esc at the room, or a row: a line along the corridor wall instead."""
+        PV.refresh_view(HOST_APP.doc)
+        ok, line = False, False
         try:
-            ok = self._read_space(*pick_space(HOST_APP.uidoc))
+            room, wall = (None, None) if self.in_row() else pick_space(HOST_APP.uidoc)
+            if room is None:
+                self.line_base = placing.pick_base(HOST_APP.uidoc, u"restroom", u"corridor wall")
+                ok = line = self.line_base is not None
+                if ok and self.space is not None:
+                    self.space = None
+                    self.pick, self.user_pins = None, {}
+            else:
+                ok = self._read_space(room, wall)
+                if ok:
+                    self.line_base = None
         except OperationCanceledException:
             ok = False
         except Exception:
             ok = False
             forms.alert(u"Could not pick the room. Use a floor plan.\n\n" + traceback.format_exc())
-        self._done(u"Check the layout, then Place." if ok else u"No room picked. Place asks again, or for a line.")
+        self._done(u"Along that line: check the layout, then Place." if line else
+                   u"Check the layout, then Place." if ok else u"Nothing picked. Place asks again, or for a line.")
+        self._dispatch(self._sync_enabled)
         if ok:
             self.recompute()
+
+    # -- the way the waste water goes, and the plan as Revit shows it ------------------------------------
+    def _flow_changed(self, bearing):
+        self.flow_world = None if bearing is None else FL.to_world(bearing, *PV.VIEW)
+        self._sync_enabled()
+        self._draw()
+
+    def view_changed(self):
+        """The Revit view turned (or another one is active): the compass keeps the model direction."""
+        if self.flow_world is not None:
+            self.compass.set(FL.to_view(self.flow_world, *PV.VIEW))
+        self._draw()
+
+    def world_map(self, lay):
+        """(u, v) -> model plan inches (no origin) when it is known where the restroom stands, else None."""
+        if self.edit is not None and self.edit.frame is not None:
+            _o, U, V = self.edit.frame
+            return lambda u, v: (u * U.X + v * V.X, u * U.Y + v * V.Y)
+        R = Y = None
+        if self.space is not None:
+            R, Y = self.space["R"], self.space["Y"]
+        elif self.line_base is not None:
+            a, n = self.line_base.along, self.line_base.into
+            y = (n.X - a.X * (a.X * n.X + a.Y * n.Y), n.Y - a.Y * (a.X * n.X + a.Y * n.Y))
+            k = math.hypot(y[0], y[1]) or 1.0
+            Y = (y[0] / k, y[1] / k)
+            R = (Y[1], -Y[0])
+        if R is None:
+            return None
+        R = (R.X, R.Y) if hasattr(R, "X") else R
+        Y = (Y.X, Y.Y) if hasattr(Y, "X") else Y
+        f, _w, _d = L.view(lay, self.hand())
+
+        def g(u, v):
+            x, y = f(u, v)
+            return (x * R[0] + y * Y[0], x * R[1] + y * Y[1])
+        return g
+
+    def drain_plan(self, sc, g, behind):
+        """(drain for PlanData, a line for the compass) of the waste water as it will be built."""
+        if not self.chk("chkDwv"):
+            return None, u"DWV is off: no drain is built."
+        side, turn, txt = self.sel("cbDwvOutlet").Key, 0.0, None
+        if self.flow_world is not None and g is not None:
+            o = g(0.0, 0.0)
+            U = (g(1.0, 0.0)[0] - o[0], g(1.0, 0.0)[1] - o[1])
+            V = (g(0.0, 1.0)[0] - o[0], g(0.0, 1.0)[1] - o[1])
+            ex = FL.row_outlet(self.flow_world, U, V)
+            side, turn = ex.side, ex.turn
+            txt = ex.note() or (u"Leaves the row straight on." if not turn else
+                                u"Leaves the row, then a {0:g}\u00b0 bend toward the sewer.".format(abs(turn)))
+        elif self.flow_world is not None:
+            txt = u"Pick the room or the line to see where it leaves; Place works it out."
+        runs, out = FL.row_drain(0.0, sc.W, -behind, side, turn)
+        return {"runs": runs, "out": out}, txt
 
     def _read_space(self, room, wall):
         """Take the room as it is now (Revit API context). False: it cannot be used (the user has been told)."""
@@ -1417,6 +1497,9 @@ class CreateTab(object):
         if lay is None:
             return None
         f, Wx, Dy = L.view(lay, self.hand())
+        g = self.world_map(lay)
+        if g is not None:
+            f = PV.as_in_view(g)
         sc = L.scene_of(lay)
         sc.turning = lay.turning
         cfg = lay.cfg
@@ -1428,9 +1511,13 @@ class CreateTab(object):
                     "label": u"CORRIDOR " + (C.fmt_ft_in(cfg.corridor_w) if cfg.corridor_w else u"(width?)")}
         ceiling = [(it.u, it.v, it.key) for it in lay.items if it.plane == "ceiling"]
         note = u"Side walls shared with the next rooms" if cfg.row else None
+        drain, how = self.drain_plan(sc, g, ft + base_t / 2.0)
+        self.compass.note(how)
         return PV.PlanData(sc, f, wall_t=ft + base_t, corridor=corridor, checks=lay.checks, ceiling=ceiling,
                            note=note, ghosts=self.ghosts, walls=True,
-                           unknown=[(i.body, None) for i in sc.insts if i.other])
+                           unknown=[(i.body, None) for i in sc.insts if i.other], drain=drain,
+                           view_note=u"As in the Revit view" if g is not None else
+                           u"Seen from the corridor: pick the room or the line to see it as in Revit")
 
     def _draw(self):
         data = self.plan_data()
@@ -1797,7 +1884,8 @@ class CreateTab(object):
         if self.edit is not None:
             ok = self.app.run_in_revit(self._update_in_revit)
         else:
-            ok = self.app.run_in_revit(self._place_in_room if by_room else self._place_in_revit)
+            ok = self.app.run_in_revit(self._place_in_room if by_room and self.line_base is None
+                                       else self._place_in_revit)
         if not ok:
             self._done(u"Revit is busy - try again.")
 
@@ -1847,8 +1935,9 @@ class CreateTab(object):
                                             self.parse_length(self.c["tbOffAlong"].Text) or 0.0,
                                             self.parse_length(self.c["tbOffDepth"].Text) or 0.0)
                 else:
-                    frame = frame_on_line(placing.pick_base(uidoc, u"restroom", u"corridor wall"), lay, self.hand(),
-                                          t_in, count, pitch)
+                    b = self.line_base or placing.pick_base(uidoc, u"restroom", u"corridor wall")
+                    frame = frame_on_line(b, lay, self.hand(), t_in, count, pitch)
+                    self.line_base = None                   # used: the next one asks again
             except OperationCanceledException:
                 return self._done(u"Placing cancelled.")
             except ValueError as ex:
@@ -1978,6 +2067,7 @@ class CreateTab(object):
         st["fam_subs"] = dict(self.fam_sel)
         st["user_pins"] = dict(self.user_pins)
         st["place_mode"] = "wall" if self.chk("rbPlaceWall") else "room"
+        st["flow_world"] = self.flow_world
         if self.layout is not None:
             st["tpl"] = list(self.layout.tpl)
         return st
@@ -2250,6 +2340,7 @@ def _dwv_options(win):
         "outlet": win.sel("cbDwvOutlet").Key, "invert": inv if inv > 0 else None,
         "slope": win.sel("cbDwvSlope").slope, "vent_run_ft": _f(win.c["tbVentRun"].Text, 25.0),
         "pipe_type": pt.Key if pt is not None and pt.Key else None, "ceiling_h": win.sel("cbCeilingH").inches,
+        "flow": win.flow_world,
     }
 
 

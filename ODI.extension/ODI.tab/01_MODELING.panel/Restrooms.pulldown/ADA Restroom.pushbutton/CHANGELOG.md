@@ -1,5 +1,19 @@
 # ADA Restroom — Changelog
 
+## Unreleased
+
+### Added
+- **Waste-water compass** (Options > Plumbing, DWV). Say which way the waste water leaves: click one of the eight
+  points, drag the arrow round for any angle (Shift: 5° steps) or type the bearing. Up is up in the Revit view. The
+  drain main then runs to that end of the row, and once past the end it bends toward the sewer: 22.5°, 45° or 90°,
+  the bends there are, with a note when that is not exactly the way asked. **Auto** keeps the end chosen below it.
+  The direction is saved with the restroom, and **Reconnect pipes** rebuilds the drains the same way.
+- **The plan as Revit shows it.** Once it is known where the restroom stands (a room picked, a line drawn, or a
+  restroom being edited), both tabs draw it turned as in the active Revit view, with the drain and arrows showing
+  where the waste water flows. Until then it is drawn from the corridor, as before, and says so.
+- **Pick room and wall, or a line…** Press Esc at the room (or set a row of several) to draw the corridor wall's line
+  now; Place then builds along it.
+
 ## 1.4.0 — 2026-12-07
 
 ### Added

@@ -1,7 +1,9 @@
 # -*- coding: utf-8 -*-
 """One plan drawing for both tabs of the Restroom window (Check room / Create new).
 
-The room is drawn as seen from the corridor: the door wall at the bottom, the corridor below it. Every item
+The room is drawn as the Revit view shows it once it is known where it stands (as_in_view), else as seen from the
+corridor: the door wall at the bottom, the corridor below it. The drain is drawn with arrows the way the waste water
+flows (flowdraw). Every item
 is drawn and labelled from its sprite (a rules Scene, built from the model or from a planned layout), with
 its clearances dashed. Selected items and their clearances are highlighted; anything a failing check is
 about is outlined red. The canvas only draws - clicks are handed back to the tab. (WPF / IronPython.)"""
@@ -24,6 +26,8 @@ from System.Windows.Shapes import Line as WLine, Polygon, Polyline
 from adarestroom import catalog as C
 from adarestroom import layout as L
 from adarestroom import sprites as SP
+from odishared import flow as FL
+from odishared import flowdraw as FD
 
 SHORT = {"wc": u"WC", "lav": u"LAV", "urinal": u"UR", "grab_side": u"GB", "grab_rear": u"GB", "grab_vert": u"GB",
          "tp": u"TP", "seat_cover": u"SC", "napkin": u"ND", "mirror": u"MIR", "soap": u"SOAP", "towel": u"PT",
@@ -68,10 +72,12 @@ class PlanData(object):
     note       one line under the plan (e.g. side walls shared in a row)
     unknown    [((u0, v0, u1, v1), selection id)] things in the room that were not recognized
     ghosts     sprite insts of items left out, drawn grey and dashed where they would go (clickable)
-    walls      True: the four walls are clickable (selection id "wall:<front|back|left|right>")"""
+    walls      True: the four walls are clickable (selection id "wall:<front|back|left|right>")
+    drain      None or {"runs": [[(u, v), ...]] in the direction of flow, "out": [(u, v), ...] the leg to the sewer}
+    view_note  a line saying how the plan is turned (as in the Revit view, or seen from the corridor)"""
 
     def __init__(self, scene, f, boundary=None, wall_t=4.0, corridor=None, checks=(), ceiling=(), ids=None,
-                 note=None, unknown=(), ghosts=(), walls=False):
+                 note=None, unknown=(), ghosts=(), walls=False, drain=None, view_note=None):
         self.scene, self.f = scene, f
         W, D = scene.W, scene.D
         self.boundary = list(boundary) if boundary else [(0.0, 0.0), (W, 0.0), (W, D), (0.0, D)]
@@ -84,28 +90,24 @@ class PlanData(object):
         self.unknown = list(unknown or ())
         self.ghosts = list(ghosts or ())
         self.walls = bool(walls)
+        self.drain = drain
+        self.view_note = view_note
 
     def sel_id(self, inst):
         return self.ids.get(id(inst), inst.key)
 
 
-def rotation_view(from_frame, scene):
-    """f for a room read from the model: its world plan turned (never mirrored) so the door wall is at
-    the bottom and the room above it. from_frame(u, v) -> world (x, y)."""
-    d = scene.door
-    wall = d["wall"] if d is not None else "front"
-    a = d["center"] if d is not None else 0.0
-    nu, nv = L.wall_normal(wall)                       # into the room
-    p = L.wall_point(wall, a, 0.0, scene.W, scene.D)
-    p0 = from_frame(p[0], p[1])
-    p1 = from_frame(p[0] + nu, p[1] + nv)
-    phi = math.atan2(p1[1] - p0[1], p1[0] - p0[0])
-    th = math.pi / 2.0 - phi
-    c, s = math.cos(th), math.sin(th)
+VIEW = FL.VIEW                      # the active Revit view's right and up, shared by every plan drawing
+refresh_view = FL.refresh_view
+
+
+def as_in_view(world):
+    """f drawing the plan as the Revit view shows it: world(u, v) -> plan (x, y) in the model, inches."""
+    r, up = VIEW
 
     def f(u, v):
-        x, y = from_frame(u, v)
-        return (x * c - y * s, x * s + y * c)
+        x, y = world(u, v)
+        return (x * r[0] + y * r[1], x * up[0] + y * up[1])
     return f
 
 
@@ -226,14 +228,19 @@ class PlanCanvas(object):
 
         # -- extents in view inches ------------------------------------------------------------------
         pts = [f(u, v) for u, v in d.boundary]
-        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
-        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
         wt = d.wall_t
         co = d.corridor
         cdep = None
         if co is not None:
             cdep = min(co.get("depth") or CORRIDOR_MAX, CORRIDOR_MAX)
-        bottom = y0 - wt - (cdep if cdep else 0.0) - 6.0
+            if door is not None:                    # the corridor in front of the door wall, whichever way it is turned
+                Lw = L.wall_length(door["wall"], sc.W, sc.D)
+                pts += [f(*L.wall_point(door["wall"], a, -wt - cdep, sc.W, sc.D)) for a in (0.0, Lw)]
+        if d.drain:
+            pts += [f(u, v) for u, v in d.drain.get("out") or ()]
+        xs, ys = [p[0] for p in pts], [p[1] for p in pts]
+        x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+        bottom = y0 - wt - 6.0
         left, right, top = x0 - wt - 14.0, x1 + wt + 30.0, y1 + wt + 22.0
         pad = 14.0
         W_, H_ = cv.ActualWidth, cv.ActualHeight - 18.0           # room for the legend line
@@ -508,6 +515,11 @@ class PlanCanvas(object):
             dim(a, b, u'{0:g}"'.format(round(abs(inst.along - end), 1)))
             break
 
+        # -- waste water -------------------------------------------------------------------------------
+        if d.drain:
+            FD.draw(cv, [[P(u, v) for u, v in r] for r in d.drain.get("runs") or ()],
+                    [P(u, v) for u, v in d.drain.get("out") or ()])
+
         # -- legend ------------------------------------------------------------------------------------
         y = cv.ActualHeight - 16.0
         x = 8.0
@@ -522,3 +534,5 @@ class PlanCanvas(object):
             x += len(txt) * 5.6 + 18.0
         if d.note:
             text(d.note, Point(8.0, 12.0), 9.5, (217, 119, 6))
+        if d.view_note:
+            text(d.view_note, Point(8.0, 26.0 if d.note else 12.0), 9.5, FAINT_INK)

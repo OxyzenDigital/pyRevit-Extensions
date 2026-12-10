@@ -99,6 +99,7 @@ class KitchenApp(forms.WPFWindow):
         self.selected_id, self.sel_inst = None, None
         self._gen = 0
 
+        PV.refresh_view(HOST_APP.doc)          # plans are drawn as this view shows the model
         self.plan = PV.PlanCanvas(self.cvCheck, self._plan_clicked)
         self.btnRefresh.Click += lambda s, e: self.request_refresh()
         self.btnCkFit.Click += lambda s, e: self.plan.zoom_fit()
@@ -140,7 +141,8 @@ class KitchenApp(forms.WPFWindow):
         f.num(cfg, "splash_trigger", u"Splash guard within (in)", lo=0.0)
         f.length(cfg, "ceiling_h", u"Ceiling height", default=120.0)
         f.length(cfg, "roof_h", u"Roof deck height", u"Blank: 6 ft above the ceiling", blank=True)
-        f.combo(cfg, "sewer_wall", u"Sewer leaves through", CT.SEWERS)
+        f.compass(cfg, "flow_world")
+        f.combo(cfg, "sewer_wall", u"On Auto, the sewer leaves through", CT.SEWERS)
         f.check(cfg, "ss_finish", u"Stainless wall at the hood")
         f.check(cfg, "tile_floor", u"Quarry tile floor")
         f.cat("upd", u"Update model draws", False)
@@ -272,7 +274,11 @@ class KitchenApp(forms.WPFWindow):
             self.Dispatcher.BeginInvoke(System.Action(go))
         try:
             rr.scene.cfg._stop = lambda: gen != self._gen or self._closing
+            fr = rr.frame                              # where it stands: the sewer follows the way the waste water goes
+            rr.scene.cfg.sewer_frame = ((fr.U.X, fr.U.Y), (fr.V.X, fr.V.Y)) if fr is not None else None
             src = clone(rr.scene)
+            src.cfg.sewer_frame = rr.scene.cfg.sewer_frame
+            src.cfg._stop = rr.scene.cfg._stop
             checks = R.run(rr.scene)
             post(self.render_checks, checks, RP.calc_text(rr.scene.cfg, rr.scene))
             if gen != self._gen:
@@ -354,12 +360,19 @@ class KitchenApp(forms.WPFWindow):
             return
         try:
             doc = HOST_APP.doc
+            if doc is not None and PV.refresh_view(doc):       # another view, turned differently
+                self.dispatch(self._view_turned)
             if doc is None or self._doc_key(doc) != self.doc_key:
                 self._gen += 1
                 self.rr, self.room_id, self.after, self.doc_key = None, None, None, self._doc_key(doc)
                 self.dispatch(lambda: self._status(u"Select the kitchen room, or anything standing in it."))
         except Exception:
             pass
+
+    def _view_turned(self):
+        self.ckform.load()
+        self.create.view_changed()
+        self.draw()
 
     def _tab_changed(self, s, e):
         if e.OriginalSource is self.tabs and self.tabs.SelectedItem is self.tabCreate and self.create.sc is None and \
@@ -566,6 +579,8 @@ class KitchenApp(forms.WPFWindow):
             return
         self.plan.show_mep = bool(self.chkCkMep.IsChecked)
         self.plan.show_top = bool(self.chkCkTop.IsChecked)
+        fr = self.rr.frame if self.rr is not None else None
+        self.plan.turn(PV.turn_of(fr.U, fr.V) if fr is not None else None, u"As in the Revit view" if fr else None)
         self.plan.show(sc, self.after_checks if sc is self.after else self.ck_checks, self._inst(sc))
 
     def _inst(self, sc):

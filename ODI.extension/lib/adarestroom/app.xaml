@@ -576,8 +576,8 @@
                                                     </Border>
                                                     <Border x:Name="pnlPlaceRoom" Style="{StaticResource Row}">
                                                         <StackPanel>
-                                                            <Button x:Name="btnPickRoom" Content="Pick room and wall…" HorizontalAlignment="Left" Margin="0,2"
-                                                                    ToolTip="Shows the layout for the room first. Place without it asks for the room and places at once when the layout passes."/>
+                                                            <Button x:Name="btnPickRoom" Content="Pick room and wall, or a line…" HorizontalAlignment="Left" Margin="0,2"
+                                                                    ToolTip="Shows the layout for the room first, turned as the Revit view shows it. Esc at the room (or a row of several): draw the line along the corridor wall and pick the side instead. Place without it asks for the room and places at once when the layout passes."/>
                                                             <TextBlock x:Name="txtPickRoom" Style="{StaticResource Hint}" Text="No room picked yet: Place asks for it."/>
                                                         </StackPanel>
                                                     </Border>
@@ -673,7 +673,8 @@
                                                     </StackPanel>
                                                     <CheckBox x:Name="chkDwv" Content="DWV network: drain main, wyes, risers, vents, cleanouts (IPC)" IsChecked="True" Margin="0,8,0,2"/>
                                                     <StackPanel x:Name="gridDwv" Margin="18,0,0,0">
-                                                        <TextBlock Text="Drain leaves the row at" Style="{StaticResource Label}"/>
+                                                        <StackPanel x:Name="pnlFlow"/>
+                                                        <TextBlock Text="On Auto, the drain leaves the row at" Style="{StaticResource Label}"/>
                                                         <ComboBox x:Name="cbDwvOutlet"/>
                                                         <StackPanel Orientation="Horizontal" Margin="0,2">
                                                             <TextBlock Text="Sewer invert below floor (in, blank = auto)" Style="{StaticResource Label}"/>
