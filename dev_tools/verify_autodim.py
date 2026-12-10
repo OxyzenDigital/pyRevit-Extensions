@@ -831,6 +831,51 @@ check(7 in r["annots"] and 8 not in r["annots"] and not TF.overlap(nb, s1.line_b
 r2 = TD.plan([s1], [tag], spacing=1.0, gap=0.05, step=0.25, reach=3.0, only={8})
 check(not r2["annots"], "with a selection, only the selected move")
 
+# --- tags: what each view must tag, what is missing --------------------------------------------------------------
+from autodim import tags as TG
+check("tag_doors" in TG.default_rules(R.ARCH, R.CONSTRUCTION) and "tag_furniture" not in TG.default_rules(R.ARCH, R.CONSTRUCTION)
+      and "tag_specialty" in TG.default_rules(R.ARCH, R.RESTROOM) and "tag_ceilings" in TG.default_rules(R.ARCH, R.RCP)
+      and "tag_beams" in TG.default_rules(R.STRUCT, R.CONSTRUCTION),
+      "tag rules start on by discipline and plan purpose (restroom accessories are tagged, not dimensioned)")
+rd = TG.RULE_BY_KEY["tag_doors"]
+dts = [TG.Target(1, "tag_doors", (0, 0), tagged=True), TG.Target(2, "tag_doors", (5, 0)), TG.Target(3, "tag_doors", (9, 0))]
+todo, miss, done = TG.needed(rd, dts)
+check([t.eid for t in todo] == [2, 3] and miss == 2 and done == 1, "each: every untagged element is missing")
+rw = TG.RULE_BY_KEY["tag_walls"]
+wts = [TG.Target(10, "tag_walls", (0, 0), type_id="A", rooms=("r1", "r2")),
+       TG.Target(11, "tag_walls", (0, 0), type_id="A", rooms=("r1",)),
+       TG.Target(12, "tag_walls", (0, 0), type_id="A", rooms=("r3",), tagged=True),
+       TG.Target(13, "tag_walls", (0, 0), type_id="B", rooms=("r1",)),
+       TG.Target(14, "tag_walls", (0, 0), type_id="A", rooms=("r3",))]
+todo, miss, done = TG.needed(rw, wts)
+check(sorted((t.eid, t.tag_room) for t in todo) == [(10, "r1"), (10, "r2"), (13, "r1")] and miss == 3 and done == 1,
+      "wall types: one tag per type in each room, on that room's side; a room already tagged needs no more")
+rf = TG.RULE_BY_KEY["tag_plumbing_fix"]
+wcs = [TG.Target(20 + k, "tag_plumbing_fix", (k * 3.0, 0.0), type_id="WC", rooms=("men",)) for k in range(5)]
+wcs.append(TG.Target(30, "tag_plumbing_fix", (21.0, 0.0), type_id="WC", rooms=("men",)))      # 9' past the row
+wcs.append(TG.Target(31, "tag_plumbing_fix", (3.0, 9.0), type_id="LAV", rooms=("men",)))
+wcs.append(TG.Target(32, "tag_plumbing_fix", (0.0, 0.0), type_id="WC", rooms=("women",)))
+todo, miss, done = TG.needed(rf, wcs)
+check(sorted(len(t.members) for t in todo) == [0, 0, 0, 5] and miss == 4,
+      "a row of identical fixtures in one room gets one TYP. tag; one far along, another type or room does not")
+wcs[2].tagged = True
+todo, miss, done = TG.needed(rf, wcs)
+check(miss == 3 and done == 1, "a row with one tag already is covered")
+own = (0.0, 0.0, 2.0, 2.0)
+tbox = (0.5, 0.75, 1.5, 1.25)                     # the tag on its element
+mv = TG.beside(tbox, own, [], [], 0.1, 0.1, 10)
+nb = (tbox[0] + mv[0], tbox[1] + mv[1], tbox[2] + mv[0], tbox[3] + mv[1])
+check(nb[0] >= own[2] and abs(mv[2] - 0.1) < 1e-9, "a fixture tag goes just beside its element (right first)")
+mv = TG.beside(tbox, own, [(2.0, -1.0, 4.0, 3.0)], [(-2.0, -1.0, 0.0, 3.0)], 0.1, 0.1, 10)
+nb = (tbox[0] + mv[0], tbox[1] + mv[1], tbox[2] + mv[0], tbox[3] + mv[1])
+check(nb[1] >= own[3] and nb[0] >= -0.01 and nb[2] <= 2.01,
+      "right taken by a dimension, left a wall: the tag goes above, not on the wall")
+mv = TG.beside(tbox, own, [], [], 0.1, 0.1, 10, region=(-5.0, -5.0, 2.5, 2.5))
+nb = (tbox[0] + mv[0], tbox[1] + mv[1], tbox[2] + mv[0], tbox[3] + mv[1])
+check(nb[2] <= 2.5 and nb[3] <= 2.5, "the tag stays inside the view's crop")
+pl = TG.plan([rd], {"tag_doors": dts}, skip={3})
+check([t.eid for t in pl["tag_doors"][0]] == [2], "a missing tag the user leaves out is not placed")
+
 # --- restroom plans ----------------------------------------------------------------------------------------------
 check(R.view_purpose(False, u"ENLARGED PLAN - W/C") == R.RESTROOM and
       R.view_purpose(False, u"ENLARGED EQUIPMENT PLAN - LEVEL 01 - WC") == R.FURNITURE and

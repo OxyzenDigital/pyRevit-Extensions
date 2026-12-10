@@ -43,6 +43,7 @@ class Annot(object):
     """A tag, room tag or text note: its box; kind "tag" / "text"; movable: not pinned; leader: has one."""
 
     def __init__(self, aid, box, kind=u"tag", movable=True, leader=False):
+        self.own = None         # the box of the element it tags: it may sit on that one
         self.id = aid
         self.box = box
         self.kind = kind
@@ -180,8 +181,9 @@ def plan(strings, annots, soft=(), spacing=0.0, gap=0.0, step=0.0, reach=0.0, so
     for a in sorted([a for a in annots if a.movable and may(a.id) and do_annots],
                     key=lambda a: -(a.box[2] - a.box[0]) * (a.box[3] - a.box[1])):
         b = a.box
+        sa = soft if a.own is None else [o for o in soft if not _same_box(o, a.own)]
         hard = any(TF.overlap(b, o, gap) for o in taken)
-        on_soft = any(TF.overlap(b, o) for o in soft)
+        on_soft = any(TF.overlap(b, o) for o in sa)
         if not hard and not on_soft:
             taken.append(b)
             continue
@@ -192,7 +194,7 @@ def plan(strings, annots, soft=(), spacing=0.0, gap=0.0, step=0.0, reach=0.0, so
             nb = _move_box(b, d)
             if any(TF.overlap(nb, o, gap) for o in taken):
                 continue
-            if not any(TF.overlap(nb, o) for o in soft):
+            if not any(TF.overlap(nb, o) for o in sa):
                 best = d
                 break
             if fallback is None:
@@ -218,6 +220,10 @@ def plan(strings, annots, soft=(), spacing=0.0, gap=0.0, step=0.0, reach=0.0, so
     out["after"] = _count_overlaps(after_texts, lines,
                                    [_move_box(a.box, out["annots"].get(a.id, (0.0, 0.0))) for a in annots])
     return out
+
+
+def _same_box(a, b, tol=1e-3):
+    return all(abs(x - y) <= tol for x, y in zip(a, b))
 
 
 def _count_overlaps(texts, lines, boxes):

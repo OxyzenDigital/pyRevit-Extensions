@@ -1,0 +1,597 @@
+# -*- coding: utf-8 -*-
+"""Tags, the Revit side: read what the view's elements need and which already have a tag, and place the missing
+ones (one transaction, one undo), each then moved clear of dimensions, text and other tags (tidy)."""
+
+from Autodesk.Revit.DB import (BuiltInCategory, ElementId, FamilySymbol, FilteredElementCollector, IndependentTag,
+                               LinkElementId, Reference, TagOrientation, Transaction, UV, XYZ)
+
+from autodim import revit_io as IO
+from autodim import rules as R
+from autodim import tags as TG
+from autodim import tidy as TD
+from autodim import tidy_io as TI
+
+
+def _bic(name):
+    return getattr(BuiltInCategory, name, None)
+
+
+def _cat_int(name):
+    b = _bic(name)
+    return int(b) if b is not None else None
+
+
+def tag_type(doc, tag_cat):
+    """The tag family type to use for a tag category: the project's default, else the first loaded; None."""
+    b = _bic(tag_cat)
+    if b is None:
+        return None
+    try:
+        t = doc.GetDefaultFamilyTypeId(ElementId(b))
+        if t is not None and t != ElementId.InvalidElementId and doc.GetElement(t) is not None:
+            return t
+    except Exception:
+        pass
+    for s in FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(b):
+        return s.Id
+    return None
+
+
+def tagged_in_view(doc, view):
+    """{tag category int: set(element ids)} for the tags in the view, plus "any" for multi-category tags."""
+    out = {}
+
+    def put(cat, i):
+        out.setdefault(cat, set()).add(i)
+    multi = _cat_int("OST_MultiCategoryTags")
+    for t in FilteredElementCollector(doc, view.Id).OfClass(IndependentTag):
+        try:
+            cat = t.Category.Id.Value
+            ids = [IO.eid(i) for i in t.GetTaggedLocalElementIds()]
+        except Exception:
+            continue
+        for i in ids:
+            put("any" if cat == multi else cat, i)
+    for name, attr in (("OST_RoomTags", "Room"), ("OST_MEPSpaceTags", "Space"), ("OST_AreaTags", "Area")):
+        b = _bic(name)
+        if b is None:
+            continue
+        for t in FilteredElementCollector(doc, view.Id).OfCategory(b).WhereElementIsNotElementType():
+            try:
+                e = getattr(t, attr)
+                if e is not None:
+                    put(int(b), IO.eid(e.Id))
+            except Exception:
+                continue
+    return out
+
+
+def _phase(doc, view):
+    from Autodesk.Revit.DB import BuiltInParameter
+    try:
+        return doc.GetElement(view.get_Parameter(BuiltInParameter.VIEW_PHASE).AsElementId())
+    except Exception:
+        return None
+
+
+def _room_at(doc, phase, x, y, z):
+    try:
+        r = doc.GetRoomAtPoint(XYZ(x, y, z), phase) if phase is not None else doc.GetRoomAtPoint(XYZ(x, y, z))
+    except Exception:
+        r = None
+    return IO.eid(r.Id) if (r is not None and r.Area > 0) else None
+
+
+def _label(doc, e):
+    from Autodesk.Revit.DB import BuiltInParameter
+    name = u""
+    try:
+        t = doc.GetElement(e.GetTypeId())
+        if t is not None:
+            p = t.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
+            name = (p.AsString() if p else None) or u""
+    except Exception:
+        pass
+    mark = u""
+    for bip in ("ALL_MODEL_MARK", "ROOM_NUMBER", "DOOR_NUMBER"):
+        try:
+            p = e.get_Parameter(getattr(BuiltInParameter, bip))
+            if p is not None and p.AsString():
+                mark = p.AsString()
+                break
+        except Exception:
+            continue
+    try:
+        if not name and hasattr(e, "Name"):
+            name = e.Name
+    except Exception:
+        pass
+    return u" ".join(x for x in (mark, name) if x) or u"#{0}".format(IO.eid(e.Id))
+
+
+def _clamp(pt, region):
+    if region is None or pt is None:
+        return pt
+    return (min(max(pt[0], region[0]), region[2]), min(max(pt[1], region[1]), region[3]))
+
+
+def _inside(pt, region):
+    return region is None or (region[0] <= pt[0] <= region[2] and region[1] <= pt[1] <= region[3])
+
+
+def _room_point(e, box, region, z):
+    """A point in the room and inside the visible region, nearest the middle of the part of the room in view;
+    None when no part of the room is in view."""
+    if box is None:
+        return None
+    x0, y0 = max(box[0], region[0]), max(box[1], region[1])
+    x1, y1 = min(box[2], region[2]), min(box[3], region[3])
+    if x0 >= x1 or y0 >= y1:
+        return None
+    cx, cy = (x0 + x1) / 2.0, (y0 + y1) / 2.0
+    best, bd = None, None
+    n = 10
+    for i in range(n + 1):
+        for j in range(n + 1):
+            q = (x0 + (x1 - x0) * i / float(n), y0 + (y1 - y0) * j / float(n))
+            try:
+                ok = e.IsPointInRoom(XYZ(q[0], q[1], z)) if hasattr(e, "IsPointInRoom") else                     e.IsPointInSpace(XYZ(q[0], q[1], z))
+            except Exception:
+                ok = False
+            if ok:
+                d = (q[0] - cx) ** 2 + (q[1] - cy) ** 2
+                if bd is None or d < bd:
+                    best, bd = q, d
+    return best
+
+
+def category_hidden(view, cat_name):
+    b = _bic(cat_name)
+    try:
+        return b is not None and view.GetCategoryHidden(ElementId(b))
+    except Exception:
+        return False
+
+
+def targets(doc, view, rule, tagged, z0, region=None):
+    """region: the part of the view annotations show in, shrunk by a margin (visible_region): a tag starts
+    inside it; a room is tagged on its part in view, or not at all."""
+    """[tags.Target] for one rule: the rule's elements visible in the view and whether a tag of its category
+    (or a multi-category tag) in this view tags each."""
+    out = []
+    tag_int = _cat_int(rule.tag_cat)
+    done = tagged.get(tag_int, set()) | tagged.get("any", set())
+    phase = _phase(doc, view) if (rule.mode == TG.TYPE_ROOM or rule.typ) else None
+    for cname in rule.cats:
+        b = _bic(cname)
+        if b is None:
+            continue
+        for e in FilteredElementCollector(doc, view.Id).OfCategory(b).WhereElementIsNotElementType():
+            i = IO.eid(e.Id)
+            if rule.room_tag:
+                try:
+                    if e.Area <= 0 or e.Location is None:
+                        continue
+                except Exception:
+                    continue
+            loc = getattr(e, "Location", None)
+            pt, along = None, None
+            crv = getattr(loc, "Curve", None) if loc is not None else None
+            if crv is not None:
+                try:
+                    m = crv.Evaluate(0.5, True)
+                    pt = (m.X, m.Y)
+                    d = crv.GetEndPoint(1) - crv.GetEndPoint(0)
+                    along = (d.X, d.Y)
+                except Exception:
+                    pt = None
+            elif loc is not None and hasattr(loc, "Point"):
+                try:
+                    pt = (loc.Point.X, loc.Point.Y)
+                except Exception:
+                    pt = None
+            bb = None
+            try:
+                bb = e.get_BoundingBox(view)
+            except Exception:
+                pass
+            box = (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y) if bb is not None else None
+            if pt is None:
+                if box is None:
+                    continue
+                pt = ((box[0] + box[2]) / 2.0, (box[1] + box[3]) / 2.0)
+            if region is not None and not _inside(pt, region):
+                if rule.room_tag:
+                    pt = _room_point(e, box, region, z0 + 1.0)
+                    if pt is None:
+                        continue        # the room is not in view
+                else:
+                    pt = _clamp(pt, region)
+            t = TG.Target(i, rule.key, pt, IO.eid(e.GetTypeId()), (), i in done, _label(doc, e), box, along)
+            if rule.mode == TG.TYPE_ROOM:
+                rooms = []
+                if cname == "OST_Walls" and crv is not None and along is not None:
+                    L = (along[0] ** 2 + along[1] ** 2) ** 0.5 or 1.0
+                    nx, ny = -along[1] / L, along[0] / L
+                    off = getattr(e, "Width", 0.5) / 2.0 + 1.0
+                    for f in (0.5, 0.3, 0.7, 0.15, 0.85):      # a probe on a junction finds no room: try others
+                        try:
+                            m = crv.Evaluate(f, True)
+                        except Exception:
+                            continue
+                        for s in (1, -1):
+                            q = (m.X + s * nx * off, m.Y + s * ny * off)
+                            r = _room_at(doc, phase, q[0], q[1], z0 + 1.0)
+                            if r is not None and r not in rooms and _inside(q, region):
+                                rooms.append(r)
+                                t.room_pts[r] = q
+                    if not rooms:
+                        continue            # bounds no room in this view: nothing to say its type to
+                else:
+                    r = _room_at(doc, phase, pt[0], pt[1], z0 + 1.0)
+                    if r is not None:
+                        rooms.append(r)
+                t.rooms = tuple(rooms)
+            if rule.typ and rule.mode == TG.EACH:
+                r = _room_at(doc, phase, pt[0], pt[1], z0 + 1.0)
+                t.rooms = (r,) if r is not None else ()
+            out.append(t)
+    return out
+
+
+def snapshot(doc, view, disc, keys=None):
+    """What the Tags tab shows: {"purpose", "rows": [(key, label, on, missing, tagged, note)],
+    "targets": {rule key: [Target]}, "keys"}. note is empty when the rule can place tags, else why not: no tag
+    family loaded, or the tag category is hidden in this view (by the view or its template)."""
+    purpose = R.view_purpose(IO.is_ceiling(view), view.Name)
+
+    def note(r):
+        if category_hidden(view, r.tag_cat):
+            return u"hidden in this view"
+        if not r.room_tag and tag_type(doc, r.tag_cat) is None:
+            return u"no tag family loaded"
+        return u""
+    notes = dict((r.key, note(r)) for r in TG.TAG_RULES)
+    if keys is None:
+        keys = [k for k in TG.default_rules(disc, purpose) if not notes[k]]
+    region = visible_region(view)
+    if region is not None:
+        m = R.paper_to_model(3 / 16.0, view.Scale)
+        region = (region[0] + m, region[1] + m, region[2] - m, region[3] - m)
+    try:
+        z0 = view.GenLevel.Elevation
+    except Exception:
+        z0 = 0.0
+    tagged = tagged_in_view(doc, view)
+    rows, tby = [], {}
+    for r in TG.TAG_RULES:
+        ts = targets(doc, view, r, tagged, z0, region)
+        if not ts and r.key not in keys:
+            continue                    # nothing of this kind in the view
+        tby[r.key] = ts
+        todo, miss, done = TG.needed(r, ts)
+        # "missing" as tags to place: for a type rule, the fewest tags that cover every room
+        rows.append((r.key, r.label, r.key in keys, len(todo), done, notes[r.key]))
+    return {"purpose": purpose, "rows": rows, "targets": tby, "keys": list(keys)}
+
+
+def visible_region(view):
+    """(x0, y0, x1, y1) in model feet that annotations must stay inside: the annotation crop if it is on, else
+    the crop region; None when the view is not cropped."""
+    try:
+        if not view.CropBoxActive:
+            return None
+        m = view.GetCropRegionShapeManager()
+        loops = []
+        try:
+            from Autodesk.Revit.DB import BuiltInParameter
+            if view.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE).AsInteger():
+                loops = [m.GetAnnotationCropShape()]
+        except Exception:
+            loops = []
+        if not loops or loops[0] is None:
+            loops = list(m.GetCropShape())
+        xs, ys = [], []
+        for lp in loops:
+            for c in lp:
+                for k in (0, 1):
+                    q = c.GetEndPoint(k)
+                    xs.append(q.X)
+                    ys.append(q.Y)
+        return (min(xs), min(ys), max(xs), max(ys)) if xs else None
+    except Exception:
+        return None
+
+
+def fit_inside(doc, view, ids, region, margin):
+    """Move each tag so its box lies inside the region (less margin): a tag that crosses the annotation crop is
+    not shown. Returns how many moved."""
+    from Autodesk.Revit.DB import ElementTransformUtils
+    if region is None:
+        return 0
+    x0, y0, x1, y1 = region[0] + margin, region[1] + margin, region[2] - margin, region[3] - margin
+    n = 0
+    for i in ids:
+        e = doc.GetElement(IO.to_id(i))
+        bb = e.get_BoundingBox(view) if e is not None else None
+        if bb is None and e is not None:
+            # crossing the annotation crop: Revit hides it and gives no box. Step it toward the middle of the
+            # view, a little at a time, until it shows.
+            if _step_in(doc, view, e, region, margin):
+                n += 1
+            continue
+        if bb is None:
+            continue
+        dx = (x0 - bb.Min.X) if bb.Min.X < x0 else ((x1 - bb.Max.X) if bb.Max.X > x1 else 0.0)
+        dy = (y0 - bb.Min.Y) if bb.Min.Y < y0 else ((y1 - bb.Max.Y) if bb.Max.Y > y1 else 0.0)
+        if dx or dy:
+            ElementTransformUtils.MoveElement(doc, e.Id, XYZ(dx, dy, 0))
+            n += 1
+    return n
+
+
+def _head(e):
+    try:
+        p = e.TagHeadPosition
+    except Exception:
+        try:
+            p = e.Location.Point
+        except Exception:
+            return None
+    return p
+
+
+def _step_in(doc, view, e, region, margin, tries=24):
+    from Autodesk.Revit.DB import ElementTransformUtils
+    p = _head(e)
+    if p is None:
+        return False
+    cx, cy = (region[0] + region[2]) / 2.0, (region[1] + region[3]) / 2.0
+    vx, vy = cx - p.X, cy - p.Y
+    L = (vx * vx + vy * vy) ** 0.5
+    if L < 1e-6:
+        return False
+    step = max(margin, 0.25)
+    sx, sy = vx / L * step, vy / L * step
+    for k in range(tries):
+        ElementTransformUtils.MoveElement(doc, e.Id, XYZ(sx, sy, 0))
+        doc.Regenerate()
+        if e.get_BoundingBox(view) is not None:
+            return True
+    ElementTransformUtils.MoveElement(doc, e.Id, XYZ(-sx * tries, -sy * tries, 0))
+    return False
+
+
+def _create(doc, view, rule, e, t, sym):
+    """One tag, at its target's start point. Returns the tag element."""
+    p = t.pt
+    if rule.mode == TG.TYPE_ROOM and t.room_pts:
+        p = t.room_pts.get(t.tag_room) or list(t.room_pts.values())[0]
+    if rule.room_tag == "room":
+        tag = doc.Create.NewRoomTag(LinkElementId(e.Id), UV(p[0], p[1]), view.Id)
+    elif rule.room_tag == "space":
+        tag = doc.Create.NewSpaceTag(e, UV(p[0], p[1]), view)
+    elif rule.room_tag == "area":
+        tag = doc.Create.NewAreaTag(view, e, UV(p[0], p[1]))
+    else:
+        orient = TagOrientation.Horizontal
+        if rule.linear and t.along is not None and abs(t.along[1]) > abs(t.along[0]):
+            orient = TagOrientation.Vertical
+        tag = IndependentTag.Create(doc, sym, view.Id, Reference(e), False, orient, XYZ(p[0], p[1], 0))
+    if tag is not None and sym is not None and rule.room_tag:
+        try:
+            if tag.GetTypeId() != sym:
+                tag.ChangeTypeId(sym)
+        except Exception:
+            pass
+    return tag
+
+
+def apply(doc, view, disc, keys, skip=(), add=(), opts=None):
+    """Place the missing tags for the rules `keys` (less `skip`, plus `add`), then move each new one clear of
+    dimensions, text and other tags. One transaction. Returns report lines."""
+    snap = snapshot(doc, view, disc, keys)
+    blocked = set(k for k, _l, _o, _m, _d, nt in snap["rows"] if nt)
+    rules = [TG.RULE_BY_KEY[k] for k in keys if k in TG.RULE_BY_KEY and k not in blocked]
+    plan = TG.plan(rules, snap["targets"], set(skip), set(add))
+    lines, made, failed, no_type = [], {}, [], []
+    t = Transaction(doc, u"ODI Auto Tag")
+    t.Start()
+    try:
+        for r in rules:
+            todo = plan.get(r.key, ([], 0, 0))[0]
+            if not todo:
+                continue
+            sym = tag_type(doc, r.tag_cat)
+            if sym is None and not r.room_tag:
+                no_type.append(r.label)
+                continue
+            for tg in todo:
+                e = doc.GetElement(IO.to_id(tg.eid))
+                try:
+                    tag = _create(doc, view, r, e, tg, sym)
+                    if tag is not None:
+                        made[IO.eid(tag.Id)] = tg
+                except Exception as ex:
+                    failed.append(u"{0} {1}: {2}".format(r.label, tg.label, ex))
+        doc.Regenerate()
+        moved = 0
+        region = visible_region(view)
+        margin = R.paper_to_model(1 / 16.0, view.Scale)
+        if made:
+            fit_inside(doc, view, list(made.keys()), region, margin)
+            doc.Regenerate()
+            side = set(i for i, tg in made.items()
+                       if tg.box is not None and getattr(TG.RULE_BY_KEY.get(tg.rule), "beside", False))
+            rest = set(made.keys()) - side
+            # 1. rooms, walls, doors, windows, runs: where they start, moved just clear of other annotations
+            if rest:
+                data = TI.read(doc, view)
+                for a in data["annots"]:
+                    tg = made.get(a.id)
+                    if tg is not None:
+                        a.own = tg.box      # a tag may sit on its own element
+                data["only"] = rest
+                res = TI.plan(data, dict(opts or {}, space=False, text=False, annots=True))
+                moved += _write_moves(doc, data, res, opts)["annots"]
+                doc.Regenerate()
+            # 2. fixtures, equipment, furniture: beside the element, off it and off everything else
+            if side:
+                moved += _place_beside(doc, view, made, side, region, margin, opts)
+                doc.Regenerate()
+            fit_inside(doc, view, list(made.keys()), region, margin)
+        t.Commit()
+    except Exception:
+        if t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        raise
+    lines.append(u"Placed {0} tag(s).".format(len(made)))
+    rows_ = sum(1 for tg in made.values() if len(tg.members or ()) > 1)
+    if rows_:
+        lines.append(u"Rows of identical items tagged once with TYP.: {0}".format(rows_))
+    if moved:
+        lines.append(u"Moved clear of dimensions, text and other tags: {0}".format(moved))
+    if no_type:
+        lines.append(u"No tag family loaded for: " + u", ".join(no_type))
+    lines += failed[:10]
+    return lines
+
+
+BESIDE_LEADER_IN = 0.25     # a tag farther than this (paper inches) from its element gets a leader
+
+
+def _box(e, view):
+    bb = e.get_BoundingBox(view)
+    return (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y) if bb is not None else None
+
+
+def _typ_note(doc, view, at):
+    from Autodesk.Revit.DB import ElementTypeGroup, TextNote
+    tid = doc.GetDefaultElementTypeId(ElementTypeGroup.TextNoteType)
+    return TextNote.Create(doc, view.Id, XYZ(at[0], at[1], 0), u"TYP.", tid)
+
+
+def _place_typ(doc, view, made, i, box, taken, soft, gap, step, rings, inner, lead):
+    """A row of identical items: one tag + a TYP. note to its right, as one block, beside whichever member has a
+    clear spot nearest it (the tag moves to that member). Returns (tag id, note id, moved)."""
+    from Autodesk.Revit.DB import ElementTransformUtils
+    tg = made[i]
+    tag = doc.GetElement(IO.to_id(i))
+    note = _typ_note(doc, view, (box[2], box[3]))
+    doc.Regenerate()
+    nb = IO._note_box(note, view.Scale) or _box(note, view)
+    nw, nh = nb[2] - nb[0], nb[3] - nb[1]
+    ngap = gap / 2.0
+    cy = (box[1] + box[3]) / 2.0
+    comb = (box[0], min(box[1], cy - nh / 2.0), box[2] + ngap + nw, max(box[3], cy + nh / 2.0))
+    best = None
+    for m in (tg.members or [tg]):
+        if m.box is None:
+            continue
+        sx, sy = m.pt[0] - tg.pt[0], m.pt[1] - tg.pt[1]
+        cb = (comb[0] + sx, comb[1] + sy, comb[2] + sx, comb[3] + sy)
+        mv = TG.beside(cb, m.box, taken, soft, gap, step, rings, inner)
+        if mv is None:
+            continue
+        key = (mv[3], mv[2])
+        if best is None or key < best[0]:
+            best = (key, m, cb, mv)
+    if best is None:
+        taken.append(comb)
+        return i, IO.eid(note.Id), False
+    _k, m, cb, (dx, dy, dist, _n) = best
+    if m.eid != tg.eid:                     # tag the member with room for it instead
+        rule = TG.RULE_BY_KEY[tg.rule]
+        e = doc.GetElement(IO.to_id(m.eid))
+        new = _create(doc, view, rule, e, m, tag.GetTypeId())
+        doc.Delete(tag.Id)
+        del made[i]
+        tag = new
+        i = IO.eid(tag.Id)
+        import copy
+        m2 = copy.copy(m)
+        m2.members = tg.members
+        made[i] = m2
+        doc.Regenerate()
+    tb = _box(tag, view) or box
+    want = (cb[0] + dx, (cb[1] + cb[3]) / 2.0 + dy)          # block's left, middle
+    ElementTransformUtils.MoveElement(doc, tag.Id, XYZ(want[0] - tb[0], want[1] - (tb[1] + tb[3]) / 2.0, 0))
+    ElementTransformUtils.MoveElement(doc, note.Id, XYZ(want[0] + (tb[2] - tb[0]) + ngap - nb[0],
+                                                        want[1] - (nb[1] + nb[3]) / 2.0, 0))
+    taken.append((cb[0] + dx, cb[1] + dy, cb[2] + dx, cb[3] + dy))
+    if dist > lead:
+        try:
+            tag.HasLeader = True
+        except Exception:
+            pass
+    return i, IO.eid(note.Id), True
+
+
+def _place_beside(doc, view, made, ids, region, margin, opts=None):
+    """Move each tag in ids beside its element (tags.beside); a TYP. row's tag gets its note. Returns how many
+    moved."""
+    from Autodesk.Revit.DB import ElementTransformUtils
+    o = dict(TI.DEFAULTS)
+    o.update(opts or {})
+    data = TI.read(doc, view)
+    sc = data["scale"]
+    gap, step = TI._ft(o["gap_in"], sc), TI._ft(o["step_in"], sc)
+    rings = int(round(o["reach_in"] / o["step_in"]))
+    lead = TI._ft(BESIDE_LEADER_IN, sc)
+    taken = []
+    for st in data["strings"]:
+        taken.append(st.line_box())
+        taken += [t.box() for t in st.texts]
+    boxes = dict((a.id, a.box) for a in data["annots"])
+    taken += [b for i, b in boxes.items() if i not in ids]
+    inner = None
+    if region is not None:
+        inner = (region[0] + margin, region[1] + margin, region[2] - margin, region[3] - margin)
+    order = sorted([i for i in ids if i in boxes], key=lambda i: (-made[i].box[3], made[i].box[0]))
+    n = 0
+    for i in order:
+        tg, box = made[i], boxes[i]
+        if tg.members:
+            _i, _n, ok = _place_typ(doc, view, made, i, box, taken, data["soft"], gap, step, rings, inner, lead)
+            n += 1 if ok else 0
+            continue
+        mv = TG.beside(box, tg.box, taken, data["soft"], gap, step, rings, inner)
+        if mv is None:
+            taken.append(box)
+            continue
+        dx, dy, dist, _s = mv
+        e = data["tags"].get(i)
+        if e is None:
+            continue
+        ElementTransformUtils.MoveElement(doc, e.Id, XYZ(dx, dy, 0))
+        n += 1
+        taken.append((box[0] + dx, box[1] + dy, box[2] + dx, box[3] + dy))
+        if dist > lead:
+            try:
+                e.HasLeader = True
+            except Exception:
+                pass
+    return n
+
+
+def _write_moves(doc, data, res, opts=None):
+    """tidy_io.write without its own transaction (we are inside the tag transaction)."""
+    from Autodesk.Revit.DB import ElementTransformUtils, TextNote
+    o = dict(TI.DEFAULTS)
+    o.update(opts or {})
+    lead = TI._ft(o["leader_in"], data["scale"])
+    n = {"annots": 0, "leaders": 0}
+    for i, (dx, dy) in res["annots"].items():
+        e = data["tags"].get(i)
+        if e is None:
+            continue
+        ElementTransformUtils.MoveElement(doc, e.Id, XYZ(dx, dy, 0))
+        n["annots"] += 1
+        if (dx * dx + dy * dy) ** 0.5 > lead and not isinstance(e, TextNote):
+            try:
+                if not e.HasLeader:
+                    e.HasLeader = True
+                    n["leaders"] += 1
+            except Exception:
+                pass
+    return n

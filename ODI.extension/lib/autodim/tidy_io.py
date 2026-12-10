@@ -56,7 +56,8 @@ def _tag_box(doc, view, tag):
         pass
     if not lead:
         return box, False, True
-    t = Transaction(doc, "measure tag")
+    from Autodesk.Revit.DB import SubTransaction
+    t = SubTransaction(doc) if doc.IsModifiable else Transaction(doc, "measure tag")
     try:
         t.Start()
         tag.HasLeader = False

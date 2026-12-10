@@ -386,3 +386,47 @@ before (dashed) and after for every move and counts overlaps before and after; A
 Blank project: three strings 0.3' and 0.2' apart and a note on a line: strings end exactly 3/8" apart on paper,
 overlaps 9 -> 0, a second run moves nothing. W/C plan (preview only): 25 strings, overlaps 6 -> 0, 2 strings
 moved apart, 9 texts moved; 6 texts stay on a wall or fixture for want of a clear spot.
+
+## 14. Tags (2026-12-10)
+
+The Auto Dimension window has two tabs: Dimensions (as before) and Tags. The Tags tab works out what the view's
+plan type must tag, what has no tag yet, and places the missing tags all at once (Apply) or after the user leaves
+some out (click a marker; "None" then click the ones wanted). `tags.py` is the logic (pure, tested offline),
+`tags_io.py` reads and writes Revit.
+
+| Mode | Rules | Needs |
+|---|---|---|
+| each | rooms, doors, windows, stairs, furniture, casework, specialty equipment, plumbing fixtures, beams, beam systems, columns, foundations, spaces, mechanical / electrical equipment, ducts, pipes, areas, curtain panels, generic models | every element its own tag |
+| type per room | wall types, ceiling types, light fixture types, air terminal types, electrical fixture types, floor types | one tag per type in each room it is in or bounds, on that room's side (a wall between two rooms gets one in each) |
+| type per view | railing types | one per type |
+
+Which rules start on follows discipline and purpose (rules.view_purpose): an architectural construction or
+enlarged plan tags rooms, doors, windows, wall types and stairs; a furniture plan furniture, casework, equipment and
+fixtures; a restroom plan rooms, doors, wall types, fixtures and accessories (tagged here, located in the interior
+elevations); a ceiling plan rooms, ceiling and light fixture types; structural plans beams, beam systems, columns,
+foundations; MEP plans spaces, equipment, terminals, ducts, pipes. A rule with no tag family loaded starts off and
+says so. "Tagged" means a tag of that category (or a multi-category tag) in this view.
+
+Placement: the tag starts on its element (its middle for a run, inside the room for a type tag), with no leader;
+then each new tag is moved clear of dimensions, dimension text and other tags (tidy, section 13). A tag may sit on
+its own element; it moves off other walls and fixtures only if a clear spot is within 3/16". A tag moved more than
+3/8" gets a leader. One transaction.
+
+Blank project (two rooms, a door, a window): 6 tags (2 rooms, door, window, the wall type in each room); a second
+Apply places none. Plans, read-only: W/C 76 (5 rooms, 2 doors, 14 wall-type, 29 accessories, 26 fixtures);
+Furniture overall 125 (no furniture / casework tag family loaded); Area D enlarged 21; Dimension Plan L01 82.
+
+### 14.1 Beside the element, and TYP. rows (2026-12-10)
+
+- Fixtures, accessories, furniture, casework, equipment, generic models, columns and foundations (`beside`): the
+  tag goes next to its element, not on it. Candidates ring outward from the element's box in 1/16" steps up to 1":
+  right, above, left, below (centred, then slid), then the corners. The first clear of dimensions, dimension text,
+  other tags, walls and fixtures, and inside the annotation crop, wins; else the one on the fewest walls / fixtures.
+  Farther than 1/4" from its element: a leader.
+- Rows (`typ`; not columns or foundations): identical items (same type, same room, centres on one line within 6",
+  no more than 8' apart) get one tag and a "TYP." text note to its right (the view's default text type), placed as
+  one block on whichever member of the row has the clearest spot nearest it. A row with any member tagged is
+  covered.
+- A rule whose tag category is hidden in the view (by the view or its template) starts off: "hidden in this view".
+  A room partly in view is tagged on its part in view; a tag crossing the annotation crop is moved inside it.
+- W/C plan: 76 tags on their elements -> 36 tags (10 with TYP.) beside them; 0 missing.

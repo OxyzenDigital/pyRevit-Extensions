@@ -361,8 +361,10 @@
             </DockPanel>
         </Border>
 
-        <!-- left: what -->
+        <!-- left: what (Dimensions / Tags) -->
         <Border Grid.Row="1" Grid.Column="0" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
+          <TabControl x:Name="mode_tabs" Background="{DynamicResource WindowBrush}" BorderThickness="0" Padding="0">
+            <TabItem x:Name="tab_dims" Header="Dimensions">
             <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,0,12,12">
                 <StackPanel>
                     <TextBlock Style="{StaticResource Header}" Text="Dimension"/>
@@ -391,6 +393,30 @@
                     <TextBlock Style="{StaticResource Hint}" Text="Wheel: zoom.  Drag: pan.  Hover: what it is.&#x0a;Click a planned string: leave it out / put it back.&#x0a;Click a dotted alternative: add it / take it away.&#x0a;Click a room: CLEAR dimensions on / off.&#x0a;Right-click a wall: datum wall on / off.&#x0a;Click a required item: select it in Revit.&#x0a;Nothing is written until Apply."/>
                 </StackPanel>
             </ScrollViewer>
+            </TabItem>
+            <TabItem x:Name="tab_tags" Header="Tags">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,0,12,12">
+                <StackPanel>
+                    <TextBlock Style="{StaticResource Header}" Text="Tag"/>
+                    <StackPanel x:Name="tags_panel"/>
+                    <TextBlock x:Name="tags_hint" Style="{StaticResource Hint}" Margin="0,4,0,0"/>
+                    <StackPanel Orientation="Horizontal" Margin="0,8,0,0">
+                        <Button x:Name="tags_all_btn" Content="All missing" Margin="0,0,6,0"
+                                ToolTip="Put back every missing tag left out"/>
+                        <Button x:Name="tags_none_btn" Content="None"
+                                ToolTip="Leave every missing tag out, then click the ones to add"/>
+                    </StackPanel>
+                    <TextBlock Style="{StaticResource Header}" Text="Show"/>
+                    <CheckBox x:Name="show_tagged" Content="Already tagged" IsChecked="True" Margin="0,2"/>
+                    <CheckBox x:Name="show_dims_in_tags" Content="Dimension strings" IsChecked="False" Margin="0,2"/>
+                    <TextBlock Style="{StaticResource Header}" Text="Legend"/>
+                    <StackPanel x:Name="tags_legend"/>
+                    <TextBlock Style="{StaticResource Header}" Text="On the drawing"/>
+                    <TextBlock Style="{StaticResource Hint}" Text="Wheel: zoom.  Drag: pan.&#x0a;Click a missing tag: leave it out / put it back.&#x0a;Click a row on the right: find it and select it in Revit.&#x0a;Wall, ceiling and fixture types are tagged once per room; doors, windows, rooms and equipment each get a tag.&#x0a;Apply places the tags and moves each clear of dimensions, text and other tags (one undo)."/>
+                </StackPanel>
+            </ScrollViewer>
+            </TabItem>
+          </TabControl>
         </Border>
 
         <!-- center: drawing -->
@@ -407,7 +433,7 @@
         <!-- right: coverage and issues -->
         <Border Grid.Row="1" Grid.Column="2" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1,0,0,0">
             <DockPanel Margin="12,0,12,12">
-                <TextBlock DockPanel.Dock="Top" Style="{StaticResource Header}" Text="Required items"/>
+                <TextBlock x:Name="right_header" DockPanel.Dock="Top" Style="{StaticResource Header}" Text="Required items"/>
                 <TextBlock x:Name="cover_sum" DockPanel.Dock="Top" Style="{StaticResource Hint}"/>
                 <StackPanel DockPanel.Dock="Bottom">
                     <Button x:Name="missing_btn" Content="Dimension the missing" Margin="0,8,0,0"

@@ -109,6 +109,11 @@ class AssistantWindow(forms.WPFWindow):
         self.pending = {"clear": {}, "datum": {}}
         self.busy = False
         self.cover_rows, self.n_now, self.n_after = [], {}, {}
+        self.mode = "dims"            # "dims" / "tags": the left tab
+        self.tsnap = None             # tags_io.snapshot
+        self.tag_keys = None          # tag rule keys; None = the view's defaults
+        self.tag_skip = set()         # missing tags the user left out
+        self.tag_rows = {}            # element id -> point, for the list on the right
         # model -> screen: x' = s*x + tx, y' = -s*y + ty
         self.s, self.tx, self.ty = 1.0, 0.0, 0.0
         self.shapes = []              # (shape, base stroke px)
@@ -172,6 +177,11 @@ class AssistantWindow(forms.WPFWindow):
         self.host.MouseRightButtonUp += self._on_right
         self.host.SizeChanged += lambda s, e: self._place_labels()
         self.cover_list.SelectionChanged += self._on_cover_pick
+        self.mode_tabs.SelectionChanged += self._on_tab
+        self.tags_all_btn.Click += self._on_tags_all
+        self.tags_none_btn.Click += self._on_tags_none
+        self.show_tagged.Click += lambda s, e: self.draw()
+        self.show_dims_in_tags.Click += lambda s, e: self.draw()
 
     def _on_closed(self, sender, args):
         self.closing = True
@@ -234,6 +244,7 @@ class AssistantWindow(forms.WPFWindow):
         from autodim import assist_io as AIO
         from autodim import revit_io as IO
         disc, picked, pending, skip, theme = self.disc, self.picked, dict(self.pending), set(self.skip), self.theme
+        tag_keys = None if self.tag_keys is None else list(self.tag_keys)
 
         def work(uidoc):
             doc, view = uidoc.Document, uidoc.ActiveView
@@ -246,6 +257,11 @@ class AssistantWindow(forms.WPFWindow):
             snap["rows"] = [(r.key, r.label, b, r.key in keys) for r, b in rows]
             snap["ask"] = ask
             snap["keys"] = keys
+            try:
+                from autodim import tags_io as TGI
+                snap["tags"] = TGI.snapshot(doc, view, d, tag_keys)
+            except Exception:
+                snap["tags"] = {"error": traceback.format_exc()[-600:], "rows": [], "targets": {}, "keys": []}
             return snap
 
         def done(snap):
@@ -259,7 +275,11 @@ class AssistantWindow(forms.WPFWindow):
             self.picked = list(snap["keys"])
             self.skip = set(i for i in self.skip if i in set(p["id"] for p in snap["planned"]))
             self.add = set(i for i in self.add if i in set(p["id"] for p in snap.get("alternates", [])))
+            self.tsnap = snap.get("tags")
+            if self.tsnap is not None:
+                self.tag_keys = list(self.tsnap.get("keys", []))
             self._fill_left()
+            self._fill_tags()
             self.draw()
             self._fill_right()
             if first:
@@ -331,6 +351,10 @@ class AssistantWindow(forms.WPFWindow):
             self._banner(None)
 
     def _fill_right(self):
+        if self.mode == "tags":
+            return self._fill_right_tags()
+        self.right_header.Text = u"Required items"
+        self.missing_btn.Visibility = Visibility.Visible
         snap = self.snap
         self.cover_list.Items.Clear()
         cov = self.cover_rows
@@ -379,6 +403,8 @@ class AssistantWindow(forms.WPFWindow):
         self.notes_text.Text = u"\n".join(notes[:12]) or u"None."
 
     def _summary(self):
+        if self.mode == "tags":
+            return self._summary_tags()
         snap = self.snap
         live = [p for p in snap["planned"] if p["id"] not in self.skip]
         edits = len(self.pending["clear"]) + len(self.pending["datum"])
@@ -410,12 +436,17 @@ class AssistantWindow(forms.WPFWindow):
             box = LAYER_BOX.get(layer)
             if box and not getattr(self, box).IsChecked:
                 continue
+            if self.mode == "tags" and (layer == "purpose" or (layer == "plan" and
+                                                               not self.show_dims_in_tags.IsChecked)):
+                continue
             for p in self.layers[layer]:
                 if layer == "plan" and p.kind == "dim" and not self.show_plan.IsChecked:
                     continue
                 if layer == "plan" and p.style == "dim_old" and not self.show_old.IsChecked:
                     continue
                 self._add(p)
+        if self.mode == "tags":
+            self._draw_tags()
         self._apply_transform()
 
     def _geom(self, p):
@@ -578,6 +609,14 @@ class AssistantWindow(forms.WPFWindow):
             self.draw()
             self._fill_right()
             self._summary()
+        elif kind == "tag":
+            if key[1] in self.tag_skip:
+                self.tag_skip.discard(key[1])
+            else:
+                self.tag_skip.add(key[1])
+            self.draw()
+            self._fill_right()
+            self._summary()
         elif kind == "room":
             self._toggle_room(key[1])
         elif kind == "item":
@@ -647,6 +686,8 @@ class AssistantWindow(forms.WPFWindow):
     def _on_apply(self, sender, e):
         if not self.snap:
             return
+        if self.mode == "tags":
+            return self._apply_tags()
         from autodim import assist_io as AIO
         disc, keys = self.snap["disc"], list(self.picked or [])
         pending, skip, add, theme = dict(self.pending), set(self.skip), set(self.add), self.theme
@@ -687,7 +728,8 @@ class AssistantWindow(forms.WPFWindow):
         it = self.cover_list.SelectedItem
         if it is None:
             return
-        c = [x for x in self.cover_rows if x["id"] == it.Tag]
+        c = [x for x in self.cover_rows if x["id"] == it.Tag] if self.mode != "tags" else \
+            ([{"pt": self.tag_rows[it.Tag]}] if it.Tag in self.tag_rows else [])
         if c:
             pt = c[0]["pt"]
             w, h = self.host.ActualWidth, self.host.ActualHeight
@@ -706,6 +748,184 @@ class AssistantWindow(forms.WPFWindow):
             uidoc.Selection.SetElementIds(lst)
             return len(ids)
         self._in_revit(u"Selecting in Revit...", work, lambda n: self._summary())
+
+    # ------------------------------------------------------------------ tags
+    def _on_tab(self, sender, e):
+        if getattr(e, "OriginalSource", None) is not self.mode_tabs:
+            return                      # a combo or list inside the tab changed, not the tab
+        mode = "tags" if self.mode_tabs.SelectedItem is self.tab_tags else "dims"
+        if mode == self.mode:
+            return
+        self.mode = mode
+        self.cover_list.Items.Clear()
+        self.draw()
+        if self.snap:
+            self._fill_right()
+            self._summary()
+
+    def _tag_plan(self):
+        """{rule key: (to_tag, missing, tagged)} for the rules on, the user's left-outs taken off."""
+        from autodim import tags as TG
+        ts = self.tsnap or {}
+        rules = [TG.RULE_BY_KEY[k] for k in (self.tag_keys or []) if k in TG.RULE_BY_KEY]
+        return TG.plan(rules, ts.get("targets", {}), self.tag_skip)
+
+    def _fill_tags(self):
+        from autodim import tags as TG
+        self.tags_panel.Children.Clear()
+        ts = self.tsnap or {}
+        if ts.get("error"):
+            self.tags_hint.Text = u"Could not read the tags: " + ts["error"].strip().splitlines()[-1]
+            return
+        for key, label, on, miss, done, note in ts.get("rows", []):
+            cb = CheckBox()
+            cb.Content = u"{0}  ({1} missing, {2} tagged)".format(label, miss, done) if (miss or done) else label
+            if note:
+                cb.Content = u"{0}  ({1})".format(label, note)
+            cb.IsChecked = bool(on and not note)
+            cb.IsEnabled = not note
+            cb.Margin = Thickness(0, 2, 0, 2)
+            cb.Tag = key
+            cb.Click += self._on_tag_rule
+            self.tags_panel.Children.Add(cb)
+        self.tags_hint.Text = u"{0} plan: the rules on are what this plan type tags. Missing = no tag of that kind " \
+            u"in this view.".format((ts.get("purpose") or u"").capitalize())
+        if self.tags_legend.Children.Count == 0:
+            for slot, text in (("bad", u"Missing: will be tagged"), ("skip", u"Missing: left out"),
+                               ("ok", u"Already tagged")):
+                tb = TextBlock()
+                tb.Text = u"\u25A0  " + text
+                tb.Foreground = _brush(self._pal(slot)[0])
+                self.tags_legend.Children.Add(tb)
+
+    def _on_tag_rule(self, sender, e):
+        self.tag_keys = [cb.Tag for cb in self.tags_panel.Children if cb.IsChecked]
+        self.draw()
+        self._fill_right()
+        self._summary()
+
+    def _on_tags_all(self, sender, e):
+        self.tag_skip = set()
+        self.draw()
+        self._fill_right()
+        self._summary()
+
+    def _on_tags_none(self, sender, e):
+        from autodim import tags as TG
+        ts = self.tsnap or {}
+        rules = [TG.RULE_BY_KEY[k] for k in (self.tag_keys or []) if k in TG.RULE_BY_KEY]
+        for todo, _m, _d in TG.plan(rules, ts.get("targets", {})).values():
+            self.tag_skip.update(t.eid for t in todo)
+        self.draw()
+        self._fill_right()
+        self._summary()
+
+    def _marker(self, pt, r, slot, key, square=True, tip=None, hollow=False):
+        from System.Windows.Media import RectangleGeometry
+        from System.Windows import Rect
+        g = RectangleGeometry(Rect(pt[0] - r, pt[1] - r, 2 * r, 2 * r)) if square else \
+            EllipseGeometry(Point(pt[0], pt[1]), r, r)
+        st, fl = self._pal(slot)
+        sh = Path()
+        sh.Data = g
+        sh.Stroke = _brush(st)
+        if not hollow:
+            sh.Fill = _brush(fl or st)
+        sh.Tag = key
+        if tip:
+            sh.ToolTip = tip
+        self.world.Children.Add(sh)
+        self.shapes.append((sh, 1.5))
+
+    def _draw_tags(self):
+        from autodim import tags as TG
+        ts = self.tsnap or {}
+        if not ts.get("targets"):
+            return
+        scale = self.snap.get("scale", 96)
+        r = R.paper_to_model(0.05, scale)
+        plan = self._tag_plan()
+        on = set(self.tag_keys or [])
+        for key in on:
+            rule = TG.RULE_BY_KEY.get(key)
+            if rule is None:
+                continue
+            todo = set(t.eid for t in plan.get(key, ([], 0, 0))[0])
+            for t in ts["targets"].get(key, []):
+                pt = list(t.room_pts.values())[0] if (t.room_pts and rule.mode == TG.TYPE_ROOM) else t.pt
+                if t.eid in todo and rule.mode == TG.TYPE_ROOM and not t.tagged:
+                    continue            # drawn per room below
+                if t.tagged:
+                    if self.show_tagged.IsChecked:
+                        self._marker(pt, r * 0.6, "ok", None, square=False, tip=u"{0}: {1} (tagged)".format(
+                            rule.label, t.label))
+                elif t.eid in todo:
+                    self._marker(pt, r, "bad", ("tag", t.eid), tip=u"{0}: {1}\nClick to leave it out".format(
+                        rule.label, t.label))
+                elif t.eid in self.tag_skip:
+                    self._marker(pt, r, "skip", ("tag", t.eid), hollow=True,
+                                 tip=u"{0}: {1} (left out)\nClick to put it back".format(rule.label, t.label))
+            if rule.mode == TG.TYPE_ROOM:
+                for t in plan.get(key, ([], 0, 0))[0]:
+                    pt = t.room_pts.get(t.tag_room) or t.pt
+                    self._marker(pt, r, "bad", ("tag", t.eid), tip=u"{0}: {1}\nClick to leave it out".format(
+                        rule.label, t.label))
+
+    def _fill_right_tags(self):
+        from autodim import tags as TG
+        self.right_header.Text = u"Missing tags"
+        self.missing_btn.Visibility = Visibility.Collapsed
+        self.cover_list.Items.Clear()
+        self.tag_rows = {}
+        ts = self.tsnap or {}
+        plan = self._tag_plan()
+        n = 0
+        for key in (self.tag_keys or []):
+            rule = TG.RULE_BY_KEY.get(key)
+            todo = plan.get(key, ([], 0, 0))[0]
+            for t in todo:
+                li = ListBoxItem()
+                tb = TextBlock()
+                lab = t.label if len(t.members or ()) < 2 else u"{0}  x{1} TYP.".format(t.label, len(t.members))
+                tb.Text = u"{0}\n{1}".format(lab, rule.label if rule else key)
+                tb.FontSize = 11
+                tb.TextWrapping = System.Windows.TextWrapping.Wrap
+                tb.MaxWidth = 250
+                li.Content = tb
+                li.Tag = t.eid
+                self.cover_list.Items.Add(li)
+                self.tag_rows[t.eid] = t.pt
+                n += 1
+        self.cover_sum.Text = (u"{0} tag(s) to place. Click a row to find the element; click its marker on the "
+                               u"drawing to leave it out.".format(n) if n else u"Nothing missing for the rules on.")
+        if self.tag_skip:
+            self.cover_sum.Text += u" {0} left out.".format(len(self.tag_skip))
+
+    def _summary_tags(self):
+        n = sum(len(v[0]) for v in self._tag_plan().values())
+        self._status(u"{0} tag(s) to place{1}. Apply places them and moves each clear (one undo).".format(
+            n, u", {0} left out".format(len(self.tag_skip)) if self.tag_skip else u""))
+        self.apply_btn.Content = u"Apply tags ({0})".format(n)
+
+    def _apply_tags(self):
+        from autodim import tags_io as TGI
+        disc, keys, skip = self.snap["disc"], list(self.tag_keys or []), set(self.tag_skip)
+        vid = self.snap["view_id"]
+
+        def work(uidoc):
+            from autodim import revit_io as IO
+            view = uidoc.ActiveView
+            if IO.eid(view.Id) != vid:
+                return [u"The active view changed since the preview: Refresh first."]
+            return TGI.apply(uidoc.Document, view, disc, keys, skip)
+
+        def done(lines):
+            self.notes_text.Text = u"\n".join(lines)
+            if lines and lines[0].startswith(u"Placed"):
+                self.tag_skip = set()
+                self.refresh()
+            self._status(lines[0] if lines else u"")
+        self._in_revit(u"Placing the tags...", work, done)
 
     # ------------------------------------------------------------------ Revit events
     def on_view_changed(self, sender, args):
