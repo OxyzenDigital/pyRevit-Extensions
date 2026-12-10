@@ -1,0 +1,728 @@
+# -*- coding: utf-8 -*-
+"""Auto Dimension assistant: a modeless window over the active plan view.
+
+The view is read into a light drawing (autodim.scene) with the planned strings on top. The user picks rules,
+leaves strings out, turns CLEAR on for rooms and sets the datum wall, all pending; Apply writes it all in one
+transaction (one undo). Revit API calls go through pyRevit's external event (events.execute_in_revit_context).
+"""
+
+import os
+import traceback
+
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
+import System
+from System.Windows import Point, Thickness, Visibility, FontWeights
+from System.Windows.Controls import CheckBox, ComboBoxItem, ListBoxItem, StackPanel, TextBlock, Canvas, Orientation
+from System.Windows.Input import Mouse, MouseButton
+from System.Windows.Media import (BrushConverter, DoubleCollection, LineGeometry, Matrix, MatrixTransform,
+                                  PathFigure, PathGeometry, PenLineCap, PolyLineSegment, EllipseGeometry,
+                                  GeometryGroup, Brushes)
+from System.Windows.Shapes import Path, Ellipse, Rectangle
+
+from pyrevit import forms, script, HOST_APP
+from pyrevit.revit import events
+
+from autodim import rules as R
+from autodim import scene as S
+
+try:
+    import odi_theme
+except Exception:
+    odi_theme = None
+
+ENVVAR_KEY = "ODI_AUTODIM_ASSISTANT"
+WINDOW_POS_KEY = "ODI_AutoDimAssistant"
+
+# palette slot -> (stroke, fill) per theme; fill None = no fill
+PALETTE = {
+    False: {
+        "room": ("#00000000", "#08000000"), "circ": ("#00000000", "#2A60A5FA"),
+        "room_text": ("#9CA3AF", None), "circ_text": ("#2563EB", None),
+        "wall": ("#9CA3AF", "#D1D5DB"), "wall_str": ("#6B7280", "#9CA3AF"),
+        "wall_ext": ("#111827", "#374151"), "wall_datum": ("#B45309", "#F59E0B"),
+        "open": ("#0284C7", None), "open_major": ("#0EA5E9", None),
+        "column": ("#111827", "#6B7280"), "mark": ("#9333EA", "#339333EA"),
+        "extent": ("#111827", None), "grid": ("#7C3AED", None), "grid_text": ("#7C3AED", None),
+        "ok": ("#16A34A", "#5516A34A"), "warn": ("#D97706", "#55D97706"), "bad": ("#DC2626", "#66DC2626"),
+        "dim_old": ("#A3A3A3", None),
+        "ext": ("#2563EB", None), "inner": ("#059669", None), "item": ("#C026D3", None),
+        "equip": ("#EA580C", None), "skip": ("#BDBDBD", None),
+        "limit": ("#DC2626", None), "crop": ("#9CA3AF", None), "value": ("#374151", None),
+        "alt": ("#A8A29E", None),
+    },
+    True: {
+        "room": ("#00000000", "#10FFFFFF"), "circ": ("#00000000", "#3360A5FA"),
+        "room_text": ("#6B7280", None), "circ_text": ("#93C5FD", None),
+        "wall": ("#6B7280", "#4B5563"), "wall_str": ("#9CA3AF", "#6B7280"),
+        "wall_ext": ("#F3F4F6", "#D1D5DB"), "wall_datum": ("#F59E0B", "#B45309"),
+        "open": ("#7DD3FC", None), "open_major": ("#38BDF8", None),
+        "column": ("#F3F4F6", "#9CA3AF"), "mark": ("#C084FC", "#33C084FC"),
+        "extent": ("#E5E7EB", None), "grid": ("#A78BFA", None), "grid_text": ("#C4B5FD", None),
+        "ok": ("#4ADE80", "#554ADE80"), "warn": ("#FBBF24", "#55FBBF24"), "bad": ("#F87171", "#66F87171"),
+        "dim_old": ("#737373", None),
+        "ext": ("#60A5FA", None), "inner": ("#34D399", None), "item": ("#E879F9", None),
+        "equip": ("#FB923C", None), "skip": ("#525252", None),
+        "limit": ("#F87171", None), "crop": ("#6B7280", None), "value": ("#E5E7EB", None),
+        "alt": ("#78716C", None),
+    },
+}
+LEGEND = [("ext", u"Exterior strings"), ("grid", u"Grid strings"), ("inner", u"Interior / CLEAR / callout"),
+          ("item", u"Items to grid (centers)"), ("equip", u"Equipment edges"), ("dim_old", u"Existing dimensions"),
+          ("skip", u"Left out"), ("alt", u"Alternative (click to add)"), ("ok", u"Item located both ways"), ("warn", u"Item located one way"),
+          ("bad", u"Item not located"), ("wall_datum", u"Datum wall"), ("circ", u"Circulation")]
+LAYER_BOX = {"base": "show_base", "emphasis": "show_emph", "purpose": "show_cover", "limits": "show_limits"}
+
+_bc = BrushConverter()
+
+
+def _brush(hexs):
+    return _bc.ConvertFromString(hexs) if hexs else None
+
+
+def _ui_doc():
+    try:
+        return HOST_APP.uiapp.ActiveUIDocument
+    except Exception:
+        return None
+
+
+class AssistantWindow(forms.WPFWindow):
+
+    def apply_contrast_foregrounds(self):
+        """Off: our brushes are set by the theme."""
+
+    def __init__(self):
+        forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "assistant.xaml"),
+                                 handle_esc=False, set_owner=True)
+        self.closing = False
+        self.dark = False
+        self.snap = None
+        self.layers = {}
+        self.disc = None              # None = what the view says
+        self.picked = None            # rule keys; None = the rule set's defaults
+        self.skip = set()
+        self.add = set()              # alternatives the user added
+        self.theme = "lean"           # lean.THEMES key; None = the classic rules
+        self.pending = {"clear": {}, "datum": {}}
+        self.busy = False
+        self.cover_rows, self.n_now, self.n_after = [], {}, {}
+        # model -> screen: x' = s*x + tx, y' = -s*y + ty
+        self.s, self.tx, self.ty = 1.0, 0.0, 0.0
+        self.shapes = []              # (shape, base stroke px)
+        self.labels = []              # (TextBlock, model point, kind)
+        self.drag_from = None
+        self.drag_moved = False
+        self.down_source = None
+        self._theme()
+        self._legend()
+        self._wire()
+        try:
+            script.restore_window_position(self, WINDOW_POS_KEY)
+        except Exception:
+            pass
+        self.Closed += self._on_closed
+
+    # ------------------------------------------------------------------ setup
+    def _theme(self):
+        if odi_theme is not None:
+            self.dark = bool(odi_theme.resolve_is_dark(u"Auto"))
+            odi_theme.apply_window_theme(self, self.dark)
+
+    def _pal(self, slot):
+        return PALETTE[self.dark].get(slot, ("#FF00FF", None))
+
+    def _legend(self):
+        self.legend_panel.Children.Clear()
+        for slot, text in LEGEND:
+            row = StackPanel()
+            row.Orientation = Orientation.Horizontal
+            row.Margin = Thickness(0, 1, 0, 1)
+            sw = Rectangle()
+            sw.Width, sw.Height = 18, 4 if slot not in ("ok", "warn", "bad", "wall_datum", "circ") else 10
+            st, fl = self._pal(slot)
+            sw.Fill = _brush(fl or st)
+            sw.Stroke = _brush(st)
+            sw.VerticalAlignment = System.Windows.VerticalAlignment.Center
+            sw.Margin = Thickness(0, 0, 8, 0)
+            tb = TextBlock()
+            tb.Text = text
+            tb.FontSize = 11
+            row.Children.Add(sw)
+            row.Children.Add(tb)
+            self.legend_panel.Children.Add(row)
+
+    def _wire(self):
+        self.refresh_btn.Click += lambda s, e: self.refresh()
+        self.fit_btn.Click += lambda s, e: self.fit()
+        self.apply_btn.Click += self._on_apply
+        self.discard_btn.Click += self._on_discard
+        self.missing_btn.Click += self._on_missing
+        self.disc_combo.SelectionChanged += self._on_disc
+        self.theme_combo.SelectionChanged += self._on_theme
+        for name in ("show_base", "show_emph", "show_cover", "show_old", "show_plan", "show_alts", "show_values",
+                     "show_limits"):
+            getattr(self, name).Click += lambda s, e: self.draw()
+        self.host.MouseWheel += self._on_wheel
+        self.host.MouseLeftButtonDown += self._on_down
+        self.host.MouseMove += self._on_move
+        self.host.MouseLeftButtonUp += self._on_up
+        self.host.MouseRightButtonUp += self._on_right
+        self.host.SizeChanged += lambda s, e: self._place_labels()
+        self.cover_list.SelectionChanged += self._on_cover_pick
+
+    def _on_closed(self, sender, args):
+        self.closing = True
+        try:
+            script.save_window_position(self, WINDOW_POS_KEY)
+        except Exception:
+            pass
+        try:
+            script.set_envvar(ENVVAR_KEY, None)
+        except Exception:
+            pass
+
+    # ------------------------------------------------------------------ Revit context
+    def _ui(self, fn):
+        if self.closing:
+            return
+        if self.Dispatcher.CheckAccess():
+            fn()
+        else:
+            self.Dispatcher.BeginInvoke(System.Action(fn))
+
+    def _in_revit(self, label, work, done=None):
+        """Run work(uidoc) in Revit's API context, then done(result) on the window thread."""
+        if self.busy:
+            self._status(u"Busy - one moment.")
+            return
+        self.busy = True
+        self._status(label)
+        self.apply_btn.IsEnabled = False
+
+        def run():
+            res, err = None, None
+            try:
+                uidoc = _ui_doc()
+                if uidoc is None:
+                    raise Exception(u"No open document.")
+                res = work(uidoc)
+            except Exception:
+                err = traceback.format_exc()
+
+            def back():
+                self.busy = False
+                self.apply_btn.IsEnabled = True
+                if err:
+                    self._status(u"Failed: " + err.strip().splitlines()[-1])
+                    self.notes_text.Text = err[-1200:]
+                elif done:
+                    done(res)
+            self._ui(back)
+        if not events.execute_in_revit_context(run):
+            self.busy = False
+            self.apply_btn.IsEnabled = True
+            self._status(u"Revit is busy; try again.")
+
+    def _status(self, text):
+        self.status_text.Text = text
+
+    # ------------------------------------------------------------------ reading
+    def refresh(self, keep_view=True):
+        from autodim import assist_io as AIO
+        from autodim import revit_io as IO
+        disc, picked, pending, skip, theme = self.disc, self.picked, dict(self.pending), set(self.skip), self.theme
+
+        def work(uidoc):
+            doc, view = uidoc.Document, uidoc.ActiveView
+            if not IO.is_plan(view):
+                return {"error": u"Open a floor, ceiling or structural plan view, then Refresh."}
+            d, ask, tier, kind = AIO.view_profile(doc, view, disc)
+            rows = AIO.rule_rows(d, tier, kind)
+            keys = picked if picked is not None else [r.key for r, b in rows if b and r.on]
+            snap = AIO.snapshot(doc, view, d, keys, pending, skip, theme)
+            snap["rows"] = [(r.key, r.label, b, r.key in keys) for r, b in rows]
+            snap["ask"] = ask
+            snap["keys"] = keys
+            return snap
+
+        def done(snap):
+            if snap.get("error"):
+                self.empty_text.Text = snap["error"]
+                self.empty_text.Visibility = Visibility.Visible
+                self._status(snap["error"])
+                return
+            first = self.snap is None or self.snap.get("view_id") != snap["view_id"]
+            self.snap = snap
+            self.picked = list(snap["keys"])
+            self.skip = set(i for i in self.skip if i in set(p["id"] for p in snap["planned"]))
+            self.add = set(i for i in self.add if i in set(p["id"] for p in snap.get("alternates", [])))
+            self._fill_left()
+            self.draw()
+            self._fill_right()
+            if first:
+                self.fit()
+            self._summary()
+        self._in_revit(u"Reading the view and planning...", work, done)
+
+    def _fill_left(self):
+        snap = self.snap
+        self.view_title.Text = snap["view"]
+        self.view_sub.Text = u"{0} rules, {1} scale, {2} plan, 1:{3}".format(snap["disc"], snap["tier"], snap["kind"],
+                                                                         snap["scale"])
+        if self.disc_combo.Items.Count == 0:
+            for d in R.DISCIPLINES:
+                it = ComboBoxItem()
+                it.Content = d
+                self.disc_combo.Items.Add(it)
+        from autodim import lean as LN
+        if self.theme_combo.Items.Count == 0:
+            for key, label in [(t.key, t.label) for t in LN.THEMES] + [(None, u"Rules (classic)")]:
+                it = ComboBoxItem()
+                it.Content = label
+                it.Tag = key
+                self.theme_combo.Items.Add(it)
+        self._quiet = True
+        for it in self.disc_combo.Items:
+            if it.Content == snap["disc"]:
+                self.disc_combo.SelectedItem = it
+        for it in self.theme_combo.Items:
+            if it.Tag == self.theme:
+                self.theme_combo.SelectedItem = it
+        self._quiet = False
+        th = LN.THEME_BY_KEY.get(self.theme)
+        m = snap.get("lean")
+        if th is None or not m:
+            self.theme_desc.Text = u"Classic rules: each rule plans on its own (no themes, no alternatives)."
+            self.lean_text.Text = u""
+        else:
+            self.theme_desc.Text = th.desc
+            unloc = snap.get("unlocated") or []
+            self.lean_text.Text = u"{7} plan, {8} faces. Located {0} of {1}  |  {2} strings, {3} segments on {4} " \
+                u"lanes{5}{9}{6}".format(
+                m["located"], m["targets"], m["strings"], m["segments"], m["lanes"],
+                u"  |  {0} short".format(m["short"]) if m["short"] else u"",
+                (u"\nNot located: " + u", ".join(lab for _i, _k, lab in unloc[:5])) if unloc else u"",
+                m.get("purpose", u"").capitalize(), m.get("face", u"core"),
+                (u"\nLeft to enlarged plans: {0}".format(m["deferred"]) if m.get("deferred") else u"") +
+                (u"\nNot for this plan: {0}".format(m["not_this_plan"]) if m.get("not_this_plan") else u""))
+        self.rules_panel.Children.Clear()
+        counts = {}
+        for p in snap["planned"]:
+            counts[p["rule"]] = counts.get(p["rule"], 0) + 1
+        for key, label, built, on in snap["rows"]:
+            cb = CheckBox()
+            n = counts.get(key, 0)
+            cb.Content = label if not built else u"{0}  ({1})".format(label, n) if on else label
+            cb.IsChecked = bool(on and built)
+            cb.IsEnabled = built
+            cb.Margin = Thickness(0, 2, 0, 2)
+            cb.Tag = key
+            cb.ToolTip = label if built else label + u" (planned, not built yet)"
+            cb.Click += self._on_rule
+            self.rules_panel.Children.Add(cb)
+        self.rules_hint.Text = u"(n) = strings planned. Already in the view and left alone: {0}.".format(
+            snap.get("already", 0))
+        if snap.get("ask"):
+            self._banner(u"Coordination view: pick which rules apply (top right).")
+        else:
+            self._banner(None)
+
+    def _fill_right(self):
+        snap = self.snap
+        self.cover_list.Items.Clear()
+        cov = self.cover_rows
+        n = {"covered": 0, "partial": 0, "missing": 0}
+        n.update(self.n_after)
+        for c in cov:
+            if c["status"] == "covered":
+                continue
+            li = ListBoxItem()
+            row = StackPanel()
+            row.Orientation = Orientation.Horizontal
+            dot = Ellipse()
+            dot.Width = dot.Height = 9
+            dot.Fill = _brush(self._pal("bad" if c["status"] == "missing" else "warn")[0])
+            dot.Margin = Thickness(0, 0, 6, 0)
+            dot.VerticalAlignment = System.Windows.VerticalAlignment.Center
+            tb = TextBlock()
+            tb.Text = u"{0}\n{1}".format(c["label"], c["text"])
+            tb.FontSize = 11
+            tb.TextWrapping = System.Windows.TextWrapping.Wrap
+            tb.MaxWidth = 240
+            row.Children.Add(dot)
+            row.Children.Add(tb)
+            li.Content = row
+            li.Tag = c["id"]
+            self.cover_list.Items.Add(li)
+        if cov:
+            now = self.n_now
+            self.cover_sum.Text = (u"After Apply: located {0}, one way {1}, not located {2}.\n"
+                                   u"In the view now: located {3}, one way {4}, not located {5}.".format(
+                                       n["covered"], n["partial"], n["missing"], now.get("covered", 0),
+                                       now.get("partial", 0), now.get("missing", 0)))
+        else:
+            self.cover_sum.Text = u"Nothing this plan type requires is in the view."
+        if snap.get("unsure"):
+            self.cover_sum.Text += u" {0} element(s) of unknown discipline: Dimension Check can mark them.".format(
+                snap["unsure"])
+        self.missing_btn.IsEnabled = bool(self.n_now.get("partial") or self.n_now.get("missing"))
+        notes = list(snap.get("notes", []))
+        if snap.get("spacing", 1.0) < 1.0:
+            notes.insert(0, u"String spacing tightened to {0:.0%} to fit the title block.".format(snap["spacing"]))
+        if snap.get("bleed"):
+            notes.insert(0, u"{0} string(s) still past the title block edge.".format(snap["bleed"]))
+        if snap.get("rotated"):
+            notes.append(u"{0} element(s) rotated off the grids, not dimensioned.".format(snap["rotated"]))
+        self.notes_text.Text = u"\n".join(notes[:12]) or u"None."
+
+    def _summary(self):
+        snap = self.snap
+        live = [p for p in snap["planned"] if p["id"] not in self.skip]
+        edits = len(self.pending["clear"]) + len(self.pending["datum"])
+        self._status(u"{0} string(s) to place{1}{2}{3}. Apply writes them as one undo.".format(
+            len(live) + len(self.add), u", {0} left out".format(len(self.skip)) if self.skip else u"",
+            u", {0} alternative(s) added".format(len(self.add)) if self.add else u"",
+            u", {0} parameter edit(s)".format(edits) if edits else u""))
+        self.apply_btn.Content = u"Apply ({0})".format(len(live) + len(self.add) + edits)
+
+    def _banner(self, text):
+        self.banner.Visibility = Visibility.Visible if text else Visibility.Collapsed
+        self.banner_text.Text = text or u""
+
+    # ------------------------------------------------------------------ drawing
+    def draw(self):
+        self.world.Children.Clear()
+        self.overlay.Children.Clear()
+        self.shapes, self.labels = [], []
+        if not self.snap:
+            return
+        self.empty_text.Visibility = Visibility.Collapsed
+        labels = dict((k, l) for k, l, _b, _o in self.snap.get("rows", []))
+        labels.update({"lean_doors": u"Doors in partitions", "lean_columns": u"Columns",
+                       "lean_walls": u"Walls"})
+        self.cover_rows, self.n_now, self.n_after = S.coverage(self.snap, self.skip, self.add)
+        self.layers = S.build(self.snap, self.skip, labels=labels, cover_rows=self.cover_rows, add=self.add,
+                              show_alts=bool(self.show_alts.IsChecked and self.show_plan.IsChecked))
+        for layer in ("base", "emphasis", "purpose", "plan", "limits"):
+            box = LAYER_BOX.get(layer)
+            if box and not getattr(self, box).IsChecked:
+                continue
+            for p in self.layers[layer]:
+                if layer == "plan" and p.kind == "dim" and not self.show_plan.IsChecked:
+                    continue
+                if layer == "plan" and p.style == "dim_old" and not self.show_old.IsChecked:
+                    continue
+                self._add(p)
+        self._apply_transform()
+
+    def _geom(self, p):
+        if p.kind in ("poly", "polyline", "dim", "line"):
+            fig = PathFigure()
+            fig.StartPoint = Point(p.pts[0][0], p.pts[0][1])
+            seg = PolyLineSegment()
+            for q in p.pts[1:]:
+                seg.Points.Add(Point(q[0], q[1]))
+            fig.Segments.Add(seg)
+            fig.IsClosed = p.kind == "poly"
+            g = PathGeometry()
+            g.Figures.Add(fig)
+            if p.kind == "dim":
+                grp = GeometryGroup()
+                grp.Children.Add(g)
+                t = self._tick_len()
+                for q in p.pts:          # architectural ticks, 45 degrees
+                    grp.Children.Add(LineGeometry(Point(q[0] - t, q[1] - t), Point(q[0] + t, q[1] + t)))
+                return grp
+            return g
+        if p.kind == "circle":
+            c = p.pts[0]
+            return EllipseGeometry(Point(c[0], c[1]), p.size, p.size)
+        return None
+
+    def _tick_len(self):
+        return R.paper_to_model(1.0 / 16.0, self.snap.get("scale", 96))
+
+    def _add(self, p):
+        if p.kind == "text":
+            tb = TextBlock()
+            tb.Text = p.text
+            tb.FontSize = p.size or 11
+            tb.Foreground = _brush(self._pal(p.style)[0])
+            if p.style == "grid_text":
+                tb.FontWeight = FontWeights.SemiBold
+            self.overlay.Children.Add(tb)
+            self.labels.append((tb, p.pts[0], p.style))
+            return
+        g = self._geom(p)
+        if g is None:
+            return
+        st, fl = self._pal(p.style)
+        sh = Path()
+        sh.Data = g
+        sh.Stroke = _brush(st)
+        if fl and p.kind in ("poly", "circle"):
+            sh.Fill = _brush(fl)
+        sh.StrokeStartLineCap = PenLineCap.Round
+        sh.StrokeEndLineCap = PenLineCap.Round
+        if p.dash:
+            dc = DoubleCollection()
+            dc.Add(4)
+            dc.Add(3)
+            sh.StrokeDashArray = dc
+        if p.tip:
+            sh.ToolTip = p.tip
+        sh.Tag = p.key
+        self.world.Children.Add(sh)
+        self.shapes.append((sh, p.width))
+        if p.kind in ("dim", "line") and p.key is not None:
+            hit = Path()                 # a wider, invisible band so a thin line is easy to click
+            hit.Data = g
+            hit.Stroke = Brushes.Transparent
+            hit.Tag = p.key
+            if p.tip:
+                hit.ToolTip = p.tip
+            self.world.Children.Add(hit)
+            self.shapes.append((hit, 9.0))
+        if p.kind == "dim" and self.show_values.IsChecked and len(p.pts) >= 2:
+            a, b = p.pts[0], p.pts[-1]
+            tb = TextBlock()
+            tb.Text = p.text
+            tb.FontSize = 10
+            tb.Foreground = _brush(self._pal("value")[0])
+            self.overlay.Children.Add(tb)
+            self.labels.append((tb, ((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0), "value"))
+
+    def _apply_transform(self):
+        m = Matrix(self.s, 0, 0, -self.s, self.tx, self.ty)
+        self.world.RenderTransform = MatrixTransform(m)
+        for sh, px in self.shapes:
+            sh.StrokeThickness = px / self.s
+        self._place_labels()
+
+    def _place_labels(self):
+        for tb, pt, kind in self.labels:
+            x, y = self.s * pt[0] + self.tx, -self.s * pt[1] + self.ty
+            tb.Measure(System.Windows.Size(1e4, 1e4))
+            w, h = tb.DesiredSize.Width, tb.DesiredSize.Height
+            Canvas.SetLeft(tb, x - w / 2.0)
+            Canvas.SetTop(tb, y - h / 2.0 - (8 if kind == "value" else 0))
+
+    def fit(self):
+        if not self.layers:
+            return
+        prims = []
+        for k in ("base", "emphasis", "plan"):
+            prims += [p for p in self.layers.get(k, []) if p.kind != "text"]
+        (x0, y0), (x1, y1) = S.bounds(prims)
+        w, h = max(self.host.ActualWidth, 100), max(self.host.ActualHeight, 100)
+        self.s = min(w / (x1 - x0), h / (y1 - y0))
+        self.tx = (w - self.s * (x0 + x1)) / 2.0
+        self.ty = (h + self.s * (y0 + y1)) / 2.0
+        self._apply_transform()
+
+    # ------------------------------------------------------------------ mouse
+    def _on_wheel(self, sender, e):
+        pos = e.GetPosition(self.host)
+        k = 1.2 if e.Delta > 0 else 1.0 / 1.2
+        mx, my = (pos.X - self.tx) / self.s, (self.ty - pos.Y) / self.s
+        self.s *= k
+        self.tx = pos.X - self.s * mx
+        self.ty = pos.Y + self.s * my
+        self._apply_transform()
+
+    def _on_down(self, sender, e):
+        self.drag_from = e.GetPosition(self.host)
+        self.drag_moved = False
+        self.down_source = e.OriginalSource
+        self.host.CaptureMouse()
+
+    def _on_move(self, sender, e):
+        if self.drag_from is None or e.LeftButton != System.Windows.Input.MouseButtonState.Pressed:
+            return
+        p = e.GetPosition(self.host)
+        dx, dy = p.X - self.drag_from.X, p.Y - self.drag_from.Y
+        if not self.drag_moved and abs(dx) + abs(dy) < 4:
+            return
+        self.drag_moved = True
+        self.tx += dx
+        self.ty += dy
+        self.drag_from = p
+        self._apply_transform()
+
+    def _on_up(self, sender, e):
+        self.host.ReleaseMouseCapture()
+        moved, src = self.drag_moved, self.down_source
+        self.drag_from, self.down_source = None, None
+        if moved or src is None:
+            return
+        key = getattr(src, "Tag", None)
+        if not key:
+            return
+        kind = key[0]
+        if kind == "alt":
+            if key[1] in self.add:
+                self.add.discard(key[1])
+            else:
+                self.add.add(key[1])
+            self.draw()
+            self._fill_right()
+            self._summary()
+        elif kind == "dim":
+            if key[1] in self.skip:
+                self.skip.discard(key[1])
+            else:
+                self.skip.add(key[1])
+            self.draw()
+            self._fill_right()
+            self._summary()
+        elif kind == "room":
+            self._toggle_room(key[1])
+        elif kind == "item":
+            self._select([key[1]])
+
+    def _on_right(self, sender, e):
+        src = e.OriginalSource
+        key = getattr(src, "Tag", None)
+        if key and key[0] == "wall":
+            w = [x for x in self.snap["walls"] if x["id"] == key[1]]
+            now = bool(w and w[0].get("datum"))
+            if key[1] in self.pending["datum"]:
+                del self.pending["datum"][key[1]]
+            else:
+                self.pending["datum"][key[1]] = not now
+            self._status(u"Datum wall {0} (pending). Replanning...".format(u"off" if now else u"on"))
+            self.refresh()
+
+    def _toggle_room(self, rid):
+        rm = [x for x in self.snap.get("rooms", []) if x["id"] == rid]
+        if not rm:
+            return
+        rm = rm[0]
+        if rm["clear"] and not rm["flagged"] and rid not in self.pending["clear"]:
+            self._status(u"{0} is a CLEAR room by its name (egress / clearance); it always gets CLEAR.".format(
+                rm["name"]))
+            return
+        if rid in self.pending["clear"]:
+            del self.pending["clear"][rid]
+        else:
+            self.pending["clear"][rid] = not rm["flagged"]
+        self.refresh()
+
+    # ------------------------------------------------------------------ actions
+    def _on_rule(self, sender, e):
+        self.picked = [cb.Tag for cb in self.rules_panel.Children if cb.IsChecked]
+        self.refresh()
+
+    def _on_disc(self, sender, e):
+        if getattr(self, "_quiet", False) or self.disc_combo.SelectedItem is None:
+            return
+        d = self.disc_combo.SelectedItem.Content
+        if self.snap and d == self.snap.get("disc"):
+            return
+        self.disc = d
+        self.picked = None
+        self.skip = set()
+        self.refresh()
+
+    def _on_theme(self, sender, e):
+        if getattr(self, "_quiet", False) or self.theme_combo.SelectedItem is None:
+            return
+        t = self.theme_combo.SelectedItem.Tag
+        if t == self.theme:
+            return
+        self.theme = t
+        self.skip, self.add = set(), set()
+        self.refresh()
+
+    def _on_discard(self, sender, e):
+        self.pending = {"clear": {}, "datum": {}}
+        self.skip = set()
+        self.add = set()
+        self.picked = None
+        self.refresh()
+
+    def _on_apply(self, sender, e):
+        if not self.snap:
+            return
+        from autodim import assist_io as AIO
+        disc, keys = self.snap["disc"], list(self.picked or [])
+        pending, skip, add, theme = dict(self.pending), set(self.skip), set(self.add), self.theme
+        vid = self.snap["view_id"]
+
+        def work(uidoc):
+            from autodim import revit_io as IO
+            view = uidoc.ActiveView
+            if IO.eid(view.Id) != vid:
+                return [u"The active view changed since the preview: Refresh first."]
+            return AIO.apply(uidoc.Document, view, disc, keys, pending, skip, theme, add)
+
+        def done(lines):
+            self.notes_text.Text = u"\n".join(lines)
+            if lines and lines[0].startswith(u"Placed"):
+                self.pending = {"clear": {}, "datum": {}}
+                self.skip = set()
+                self.add = set()
+                self.refresh()
+            self._status(lines[0] if lines else u"")
+        self._in_revit(u"Placing the strings...", work, done)
+
+    def _on_missing(self, sender, e):
+        if not self.snap:
+            return
+        from autodim import assist_io as AIO
+        disc = self.snap["disc"]
+
+        def work(uidoc):
+            return AIO.dimension_missing(uidoc.Document, uidoc.ActiveView, disc)
+
+        def done(lines):
+            self.notes_text.Text = u"\n".join(lines)
+            self.refresh()
+        self._in_revit(u"Dimensioning the missing...", work, done)
+
+    def _on_cover_pick(self, sender, e):
+        it = self.cover_list.SelectedItem
+        if it is None:
+            return
+        c = [x for x in self.cover_rows if x["id"] == it.Tag]
+        if c:
+            pt = c[0]["pt"]
+            w, h = self.host.ActualWidth, self.host.ActualHeight
+            self.s = max(self.s, 20.0)
+            self.tx = w / 2.0 - self.s * pt[0]
+            self.ty = h / 2.0 + self.s * pt[1]
+            self._apply_transform()
+        self._select([it.Tag])
+
+    def _select(self, ids):
+        def work(uidoc):
+            from System.Collections.Generic import List
+            from Autodesk.Revit.DB import ElementId
+            from autodim import revit_io as IO
+            lst = List[ElementId]([IO.to_id(i) for i in ids])
+            uidoc.Selection.SetElementIds(lst)
+            return len(ids)
+        self._in_revit(u"Selecting in Revit...", work, lambda n: self._summary())
+
+    # ------------------------------------------------------------------ Revit events
+    def on_view_changed(self, sender, args):
+        def show():
+            if self.snap:
+                self._banner(u"The active view changed: Refresh to work on it.")
+        self._ui(show)
+
+
+def show():
+    if forms.activate_open_window(ENVVAR_KEY):
+        return
+    w = AssistantWindow()
+    script.set_envvar(ENVVAR_KEY, w)
+    try:
+        events.handle("view-activated")(w.on_view_changed)
+    except Exception:
+        pass
+    w.show(modal=False)
+    w.refresh()

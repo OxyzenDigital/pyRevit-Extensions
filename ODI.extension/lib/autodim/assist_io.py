@@ -1,0 +1,300 @@
+# -*- coding: utf-8 -*-
+"""Revit side of the Auto Dimension assistant window.
+
+snapshot(): reads the view and plans the strings inside a transaction that is rolled back, so the preview
+writes nothing. The window's pending edits (ODI Dim Clear on rooms, ODI Dim Datum on walls) are set in that
+same transaction first, so the preview shows their effect. Returns plain data (no Revit objects).
+
+apply(): the same edits and the same plan, committed in one transaction: one undo takes it all back.
+Both must run in Revit's API context (the window calls them through an external event).
+"""
+
+from Autodesk.Revit.DB import (BuiltInCategory, BuiltInParameter, Dimension, FamilyInstance,
+                               FilteredElementCollector, Line, LocationCurve, LocationPoint, Transaction,
+                               SpatialElementBoundaryLocation, SpatialElementBoundaryOptions)
+
+from autodim import app as A
+from autodim import check as C
+from autodim import coverage as CV
+from autodim import planner as PL
+from autodim import revit_io as IO
+from autodim import rules as R
+from autodim import scene as S
+from odishared import params as P
+
+
+def view_profile(doc, view, disc=None):
+    """(discipline, ask, tier, kind) for the view; disc forces the discipline."""
+    d, ask = R.detect_discipline(*IO.view_info(view, R.VIEW_PARAM))
+    tier = R.tier(view.Scale, IO.parent_scale(doc, view))
+    kind = R.view_kind(IO.is_ceiling(view), view.Name, IO.level_name(view))
+    return (disc or d), (ask and not disc), tier, kind
+
+
+def rule_rows(disc, tier, kind):
+    """[(Rule, built)] for the view, in rule-set order."""
+    return [(r, r.built) for r in R.RULESETS[disc].for_view(tier, kind)]
+
+
+def _apply_pending(doc, pending):
+    """Set the window's pending parameter edits. Returns report lines."""
+    out = []
+    clear = pending.get("clear") or {}
+    datum = pending.get("datum") or {}
+    if not clear and not datum:
+        return out
+    try:
+        added = P.ensure_dim_params(doc, doc.Application)
+        if added:
+            out.append(u"Parameters added to the project: " + u", ".join(added))
+    except Exception as ex:
+        out.append(u"Could not add the ODI Dim parameters: {0}".format(ex))
+    for name, edits in ((P.DIM_CLEAR, clear), (P.DIM_DATUM, datum)):
+        n = 0
+        for i, on in edits.items():
+            e = doc.GetElement(IO.to_id(i))
+            if e is not None and P.set_value(e, name, bool(on)):
+                n += 1
+        if n:
+            out.append(u"{0} set on {1} element(s)".format(name, n))
+    return out
+
+
+def _picked(disc, tier, kind, keys):
+    return [r for r, built in rule_rows(disc, tier, kind) if built and r.key in keys]
+
+
+def _wall_records(doc, pwalls):
+    out = []
+    for w in pwalls:
+        e = doc.GetElement(IO.to_id(w.id))
+        tname = e.WallType.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_NAME).AsString() if e else u""
+        out.append({"id": w.id, "poly": S.wall_poly(w), "exterior": w.exterior, "structural": w.structural,
+                    "datum": w.datum, "type": tname or u"Wall"})
+    return out
+
+
+def _openings(doc, view, ext_ids):
+    out = []
+    for bic in (BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows):
+        for inst in (FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()
+                     .OfClass(FamilyInstance)):
+            if not isinstance(inst.Location, LocationPoint):
+                continue
+            p = inst.Location.Point
+            width = 0.0
+            for bip in (BuiltInParameter.DOOR_WIDTH, BuiltInParameter.WINDOW_WIDTH,
+                        BuiltInParameter.FAMILY_WIDTH_PARAM):
+                prm = inst.Symbol.get_Parameter(bip) or inst.get_Parameter(bip)
+                if prm and prm.HasValue and prm.AsDouble() > 0:
+                    width = prm.AsDouble()
+                    break
+            host = inst.Host
+            u = (1.0, 0.0)
+            if host is not None and isinstance(host.Location, LocationCurve) and isinstance(host.Location.Curve, Line):
+                dv = host.Location.Curve.Direction
+                u = (dv.X, dv.Y)
+            h = width / 2.0
+            out.append({"id": IO.eid(inst.Id), "width": width,
+                        "exterior": host is not None and IO.eid(host.Id) in ext_ids,
+                        "span": [(p.X - u[0] * h, p.Y - u[1] * h), (p.X + u[0] * h, p.Y + u[1] * h)],
+                        "name": u"{0}: {1}".format(inst.Symbol.FamilyName, IO._type_name(inst.Symbol))})
+    return out
+
+
+def _rooms(doc, view):
+    from Autodesk.Revit.DB.Architecture import Room
+    lvl = view.GenLevel
+    if lvl is None:
+        return []
+    opts = SpatialElementBoundaryOptions()
+    opts.SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish
+    out = []
+    for rm in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType():
+        if not isinstance(rm, Room) or rm.Area <= 0 or rm.LevelId != lvl.Id or rm.Location is None:
+            continue
+        name = rm.get_Parameter(BuiltInParameter.ROOM_NAME).AsString() or u""
+        flagged = IO._yes(rm, R.ROOM_CLEAR_PARAM)
+        loops = []
+        for loop in rm.GetBoundarySegments(opts) or []:
+            pts = []
+            for sg in loop:
+                for q in list(sg.GetCurve().Tessellate())[:-1]:
+                    pts.append((q.X, q.Y))
+            loops.append(pts)
+        p = rm.Location.Point
+        out.append({"id": IO.eid(rm.Id), "name": name, "pt": (p.X, p.Y), "loops": loops, "flagged": flagged,
+                    "clear": R.needs_finish_faces(name, flagged)})
+    return out
+
+
+def _existing(doc, view):
+    out = []
+    for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
+        try:
+            crv = d.Curve
+            if not isinstance(crv, Line):
+                continue
+            v = crv.Direction
+            spans = []
+            if d.NumberOfSegments:
+                for sg in d.Segments:
+                    if sg.Value is not None:
+                        spans.append((sg.Origin, sg.Value))
+            elif d.Value is not None:
+                spans.append((d.Origin, d.Value))
+            if not spans:
+                continue
+            ts = []
+            for o, val in spans:
+                c = o.X * v.X + o.Y * v.Y
+                ts += [c - val / 2.0, c + val / 2.0]
+            o0 = spans[0][0]
+            c0 = o0.X * v.X + o0.Y * v.Y
+            a = (o0.X + v.X * (min(ts) - c0), o0.Y + v.Y * (min(ts) - c0))
+            b = (o0.X + v.X * (max(ts) - c0), o0.Y + v.Y * (max(ts) - c0))
+            out.append({"id": IO.eid(d.Id), "a": a, "b": b})
+        except Exception:
+            continue
+    return out
+
+
+def _point_of(doc, i):
+    e = doc.GetElement(IO.to_id(i))
+    if e is None:
+        return None
+    loc = e.Location
+    if isinstance(loc, LocationPoint):
+        return (loc.Point.X, loc.Point.Y)
+    bb = e.get_BoundingBox(None)
+    if bb is None:
+        return None
+    return ((bb.Min.X + bb.Max.X) / 2.0, (bb.Min.Y + bb.Max.Y) / 2.0)
+
+
+def _coverage(doc, view, disc, tier, kind, r_ft, tol):
+    """What scene.coverage needs to work out, without Revit, what is located now and after Apply."""
+    try:
+        data = C.run_check(doc, view, disc, tier, kind)
+    except Exception as ex:
+        return None, [u"Coverage check failed: {0}".format(ex)], 0
+    items = [x.item for x in data["results"]]
+    pts = {}
+    for it in items:
+        pts[it.id] = _point_of(doc, it.id)
+    cov = {"items": items, "dims": IO.dim_records(doc, view), "datums": data["datums"],
+           "others": IO.enlarged_dim_records(doc, view), "tol": tol, "pts": pts, "r": r_ft}
+    return cov, [], len(data["unsure"])
+
+
+LEAN_KINDS = {"lean_doors": "interior", "lean_walls": "interior", "lean_columns": "to_grid"}
+
+
+def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):
+    """Everything the window draws, planned without writing (the transaction is rolled back)."""
+    disc, _ask, tier, kind = view_profile(doc, view, disc)
+    rs = R.RULESETS[disc]
+    picked = _picked(disc, tier, kind, set(picked_keys))
+    scale = view.Scale
+    p2m = R.paper_to_model
+    snap = {"view": view.Name, "view_id": IO.eid(view.Id), "disc": disc, "tier": tier, "kind": kind,
+            "scale": scale, "notes": []}
+    t = Transaction(doc, u"ODI Auto Dimension preview")
+    t.Start()
+    try:
+        snap["notes"] += _apply_pending(doc, pending)
+        plan = A.plan_view(doc, view, rs, picked, tier, theme)
+        rep = plan["rep"]
+        pw = plan["pwalls"]
+        if not pw:
+            pw = IO.read_walls(doc, view, plan["z"], R.WALL_DATUM_PARAM)[0]
+        snap["walls"] = _wall_records(doc, pw)
+        ext_ids = set(w.id for w in pw if w.exterior)
+        snap["openings"] = _openings(doc, view, ext_ids)
+        snap["rooms"] = _rooms(doc, view)
+        grids = plan["grids"] or IO.read_grids(doc, view)[0]
+        r = p2m(rs.bubble_in / 2.0, scale)
+        snap["grids"] = [{"id": g.id, "name": g.name, "p0": g.p0, "p1": g.p1, "b0": g.bubble0, "b1": g.bubble1,
+                          "r": r} for g in grids]
+        snap["existing"] = _existing(doc, view)
+        kinds = dict(LEAN_KINDS)
+        kinds.update(dict((x.key, x.kind) for x, _b in rule_rows(disc, tier, kind)))
+        snap["planned"] = [S.planned_record(d, kinds, A.dim_id) for d in plan["placed"]]
+        snap["alternates"] = [S.planned_record(d, kinds, A.dim_id) for d in plan["alternates"]]
+        snap["theme"] = theme
+        snap["lean"] = plan["lean"]
+        snap["unlocated"] = plan["unlocated"]
+        snap["marks"] = [{"id": i, "pt": pt, "kind": k, "label": lab, "r": p2m(0.06, scale)}
+                         for i, pt, k, lab in plan["marks"]]
+        snap["already"] = rep["already"]
+        snap["limit"] = plan["limit"]
+        snap["crop"] = IO.crop_box_rect(view)
+        snap["spacing"] = rep["spacing"]
+        snap["bleed"] = rep["bleed"]
+        snap["rotated"] = rep["rotated"]
+        snap["notes"] += rep["notes"]
+        snap["cov"], cnotes, snap["unsure"] = _coverage(doc, view, disc, tier, kind, p2m(0.1, scale), rs.tol_ft)
+        snap["notes"] += cnotes
+    finally:
+        t.RollBack()
+    return snap
+
+
+def apply(doc, view, disc, picked_keys, pending, skip, theme=None, add=()):
+    """Commit the pending edits and the planned strings (less skip) in one transaction. Returns report lines."""
+    disc, _ask, tier, kind = view_profile(doc, view, disc)
+    rs = R.RULESETS[disc]
+    picked = _picked(disc, tier, kind, set(picked_keys))
+    lines = []
+    t = Transaction(doc, u"ODI Auto Dimension")
+    drop = IO.DropBadDims()
+    opts = t.GetFailureHandlingOptions()
+    opts.SetFailuresPreprocessor(drop.make())
+    t.SetFailureHandlingOptions(opts)
+    t.Start()
+    try:
+        lines += _apply_pending(doc, pending)
+        rep = A.dimension_view(doc, view, rs, picked, tier, skip, theme, add)
+        t.Commit()
+    except Exception:
+        if t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        raise
+    made = sum(rep["made"].values()) - len(drop.dropped)
+    lines.insert(0, u"Placed {0} dimension string(s).".format(made))
+    if drop.dropped:
+        lines.append(u"Revit could not keep {0} string(s) (a reference became invalid); left out".format(
+            len(drop.dropped)))
+    if skip:
+        lines.append(u"Left out: {0}".format(len(skip)))
+    if add:
+        lines.append(u"Alternatives added: {0}".format(len(add)))
+    if rep["grids_moved"]:
+        lines.append(u"Grid ends moved out: {0}".format(rep["grids_moved"]))
+    if rep["tags_moved"] or rep["tags_stuck"]:
+        lines.append(u"Tags moved out of the strings: {0}{1}".format(
+            rep["tags_moved"], u", could not clear {0}".format(rep["tags_stuck"]) if rep["tags_stuck"] else u""))
+    if rep["failed"]:
+        lines.append(u"Could not place {0}: {1}".format(len(rep["failed"]), u"; ".join(rep["failed"][:3])))
+    return lines
+
+
+def dimension_missing(doc, view, disc):
+    """Dimension Check's 'dimension the missing' for the window's coverage list. Returns report lines."""
+    disc, _ask, tier, kind = view_profile(doc, view, disc)
+    data = C.run_check(doc, view, disc, tier, kind)
+    t = Transaction(doc, u"ODI Dimension the missing")
+    t.Start()
+    try:
+        made, none, failed = C.dimension_missing(doc, view, disc, data)
+        t.Commit()
+    except Exception:
+        if t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        raise
+    out = [u"Dimensioned the missing: {0} placed.".format(made)]
+    if none:
+        out.append(u"{0} need one by hand.".format(len(none)))
+    if failed:
+        out.append(u"Could not place {0}.".format(len(failed)))
+    return out

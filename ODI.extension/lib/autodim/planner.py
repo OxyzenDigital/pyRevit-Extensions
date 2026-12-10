@@ -1,0 +1,968 @@
+# -*- coding: utf-8 -*-
+"""Auto Dimension planner: turns grids and elements (plain numbers) into dimension strings to place.
+
+No Revit imports. revit_io reads the view into GridLine / Item objects, the planner returns Dim
+objects (which references, in what order, and the dimension line as two plan points), and revit_io
+creates them. Plan coordinates are feet, (x, y).
+"""
+
+import math
+
+ANGLE_TOL = 1e-4
+
+
+# ---------------------------------------------------------------------------
+# 2D helpers
+# ---------------------------------------------------------------------------
+def dot(a, b):
+    return a[0] * b[0] + a[1] * b[1]
+
+
+def unit(v):
+    m = math.hypot(v[0], v[1])
+    return (v[0] / m, v[1] / m) if m > 1e-12 else (0.0, 0.0)
+
+
+def canon(d):
+    """Same direction for both senses of a line: x > 0, or straight up."""
+    d = unit(d)
+    if d[0] < -ANGLE_TOL or (abs(d[0]) <= ANGLE_TOL and d[1] < 0):
+        d = (-d[0], -d[1])
+    return d
+
+
+def parallel(a, b, tol=ANGLE_TOL):
+    return abs(a[0] * b[1] - a[1] * b[0]) <= tol
+
+
+def normal(d):
+    return (-d[1], d[0])
+
+
+def at(n_pos, n, t, d):
+    return (n_pos * n[0] + t * d[0], n_pos * n[1] + t * d[1])
+
+
+# ---------------------------------------------------------------------------
+# Inputs / outputs
+# ---------------------------------------------------------------------------
+class GridLine(object):
+    """A straight grid as shown in the view. bubble0 / bubble1: bubble visible at p0 / p1."""
+
+    def __init__(self, gid, p0, p1, bubble0=True, bubble1=True, name=u""):
+        self.id = gid
+        self.p0 = p0
+        self.p1 = p1
+        self.bubble0 = bubble0
+        self.bubble1 = bubble1
+        self.name = name
+        self.dir = canon((p1[0] - p0[0], p1[1] - p0[1]))
+
+
+class Item(object):
+    """An element dimensioned to a grid: center point and its two plan axes (family X and Y)."""
+
+    def __init__(self, eid, pt, bx=(1.0, 0.0), by=(0.0, 1.0), category=u""):
+        self.id = eid
+        self.pt = pt
+        self.bx = unit(bx)
+        self.by = unit(by)
+        self.category = category
+
+
+class Dim(object):
+    """One dimension to create. refs: ordered list of ("grid", id) or ("item", id, "LR" | "FB")."""
+
+    def __init__(self, rule_key, refs, a, b, side=None, fam=None, note=u""):
+        self.rule_key = rule_key
+        self.refs = refs
+        self.a = a
+        self.b = b
+        self.side = side    # grid strings: which end of the grids ("min" / "max")
+        self.fam = fam      # grid strings: the GridFamily
+        self.note = note    # text below the first segment (e.g. CLEAR)
+        self.out = None     # away from the building (exterior and grid strings): tags prefer to move this way
+
+    def key(self):
+        return frozenset(r[1] for r in self.refs)
+
+    def __repr__(self):
+        return "<Dim {0} {1}>".format(self.rule_key, self.refs)
+
+
+class GridFamily(object):
+    """Parallel grids: direction d, normal n, grids sorted by position along n (duplicates dropped)."""
+
+    def __init__(self, d, grids, tol):
+        self.d = d
+        self.n = canon(normal(d))   # so grids sort left to right / bottom to top
+        rows = sorted(((dot(g.p0, self.n), g) for g in grids), key=lambda r: r[0])
+        self.rows = []
+        for pos, g in rows:
+            if self.rows and abs(pos - self.rows[-1][0]) <= tol:
+                continue
+            self.rows.append((pos, g))
+
+    def ends(self, g):
+        t0, t1 = dot(g.p0, self.d), dot(g.p1, self.d)
+        return (t0, g.bubble0, t1, g.bubble1) if t0 <= t1 else (t1, g.bubble1, t0, g.bubble0)
+
+    def sides(self, mode):
+        """Which ends get grid dimensions: "min" / "max" along d."""
+        if mode == "both":
+            return ["min", "max"]
+        out = []
+        if any(self.ends(g)[1] for _, g in self.rows):
+            out.append("min")
+        if any(self.ends(g)[3] for _, g in self.rows):
+            out.append("max")
+        return out or ["max"]
+
+    def line_t(self, side, inset):
+        """Position along d for a dimension line `inset` feet inside the grid ends on that side
+        (inside every grid of the family, so the string never runs past a short grid)."""
+        if side == "max":
+            return min(self.ends(g)[2] for _, g in self.rows) - inset
+        return max(self.ends(g)[0] for _, g in self.rows) + inset
+
+    def nearest(self, pos):
+        best = None
+        for gpos, g in self.rows:
+            if best is None or abs(gpos - pos) < abs(best[0] - pos):
+                best = (gpos, g)
+        return best
+
+
+def families(grids, tol):
+    groups = []
+    for g in grids:
+        for grp in groups:
+            if parallel(grp[0], g.dir):
+                grp[1].append(g)
+                break
+        else:
+            groups.append((g.dir, [g]))
+    return [GridFamily(d, gs, tol) for d, gs in groups]
+
+
+# ---------------------------------------------------------------------------
+# Rules
+# ---------------------------------------------------------------------------
+def okey(o):
+    """Dictionary key for an outward direction."""
+    return (round(o[0], 3), round(o[1], 3))
+
+
+def stack_pos(base, rank, first_ft, gap_ft):
+    """Position (along the outward direction) of the string of this rank: 1 innermost."""
+    return base + first_ft + (rank - 1) * gap_ft
+
+
+def _grid_t(f, side, rule, scale, p2m, outline, first_ft, gap_ft):
+    """Where a grid string sits along the grids. With a building outline on that side (exterior strings),
+    outside the overall string by rank; without one, inset from the grid ends."""
+    o = f.d if side == "max" else (-f.d[0], -f.d[1])
+    base = outline.get(okey(o)) if outline else None
+    if base is not None and rule.rank:
+        pos = stack_pos(base, rule.rank, first_ft, gap_ft)
+        return pos if side == "max" else -pos
+    return f.line_t(side, p2m(rule.paper_offset_in, scale))
+
+
+def grid_chain(fams, rule, scale, paper_to_model, outline=None, first_ft=0.0, gap_ft=0.0):
+    out = []
+    for f in fams:
+        if len(f.rows) < 2:
+            continue
+        for side in f.sides(rule.sides):
+            t = _grid_t(f, side, rule, scale, paper_to_model, outline, first_ft, gap_ft)
+            dm = Dim(rule.key, [("grid", g.id) for _, g in f.rows],
+                     at(f.rows[0][0], f.n, t, f.d), at(f.rows[-1][0], f.n, t, f.d), side=side, fam=f)
+            dm.out = f.d if side == "max" else (-f.d[0], -f.d[1])
+            out.append(dm)
+    return out
+
+
+def grid_overall(fams, rule, scale, paper_to_model, outline=None, first_ft=0.0, gap_ft=0.0):
+    out = []
+    for f in fams:
+        if len(f.rows) < 3:   # with two grids the chain already is the overall
+            continue
+        first, last = f.rows[0], f.rows[-1]
+        for side in f.sides(rule.sides):
+            t = _grid_t(f, side, rule, scale, paper_to_model, outline, first_ft, gap_ft)
+            dm = Dim(rule.key, [("grid", first[1].id), ("grid", last[1].id)],
+                     at(first[0], f.n, t, f.d), at(last[0], f.n, t, f.d), side=side, fam=f)
+            dm.out = f.d if side == "max" else (-f.d[0], -f.d[1])
+            out.append(dm)
+    return out
+
+
+def grid_room(dims, clear_ft):
+    """Grids make room for the dimension strings: for each grid string, every grid it crosses must reach
+    clear_ft past it. Returns {grid id: (side, t)}, the new end along the family direction."""
+    need = {}
+    for d in dims:
+        f = getattr(d, "fam", None)
+        if f is None:
+            continue
+        t = dot(d.a, f.d)
+        for _, g in f.rows:
+            t0, _, t1, _ = f.ends(g)
+            if d.side == "max" and t1 < t + clear_ft:
+                cur = need.get(g.id)
+                if cur is None or cur[1] < t + clear_ft:
+                    need[g.id] = ("max", t + clear_ft)
+            elif d.side == "min" and t0 > t - clear_ft:
+                cur = need.get(g.id)
+                if cur is None or cur[1] > t - clear_ft:
+                    need[g.id] = ("min", t - clear_ft)
+    return need
+
+
+def to_grid(fams, items, rule, scale, paper_to_model, min_gap_in):
+    """Each item to its nearest parallel grid in each grid family. Items rotated off the grids
+    (no family axis parallel to the grid) are returned in `skipped`."""
+    offset = paper_to_model(rule.paper_offset_in, scale)
+    min_gap = paper_to_model(min_gap_in, scale)
+    out, skipped = [], []
+    for it in items:
+        for f in fams:
+            if parallel(it.by, f.d, 1e-3):
+                plane = "LR"     # family center left/right plane runs along its Y axis
+            elif parallel(it.bx, f.d, 1e-3):
+                plane = "FB"
+            else:
+                skipped.append(it.id)
+                continue
+            pos = dot(it.pt, f.n)
+            near = f.nearest(pos)
+            if near is None or abs(near[0] - pos) < min_gap:
+                continue
+            t = dot(it.pt, f.d) + offset
+            refs = [("grid", near[1].id), ("item", it.id, plane)]
+            if pos < near[0]:
+                refs.reverse()
+            lo, hi = sorted((near[0], pos))
+            out.append(Dim(rule.key, refs, at(lo, f.n, t, f.d), at(hi, f.n, t, f.d)))
+    return out, sorted(set(skipped))
+
+
+class EItem(object):
+    """Equipment for edge dimensions: id, center, family axes, and its edges along each axis:
+    edges = {"x": [(position along bx, ref key), ...], "y": [... along by]}; the extremes are its edges."""
+
+    def __init__(self, eid, pt, bx, by, edges, category=u""):
+        self.id = eid
+        self.pt = pt
+        self.bx = unit(bx)
+        self.by = unit(by)
+        self.edges = edges
+        self.category = category
+
+
+def to_edge(fams, items, rule, scale, paper_to_model, min_gap_in, only=None):
+    """Each item's edge to the nearest grid, one dimension per grid direction: of its two edges along that
+    direction, the one nearer a grid, to that grid. An edge within min_gap of a grid is on the grid (located, no
+    dimension). The line runs just past the item on its far side, clear of it. only: {item id: [directions]}
+    to make just those (Dimension Check). Returns (dims, rotated ids, ids on a grid, ids with no edges)."""
+    offset = paper_to_model(rule.paper_offset_in, scale)
+    min_gap = paper_to_model(min_gap_in, scale)
+    out, rotated, on_grid, no_edges = [], [], [], []
+    for it in items:
+        for f in fams:
+            if len(f.rows) < 1:
+                continue
+            if parallel(it.bx, f.n, 1e-3):
+                ax, other, a, b = "x", "y", it.bx, it.by
+            elif parallel(it.by, f.n, 1e-3):
+                ax, other, a, b = "y", "x", it.by, it.bx
+            else:
+                rotated.append(it.id)
+                continue
+            if only is not None and not any(parallel(f.n, u, 1e-3) for u in only.get(it.id, [])):
+                continue
+            es = it.edges.get(ax) or []
+            if len(es) < 2:
+                no_edges.append(it.id)
+                continue
+            s = 1.0 if dot(a, f.n) > 0 else -1.0
+            pts = sorted((p * s, k) for p, k in es)
+            best = None
+            for gpos, g in f.rows:
+                for e in (pts[0], pts[-1]):
+                    dist = abs(e[0] - gpos)
+                    if best is None or dist < best[0]:
+                        best = (dist, gpos, g, e)
+            dist, gpos, g, e = best
+            if dist < min_gap:
+                on_grid.append(it.id)
+                continue
+            # line along f.n, just past the item's far edge along f.d (or its center when that side is unknown)
+            os_ = it.edges.get(other) or []
+            sd = 1.0 if dot(b, f.d) > 0 else -1.0
+            far = max([p * sd for p, _ in os_]) if os_ else dot(it.pt, f.d)
+            t = far + offset
+            refs = [("grid", g.id), ("edge", it.id, e[1])]
+            if e[0] < gpos:
+                refs.reverse()
+            lo, hi = sorted((gpos, e[0]))
+            out.append(Dim(rule.key, refs, at(lo, f.n, t, f.d), at(hi, f.n, t, f.d)))
+    return out, sorted(set(rotated)), sorted(set(on_grid)), sorted(set(no_edges))
+
+
+def line_sig(a, b):
+    """(direction, offset) of a dimension line: its canonical direction and signed distance from
+    the origin across it. Two dims on the same references with matching sig are the same dim."""
+    u = canon((b[0] - a[0], b[1] - a[1]))
+    return u, dot(a, normal(u))
+
+
+def drop_existing(dims, existing, near_ft):
+    """Leave out dimensions already in the view: same referenced elements and a parallel line within
+    near_ft (so the top and bottom grid strings are both kept, but running the tool twice, or after
+    nudging a dimension a little, adds nothing). existing: list of (key, a, b)."""
+    seen = [(k, line_sig(a, b)) for k, a, b in existing]
+    out = []
+    for d in dims:
+        k = d.key()
+        u, off = line_sig(d.a, d.b)
+        dup = False
+        for k2, (u2, off2) in seen:
+            if k2 == k and parallel(u, u2, 1e-3) and abs(off - off2) < near_ft:
+                dup = True
+                break
+        if dup:
+            continue
+        seen.append((k, (u, off)))
+        out.append(d)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Exterior strings
+# ---------------------------------------------------------------------------
+class FWall(object):
+    """An exterior wall in plan. p0 / p1: location line ends; o: exterior side (Revit Orientation);
+    core: core exterior face position along o; outer: exterior finish face position along o."""
+
+    def __init__(self, wid, p0, p1, o, core, outer, width):
+        self.id = wid
+        self.p0 = p0
+        self.p1 = p1
+        self.o = unit(o)
+        self.core = core
+        self.outer = outer
+        self.width = width
+        self.dir = canon((p1[0] - p0[0], p1[1] - p0[1]))
+
+
+class Opening(object):
+    """A door / window in an exterior wall: center point and width along the wall."""
+
+    def __init__(self, oid, host, pt, width, bx=(1.0, 0.0)):
+        self.id = oid
+        self.host = host
+        self.pt = pt
+        self.width = width
+        self.bx = unit(bx)   # family X axis: the family's Left reference is on its -X side
+
+
+def same_dir(a, b, tol=1e-3):
+    return parallel(a, b, tol) and dot(a, b) > 0
+
+
+def _touches(p, f, tol):
+    """Wall p (perpendicular to facade wall f) has an end on f's line, within f's run."""
+    u = f.dir
+    lo, hi = sorted((dot(f.p0, u), dot(f.p1, u)))
+    for e in (p.p0, p.p1):
+        if abs(dot(e, f.o) - dot(f.p0, f.o)) <= tol and lo - tol <= dot(e, u) <= hi + tol:
+            return True
+    return False
+
+
+def facades(walls):
+    """Group walls into facade sides: {okey(o): (o, u, [facade walls])}, u = run direction."""
+    out = {}
+    for w in walls:
+        k = okey(w.o)
+        if k not in out:
+            out[k] = (w.o, canon(normal(w.o)), [])
+        out[k][2].append(w)
+    return out
+
+
+def _faces_along(w, v):
+    """(near, far) of wall w's thickness measured along v (w.o parallel to v)."""
+    sg = 1.0 if dot(w.o, v) > 0 else -1.0
+    a, b = w.outer * sg, (w.outer - w.width) * sg
+    return min(a, b), max(a, b)
+
+
+def _run(w, v):
+    lo, hi = sorted((dot(w.p0, v), dot(w.p1, v)))
+    return lo, hi
+
+
+def visible(walls, o, u, pos, depth, own=(), tol=1.0 / 256.0, upto=float("inf")):
+    """A witness line from (pos along u, depth along o) straight out along o, as far as upto, crosses no wall
+    but its own."""
+    for w in walls:
+        if w.id in own:
+            continue
+        if parallel(w.o, o, 1e-3):                      # a wall across the witness line
+            lo, hi = _run(w, u)
+            near_ = _faces_along(w, o)[0]
+            if lo + tol < pos < hi - tol and depth + tol < near_ < upto:
+                return False
+        elif parallel(w.o, u, 1e-3):                    # a wall the witness line would run inside
+            lo, hi = _faces_along(w, u)
+            if lo + tol < pos < hi - tol and _run(w, o)[1] > depth + tol and _run(w, o)[0] < upto:
+                return False
+    return True
+
+
+def _groups(fws, u, tol):
+    """Facade walls in runs: same face depth and touching end to end along u."""
+    out = []
+    for w in sorted(fws, key=lambda w: (round(w.outer, 3), _run(w, u)[0])):
+        lo, hi = _run(w, u)
+        g = out[-1] if out else None
+        if g and abs(g["depth"] - w.outer) <= tol and lo <= g["hi"] + max(w.width, 0.01) + tol:
+            g["walls"].append(w)
+            g["hi"] = max(g["hi"], hi)
+        else:
+            out.append({"depth": w.outer, "walls": [w], "lo": lo, "hi": hi})
+    return out
+
+
+def exterior(walls, openings, tier, rules_by_rank, scale, p2m, first_ft, gap_ft, small_tier="small",
+             reach_ft=None, tol=1.0 / 256.0):
+    """Exterior strings, each wall and opening on the side it faces, located from its nearest datum:
+      - main strings sit just outside the side's outermost face and take what lies within reach_ft of it
+        (a shallow jog or bump-out still reads from the main string);
+      - a run of wall deeper than that (a recessed leg, the inside of a U, a bump-out's flank) gets its own short
+        strings just outside its own face, between the walls it meets, instead of throwing witness lines across
+        the plan;
+      - nothing is measured whose witness line would cross another wall;
+      - the overall runs between the outermost corners whose witness lines reach it without crossing a wall.
+    rules_by_rank: {1|2|3: Rule}. Returns (dims, outline), outline = {okey(o): outermost face along o}."""
+    dims, outline = [], {}
+    sides = facades(walls)
+    for k, (o, u, fws) in sides.items():
+        base = max(w.outer for w in fws)
+        outline[k] = base
+        reach = reach_ft if reach_ft is not None else float("inf")
+        perp = [w for w in walls if parallel(w.o, u, 1e-3)]
+        groups = _groups(fws, u, tol)
+        for g in groups:
+            g["main"] = base - g["depth"] <= reach + tol
+            g["corners"], g["ops"] = {}, []
+            gids = set(w.id for w in g["walls"])
+            # main strings: witness lines run out past the side; local strings: only to their own outer string
+            upto = float("inf") if g["main"] else stack_pos(g["depth"], 2, first_ft, gap_ft) + tol
+            for p in perp:
+                if any(_touches(p, f, max(p.width, f.width) + 0.01) for f in g["walls"]):
+                    pos = p.core * dot(p.o, u)
+                    if visible(walls, o, u, pos, g["depth"], own=(p.id,) + tuple(gids), tol=tol, upto=upto):
+                        g["corners"][round(pos, 4)] = (pos, ("wall", p.id, "core_ext"))
+            for op in openings:
+                if op.host in gids and visible(walls, o, u, dot(op.pt, u), g["depth"], own=(op.host,), tol=tol,
+                                               upto=upto):
+                    g["ops"].append(op)
+
+        def strings_for(gs):
+            corners, ops = {}, []
+            for g in gs:
+                corners.update(g["corners"])
+                ops += g["ops"]
+            corner_list = sorted(corners.values(), key=lambda r: r[0])
+            ops.sort(key=lambda op: dot(op.pt, u))
+            st = {}
+            if 1 in rules_by_rank and tier != small_tier and ops:
+                jambs = []
+                for op in ops:
+                    c = dot(op.pt, u)
+                    lo, hi = ("L", "R") if dot(op.bx, u) >= 0 else ("R", "L")
+                    jambs.append((c - op.width / 2.0, ("open", op.id, lo)))
+                    jambs.append((c + op.width / 2.0, ("open", op.id, hi)))
+                st[1] = jambs
+            if 2 in rules_by_rank:
+                row = list(corner_list)
+                if tier != small_tier:
+                    row += [(dot(op.pt, u), ("open", op.id, "C")) for op in ops]
+                st[2] = sorted(row, key=lambda r: r[0])
+            return st, corner_list
+
+        def emit(st, at_depth, local):
+            for rank, row in sorted(st.items()):
+                if len(row) < 2:
+                    continue
+                pos = stack_pos(at_depth, rank, first_ft, gap_ft)
+                dm = Dim(rules_by_rank[rank].key, [r[1] for r in row], at(pos, o, row[0][0], u),
+                         at(pos, o, row[-1][0], u))
+                dm.out = o
+                dm.local = local
+                dm.u, dm.at_u = u, [r[0] for r in row]
+                dm.corner_only = all(r[1][0] == "wall" for r in row)
+                dims.append(dm)
+
+        main, main_corners = strings_for([g for g in groups if g["main"]])
+        emit(main, base, False)
+        for g in groups:
+            if not g["main"]:
+                emit(strings_for([g])[0], g["depth"], True)
+
+        if 3 in rules_by_rank:
+            ends = {}                       # outermost corners reachable from the overall, any depth
+            for g in groups:
+                gids = tuple(w.id for w in g["walls"])
+                for key, c in g["corners"].items():
+                    if g["main"] or visible(walls, o, u, c[0], g["depth"], own=(c[1][1],) + gids, tol=tol):
+                        ends[key] = c
+            ends = sorted(ends.values(), key=lambda r: r[0])
+            if len(ends) >= 2:
+                pair = [ends[0], ends[-1]]
+                row2 = main.get(2) or []
+                if not (len(row2) == 2 and [r[1] for r in row2] == [r[1] for r in pair]):
+                    pos = stack_pos(base, 3, first_ft, gap_ft)
+                    dm = Dim(rules_by_rank[3].key, [r[1] for r in pair], at(pos, o, pair[0][0], u),
+                             at(pos, o, pair[-1][0], u))
+                    dm.out = o
+                    dm.local = False
+                    dm.u, dm.at_u, dm.corner_only = u, [r[0] for r in pair], True
+                    dims.append(dm)
+    return _drop_repeats(dims, tol), outline
+
+
+def _drop_repeats(dims, tol):
+    """A short string that only measures between corners is dropped when a parallel string already has all its
+    points (the two sides of a notch, the two flanks of a bump-out measure the same depth). Strings with
+    openings stay, and so do the main strings and overalls."""
+    out = []
+    for d in dims:
+        if d.local and d.corner_only:
+            mine = d.at_u
+            if any(e is not d and same_dir(e.u, d.u) and
+                   all(any(abs(m - x) <= max(tol, 0.01) for x in e.at_u) for m in mine) and
+                   not (e.local and e.corner_only and dims.index(e) > dims.index(d))
+                   for e in dims):
+                continue
+        out.append(d)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Interior strings: partitions from the datum, CLEAR across egress / clearance rooms
+# ---------------------------------------------------------------------------
+class PWall(object):
+    """Any straight wall in plan. faces: {name: position along o} for "ext" / "int" (finish faces) and
+    "core_ext" / "core_int" (core boundary faces). o: exterior side (Revit Orientation)."""
+
+    def __init__(self, wid, p0, p1, o, faces, width, exterior=False, structural=False, datum=False, phase="new"):
+        self.id = wid
+        self.phase = phase          # in the view's phase: "new", "existing" (to remain) or "demolished"
+        self.p0 = p0
+        self.p1 = p1
+        self.o = unit(o)
+        self.faces = faces
+        self.width = width
+        self.exterior = exterior
+        self.structural = structural
+        self.datum = datum          # ODI Dim Datum checked on the wall
+        self.dir = canon((p1[0] - p0[0], p1[1] - p0[1]))
+
+    def face_n(self, name, n):
+        """Position of a face along n (n parallel to o)."""
+        return self.faces[name] * (1.0 if dot(self.o, n) > 0 else -1.0)
+
+    def facing(self, n, sign, kind="core"):
+        """(face name, position along n) of the face looking toward -n (sign < 0) or +n (sign > 0)."""
+        names = ("core_ext", "core_int") if kind == "core" else ("ext", "int")
+        rows = [(nm, self.face_n(nm, n)) for nm in names]
+        return min(rows, key=lambda r: r[1]) if sign < 0 else max(rows, key=lambda r: r[1])
+
+    def span(self, u):
+        return tuple(sorted((dot(self.p0, u), dot(self.p1, u))))
+
+    def length(self):
+        return math.hypot(self.p1[0] - self.p0[0], self.p1[1] - self.p0[1])
+
+
+def wall_groups(walls):
+    """Walls by run direction: [(u, n, [walls])], n = canon(normal(u))."""
+    groups = []
+    for w in walls:
+        for grp in groups:
+            if parallel(grp[0], w.dir, 1e-3):
+                grp[2].append(w)
+                break
+        else:
+            groups.append((w.dir, canon(normal(w.dir)), [w]))
+    return groups
+
+
+def corner_datum(walls, n, u):
+    """The bottom-left building corner for strings along n: the core exterior face of the exterior wall on
+    the -n side (left facade for x, bottom facade for y); the lowest along u when there are several.
+    Returns (position along n, ref) or None."""
+    best = None
+    for w in walls:
+        if not w.exterior or not parallel(w.o, n, 1e-3) or dot(w.o, n) > 0:
+            continue
+        pos = w.face_n("core_ext", n)
+        key = (round(pos, 4), w.span(u)[0])
+        if best is None or key < best[0]:
+            best = (key, pos, ("wall", w.id, "core_ext"))
+    return (best[1], best[2]) if best else None
+
+
+def local_datum(walls, n, u, t, below, tol=1.0 / 256.0):
+    """The exterior wall a string at t (along u) actually meets before its first partition (at `below` along
+    n): the nearest one under it whose run covers t. Its core exterior face when it faces -n (the building
+    corner side), else its core face looking toward the partitions. Returns (pos, ref) or None."""
+    best = None
+    for w in walls:
+        if not w.exterior or not parallel(w.o, n, 1e-3):
+            continue
+        lo, hi = w.span(u)
+        if not (lo - tol < t < hi + tol):
+            continue
+        if dot(w.o, n) < 0:
+            name, pos = "core_ext", w.face_n("core_ext", n)
+        else:
+            name, pos = w.facing(n, 1)
+        if pos < below - tol and (best is None or pos > best[0]):
+            best = (pos, ("wall", w.id, name))
+    return best
+
+
+def datum_wall(walls, n, u, targets):
+    """Callouts: the datum wall for strings along n - the one marked ODI Dim Datum, else the longest wall
+    running along u. Measured from the side facing most of the other walls. Returns (pos, ref, id) or None."""
+    cand = [w for w in walls if parallel(w.dir, u, 1e-3)]
+    if not cand:
+        return None
+    marked = [w for w in cand if w.datum]
+    w = max(marked or cand, key=lambda x: x.length())
+    mid = w.face_n("core_ext", n)
+    others = [t.face_n("core_ext", n) for t in targets if t.id != w.id]
+    sign = 1 if sum(1 for p in others if p > mid) >= sum(1 for p in others if p < mid) else -1
+    name, pos = w.facing(n, sign)
+    return pos, ("wall", w.id, name), w.id
+
+
+def grid_datum(fams, u, pos):
+    """Fallback datum: the grid running along u nearest to pos (the first wall), on its datum side (-n) when
+    there is one there, so the string starts at the grid. (pos, ref) or None. The family's n is canon(normal(u))."""
+    for f in fams:
+        if parallel(f.d, u, 1e-3):
+            below = [r for r in f.rows if r[0] <= pos]
+            near = below[-1] if below else f.nearest(pos)
+            if near is not None:
+                return near[0], ("grid", near[1].id)
+    return None
+
+
+def _t_range(bounds, u):
+    if bounds is None:
+        return None
+    return -support(bounds, (-u[0], -u[1])), support(bounds, u)
+
+
+def interior(walls, rule_key, mode="corner", fams=(), bounds=None, tol=1.0 / 256.0, edge_ft=0.5,
+             structural_only=False):
+    """Chain strings locating every partition once per direction, each from the datum, to the core face
+    that looks toward the datum. mode "corner": each string starts at the exterior wall it meets before its
+    first partition (its nearest datum), else the bottom-left building corner, else the nearest grid;
+    mode "callout": datum = one side of the datum wall. Each string is a line across the walls it locates,
+    put where it crosses the most walls not yet located, midway between the walls it would run along.
+    bounds: the crop as a plan rect; strings stay inside it. Returns dims."""
+    dims = []
+    for u, n, grp in wall_groups(walls):
+        targets = [w for w in grp if not w.exterior and (w.structural or not structural_only)]
+        datum_id = None
+        if mode == "callout":
+            d = datum_wall(walls, n, u, targets)
+            if d is not None:
+                datum_id = d[2]
+                d = d[:2]
+        else:
+            d = corner_datum(walls, n, u)
+        targets = [w for w in targets if w.id != datum_id]
+        if not targets:
+            continue
+        if d is None:
+            d = grid_datum(fams, u, min(w.face_n("core_ext", n) for w in targets))
+        if d is None:
+            continue
+        dpos, dref = d
+        rows = {}
+        for w in targets:
+            mid = w.face_n("core_ext", n)
+            name, pos = w.facing(n, -1 if mid > dpos else 1)
+            if abs(pos - dpos) <= tol:
+                continue            # in line with the datum: already located
+            rows[w.id] = (pos, ("wall", w.id, name), w.span(u))
+        perp = [dot(w.p0, u) for w in walls if parallel(w.dir, n, 1e-3)]
+        rng = _t_range(bounds, u)
+        placed = []
+        left = set(rows)
+        while left:
+            pts = set(perp + placed)
+            for i in left:
+                pts.add(rows[i][2][0])
+                pts.add(rows[i][2][1])
+            pts = sorted(pts)
+            cands = [(a + b) / 2.0 for a, b in zip(pts, pts[1:]) if b - a > 2 * tol]
+            if rng is not None:
+                cands = [t for t in cands if rng[0] + edge_ft < t < rng[1] - edge_ft]
+            best = None
+            for t in cands:
+                hit = [i for i in left if rows[i][2][0] + tol < t < rows[i][2][1] - tol]
+                if not hit:
+                    continue
+                gap = min([abs(t - p) for p in perp + placed] or [1e9])
+                score = (len(hit), gap)
+                if best is None or score > best[0]:
+                    best = (score, t, hit)
+            if best is None:
+                break
+            _, t, hit = best
+            located = set(hit)
+            for i in left:          # walls in line with one located here are located too
+                if any(abs(rows[i][0] - rows[j][0]) <= tol for j in hit):
+                    located.add(i)
+            left -= located
+            placed.append(t)
+            spos, sref = dpos, dref
+            if mode != "callout":
+                # nearest datum: the exterior wall this line meets before its first partition, so the string
+                # never runs outside the building to reach the far corner
+                first = min(rows[i][0] for i in hit)
+                loc = local_datum(walls, n, u, t, first + tol, tol)
+                if loc is not None and loc[0] >= dpos - tol:
+                    spos, sref = loc
+            row = {round(spos, 4): (spos, sref)}
+            for i in hit:
+                row.setdefault(round(rows[i][0], 4), (rows[i][0], rows[i][1]))
+            row = sorted(row.values(), key=lambda r: r[0])
+            if len(row) < 2:
+                continue
+            dims.append(Dim(rule_key, [r[1] for r in row], at(row[0][0], n, t, u), at(row[-1][0], n, t, u)))
+    return dims
+
+
+class RoomInfo(object):
+    """A room for CLEAR dimensions: id, a point inside it, its boundary segments [(wall id, p0, p1)]."""
+
+    def __init__(self, rid, pt, segs, name=u"", clear=False):
+        self.id = rid
+        self.pt = pt
+        self.segs = segs
+        self.name = name
+        self.clear = clear
+
+
+def clear_dims(rooms, walls, rule_key, note, offset_ft=0.0, narrow_ratio=2.0, tol=1.0 / 256.0):
+    """Finish face to finish face across each CLEAR room, through its room point (moved offset_ft along the
+    wall so the room tag keeps its spot when it can). Both directions for a room, only the narrow one when the
+    room is at least narrow_ratio times longer than wide (corridors)."""
+    by_id = dict((w.id, w) for w in walls)
+    dims = []
+    for rm in rooms:
+        if not rm.clear:
+            continue
+        found = []
+        groups = []
+        for wid, p0, p1 in rm.segs:
+            w = by_id.get(wid)
+            if w is None:
+                continue
+            d = canon((p1[0] - p0[0], p1[1] - p0[1]))
+            for g in groups:
+                if parallel(g[0], d, 1e-3):
+                    g[1].append((w, p0, p1))
+                    break
+            else:
+                groups.append((d, [(w, p0, p1)]))
+        for u, segs in groups:
+            n = canon(normal(u))
+            pn, pt = dot(rm.pt, n), dot(rm.pt, u)
+            lo = hi = None
+            for t in (pt + offset_ft, pt):
+                lo = hi = None
+                for w, p0, p1 in segs:
+                    s0, s1 = sorted((dot(p0, u), dot(p1, u)))
+                    if not (s0 + tol < t < s1 - tol):
+                        continue
+                    sn = dot(p0, n)
+                    if sn < pn and (lo is None or sn > lo[0]):
+                        lo = (sn, w)
+                    elif sn > pn and (hi is None or sn < hi[0]):
+                        hi = (sn, w)
+                if lo and hi:
+                    break
+            if not (lo and hi):
+                continue
+            na, pa = lo[1].facing(n, 1, "finish")
+            nb, pb = hi[1].facing(n, -1, "finish")
+            if pb - pa <= tol:
+                continue
+            dm = Dim(rule_key, [("wall", lo[1].id, na), ("wall", hi[1].id, nb)],
+                     at(pa, n, t, u), at(pb, n, t, u), note=note)
+            found.append((pb - pa, dm))
+        if len(found) == 2:
+            found.sort(key=lambda r: r[0])
+            if found[1][0] >= narrow_ratio * found[0][0]:
+                found = found[:1]
+        dims += [dm for _, dm in found]
+    return dims
+
+
+# ---------------------------------------------------------------------------
+# Keeping inside the title block
+# ---------------------------------------------------------------------------
+def support(rect, o):
+    """Farthest reach of an axis-aligned rect ((x0, y0), (x1, y1)) in direction o."""
+    (x0, y0), (x1, y1) = rect
+    return max(dot(c, o) for c in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)))
+
+
+def fit_factor(outline, dims, rect, extra_ft):
+    """Scale for the string spacing so every side's stack ends inside rect. outline: {okey(o): base} from
+    exterior(); dims: the planned strings (exterior + grid); extra_ft: what sits past the outermost string
+    (grid clearance + bubble). Returns (k, sides that need it). k = 1 when everything fits."""
+    k, tight = 1.0, []
+    for key, base in outline.items():
+        o = key
+        allowed = support(rect, o) - extra_ft
+        out = None
+        for d in dims:
+            if not parallel(canon((d.b[0] - d.a[0], d.b[1] - d.a[1])), normal(o), 1e-3):
+                continue
+            v = dot(d.a, o)
+            if v > base and (out is None or v > out):
+                out = v
+        if out is None or out <= allowed:
+            continue
+        tight.append(key)
+        room = allowed - base
+        k = min(k, max(room, 0.0) / (out - base))
+    return k, tight
+
+
+def outside(rect, dims):
+    """Dims with an end outside rect (after fitting): these would bleed past the title block."""
+    (x0, y0), (x1, y1) = rect
+    bad = []
+    for d in dims:
+        for p in (d.a, d.b):
+            if not (x0 - 1e-6 <= p[0] <= x1 + 1e-6 and y0 - 1e-6 <= p[1] <= y1 + 1e-6):
+                bad.append(d)
+                break
+    return bad
+
+
+# ---------------------------------------------------------------------------
+# Clearing the path: annotations scoot over out of the dimension strings
+# ---------------------------------------------------------------------------
+class Box(object):
+    """An annotation's extent in plan: id and axis-aligned box ((x0, y0), (x1, y1))."""
+
+    def __init__(self, bid, lo, hi, kind=u""):
+        self.id = bid
+        self.lo = lo
+        self.hi = hi
+        self.kind = kind
+
+
+def band(d, half_ft, end_ft=0.0):
+    """The strip a dimension string's line and text occupy: (origin, u, v, u0, u1, v0, v1, out) in its own
+    axes; out is the string's outward direction or None."""
+    u = unit((d.b[0] - d.a[0], d.b[1] - d.a[1]))
+    v = normal(u)
+    u1 = dot((d.b[0] - d.a[0], d.b[1] - d.a[1]), u)
+    return (d.a, u, v, -end_ft, u1 + end_ft, -half_ft, half_ft, getattr(d, "out", None))
+
+
+def _local(box, b, shift=(0.0, 0.0)):
+    o, u, v = b[0], b[1], b[2]
+    xs, ys = [], []
+    for c in ((box.lo[0], box.lo[1]), (box.hi[0], box.lo[1]), (box.lo[0], box.hi[1]), (box.hi[0], box.hi[1])):
+        p = (c[0] + shift[0] - o[0], c[1] + shift[1] - o[1])
+        xs.append(dot(p, u))
+        ys.append(dot(p, v))
+    return min(xs), max(xs), min(ys), max(ys)
+
+
+def _hits(box, b, shift=(0.0, 0.0)):
+    x0, x1, y0, y1 = _local(box, b, shift)
+    return x1 > b[3] and x0 < b[4] and y1 > b[5] and y0 < b[6]
+
+
+def _walk(bx, bands, dirv, margin_ft, tries):
+    """Step bx along dirv over every band it meets; the total shift, or None if it never clears."""
+    shift = (0.0, 0.0)
+    for _ in range(tries):
+        hit = [b for b in bands if _hits(bx, b, shift)]
+        if not hit:
+            return shift
+        b = hit[0]
+        x0, x1, y0, y1 = _local(bx, b, shift)
+        along = dot(dirv, b[2])
+        if abs(along) < 1e-6:       # string runs the same way as the move: no way across it this way
+            return None
+        step = ((b[6] - y0) if along > 0 else (y1 - b[5])) + margin_ft
+        step = step / abs(along)
+        shift = (shift[0] + dirv[0] * step, shift[1] + dirv[1] * step)
+    return None if [b for b in bands if _hits(bx, b, shift)] else shift
+
+
+def _inside(bx, shift, limit):
+    if limit is None:
+        return True
+    (x0, y0), (x1, y1) = limit
+    return (bx.lo[0] + shift[0] >= x0 and bx.lo[1] + shift[1] >= y0 and
+            bx.hi[0] + shift[0] <= x1 and bx.hi[1] + shift[1] <= y1)
+
+
+def clear_path(boxes, bands, margin_ft, tries=8, limit=None):
+    """Move annotations out of the dimension strings' bands, straight across the first string they sit on.
+    The way across is walked over every string in the path, so a tag never bounces between stacked strings.
+    A string with an outward direction (exterior and grid strings) sends the tag outward, away from the
+    building, unless that lands it past `limit` (the title block); otherwise the shorter trip wins.
+    Returns ({box id: (dx, dy)}, [box ids that could not be cleared])."""
+    moves, stuck = {}, []
+    n_str = len(bands)          # the strings; bands added after them are tags already moved
+    for bx in boxes:
+        hit = [b for b in bands[:n_str] if _hits(bx, b)]   # only a tag on a string moves
+        if not hit:
+            continue
+        v = hit[0][2]
+        out = hit[0][7] if len(hit[0]) > 7 else None
+        ways = [v, (-v[0], -v[1])]
+        tried = []
+        for dirv in ways:
+            sh = _walk(bx, bands, dirv, margin_ft, tries)
+            if sh is not None:
+                tried.append((dirv, sh))
+        best = None
+        if out is not None:
+            for dirv, sh in tried:
+                if dot(dirv, out) > 0 and _inside(bx, sh, limit):
+                    best = sh
+        if best is None:
+            fits = [sh for _, sh in tried if _inside(bx, sh, limit)] or [sh for _, sh in tried]
+            if fits:
+                best = min(fits, key=lambda sh: math.hypot(*sh))
+        if best is None:
+            stuck.append(bx.id)
+        else:
+            moves[bx.id] = best
+            # where it lands is taken: later tags step over it too
+            w, h = bx.hi[0] - bx.lo[0], bx.hi[1] - bx.lo[1]
+            bands = bands + [((bx.lo[0] + best[0], bx.lo[1] + best[1]), (1.0, 0.0), (0.0, 1.0),
+                              0.0, w, 0.0, h, None)]
+    return moves, stuck

@@ -1,0 +1,822 @@
+# -*- coding: utf-8 -*-
+"""CPython verification suite for Auto Dimension (lib/autodim rules + planner).
+
+Run:  python dev_tools/verify_autodim.py
+"""
+
+import os
+import sys
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(REPO_ROOT, "ODI.extension", "lib"))
+
+from autodim import planner as PL  # noqa: E402
+from autodim import rules as R  # noqa: E402
+
+FAILS = []
+
+
+def check(cond, msg):
+    if not cond:
+        FAILS.append(msg)
+    print(("ok    " if cond else "FAIL  ") + msg)
+
+
+def near(a, b, tol=1e-6):
+    return all(abs(p - q) < tol for p, q in zip(a, b))
+
+
+# --- rules -----------------------------------------------------------------
+for d in R.DISCIPLINES:
+    rs = R.RULESETS[d]
+    check(rs.rule("grid_chain") is not None and rs.rule("grid_overall") is not None,
+          "{0}: has the shared grid rules".format(d))
+    check(len(set(r.key for r in rs.rules)) == len(rs.rules), "{0}: rule keys unique".format(d))
+    check(all(r.kind in R.BUILT + R.PLANNED for r in rs.rules), "{0}: every rule kind known".format(d))
+    check(all(set(r.tiers) <= set(R.TIERS) and set(r.views) <= set(R.VIEW_KINDS) for r in rs.rules),
+          "{0}: every rule's tiers and view kinds known".format(d))
+
+check(R.detect_discipline("Mechanical", u"Plumbing", u"Level 1") == (R.PLUMB, False),
+      "sub-discipline Plumbing beats Mechanical")
+check(R.detect_discipline("Mechanical", u"", u"LEVEL 1 - HVAC PLAN") == (R.MECH, False), "HVAC in name -> Mechanical")
+check(R.detect_discipline("Structural", u"", u"Level 2") == (R.STRUCT, False), "view discipline used without hints")
+check(R.detect_discipline("Coordination", u"", u"Level 1")[1] is True, "Coordination view: ask the user")
+check(R.detect_discipline("Coordination", u"", u"Level 1", u"plumbing") == (R.PLUMB, False),
+      "ODI Dim Rules on the view decides, no question")
+check(abs(R.paper_to_model(1.0, 96) - 8.0) < 1e-9, "1\" on paper at 1/8\" = 8 ft")
+
+check(R.tier(384) == R.SMALL and R.tier(192) == R.PLAN and R.tier(48) == R.PLAN, "scale tiers: 1/16 to 1/4 are plans")
+check(R.tier(24, parent_scale=48) == R.ENLARGED and R.tier(48, parent_scale=48) == R.PLAN, "enlarged = parent at a smaller scale")
+check(R.view_kind(False, u"ROOF PLAN") == R.ROOF and R.view_kind(True) == R.CEILING
+      and R.view_kind(False, u"Level 1", u"Level 1") == R.FLOOR, "view kinds")
+arch = R.RULESETS[R.ARCH]
+small = [r.key for r in arch.for_view(R.SMALL, R.FLOOR)]
+check("arch_ext_openings" not in small and "arch_ext_edges" in small, "small scale: edges, no openings")
+check([r.key for r in arch.for_view(R.ENLARGED, R.FLOOR) if r.kind == "callout"] == ["arch_callout"],
+      "enlarged views get the datum-wall callout rule")
+check(not R.RULESETS[R.MECH].rule("mech_ducts").built, "duct runs to grid not built yet")
+check("mech_roof" in [r.key for r in R.RULESETS[R.MECH].for_view(R.PLAN, R.ROOF)]
+      and "mech_roof" not in [r.key for r in R.RULESETS[R.MECH].for_view(R.PLAN, R.FLOOR)],
+      "roof penetrations only on roof plans")
+check(R.needs_finish_faces(u"CORRIDOR 104") and R.needs_finish_faces(u"Office", flagged=True)
+      and not R.needs_finish_faces(u"Office"), "egress / clearance rooms measure finish to finish")
+
+# --- grids: 3 vertical (A,B,C at x=0,20,45) bubbles on top, 2 horizontal (1,2 at y=0,30) bubbles left
+V = [PL.GridLine(1, (0, -10), (0, 40), False, True, u"A"),
+     PL.GridLine(2, (20, 40), (20, -10), True, False, u"B"),       # drawn the other way
+     PL.GridLine(3, (45, -10), (45, 38), False, True, u"C"),       # shorter
+     PL.GridLine(9, (20.001, -10), (20.001, 40), False, True, u"B dup")]
+H = [PL.GridLine(4, (-10, 0), (55, 0), True, False, u"1"),
+     PL.GridLine(5, (-10, 30), (55, 30), True, False, u"2")]
+fams = PL.families(V + H, 1.0 / 256.0)
+check(len(fams) == 2, "two grid families")
+fv = [f for f in fams if PL.parallel(f.d, (0, 1))][0]
+fh = [f for f in fams if PL.parallel(f.d, (1, 0))][0]
+check([g.id for _, g in fv.rows] == [1, 2, 3], "vertical grids sorted by x, duplicate dropped")
+check(fv.sides("bubbles") == ["max"], "vertical grids dimensioned at the bubble (top) end")
+check(fh.sides("bubbles") == ["min"], "horizontal grids dimensioned at the bubble (left) end")
+check(fv.sides("both") == ["min", "max"], "sides=both gives both ends")
+
+scale = 96
+chain = PL.grid_chain(fams, R.RULESETS[R.ARCH].rule("grid_chain"), scale, R.paper_to_model)
+cv = [d for d in chain if d.refs[0] == ("grid", 1)][0]
+check([r[1] for r in cv.refs] == [1, 2, 3], "chain refs in order")
+check(abs(cv.a[1] - (38 - 8)) < 1e-6 and abs(cv.b[1] - 30) < 1e-6,
+      "chain 1\" (8 ft) inside the shortest grid's top end")
+check(near((min(cv.a[0], cv.b[0]), max(cv.a[0], cv.b[0])), (0, 45)), "chain spans first to last grid")
+ch = [d for d in chain if d.refs[0] == ("grid", 4)][0]
+check(abs(ch.a[0] - (-10 + 8)) < 1e-6, "horizontal chain at the left end")
+
+ov = PL.grid_overall(fams, R.RULESETS[R.ARCH].rule("grid_overall"), scale, R.paper_to_model)
+check(len(ov) == 1 and [r[1] for r in ov[0].refs] == [1, 3], "overall only where there are 3+ grids")
+
+# --- to_grid -----------------------------------------------------------------
+items = [PL.Item(100, (23, 12)),                       # 3 ft off B, 12 ft off 1
+         PL.Item(101, (45, 30)),                       # on C and on 2: no dims
+         PL.Item(102, (10, 10), (0.7071, 0.7071), (-0.7071, 0.7071))]   # rotated 45
+rule = R.RULESETS[R.STRUCT].rule("str_columns")
+dims, skipped = PL.to_grid(fams, items, rule, scale, R.paper_to_model, 0.125)
+check(skipped == [102], "rotated element reported, not dimensioned")
+d100 = [d for d in dims if any(r[1] == 100 for r in d.refs)]
+check(len(d100) == 2, "off-grid column gets a dimension each way")
+dx = [d for d in d100 if ("grid", 2) in d.refs][0]
+check(("item", 100, "LR") in dx.refs, "x-dimension uses the center left/right plane")
+check(near(sorted([dx.a[0], dx.b[0]]), [20, 23]), "x-dimension from grid B to column")
+dy = [d for d in d100 if ("grid", 4) in d.refs][0]
+check(("item", 100, "FB") in dy.refs, "y-dimension uses the center front/back plane")
+check(not [d for d in dims if any(r[1] == 101 for r in d.refs)], "on-grid column gets nothing")
+
+# --- re-run adds nothing; both ends kept -------------------------------------
+both = R.Rule("x", "grid_chain", u"x", paper_offset_in=1.0, sides="both")
+two = PL.grid_chain([fv], both, scale, R.paper_to_model)
+check(len(PL.drop_existing(two, [], 2.0)) == 2, "chains at both ends are not duplicates of each other")
+existing = [(d.key(), d.a, d.b) for d in chain + dims]
+check(PL.drop_existing(chain + dims, existing, 2.0) == [], "running again adds nothing")
+moved = [(d.key(), (d.a[0] + 0.5, d.a[1] + 0.5), (d.b[0] + 0.5, d.b[1] + 0.5)) for d in chain]
+check(PL.drop_existing(chain, moved, 2.0) == [], "a slightly nudged dimension still counts")
+
+# --- exterior strings: 60x40 box, wall core faces 0.2 ft outside the location lines, finish 0.5 ft ----------
+W = [PL.FWall(11, (0, 40), (60, 40), (0, 1), 40.2, 40.5, 1.0),     # top
+     PL.FWall(12, (0, 0), (60, 0), (0, -1), 0.2, 0.5, 1.0),        # bottom
+     PL.FWall(13, (0, 0), (0, 40), (-1, 0), 0.2, 0.5, 1.0),        # left
+     PL.FWall(14, (60, 0), (60, 40), (1, 0), 60.2, 60.5, 1.0)]     # right
+OPS = [PL.Opening(21, 11, (15, 40), 3.0), PL.Opening(22, 11, (40, 40), 3.0, bx=(-1, 0))]
+arch = R.RULESETS[R.ARCH]
+ranks = dict((r.rank, r) for r in arch.rules if r.kind == "exterior")
+first, gap = R.paper_to_model(0.5, 96), R.paper_to_model(0.375, 96)
+ext, outline = PL.exterior(W, OPS, R.PLAN, ranks, 96, R.paper_to_model, first, gap, R.SMALL)
+top = [d for d in ext if abs(d.a[1] - d.b[1]) < 1e-9 and d.a[1] > 40]
+by_rank = dict((d.rule_key, d) for d in top)
+s1, s2, s3 = by_rank.get("arch_ext_openings"), by_rank.get("arch_ext_edges"), by_rank.get("arch_ext_overall")
+check(s1 is not None and s1.refs == [("open", 21, "L"), ("open", 21, "R"), ("open", 22, "R"), ("open", 22, "L")],
+      "string 1: opening jambs in order (a mirrored door swaps L/R)")
+check(s2 is not None and s2.refs == [("wall", 13, "core_ext"), ("open", 21, "C"), ("open", 22, "C"), ("wall", 14, "core_ext")],
+      "string 2: corner core faces and opening centers")
+check(s3 is not None and s3.refs == [("wall", 13, "core_ext"), ("wall", 14, "core_ext")], "string 3: overall corner to corner")
+check(abs(s1.a[1] - (40.5 + 4)) < 1e-6 and abs(s2.a[1] - (40.5 + 7)) < 1e-6 and abs(s3.a[1] - (40.5 + 10)) < 1e-6,
+      "strings stacked out from the finish face: 1/2\" then 3/8\" apart")
+check(near(sorted([s3.a[0], s3.b[0]]), [-0.2, 60.2]), "overall spans the core faces")
+bottom = [d for d in ext if abs(d.a[1] - d.b[1]) < 1e-9 and d.a[1] < 0]
+check(sorted(d.rule_key for d in bottom) == ["arch_ext_edges"], "bottom with no openings: string 2 only (it is the overall)")
+check(abs(outline[PL.okey((0, 1))] - 40.5) < 1e-9 and abs(outline[PL.okey((0, -1))] - 0.5) < 1e-9, "outline per side")
+
+ext_s, _ = PL.exterior(W, OPS, R.SMALL, ranks, 384, R.paper_to_model, first, gap, R.SMALL)
+check(not [d for d in ext_s if d.rule_key == "arch_ext_openings"]
+      and not [d for d in ext_s if any(r[0] == "open" for r in d.refs)], "small scale: no openings at all")
+
+# grids outside the overall, and grids pushed out to make room
+GV = [PL.GridLine(31, (0, -5), (0, 45), False, True), PL.GridLine(32, (30, -5), (30, 45), False, True),
+      PL.GridLine(33, (60, -5), (60, 45), False, True)]
+gf = PL.families(GV, 1.0 / 256.0)
+gch = PL.grid_chain(gf, arch.rule("grid_chain"), 96, R.paper_to_model, outline, first, gap)
+gov = PL.grid_overall(gf, arch.rule("grid_overall"), 96, R.paper_to_model, outline, first, gap)
+check(abs(gch[0].a[1] - (40.5 + 4 + 3 * 3)) < 1e-6 and abs(gov[0].a[1] - (40.5 + 4 + 4 * 3)) < 1e-6,
+      "grid chain is string 4, grid overall string 5, outside the building overall")
+room = PL.grid_room(gch + gov, R.paper_to_model(0.25, 96))
+check(sorted(room) == [31, 32, 33] and abs(room[31][1] - (40.5 + 16 + 2)) < 1e-6 and room[31][0] == "max",
+      "grid ends move out past the outermost string")
+
+# --- exterior: nearest side, reach, witness lines that cross walls ------------------------------------------
+# 60x40 box with a 10 ft bump-out at the bottom (x 20..30, 6 ft deep) and a 10 ft notch in the top (x 20..30,
+# 10 ft deep). At 1/8" the reach is 1" = 8 ft.
+def fw(i, a, b, o, outer):
+    return PL.FWall(i, a, b, o, outer - 0.3, outer, 1.0)
+WB = [fw(11, (0, 40), (20, 40), (0, 1), 40.5), fw(19, (30, 40), (60, 40), (0, 1), 40.5),
+      fw(22, (20, 30), (30, 30), (0, 1), 30.5),                                  # notch bottom, 10 ft back
+      fw(20, (20, 30), (20, 40), (1, 0), 20.5), fw(21, (30, 30), (30, 40), (-1, 0), -29.5),   # notch sides
+      fw(12, (0, 0), (20, 0), (0, -1), 0.5), fw(15, (30, 0), (60, 0), (0, -1), 0.5),
+      fw(16, (20, -6), (30, -6), (0, -1), 6.5),                                  # bump-out face
+      fw(17, (20, -6), (20, 0), (-1, 0), -19.5), fw(18, (30, -6), (30, 0), (1, 0), 30.5),     # bump-out flanks
+      fw(13, (0, 0), (0, 40), (-1, 0), 0.5), fw(14, (60, 0), (60, 40), (1, 0), 60.5)]
+OB = [PL.Opening(41, 18, (30, -3), 3.0, bx=(0, 1)),     # window in the bump-out's east flank
+      PL.Opening(42, 22, (25, 30), 3.0),                 # door at the bottom of the notch
+      PL.Opening(43, 20, (20, 35), 3.0, bx=(0, 1)),      # window in the notch's west side (faces east)
+      PL.Opening(44, 14, (60, 20), 3.0, bx=(0, 1))]      # window in the main east wall
+eb, _ = PL.exterior(WB, OB, R.PLAN, ranks, 96, R.paper_to_model, first, gap, R.SMALL,
+                    reach_ft=R.paper_to_model(1.0, 96))
+def ids(d):
+    return set(r[1] for r in d.refs)
+east_main = [d for d in eb if d.out == (1, 0) and not d.local]
+check(east_main and all(41 not in ids(d) and 43 not in ids(d) for d in east_main),
+      "a bump-out flank 30 ft back is not thrown onto the main east string")
+loc41 = [d for d in eb if d.local and 41 in ids(d)]
+check(loc41 and all(abs(d.a[0] - (30.5 + (4 if d.rule_key == "arch_ext_openings" else 7))) < 1e-6 for d in loc41),
+      "its window gets short strings just outside the flank")
+loc42 = [d for d in eb if d.local and 42 in ids(d)]
+check(loc42 and all(30.5 < d.a[1] < 40 for d in loc42) and
+      [d for d in loc42 if d.rule_key == "arch_ext_edges"][0].refs[0] == ("wall", 20, "core_ext"),
+      "the notch-bottom door is located inside the notch, from the notch side")
+loc43 = [d for d in eb if 43 in ids(d)]
+check(loc43 and all(d.local and 20.5 < d.a[0] < 29.5 for d in loc43),
+      "a window facing into the notch is dimensioned inside the notch, its witness lines stop short of the far side")
+north_main = [d for d in eb if d.out == (0, 1) and not d.local]
+check(north_main and all(42 not in ids(d) for d in north_main), "the notch door is not on the main north string")
+south = [d for d in eb if d.out == (0, -1)]
+s2s = [d for d in south if d.rule_key == "arch_ext_edges"]
+check(len(s2s) == 1 and not s2s[0].local and abs(s2s[0].a[1] + 6.5 + 7) < 1e-6,
+      "a 6 ft bump-out is within reach: one south string outside it")
+ov_n = [d for d in eb if d.out == (0, 1) and d.rule_key == "arch_ext_overall"]
+check(ov_n and ov_n[0].refs == [("wall", 13, "core_ext"), ("wall", 14, "core_ext")], "north overall corner to corner")
+depth_strings = [d for d in eb if d.local and d.corner_only]
+check(not [d for d in depth_strings if ids(d) == set([19, 22])]
+      and not [d for d in eb if d.local and ids(d) == set([12, 16])] and [d for d in eb if d.local and 41 in ids(d)],
+      "the notch depth and the bump-out depth are each measured once (on the side with the opening)")
+check(PL.visible(WB, (0, 1), (1, 0), 25, 30.5) is True and PL.visible(WB, (1, 0), (0, 1), 35, 20.5) is False and
+      PL.visible(WB, (1, 0), (0, 1), 35, 20.5, upto=28) is True,
+      "witness lines: clear out of the notch's mouth, blocked across it, clear up to a short string")
+
+# --- title block fit ------------------------------------------------------------
+allr = ext + gch + gov
+roomy = ((-100, -100), (200, 200))
+check(PL.fit_factor(outline, allr, roomy, 6.0) == (1.0, []), "plenty of room: spacing untouched")
+tight = ((-100, -100), (200, 40.5 + 10))     # top edge 10 ft past the finish face
+k, sides = PL.fit_factor(outline, allr, tight, 2.0)
+check(sides == [PL.okey((0, 1))] and abs(k - (10 - 2) / 16.0) < 1e-9, "top too tight: spacing scaled to fit")
+ext_k, outline_k = PL.exterior(W, OPS, R.PLAN, ranks, 96, R.paper_to_model, first * k, gap * k, R.SMALL)
+gk = (PL.grid_chain(gf, arch.rule("grid_chain"), 96, R.paper_to_model, outline_k, first * k, gap * k)
+      + PL.grid_overall(gf, arch.rule("grid_overall"), 96, R.paper_to_model, outline_k, first * k, gap * k))
+check(abs(max(d.a[1] for d in gk) - (40.5 + 8)) < 1e-6, "after scaling the outermost string sits on the limit less bubble room")
+check(PL.outside(tight, ext_k + gk) == [], "nothing past the title block after fitting")
+check(len(PL.outside(((-100, -100), (200, 45)), ext_k + gk)) > 0, "strings past the edge are reported")
+
+# --- clearing the path ------------------------------------------------------------
+s1k = [d for d in ext if d.rule_key == "arch_ext_openings"][0]          # y = 44.5, x 13.5 .. 41.5
+half = R.paper_to_model(0.15625, 96)
+bands = [PL.band(d, half, 1.0) for d in ext if abs(d.a[1] - d.b[1]) < 1e-9 and d.a[1] > 40]
+tag = PL.Box(901, (20, 44.0), (24, 45.6))            # sits on string 1
+far = PL.Box(902, (20, 60), (24, 61))                # clear of everything
+mv, stuck = PL.clear_path([tag, far], bands, R.paper_to_model(0.0625, 96))
+check(902 not in mv and stuck == [], "a tag out of the way is left alone")
+dy = mv.get(901, (0, 0))[1]
+moved = PL.Box(901, (20, 44.0 + dy), (24, 45.6 + dy))
+check(901 in mv and abs(mv[901][0]) < 1e-9 and not [b for b in bands if PL._hits(moved, b)],
+      "a tag on a string moves across it, clear of every string")
+check(dy > 0 and 45.6 + dy > 40.5 + 10 + 1.25, "it goes outward, past every string, not onto the wall")
+mv3, _ = PL.clear_path([tag], bands, R.paper_to_model(0.0625, 96), limit=((-100, -100), (200, 47)))
+check(mv3[901][1] < 0, "when outward would leave the title block it falls back the other way")
+tag2 = PL.Box(904, (21, 44.2), (23, 45.0))          # a second tag on the same string, same spot
+mv4, _ = PL.clear_path([tag, tag2], bands, R.paper_to_model(0.0625, 96))
+b1 = (tag.lo[1] + mv4[901][1], tag.hi[1] + mv4[901][1])
+b2 = (tag2.lo[1] + mv4[904][1], tag2.hi[1] + mv4[904][1])
+check(b2[0] >= b1[1] or b2[1] <= b1[0], "two tags moved out of a string don't land on each other")
+inner = [PL.band(d, half, 1.0) for d in PL.to_grid(gf, [PL.Item(500, (34, 20))], R.RULESETS[R.STRUCT].rule("str_columns"),
+                                                   96, R.paper_to_model, 0.125)[0]]
+check(all(b[7] is None for b in inner), "element-to-grid strings have no outward side (shortest move)")
+big = PL.Box(903, (20, 43), (24, 56))                # taller than the whole stack
+mv2, stuck2 = PL.clear_path([big], bands, R.paper_to_model(0.0625, 96))
+check(903 in mv2 and not [b for b in bands if PL._hits(PL.Box(9, (20, 43 + mv2[903][1]), (24, 56 + mv2[903][1])), b)],
+      "a big tag steps over all the stacked strings one way, no bouncing")
+
+# --- interior strings: same 60x40 box, partitions at x=20 (full height), x=40 (bottom half), y=20 (x 20..60) --
+def pw(i, p0, p1, o, loc, ext=False, fin=0.05, core=0.2, half=0.25, **kw):
+    """Wall on location `loc` (position along o): finish faces +-half, core faces +-core (ext side) /
+    -(half - fin) (int side)."""
+    faces = {"ext": loc + half, "int": loc - half, "core_ext": loc + core, "core_int": loc - (half - fin)}
+    return PL.PWall(i, p0, p1, o, faces, 2 * half, exterior=ext, **kw)
+
+
+PW = [pw(11, (0, 40), (60, 40), (0, 1), 40, True, half=0.5),
+      pw(12, (0, 0), (60, 0), (0, -1), 0, True, half=0.5),
+      pw(13, (0, 0), (0, 40), (-1, 0), 0, True, half=0.5),
+      pw(14, (60, 0), (60, 40), (1, 0), 60, True, half=0.5),
+      pw(31, (20, 0), (20, 40), (1, 0), 20),
+      pw(32, (40, 0), (40, 20), (-1, 0), -40),     # flipped: exterior side faces -x
+      pw(33, (20, 20), (60, 20), (0, 1), 20)]
+ins = PL.interior(PW, "arch_interior")
+vx = [d for d in ins if abs(d.a[1] - d.b[1]) < 1e-9]
+hy = [d for d in ins if abs(d.a[0] - d.b[0]) < 1e-9]
+check(len(vx) == 1 and len(hy) == 1, "one string per direction locates every partition")
+check(vx and vx[0].refs[0] == ("wall", 13, "core_ext") and hy and hy[0].refs[0] == ("wall", 12, "core_ext"),
+      "strings start at the bottom-left building corner (core exterior face)")
+check(vx and [r[1] for r in vx[0].refs] == [13, 31, 32] and abs(vx[0].a[1] - 10) < 1e-9,
+      "x string crosses both vertical partitions, midway between the walls it runs along")
+check(vx and vx[0].refs[1][2] == "core_int" and vx[0].refs[2][2] == "core_ext",
+      "each partition to the core face looking toward the datum (flipped wall too)")
+check(vx and near(sorted([vx[0].a[0], vx[0].b[0]]), [-0.2, 39.8]), "x string spans corner core to last stud face")
+check(PL.interior(PW + [pw(34, (50, 0), (50, 10), (1, 0), 50)], "k") and
+      sum(len(d.refs) - 1 for d in PL.interior(PW + [pw(34, (50, 0), (50, 10), (1, 0), 50)], "k")
+          if abs(d.a[1] - d.b[1]) < 1e-9) == 3, "a short partition joins the string that crosses it")
+cb = PL.interior(PW + [pw(35, (45, 30), (45, 38), (1, 0), 45)], "k")
+xs = [d for d in cb if abs(d.a[1] - d.b[1]) < 1e-9]
+check(len(xs) == 2 and all(d.refs[0] == ("wall", 13, "core_ext") for d in xs) and
+      sum(len(d.refs) - 1 for d in xs) == 3, "a partition the first string misses gets a second string, from the datum")
+ali = PL.interior(PW + [pw(36, (20, 42), (20, 50), (1, 0), 20)], "k")
+check(sum(1 for d in ali if abs(d.a[1] - d.b[1]) < 1e-9) == 1, "a wall in line with one located is not dimensioned again")
+# a bump-out at the bottom (x 20..30, 6 ft deep): the string to partition 33 (at x 48) must start at the south wall it
+# meets there, not at the bump-out's face 6 ft lower in open air
+PB = [pw(11, (0, 40), (60, 40), (0, 1), 40, True, half=0.5),
+      pw(41, (0, 0), (20, 0), (0, -1), 0, True, half=0.5), pw(42, (30, 0), (60, 0), (0, -1), 0, True, half=0.5),
+      pw(43, (20, -6), (30, -6), (0, -1), 6, True, half=0.5),
+      pw(44, (20, -6), (20, 0), (-1, 0), -20, True, half=0.5), pw(45, (30, -6), (30, 0), (1, 0), 30, True, half=0.5),
+      pw(13, (0, 0), (0, 40), (-1, 0), 0, True, half=0.5), pw(14, (60, 0), (60, 40), (1, 0), 60, True, half=0.5),
+      pw(33, (40, 20), (60, 20), (0, 1), 20)]
+bi = [d for d in PL.interior(PB, "k") if abs(d.a[0] - d.b[0]) < 1e-9]
+check(len(bi) == 1 and bi[0].refs[0] == ("wall", 42, "core_ext") and min(bi[0].a[1], bi[0].b[1]) > -1,
+      "a partition string starts at the exterior wall it meets (nearest datum), not out past a bump-out")
+PB2 = PB + [pw(34, (22, -4), (28, -4), (0, 1), -4)]    # a partition inside the bump-out
+bi2 = [d for d in PL.interior(PB2, "k") if abs(d.a[0] - d.b[0]) < 1e-9]
+check(any(d.refs[0] == ("wall", 43, "core_ext") and ("wall", 34, "core_int") in d.refs for d in bi2),
+      "a partition inside the bump-out still measures from the bump-out's own face")
+nog = PL.interior([w for w in PW if not w.exterior], "k", fams=gf)
+check(nog and all(d.refs[0][0] == "grid" for d in nog), "no exterior walls: strings start at the nearest grid")
+cut = PL.interior(PW, "k", bounds=((-5, -5), (65, 8)))
+check(all(-5 < d.a[1] < 8 for d in cut if abs(d.a[1] - d.b[1]) < 1e-9), "strings stay inside the crop")
+st = PL.interior(PW, "k", structural_only=True)
+check(st == [], "structural only: partitions not marked structural are left out")
+
+# callout: datum wall marked ODI Dim Datum
+cw = [pw(41, (0, 0), (0, 12), (-1, 0), 0, datum=True), pw(42, (5, 0), (5, 12), (1, 0), 5),
+      pw(43, (9, 0), (9, 12), (1, 0), 9), pw(44, (12, 0), (12, 12), (1, 0), 12, datum=False)]
+co = PL.interior(cw, "arch_callout", mode="callout")
+check(co and co[0].refs[0] == ("wall", 41, "core_int") and [r[1] for r in co[0].refs] == [41, 42, 43, 44],
+      "callout: from the side of the datum wall facing the room, every wall once")
+cw2 = [pw(41, (0, 0), (0, 12), (-1, 0), 0), pw(42, (5, 0), (5, 6), (1, 0), 5), pw(44, (12, 0), (12, 12), (1, 0), 12)]
+co2 = PL.interior(cw2, "arch_callout", mode="callout")
+check(co2 and co2[0].refs[0][1] in (41, 44), "callout without a marked wall: the longest wall is the datum")
+
+# CLEAR: room between x=20..40, y=0..20; and a narrow corridor
+room = PL.RoomInfo(1, (30, 10), [(31, (20.25, 0.5), (20.25, 19.75)), (32, (39.75, 0.5), (39.75, 19.75)),
+                                 (12, (20.25, 0.5), (39.75, 0.5)), (33, (20.25, 19.75), (39.75, 19.75))],
+                   u"TOILET", True)
+cl = PL.clear_dims([room], PW, "arch_interior", u"CLEAR")
+check(len(cl) == 2 and all(d.note == u"CLEAR" for d in cl), "a clearance room gets CLEAR both ways")
+cx = [d for d in cl if abs(d.a[1] - d.b[1]) < 1e-9]
+check(cx and cx[0].refs == [("wall", 31, "ext"), ("wall", 32, "ext")] and near(sorted([cx[0].a[0], cx[0].b[0]]), [20.25, 39.75]),
+      "CLEAR measures finish face to finish face, the faces looking into the room")
+cor = PL.RoomInfo(2, (22, 10), [(31, (20.25, 0.5), (20.25, 19.75)), (37, (23.75, 0.5), (23.75, 19.75)),
+                                (12, (20.25, 0.5), (23.75, 0.5)), (33, (20.25, 19.75), (23.75, 19.75))],
+                  u"CORRIDOR", True)
+cc = PL.clear_dims([cor], PW + [pw(37, (24, 0), (24, 20), (1, 0), 24)], "k", u"CLEAR")
+check(len(cc) == 1 and abs(cc[0].a[1] - cc[0].b[1]) < 1e-9, "a corridor gets only its clear width")
+check(PL.clear_dims([PL.RoomInfo(3, (30, 10), room.segs, u"OFFICE", False)], PW, "k", u"CLEAR") == [],
+      "other rooms get no CLEAR dimension")
+off = PL.clear_dims([room], PW, "k", u"CLEAR", offset_ft=2.0)
+check(any(abs(d.a[1] - 12.0) < 1e-9 for d in off), "the CLEAR line steps off the room point so the room tag keeps its spot")
+check(R.RULESETS[R.ARCH].rule("arch_interior").built and R.RULESETS[R.ARCH].rule("arch_callout").built,
+      "interior and callout rules are built")
+
+from odishared import params as P  # noqa: E402
+check((R.VIEW_PARAM, R.ROOM_CLEAR_PARAM, R.WALL_DATUM_PARAM) == (P.DIM_RULES, P.DIM_CLEAR, P.DIM_DATUM)
+      and all(n in P.DEFS for n in (P.DIM_RULES, P.DIM_CLEAR, P.DIM_DATUM)),
+      "the rule parameters are ODI shared parameters with fixed GUIDs")
+check(len(set(v[1] for v in P.DEFS.values())) == len(P.DEFS), "ODI shared parameter GUIDs are unique")
+
+# --- coverage -------------------------------------------------------------------------------------------
+from autodim import coverage as CV  # noqa: E402
+reqs = R.requirements(R.PLUMB, R.PLAN, R.FLOOR)
+check([r.key for r in reqs] == ["floor_sink", "floor_drain", "cleanout", "grease_int", "water_heater", "fixtures"],
+      "plumbing floor plan: its requirements table")
+check([r.key for r in R.requirements(R.PLUMB, R.PLAN, R.ROOF)] == ["roof_drain", "vtr"], "plumbing roof plan")
+fs = reqs[0]
+check(fs.matches("OST_PlumbingFixtures", u"floor_sink", u"") and fs.matches("OST_PlumbingFixtures", u"", u"ODI - CK Floor Sink 12x12")
+      and not fs.matches("OST_PlumbingFixtures", u"hand_sink", u"Hand Sink") and not fs.matches("OST_Doors", u"floor_sink"),
+      "a floor sink is found by ODI Item Key or by name, in its categories")
+check(reqs[-1].matches("OST_PlumbingFixtures", u"hand_sink", u"Hand Sink"), "a row with no keys or words takes the rest")
+GC = [PL.GridLine(1, (0, -5), (0, 45), name=u"1"), PL.GridLine(2, (30, -5), (30, 45), name=u"2"),
+      PL.GridLine(3, (-5, 0), (65, 0), name=u"A"), PL.GridLine(4, (-5, 20), (65, 20), name=u"B")]
+a1 = CV.CItem(101, "floor_sink", (12, 7), [(1, 0), (0, 1)])       # dimensioned both ways
+a2 = CV.CItem(102, "floor_sink", (17, 11), [(1, 0), (0, 1)])      # E-W only
+a3 = CV.CItem(103, "floor_sink", (30, 20), [(1, 0), (0, 1)])      # on grids 2 and B
+a4 = CV.CItem(104, "floor_sink", (44, 9), [(1, 0), (0, 1)])       # nothing
+a5 = CV.CItem(105, "floor_drain", (50, 30), [(1, 0), (0, 1)])     # in an enlarged view
+DM = [CV.DimRec([1, 101], (1, 0)), CV.DimRec([101, 3], (0, -1)), CV.DimRec([1, 102, 999], (1, 0))]
+OT = [CV.DimRec([105, 2], (1, 0), u"A-501", ((40, 25), (60, 40))), CV.DimRec([105, 4], (0, 1), u"A-501", ((40, 25), (60, 40))),
+      CV.DimRec([104, 2], (1, 0), u"A-502", ((0, 30), (10, 40)))]
+res = CV.check([a1, a2, a3, a4, a5], DM, GC, OT)
+st = dict((r.item.id, r.status) for r in res)
+check(st == {101: "covered", 102: "partial", 103: "covered", 104: "missing", 105: "covered"},
+      "covered / partial / missing per item")
+r2 = [r for r in res if r.item.id == 102][0]
+check(len(r2.missing) == 1 and CV.direction_name(r2.missing[0]) == u"N-S", "a partial item names the direction still missing")
+check([r for r in res if r.item.id == 103][0].by == [("grid", u"2"), ("grid", u"B")], "an item on two grids needs no dimension")
+check([r for r in res if r.item.id == 105][0].by[0] == ("view", u"A-501"), "covered in the enlarged view that shows it")
+check([r for r in res if r.item.id == 104][0].by == [None, None], "an enlarged view that doesn't show the item doesn't count")
+edge = CV.CItem(106, "grease_int", (30, 20), [(1, 0), (0, 1)], measure="edge")
+check(CV.check([edge], [], GC)[0].status == "missing", "an edge item on a grid line is not located by the grid")
+wl = CV.CItem(107, "partitions", (20, 10), [(1, 0)])
+check(CV.check([wl], [CV.DimRec([13, 107, 31], (1, 0))])[0].status == "covered" and
+      CV.check([wl], [CV.DimRec([107, 12], (0, 1))])[0].status == "missing", "a partition needs a dimension across it")
+sm = CV.summary(res, reqs)
+check([(r.key, c, p, m) for r, c, p, m in sm] == [("floor_sink", 2, 1, 1), ("floor_drain", 1, 0, 0)], "summary per row")
+sg, none = CV.suggest(res, PL.families(GC, 1.0 / 256.0), R.RULESETS[R.PLUMB].rule("plb_fixtures"), 48, R.paper_to_model, 0.125)
+check(sorted((d.refs[0][1] if d.refs[0][0] == "item" else d.refs[1][1]) for d in sg) == [102, 104, 104] and not none,
+      "suggestions only for what is missing: 102 N-S, 104 both ways")
+check(all(abs(d.a[0] - d.b[0]) < 1e-9 for d in sg if 102 in [r[1] for r in d.refs]), "102 gets only its N-S dimension")
+
+# --- discipline of shared / crossing categories ---------------------------------------------------------
+check(R.element_discipline("OST_GenericModel") == (None, None), "a generic model says nothing about its discipline")
+check(R.element_discipline("OST_GenericModel", u"", u"", u"floor_sink") == (R.PLUMB, "key"), "its ODI Item Key does")
+check(R.element_discipline("OST_GenericModel", u"", u"Plumbing") == (R.PLUMB, "family"), "so does its family")
+check(R.element_discipline("OST_MechanicalEquipment", u"Plumbing", u"Mechanical") == (R.PLUMB, "marked"),
+      "the element's own ODI Discipline wins over the family and the category")
+pr = dict((r.key, r) for r in R.REQUIREMENTS[R.PLUMB])
+mr = dict((r.key, r) for r in R.REQUIREMENTS[R.MECH])
+wh = ("OST_MechanicalEquipment", u"", u"ODI - CK Tankless Water Heater Standard")
+check(pr["water_heater"].matches(*wh, disc=R.MECH, firm=False) and mr["mech_equipment"].matches(*wh, disc=R.MECH, firm=False),
+      "a water heater in Mechanical Equipment shows on plumbing plans by its name, and on mechanical until marked")
+check(pr["water_heater"].matches(*wh, disc=R.PLUMB, firm=True) and not mr["mech_equipment"].matches(*wh, disc=R.PLUMB, firm=True),
+      "marked Plumbing: plumbing plans only")
+gm = ("OST_GenericModel", u"", u"Custom Floor Sink")
+check(not pr["floor_sink"].matches(*gm) and pr["floor_sink"].matches(*gm, disc=R.PLUMB, firm=True),
+      "a generic model 'floor sink' counts only once its discipline is known")
+check(R.guess_discipline(gm[0], gm[2]) == (R.PLUMB, pr["floor_sink"]), "and its name suggests Plumbing when asking")
+check(not mr["mech_equipment"].matches(*gm, disc=R.PLUMB, firm=True), "a plumbing item is not mechanical equipment")
+check(R.view_kind(False, u"North", u"", R.ELEVATION) == R.ELEVATION and
+      [r.key for r in R.requirements(R.ARCH, R.PLAN, R.ELEVATION)] == ["elev_openings", "accessory_heights"] and
+      [r.key for r in R.requirements(R.PLUMB, R.ENLARGED, R.SECTION)] == ["fixture_heights"],
+      "elevations and sections have their own rows")
+
+# --- equipment edges ------------------------------------------------------------------------------------
+er = R.RULESETS[R.MECH].rule("mech_equipment")
+check(er.built and er.kind == "to_edge", "equipment edge rule is built")
+ef = PL.families(GC, 1.0 / 256.0)          # grids 1 (x=0), 2 (x=30), A (y=0), B (y=20)
+# a 6 x 3 unit centered at (36, 9): x edges 33 / 39, y edges 7.5 / 10.5
+unit_ = PL.EItem(301, (36, 9), (1, 0), (0, 1), {"x": [(33, "L"), (39, "R")], "y": [(7.5, "F"), (10.5, "B")]})
+ed, rot, ong, noe = PL.to_edge(ef, [unit_], er, 48, R.paper_to_model, 0.125)
+ex = [d for d in ed if abs(d.a[1] - d.b[1]) < 1e-9]
+ey = [d for d in ed if abs(d.a[0] - d.b[0]) < 1e-9]
+check(len(ex) == 1 and ex[0].refs == [("grid", 2), ("edge", 301, "L")] and near(sorted([ex[0].a[0], ex[0].b[0]]), [30, 33]),
+      "E-W: grid 2 to the near (left) edge, 3 ft")
+check(len(ey) == 1 and ey[0].refs == [("grid", 3), ("edge", 301, "F")] and near(sorted([ey[0].a[1], ey[0].b[1]]), [0, 7.5]),
+      "N-S: the bottom edge to grid A (7'-6\", nearer than the top edge to B)")
+check(ex and ex[0].a[1] > 10.5 and ey and ey[0].a[0] > 39, "edge strings run just past the unit, clear of it")
+turned = PL.EItem(302, (36, 9), (0, 1), (-1, 0), {"x": [(7.5, "L"), (10.5, "R")], "y": [(-39, "F"), (-33, "B")]})
+td = PL.to_edge(ef, [turned], er, 48, R.paper_to_model, 0.125)[0]
+check(sorted(r[2] for d in td for r in d.refs if r[0] == "edge") == ["B", "L"],
+      "a unit turned 90 degrees uses its own axes: its Back edge E-W, its Left edge N-S")
+check(near(sorted(PL.dot(p, (1, 0)) for d in td if abs(d.a[1] - d.b[1]) < 1e-9 for p in (d.a, d.b)), [30, 33]),
+      "and still measures 3 ft from grid 2")
+ongrid = PL.EItem(303, (32, 9), (1, 0), (0, 1), {"x": [(30, "L"), (34, "R")], "y": [(7.5, "F"), (10.5, "B")]})
+d3, _, og3, _ = PL.to_edge(ef, [ongrid], er, 48, R.paper_to_model, 0.125)
+check(og3 == [303] and all(abs(d.a[1] - d.b[1]) > 1e-9 for d in d3), "an edge on a grid needs no dimension that way")
+noedge = PL.EItem(304, (36, 9), (1, 0), (0, 1), {"y": [(7.5, "F"), (10.5, "B")]})
+d4, _, _, ne4 = PL.to_edge(ef, [noedge], er, 48, R.paper_to_model, 0.125)
+check(ne4 == [304] and len(d4) == 1, "no edge references one way: that way is reported, the other is made")
+only = PL.to_edge(ef, [unit_], er, 48, R.paper_to_model, 0.125, only={301: [(0, 1)]})[0]
+check(len(only) == 1 and abs(only[0].a[0] - only[0].b[0]) < 1e-9, "Dimension Check: only the direction missing")
+eci = CV.CItem(301, "mech_equipment", (32, 9), [(1, 0), (0, 1)], measure="edge", edges=[(30.01, 34), (7.5, 10.5)])
+check(CV.check([eci], [], GC)[0].by[0] == ("grid", u"2") and CV.check([eci], [], GC)[0].by[1] is None,
+      "coverage: equipment with an edge on a grid is located that way")
+sg2, none2 = CV.suggest(CV.check([CV.CItem(301, "mech_equipment", (36, 9), [(1, 0), (0, 1)], measure="edge",
+                                           edges=[(33, 39), (7.5, 10.5)])], [], GC),
+                        ef, er, 48, R.paper_to_model, 0.125, {301: unit_})
+check(len(sg2) == 2 and not none2, "coverage suggests the edge dimensions for missing equipment")
+
+# --- assistant window scene -------------------------------------------------------------------------------
+from autodim import scene as SC
+check(SC.ft_in(12.5417) == u"12'-6 1/2\"" and SC.ft_in(10.0) == u"10'-0\"", "feet-inches for string values")
+sd = PL.Dim("arch_ext_edges", [], (0, -3), (10, -3))
+sd.u, sd.at_u = (1, 0), [0, 4, 10]
+check(SC.ticks(sd) == [(0, -3), (4, -3), (10, -3)], "a planned string's ticks at its references")
+snap_ = {"walls": [{"id": 1, "poly": [(0, 0), (10, 0), (10, 1), (0, 1)], "exterior": True, "structural": False,
+                    "type": "W"}],
+         "rooms": [{"id": 5, "name": "Corridor 101", "pt": (5, 5), "loops": [[(0, 0), (10, 0), (10, 10)]],
+                    "clear": True, "flagged": False}],
+         "grids": [{"id": 3, "name": "A", "p0": (0, -5), "p1": (0, 15), "b0": True, "b1": False}],
+         "planned": [{"id": "x|a", "rule": "arch_ext_edges", "kind": "exterior", "ticks": SC.ticks(sd)}],
+         "coverage": [{"id": 9, "pt": (2, 2), "status": "missing", "label": "Floor sink", "text": "needs both"}],
+         "existing": [], "limit": ((-20, -20), (30, 30))}
+lay = SC.build(snap_, skip={"x|a"})
+check([p.style for p in lay["base"] if p.kind == "poly"] == ["circ", "wall_ext"], "circulation tinted, exterior wall heavy")
+check(lay["plan"][0].style == "skip" and lay["plan"][0].text == u"4'-0\" | 6'-0\"", "a left-out string is drawn faint, with its values")
+check(lay["purpose"][0].style == "bad" and lay["purpose"][0].key == ("item", 9), "a missing item is red and clickable")
+check(sum(1 for p in lay["emphasis"] if p.kind == "circle") == 1, "a bubble only where the grid shows one")
+
+# --- locate-everything engine (lean.py) ---------------------------------------------------------------------
+from autodim import lean as LN
+LG = [PL.GridLine(31, (0, -5), (0, 45), name="1"), PL.GridLine(32, (30, -5), (30, 45), name="2"),
+      PL.GridLine(33, (60, -5), (60, 45), name="3"), PL.GridLine(34, (-5, 0), (65, 0), name="A"),
+      PL.GridLine(35, (-5, 40), (65, 40), name="B")]
+LO = [PL.Opening(51, 31, (20, 30), 3.0, bx=(0, 1)), PL.Opening(52, 33, (50, 20), 3.0)]
+LI = [LN.LeanItem(61, (50, 30), (1, 0), (0, 1), "item", "plumb_fixtures", "Lavatory"),
+      LN.LeanItem(62, (30, 10), (1, 0), (0, 1), "column", "str_cols", "Column")]
+res = {}
+for th in LN.THEMES:
+    res[th.key] = LN.plan(PW, LG, LO, LI, th, 96, R.paper_to_model)
+    m = res[th.key]["metrics"]
+    check(m["located"] == m["targets"] and not res[th.key]["unlocated"], th.label + ": every target located")
+
+
+def _count(dims, key):
+    return sum(1 for d in dims for r in d.refs if (r[0], r[1]) == key)
+lean_d = res["lean"]["dims"]
+check(all(_count(lean_d, k) == 1 for k in (("wall", 31), ("wall", 32), ("wall", 33), ("open", 51), ("open", 52))) and
+      _count(lean_d, ("item", 61)) == 2 and _count(lean_d, ("item", 62)) == 1,
+      "Lean: each wall and door once, the lavatory once each way, the column only N-S (it is on grid 2)")
+check(res["lean"]["metrics"]["lanes"] < res["lean"]["metrics"]["strings"], "Lean: strings share lanes")
+lay = res["layout"]["dims"]
+check(all(any(r[0] == "grid" or r[1] in (11, 12, 13, 14) for r in d.refs) for d in lay),
+      "Layout: every string hangs from a grid or the exterior, never only from partitions")
+check(("open", 51, "R") in [r for d in lay for r in d.refs] or ("open", 51, "L") in [r for d in lay for r in d.refs],
+      "Layout: doors by jamb")
+check(not [d for d in res["schematic"]["dims"] if any(r[0] in ("open",) or r[1] == 61 for r in d.refs)],
+      "Schematic: no doors or fixtures")
+enl = res["enlarged"]["dims"]
+check(any(("open", 51, "L") in d.refs and any(r[0] == "wall" for r in d.refs) for d in enl),
+      "Enlarged: the door is measured from the wall face, not a grid")
+alts_ = res["lean"]["alternates"]
+check(alts_ and not set(tuple(x.refs) for x in alts_) & set(tuple(d.refs) for d in lean_d) and
+      all(getattr(x, "alternate", False) for x in alts_), "alternatives offered, none a copy of a chosen string")
+check(all(abs(d.a[0] - d.b[0]) < 1e-9 or abs(d.a[1] - d.b[1]) < 1e-9 for d in lean_d), "strings run square")
+lb = LN.plan(PB, [], [], [], "lean", 96, R.paper_to_model)
+check(lb["metrics"]["located"] == lb["metrics"]["targets"] and all(min(d.a[1], d.b[1]) > -1 for d in lb["dims"]),
+      "bump-out plan: the partition is located from the wall the string meets, not past the bump-out")
+
+# --- construction order (03_Engine.md section 0) --------------------------------------------------------------
+check(R.view_purpose(False, u"DIMENSION PLAN - LEVEL 01") == "construction" and
+      R.view_purpose(False, u"ENLARGED FURNITURE PLAN - LEVEL 01 - AREA B") == "furniture" and
+      R.view_purpose(False, u"ENLARGED DIMENSION PLAN - AREA D") == "enlarged" and
+      R.view_purpose(True, u"CONSTRUCTION PLAN - RCP") == "rcp" and R.view_purpose(False, u"DEMO PLAN") == "demolition"
+      and R.view_purpose(False, u"FINISH PLAN - LEVEL 01") == "finish", "view purpose from the plan type and name")
+
+
+def _walls(**phase):
+    out = []
+    for w in PW:
+        x = pw(w.id, w.p0, w.p1, w.o, 0, w.exterior)
+        x.faces = dict(w.faces)
+        x.phase = phase.get("w%d" % w.id, "new")
+        out.append(x)
+    return out
+ex = LN.plan(_walls(w31="existing"), LG, [], [], "lean", 96, R.paper_to_model)
+refs_ex = [r for d in ex["dims"] for r in d.refs]
+check(not [r for r in refs_ex if r[1] == 31 and r[2].startswith("core")] and
+      ex["metrics"]["targets"] == 2 and not ex["unlocated"],
+      "existing wall to remain: a datum at its finish face, never its core, and not a target")
+dm = LN.plan(_walls(w32="demolished"), LG, [], [], "lean", 96, R.paper_to_model)
+check(not [r for d in dm["dims"] for r in d.refs if r[:2] == ("wall", 32)] and dm["metrics"]["targets"] == 2,
+      "demolished wall: left out entirely")
+fin = LN.plan(PW, LG, [], [], "lean", 96, R.paper_to_model, office_face="finish")
+check(all(r[2] in ("ext", "int") for d in fin["dims"] for r in d.refs if r[0] == "wall"),
+      "office standard finish faces: every wall reference is a finish face")
+check(all(r[2].startswith("core") for d in res["lean"]["dims"] for r in d.refs if r[0] == "wall"),
+      "default: new walls by core face")
+dfr = LN.plan(PW, LG, LO, LI, "lean", 96, R.paper_to_model, defer={32: "A-111B", 52: "A-111B", 61: "A-112B"})
+ids_d = set(r[:2] for d in dfr["dims"] for r in d.refs)
+check(not ids_d & {("wall", 32), ("open", 52), ("item", 61)} and dfr["metrics"]["deferred"] == 3 and not dfr["unlocated"],
+      "elements dimensioned on an enlarged plan are not dimensioned again")
+FI = LI + [LN.LeanItem(63, (10, 30), (1, 0), (0, 1), "furniture", "lean_furniture", "Banquette")]
+fu = LN.plan(PW, LG, LO, FI, "lean", 48, R.paper_to_model, purpose="furniture")
+fu_refs = [r for d in fu["dims"] for r in d.refs]
+check(_count(fu["dims"], ("item", 63)) == 2 and not [r for r in fu_refs if r[0] == "open"] and
+      fu["metrics"]["targets"] == 3 and all(r[2] in ("ext", "int") for r in fu_refs if r[0] == "wall"),
+      "furniture plan: fixed furniture and fixtures from finish faces; walls are datums, doors not dimensioned")
+fl = LN.plan(PW, LG, LO, FI, "layout", 48, R.paper_to_model, purpose="furniture")
+check(any(r[0] == "wall" for d in fl["dims"] for r in d.refs) and not fl["unlocated"],
+      "furniture plan, layout theme: built partitions are valid datums for fixtures")
+fp = LN.plan(PW, LG, LO, FI, "lean", 48, R.paper_to_model, purpose="finish", office_face="core")
+check(fp["dims"] and all(r[2] in ("ext", "int") for d in fp["dims"] for r in d.refs if r[0] == "wall"),
+      "finish plan: walls to the finish face even when the office standard is core")
+cs = LN.plan(PW, LG, LO, FI, "lean", 96, R.paper_to_model)
+check(_count(cs["dims"], ("item", 63)) == 0, "construction plan: furniture is not dimensioned")
+check(not LN.plan(PW, LG, LO, LI, "lean", 96, R.paper_to_model, purpose="rcp")["dims"],
+      "reflected ceiling plan: no wall or item strings (ceiling set-out is its own rule)")
+views_ = [(((15, -1), (45, 25)), "A-111B", "enlarged"), (((45, 25), (61, 41)), "A-112B", "furniture")]
+dd = LN.deferred(PW, LO, LI, views_)
+check(dd.get(32) == "A-111B" and 31 not in dd and dd.get(61) == "A-112B" and 52 not in dd and 11 not in dd,
+      "deferred: walls wholly inside an enlarged dimension plan, items inside any larger-scale plan; never exterior")
+
+# --- EQ and repetition ------------------------------------------------------------------------------------------
+BOX = [pw(71, (0, 20), (30, 20), (0, 1), 20, True), pw(72, (0, 0), (30, 0), (0, -1), 0, True),
+       pw(73, (0, 0), (0, 20), (-1, 0), 0, True), pw(74, (30, 0), (30, 20), (1, 0), 30, True)]
+cen = LN.plan(BOX, [], [], [LN.LeanItem(81, (15, 10), (1, 0), (0, 1), "item", "x", "Table")], "lean", 48,
+              R.paper_to_model)
+check(len(cen["dims"]) == 2 and all(d.eq and d.overrides == {0: "EQ", 1: "EQ"} and len(d.refs) == 3
+                                    for d in cen["dims"]) and cen["metrics"]["eq"] == 2,
+      "an item centred in the room: one EQ string each way, wall - item - wall")
+off = LN.plan(BOX, [], [], [LN.LeanItem(81, (11, 10), (1, 0), (0, 1), "item", "x", "Table")], "lean", 48,
+              R.paper_to_model)
+check([d.eq for d in off["dims"]].count(True) == 1, "off centre one way: that way is measured, the other is EQ")
+row = [LN.LeanItem(90 + k, (4.0 * (k + 1), 5), (1, 0), (0, 1), "item", "x", "Lavatory") for k in range(5)]
+rp = LN.plan(BOX, [], [], row, "lean", 48, R.paper_to_model)
+ew = [d for d in rp["dims"] if any(r[1] == 90 for r in d.refs) and abs(d.a[1] - d.b[1]) < 1e-9]
+check(len(ew) == 1 and [r[1] for r in ew[0].refs] == [73, 90, 94] and ew[0].overrides == {1: ("rep", 4, 4.0)}
+      and sorted(ew[0].counted) == [91, 92, 93] and rp["metrics"]["repeats"] == 1,
+      "five lavatories 4 ft apart: datum to the first, then '4 @ 4'-0\"' to the last; the middle three by count")
+ns = [d for d in rp["dims"] if abs(d.a[0] - d.b[0]) < 1e-9]
+check(len(ns) == 1 and rp["metrics"]["strings"] == 2 and not rp["unlocated"],
+      "the row on one line: one N-S dimension locates the line, the others align with it")
+check(sorted(ns[0].counted) == [91, 92, 93, 94], "the aligned lavatories ride on that dimension (coverage counts them)")
+rec = SC.planned_record(ew[0], {}, lambda d: "x")
+check(SC.seg_texts(rec) == [SC.ft_in(4.2), u"4 @ 4'-0\""] and set([90, 91, 92, 93, 94]) <= set(rec["ids"]),
+      "preview text: the measured segment, then '4 @ 4'-0\"'; the counted lavatories are in its coverage ids")
+pair = [LN.LeanItem(95, (9, 6), (1, 0), (0, 1), "item", "x", "Toilet"),
+        LN.LeanItem(96, (9, 3), (1, 0), (0, 1), "item", "x", "Grab bar")]
+pr = LN.plan(BOX, [], [], pair, "lean", 48, R.paper_to_model)
+check(not pr["unlocated"] and sum(1 for d in pr["dims"] for r in d.refs if r[0] == "item") == 3,
+      "a grab bar on the toilet's centre line: located with it by one reference (no zero-length segment)")
+three = LN.plan(BOX, [], [], row[:3], "lean", 48, R.paper_to_model)
+check(not any(o != "EQ" for d in three["dims"] for o in d.overrides.values()),
+      "three in a row: every spacing still measured (repetition starts at four)")
+
+# --- toilet partitions (panels) ----------------------------------------------------------------------------------
+# A restroom 0..30 x 0..20 (core faces -0.2 / 30.2 etc.); a stall run against the south wall: panels at x = 3.25,
+# 6.5, 9.75, 13 (3'-3" apart), 5 ft deep; a toilet centred in each stall, its grab bar on the stall's left panel.
+PAN = [LN.Panel("p%d" % k, 200, (x, -0.2), (x, 5.0), (1, 0), x - 1.0 / 24, x + 1.0 / 24)
+       for k, x in enumerate((3.25, 6.5, 9.75, 13.0))]
+STALL = [LN.LeanItem(210 + k, ((a + b) / 2.0, 2.0), (1, 0), (0, 1), "item", "x", "Toilet")
+         for k, (a, b) in enumerate(((-0.2, 3.25 - 1.0 / 24), (3.25 + 1.0 / 24, 6.5 - 1.0 / 24),
+                                     (6.5 + 1.0 / 24, 9.75 - 1.0 / 24), (9.75 + 1.0 / 24, 13.0 - 1.0 / 24)))]
+st = LN.plan(BOX + [p.as_wall() for p in PAN], [], [], STALL, "lean", 48, R.paper_to_model, purpose="furniture")
+pan_refs = [r for d in st["dims"] for r in d.refs if r[0] == "panel"]
+check(not st["unlocated"] and st["metrics"]["targets"] == 8, "stalls: every panel and every toilet located")
+check(any(d.eq for d in st["dims"] if any(r[0] == "item" for r in d.refs) and
+          any(r[0] in ("panel", "wall") for r in d.refs)),
+      "a toilet centred in its stall: EQ between the stall's panels")
+check(pan_refs and all(r[2] in ("ext", "int") for r in pan_refs), "panels are measured at a face, not a centre line")
+check(LN.plan(BOX + [p.as_wall() for p in PAN], [], [], [], "lean", 96, R.paper_to_model,
+              purpose="finish")["metrics"]["targets"] == 0, "finish plan: toilet partitions are not dimensioned")
+
+# --- reach, field tolerance, typical ------------------------------------------------------------------------------
+# Three hose bibbs along the south wall, each 2 ft off it but at different x: before, three strings; the wall
+# blocks nothing between them, so one string can pass all three. Three wall-mounted dispensers at 1'-6" off the
+# west wall in three rooms (separated by partitions) read as one TYP.
+HB = [LN.LeanItem(300 + k, (5.0 + 9 * k, 2.0), (1, 0), (0, 1), "item", "x", "Hose bibb") for k in range(3)]
+hb = LN.plan(BOX, [], [], HB, "lean", 48, R.paper_to_model)
+check(not hb["unlocated"] and sum(1 for d in hb["dims"] if abs(d.a[0] - d.b[0]) < 1e-9) == 1,
+      "items in one room at the same distance off a wall: one string N-S (they align), not three")
+ew_hb = [d for d in hb["dims"] if abs(d.a[1] - d.b[1]) < 1e-9]
+check(len(ew_hb) == 1 and sum(1 for r in ew_hb[0].refs if r[0] == "item") >= 2,
+      "and one E-W string passes them all (witness lines reach across the room)")
+ROOMS = BOX + [pw(330, (10, 0), (10, 20), (1, 0), 10), pw(331, (20, 0), (20, 20), (1, 0), 20)]
+DS = [LN.LeanItem(340 + k, (10.0 * k + 0.2 + 1.5, 3.0 + 6 * k), (1, 0), (0, 1), "item", "x", "Dispenser")
+      for k in (1, 2)]       # 1'-6" off the core face of each partition (rooms 2 and 3)
+ty = LN.plan(ROOMS, [], [], DS, "lean", 48, R.paper_to_model)
+check(ty["metrics"]["typical"] >= 1 and not ty["unlocated"],
+      "the same dispenser the same distance off its room's west partition in two rooms: dimensioned once, TYP.")
+near = LN.plan(BOX, [], [], [LN.LeanItem(350, (15, 20.2 - 0.05), (1, 0), (0, 1), "item", "x", "Hand dryer")],
+               "lean", 48, R.paper_to_model)
+check(not [d for d in near["dims"] if abs(d.a[0] - d.b[0]) < 1e-9 and any(r[1] == 350 for r in d.refs)],
+      "an item within 1\" of a wall face is against it: no dimension that way")
+
+# --- short segments ------------------------------------------------------------------------------------------------
+# A sink 3 ft off the west wall, a dishwasher 2" past it, a mixer 6 ft further: one chain would carry a 2" segment.
+# The engine stops the string before the cramped pair and measures the next fixture from the wall on its own.
+KIT = [LN.LeanItem(360, (3.0, 5.0), (1, 0), (0, 1), "item", "x", "Sink"),
+       LN.LeanItem(361, (3.0 + 2 / 12.0, 5.0), (1, 0), (0, 1), "item", "x", "Dishwasher"),
+       LN.LeanItem(362, (9.0, 5.0), (1, 0), (0, 1), "item", "x", "Mixer")]
+kit = LN.plan(BOX, [], [], KIT, "lean", 48, R.paper_to_model)
+kit_segs = [b - a for d in kit["dims"] for a, b in zip(d.at_u, d.at_u[1:])]
+check(not kit["unlocated"] and min(kit_segs) > 0.5,
+      "fixtures 2\" apart are not chained: no segment under 6\" (each from the wall instead)")
+check(all(abs(d.min_seg - R.paper_to_model(0.375, 48)) < 1e-9 for d in kit["dims"]),
+      "every planned dimension carries the length its text needs, for moving text out in Revit")
+
+# --- what a plan is for: importance and legibility -------------------------------------------------------------
+def li(i, pt, label, room=None, area=None, z=0.0):
+    x = LN.LeanItem(i, pt, (1, 0), (0, 1), "item", "x", label)
+    x.room, x.room_area, x.z_lo = room, area, z
+    return x
+check(LN.importance(li(1, (0, 0), u"Floor Drain - Rectangular"), "furniture") == 0 and
+      LN.importance(li(2, (0, 0), u"Downpipe_RainwaterSystem_Guttercrest"), "construction") == 0 and
+      LN.importance(li(3, (0, 0), u"Sink_Floor_12x12"), "furniture") == 0,
+      "drains, floor sinks and downpipes are located by the MEP drawings, not dimensioned on floor plans")
+check(LN.importance(li(4, (0, 0), u"Exit Sign_Ceiling", z=8.5), "furniture") == 0 and
+      LN.importance(li(5, (0, 0), u"Exit Sign_Ceiling", z=8.5), "rcp") == 1,
+      "a ceiling-mounted item is for the reflected ceiling plan, not the floor plan")
+cs = li(8, (0, 0), u"Exit Sign_Ceiling", z=1.0)
+cs.ceiling = True
+check(LN.importance(cs, "furniture") == 0, "hosted on a ceiling counts as ceiling-mounted whatever its box says")
+check(LN.importance(li(6, (0, 0), u"Parametric Banquet Seating 10"), "furniture") == 1 and
+      LN.importance(li(7, (0, 0), u"Grab Bar - Horizontal", z=2.8), "furniture") == 1,
+      "furniture and wall-mounted accessories stay")
+# 1/8" plan: a 5,500 SF hall with 8 tables (0.1 per sq in on paper) is open; a 400 SF restroom with 20
+# fixtures (3 per sq in) is crowded. Both are covered by an enlarged plan on a sheet: only the restroom defers.
+HALL = [li(400 + k, (10 + 8 * k, 10), u"Table", "hall", 5500.0) for k in range(8)]
+WC = [li(420 + k, (100 + k, 5), u"Lavatory", "wc", 400.0) for k in range(20)]
+dense = LN.dense_items(HALL + WC, 96)
+check(dense == set(x.id for x in WC), "crowded rooms at the view scale are the restroom's fixtures, not the hall's tables")
+dfr = LN.deferred([], [], HALL + WC, [(((0, 0), (200, 50)), "A-112A", "furniture")], dense=dense)
+check(set(dfr) == set(x.id for x in WC), "the enlarged plan takes the restroom; the hall's layout stays on the overall plan")
+check(LN.dense_items([li(450, (0, 0), u"Chair")], 96) == {450}, "an item with no room read defers as before")
+ex = LN.plan(BOX, [], [], [li(460, (5, 5), u"Floor Drain"), li(461, (9, 6), u"Lavatory")], "lean", 48,
+             R.paper_to_model, purpose="furniture")
+check(ex["metrics"]["not_this_plan"] == 1 and [i for i, _l in ex["skipped"]] == [460] and not ex["unlocated"],
+      "the plan skips what it is not for and reports it")
+
+# --- room walls before grids -------------------------------------------------------------------------------------
+# A grid line at x = 4 runs through the room between the west wall and a table at x = 9. In a construction plan the
+# table may hang from the grid; in a furniture plan the grid is behind the finishes: the string runs from the wall.
+GX = [PL.GridLine(600, (4, -5), (4, 25), name=u"2")]
+TB = [li(601, (9, 6), u"Banquet table")]
+fp = LN.plan(BOX, GX, [], TB, "lean", 48, R.paper_to_model, purpose="furniture")
+ew = [d for d in fp["dims"] if any(r[0] == "item" and r[2] == "LR" for r in d.refs)]
+check(ew and all(r[0] != "grid" for d in ew for r in d.refs),
+      "furniture plan: the table is measured from the room's wall, passing over the grid line")
+GO = [PL.GridLine(602, (4, -5), (4, 25), name=u"2")]
+only = LN.plan([pw(71, (0, 20), (30, 20), (0, 1), 20.0, ext=True)], GO, [], [li(603, (9, 6), u"Banquet table")],
+               "lean", 48, R.paper_to_model, purpose="furniture")
+check(not only["unlocated"], "with no wall that way, a grid still serves")
+
+# --- rows of tables ----------------------------------------------------------------------------------------------
+# Two banquet rows in the 30 x 20 box, 4 tables at 5 ft on centre each, the first at x = 6; row lines at y = 6 and
+# y = 14. Expected: the first table of each row from the west wall with "@ 5'-0" O.C." under it (not every table),
+# and the row lines in one chain across the room wall to wall.
+def row_item(i, y, x0=6.0):
+    x = li(i, (x0, y), u"Arrayed Items 8 Seats Array")
+    x.row = LN.Row([(x0 + 5 * k, y) for k in range(4)], 5.0)
+    return x
+rw = LN.plan(BOX, [], [], [row_item(700, 6.0), row_item(701, 14.0)], "lean", 48, R.paper_to_model,
+             purpose="furniture")
+along = [d for d in rw["dims"] if any(r[0] == "arr" and r[2] in ("lo", "hi") for r in d.refs)]
+across = [d for d in rw["dims"] if any(r[0] == "arr" and r[2] == "row" for r in d.refs)]
+check(not rw["unlocated"] and along and all(d.oc for d in along) and
+      all(list(d.oc.values())[0] == (4, 5.0) for d in along),
+      "each row: its end table from a wall, the spacing as an O.C. note, no dimension to every table")
+check(len(across) == 1 and [r[0] for r in across[0].refs].count("arr") == 2,
+      "the row lines in one chain across the room from a wall")
+check(len(along) == 1 and 701 in along[0].counted,
+      "the second row starts in line with the first: located by alignment, one dimension serves both")
+lo_end = [r for d in along for r in d.refs if r[0] == "arr" and r[2] == "lo"]
+check(all(abs(r[3] - (6.0 + 0.0)) < 1e-6 or abs(r[3] - 21.0) < 1e-6 for d in along for r in d.refs if r[0] == "arr"),
+      "a row's end reference sits on its first or last table centre")
+
+# --- room-bounded datums -----------------------------------------------------------------------------------------
+# A table in the middle room (x 10 to 20) whose west side is a curved wall the engine does not read: its room's
+# walls are the east partition 331 and the long walls. The partition 330 and the box's west wall 73 bound other
+# rooms (pretend 330 is absent): the table must be measured from 331, never across into the next room.
+rb = li(800, (13, 9), u"Banquet table")
+rb.room_walls = {331, 71, 72}
+rbp = LN.plan([w for w in ROOMS if w.id != 330], [], [], [rb], "lean", 48, R.paper_to_model, purpose="furniture")
+ew_rb = [d for d in rbp["dims"] if any(r[0] == "item" and r[2] == "LR" for r in d.refs)]
+check(ew_rb and all(r[1] in (331, 800) for d in ew_rb for r in d.refs),
+      "furniture plan: the string hangs from a wall of the table's own room, not one beyond its edge")
+
+# --- dimensions already in the view ------------------------------------------------------------------------------
+# The two rows again, with the row centrelines already chained by a dimension in the view (measured along y): no
+# second chain across, the ends along the rows still planned. A note already giving the spacing: no O.C. text.
+rg = LN.plan(BOX, [], [], [row_item(700, 6.0), row_item(701, 14.0)], "lean", 48, R.paper_to_model,
+             purpose="furniture", given=[(72, (0.0, 1.0)), (700, (0.0, 1.0)), (701, (0.0, 1.0))], oc_noted=True)
+check(not any(r[0] == "arr" and r[2] == "row" for d in rg["dims"] for r in d.refs) and
+      rg["metrics"]["already"] == 2 and not rg["unlocated"],
+      "rows an existing dimension already measures across are located: no second chain")
+check(any(r[0] == "arr" and r[2] in ("lo", "hi") for d in rg["dims"] for r in d.refs) and
+      all(not d.oc for d in rg["dims"]),
+      "along the rows still planned; no O.C. text where a note already gives the spacing")
+
+# --- items without centre planes --------------------------------------------------------------------------------
+# An L countertop (outline x 2..10, y 1..8, origin at its inside corner) with no centre planes: measured at its
+# near face both ways, never at its origin.
+lc = li(900, (4.0, 3.0), u"Countertop - L Shape")
+lc.no_center = ("LR", "FB")
+lc.box = [(2, 1), (10, 1), (10, 3), (4, 3), (4, 8), (2, 8)]
+lp = LN.plan(BOX, [], [], [lc], "lean", 48, R.paper_to_model, purpose="furniture")
+fr = [r for d in lp["dims"] for r in d.refs if r[1] == 900]
+check(not lp["unlocated"] and fr and all(r[0] == "face" for r in fr) and
+      set(round(r[3], 3) for r in fr) <= {2.0, 10.0, 1.0, 8.0},
+      "an item with no centre planes is measured at the face of its outline, both ways")
+
+# An item 1 ft inside the box's south wall (exterior): in a furniture plan measured from the wall's inside face.
+xi = li(901, (15.0, 1.5), u"Countertop")
+xp = LN.plan(BOX, [], [], [xi], "lean", 48, R.paper_to_model, purpose="furniture")
+ns = [d for d in xp["dims"] if any(r[1] == 901 and r[2] == "FB" for r in d.refs)]
+check(ns and any(r[0] == "wall" and r[2] == "int" for r in ns[0].refs),
+      "furniture plan: an exterior wall's inside face is the datum, not its outside face")
+
+# --- openings: edges in enlarged plans, centres at small scale ---------------------------------------------------
+# A 3 ft door in partition 330 (x = 10), centred at y = 12. At 1/4" (enlarged) it is set out by its two edges,
+# y 10.5 and 13.5, in one string from a wall; at 1/8" by its centre.
+DO = [PL.Opening(950, 330, (10, 12), 3.0, bx=(0, 1))]
+ed = LN.plan(ROOMS, [], DO, [], "lean", 48, R.paper_to_model, purpose="enlarged")
+er = [r for d in ed["dims"] for r in d.refs if r[0] == "open"]
+check(sorted(r[2] for r in er) == ["L", "R"] and len(set(id(d) for d in ed["dims"] for r in d.refs
+                                                          if r[0] == "open")) == 1 and not ed["unlocated"],
+      "enlarged plan: an opening by both its edges in one string (where it starts, how wide)")
+ec = LN.plan(ROOMS, [], DO, [], "lean", 96, R.paper_to_model, purpose="construction")
+check([r[2] for d in ec["dims"] for r in d.refs if r[0] == "open"] == ["C"],
+      "1/8\" construction plan: the opening by its centre")
+
+# --- dimension text placement (textfit) ------------------------------------------------------------------------
+from autodim import textfit as TF
+# A horizontal dim's text (3 ft wide, 1 ft high) centred at (10, 1) over its line y = 0, segment 0..20 wide;
+# a tag box sits right on it. It slides along its segment and stays between the witness lines.
+t1 = TF.Text("a", (10.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-10.0, 10.0), 0)
+mv, st = TF.arrange([t1], [(8.0, 0.5, 12.0, 1.5)], gap=0.1)
+nb = t1.box(mv.get("a"))
+check("a" in mv and not st and not TF.overlap(nb, (8.0, 0.5, 12.0, 1.5), 0.1) and 0.0 <= nb[0] and nb[2] <= 20.0,
+      "text on a tag slides along its segment, between its witness lines")
+# A 2 ft segment (too short to slide) whose text sits on a parallel string's line: it moves to the other side.
+t2 = TF.Text("b", (1.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.0, 1.0), 0)
+mv2, st2 = TF.arrange([t2], [TF.line_box((-5.0, 1.2), (20.0, 1.2), 0.05)])
+check(mv2.get("b") == (1.0, -1.0) and not st2, "text on another string's line goes to the other side of its own")
+# Two texts at the same spot: the first keeps it, the second moves clear.
+t3 = TF.Text("c", (5.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.5, 1.5), 1)
+t4 = TF.Text("d", (5.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.5, 1.5), 1)
+mv3, st3 = TF.arrange([t3, t4], [])
+check("c" not in mv3 and "d" in mv3 and not TF.overlap(t3.box(), t4.box(mv3["d"])),
+      "two texts on one spot: the first stays, the second moves clear")
+
+# Two texts of one string (same owner) on one spot: still kept apart; their own line does not block them.
+t5 = TF.Text("e", (5.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.5, 1.5), 0, owner=9)
+t6 = TF.Text("f", (5.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.5, 1.5), 0, owner=9)
+mv5, st5 = TF.arrange([t5, t6], [(TF.line_box((0.0, 0.0), (10.0, 0.0), 0.02), 9)])
+check("e" not in mv5 and "f" in mv5 and not TF.overlap(t5.box(), t6.box(mv5["f"])),
+      "texts of one string are kept apart; the string's own line does not count against them")
+
+# --- restroom plans ----------------------------------------------------------------------------------------------
+check(R.view_purpose(False, u"ENLARGED PLAN - W/C") == R.RESTROOM and
+      R.view_purpose(False, u"ENLARGED EQUIPMENT PLAN - LEVEL 01 - WC") == R.FURNITURE and
+      R.view_purpose(False, u"ENLARGED DIMENSION PLAN - LEVEL 01 - AREA A") == R.ENLARGED_DIM,
+      "restroom plans are told by name (W/C, RESTROOM, TOILET); equipment and dimension plans keep theirs")
+acc = [li(960 + k, (5.0, 5.0), lab) for k, lab in enumerate((u"Grab Bar - Horizontal 36\"", u"Recycle Bin-Square",
+                                                            u"EGL_Open_Wire_Shelving", u"Paper Towel Dispenser",
+                                                            u"Mirror 24x36"))]
+fx = [li(970, (5.0, 5.0), u"Toilet_Universal-Floor_Mount"), li(971, (5.0, 5.0), u"Lavatory - Wall Mounted"),
+      li(972, (5.0, 5.0), u"Low_Consumption_Washout_Urinal")]
+check(all(LN.importance(x, "restroom") == 0 for x in acc) and all(LN.importance(x, "restroom") > 1 for x in fx)
+      and all(LN.importance(x, "construction") == 1 for x in acc),
+      "restroom plan: fixtures lead, accessories (grab bars, bins, shelving, dispensers, mirrors) are left out")
+# A WC and a bench on one line (x = 15) in the box: the bench may be counted by the WC, never the WC by the bench.
+wc = li(980, (15.0, 4.0), u"Toilet_Universal-Floor_Mount")
+bn = li(981, (15.0, 12.0), u"Bench")
+rr = LN.plan(BOX, [], [], [bn, wc], "lean", 48, R.paper_to_model, purpose="restroom")
+ew = [d for d in rr["dims"] if any(r[2] == "LR" for r in d.refs if r[0] == "item")]
+check(any(r[1] == 980 for d in ew for r in d.refs) and not any(980 in d.counted for d in ew),
+      "restroom plan: a WC is dimensioned itself, not located by lining up with a lesser item")
+check(not rr["unlocated"] and all(r[0] != "grid" for d in rr["dims"] for r in d.refs) and
+      all(r[2] in ("int", "ext") for d in rr["dims"] for r in d.refs if r[0] == "wall"),
+      "restroom plan: measured from the walls' finished faces")
+
+print("")
+print("{0} failure(s)".format(len(FAILS)))
+sys.exit(1 if FAILS else 0)

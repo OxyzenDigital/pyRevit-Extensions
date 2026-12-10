@@ -1,0 +1,1631 @@
+# -*- coding: utf-8 -*-
+"""Auto Dimension, Revit side: read grids / elements from a plan view, create the planned dims."""
+
+from Autodesk.Revit.DB import (BuiltInCategory, BuiltInParameter, DatumEnds, ElementOnPhaseStatus, DatumExtentType, Dimension,
+                               DimensionStyleType, DimensionType, ElementId, FamilyInstance,
+                               FamilyInstanceReferenceType, FilteredElementCollector, Grid, HostObjectUtils,
+                               Line, LocationCurve, LocationPoint, PlanarFace, Reference, ReferenceArray,
+                               ShellLayerType, SubTransaction, ViewPlan, ViewType, Wall, WallFunction, WallKind,
+                               XYZ)
+
+from autodim import planner as PL
+
+PLAN_TYPES = (ViewType.FloorPlan, ViewType.CeilingPlan, ViewType.EngineeringPlan, ViewType.AreaPlan)
+
+
+def eid(e_id):
+    """ElementId -> int on every Revit version (IntegerValue went away in 2026)."""
+    try:
+        return int(e_id.Value)
+    except AttributeError:
+        return int(e_id.IntegerValue)
+
+
+def is_plan(view):
+    return isinstance(view, ViewPlan) and view.ViewType in PLAN_TYPES and not view.IsTemplate
+
+
+def _text(elem, name):
+    p = elem.LookupParameter(name)
+    try:
+        return (p.AsString() or u"") if p else u""
+    except Exception:
+        return u""
+
+
+def view_info(view, odi_param):
+    """(discipline, sub-discipline, name, ODI Dim Rules) for rules.detect_discipline."""
+    return (str(view.Discipline) if hasattr(view, "Discipline") else "",
+            _text(view, "Sub-Discipline"), view.Name, _text(view, odi_param))
+
+
+def parent_scale(doc, view):
+    """Scale of the view this one refers back to (a callout's parent), or None."""
+    name = _text(view, "Parent View")
+    if not name:
+        return None
+    for v in FilteredElementCollector(doc).OfClass(ViewPlan):
+        if not v.IsTemplate and v.Name == name:
+            return v.Scale
+    return None
+
+
+def is_ceiling(view):
+    return view.ViewType == ViewType.CeilingPlan
+
+
+def level_name(view):
+    return view.GenLevel.Name if view.GenLevel else u""
+
+
+def view_z(view):
+    lvl = view.GenLevel
+    return lvl.Elevation if lvl else 0.0
+
+
+# ---------------------------------------------------------------------------
+# Read
+# ---------------------------------------------------------------------------
+def read_grids(doc, view):
+    """Straight grids visible in the view, with their in-view ends and bubbles. Arc grids are skipped."""
+    out, by_id, skipped = [], {}, 0
+    for g in FilteredElementCollector(doc, view.Id).OfClass(Grid):
+        try:
+            curves = list(g.GetCurvesInView(DatumExtentType.ViewSpecific, view))
+            crv = curves[0] if curves else g.Curve
+        except Exception:
+            crv = g.Curve
+        if not isinstance(crv, Line):
+            skipped += 1
+            continue
+        p0, p1 = crv.GetEndPoint(0), crv.GetEndPoint(1)
+        try:
+            b0 = g.IsBubbleVisibleInView(DatumEnds.End0, view)
+            b1 = g.IsBubbleVisibleInView(DatumEnds.End1, view)
+        except Exception:
+            b0 = b1 = True
+        gl = PL.GridLine(eid(g.Id), (p0.X, p0.Y), (p1.X, p1.Y), b0, b1, g.Name)
+        out.append(gl)
+        by_id[gl.id] = g
+    return out, by_id, skipped
+
+
+def read_items(doc, view, categories):
+    """Family instances of the given BuiltInCategory names visible in the view."""
+    out, by_id = [], {}
+    for name in categories:
+        bic = getattr(BuiltInCategory, name, None)
+        if bic is None:
+            continue
+        col = (FilteredElementCollector(doc, view.Id).OfCategory(bic)
+               .WhereElementIsNotElementType().OfClass(FamilyInstance))
+        for inst in col:
+            tr = inst.GetTransform()
+            it = PL.Item(eid(inst.Id), (tr.Origin.X, tr.Origin.Y),
+                         (tr.BasisX.X, tr.BasisX.Y), (tr.BasisY.X, tr.BasisY.Y), name)
+            out.append(it)
+            by_id[it.id] = inst
+    return out, by_id
+
+
+def item_context(doc, view, items, by_id):
+    """Set room, room_area and z_lo on lean items from their Revit elements: the room (in the view's phase) at
+    the element's bounding-box centre, and the element's bottom above the view's level. Returns the count set."""
+    from Autodesk.Revit.DB import BoundingBoxXYZ
+    try:
+        phase = doc.GetElement(view.get_Parameter(BuiltInParameter.VIEW_PHASE).AsElementId())
+    except Exception:
+        phase = None
+    try:
+        z0 = view.GenLevel.Elevation
+    except Exception:
+        z0 = 0.0
+    from Autodesk.Revit.DB import SpatialElementBoundaryOptions
+    n, bounds = 0, {}
+    for it in items:
+        e = by_id.get(it.id)
+        if e is None:
+            continue
+        try:
+            bb = e.get_BoundingBox(None)
+        except Exception:
+            bb = None
+        if bb is None:
+            continue
+        it.z_lo = bb.Min.Z - z0
+        try:
+            host = e.Host
+            it.ceiling = host is not None and host.Category is not None and                 host.Category.Id.Value == int(BuiltInCategory.OST_Ceilings)
+            if host is not None and hasattr(host, "Orientation") and hasattr(host, "WallType"):
+                it.host_n = (host.Orientation.X, host.Orientation.Y)
+            elif host is not None:
+                # face-based (hung on a wall face, wall backing or other model face): its Z axis is the face normal
+                bz = e.GetTransform().BasisZ
+                if abs(bz.Z) < 0.01:
+                    it.host_n = (bz.X, bz.Y)
+        except Exception:
+            pass
+        p = XYZ((bb.Min.X + bb.Max.X) / 2.0, (bb.Min.Y + bb.Max.Y) / 2.0, z0 + 1.0)
+        try:
+            room = doc.GetRoomAtPoint(p, phase) if phase is not None else doc.GetRoomAtPoint(p)
+        except Exception:
+            room = None
+        if room is not None and room.Area > 0:
+            it.room, it.room_area = eid(room.Id), room.Area
+            rid = it.room
+            if rid not in bounds:
+                ws = set()
+                try:
+                    for loop in room.GetBoundarySegments(SpatialElementBoundaryOptions()):
+                        for sg in loop:
+                            ws.add(eid(sg.ElementId))
+                except Exception:
+                    ws = None
+                bounds[rid] = ws
+            it.room_walls = bounds[rid]
+        n += 1
+    return n
+
+
+def existing_dims(doc, view):
+    """(key, a, b) for every linear dimension already in the view, for planner.drop_existing."""
+    out = []
+    for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
+        try:
+            crv = d.Curve
+            refs = d.References
+        except Exception:
+            continue
+        if crv is None or refs is None or not isinstance(crv, Line):
+            continue
+        ids = frozenset(eid(r.ElementId) for r in refs)
+        o, v = crv.Origin, crv.Direction
+        out.append((ids, (o.X, o.Y), (o.X + v.X, o.Y + v.Y)))
+    return out
+
+
+def given_dims(doc, view):
+    """[(element id, (dx, dy))] for each element a linear dimension in the view already measures, and its
+    direction: the engine counts those as located (lean.build given). What the dimension's notes locate counts
+    too, so running the tool again adds nothing it placed before:
+      TYP.        every instance of the same family type as a referenced instance;
+      n @ spacing the elements of the same category between that segment's ends (located by the count)."""
+    from Autodesk.Revit.DB import FamilyInstance
+    out = []
+    insts = None
+    for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
+        try:
+            crv = d.Curve
+            refs = d.References
+        except Exception:
+            continue
+        if crv is None or refs is None or not isinstance(crv, Line):
+            continue
+        v = crv.Direction
+        vv = (v.X, v.Y)
+        ids = [eid(r.ElementId) for r in refs]
+        for k in ids:
+            out.append((k, vv))
+        segs = list(d.Segments) if d.NumberOfSegments > 1 else [d]
+        texts = [((s_.Below or u"") + u" " + (s_.Above or u"") + u" " + (s_.Suffix or u"")).upper() for s_ in segs]
+        typ = any(u"TYP" in t for t in texts)
+        reps = [k for k, s_ in enumerate(segs) if u"@" in (s_.ValueOverride or u"")]
+        if not typ and not reps:
+            continue
+        if insts is None:
+            insts = [e for e in FilteredElementCollector(doc, view.Id).OfClass(FamilyInstance)]
+        els = [doc.GetElement(r.ElementId) for r in refs]
+        if typ:
+            syms = set(eid(e.Symbol.Id) for e in els if isinstance(e, FamilyInstance))
+            for e in insts:
+                if eid(e.Symbol.Id) in syms:
+                    out.append((eid(e.Id), vv))
+        if reps:
+            o = crv.Origin
+            cats = set(e.Category.Id.Value for e in els if e is not None and e.Category is not None)
+            if d.NumberOfSegments > 1:
+                ends = [(segs[k].Origin - o).DotProduct(v) for k in reps]
+                halfs = [(segs[k].Value or 0.0) / 2.0 for k in reps]
+                spans = [(c - h, c + h) for c, h in zip(ends, halfs)]
+            else:
+                c = (d.Origin - o).DotProduct(v)
+                spans = [(c - d.Value / 2.0, c + d.Value / 2.0)]
+            for e in insts:
+                if e.Category is None or e.Category.Id.Value not in cats:
+                    continue
+                lp = getattr(e.Location, "Point", None)
+                if lp is None:
+                    continue
+                q = lp - o
+                t = q.DotProduct(v)
+                perp = (q - v.Multiply(t))
+                if (perp.X ** 2 + perp.Y ** 2) ** 0.5 > 10.0:
+                    continue
+                if any(a + 1.0 / 96 < t < b - 1.0 / 96 for a, b in spans):
+                    out.append((eid(e.Id), vv))
+    return out
+
+
+def oc_noted(doc, view):
+    """True when a text note in the view already gives a spacing on centre (O.C.)."""
+    from Autodesk.Revit.DB import TextNote
+    for t in FilteredElementCollector(doc, view.Id).OfClass(TextNote):
+        txt = (t.Text or u"").upper().replace(u" ", u"")
+        if u"O.C." in txt or u"ONCENT" in txt:
+            return True
+    return False
+
+
+def find_dim_type(doc, name):
+    if not name:
+        return None
+    for t in FilteredElementCollector(doc).OfClass(DimensionType):
+        try:
+            if t.StyleType == DimensionStyleType.Linear and t.LookupParameter("Type Name").AsString() == name:
+                return t
+        except Exception:
+            continue
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Write
+# ---------------------------------------------------------------------------
+_INST_REF = {
+    "LR": FamilyInstanceReferenceType.CenterLeftRight,
+    "FB": FamilyInstanceReferenceType.CenterFrontBack,
+    "C": FamilyInstanceReferenceType.CenterLeftRight,
+    "L": FamilyInstanceReferenceType.Left,
+    "R": FamilyInstanceReferenceType.Right,
+}
+
+
+def read_rows(doc, items, by_id, min_n=3, tol=0.05):
+    """Set .row on lean items that are arrays of equal elements in a line (a banquet table row family): line-based
+    families or families named ARRAY. The members are found in the geometry: three or more solids of the same
+    volume whose centres lie on one line at equal spacing (the largest such group, e.g. the table tops).
+    Returns the number of rows read."""
+    from autodim import lean as LN
+    from Autodesk.Revit.DB import GeometryInstance, Options, Solid
+    n_rows = 0
+    for it in items:
+        e = by_id.get(it.id)
+        if e is None:
+            continue
+        name = (it.label or u"").upper()
+        if not (isinstance(e.Location, LocationCurve) or u"ARRAY" in name):
+            continue
+        solids = []
+
+        def walk(geo):
+            for o in geo:
+                if isinstance(o, GeometryInstance):
+                    walk(o.GetInstanceGeometry())
+                elif isinstance(o, Solid) and o.Volume > 1e-4:
+                    c = o.ComputeCentroid()
+                    solids.append((o.Volume, (c.X, c.Y)))
+        try:
+            walk(e.get_Geometry(Options()))
+        except Exception:
+            continue
+        groups = {}
+        for v, c in solids:
+            groups.setdefault(round(v, 3), []).append(c)
+        for v in sorted(groups, reverse=True):
+            pts = groups[v]
+            if len(pts) < min_n:
+                continue
+            a = min(pts)
+            b = max(pts, key=lambda p: (p[0] - a[0]) ** 2 + (p[1] - a[1]) ** 2)
+            L = ((b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2) ** 0.5
+            if L < 1e-3:
+                continue
+            ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+            if any(abs(-(p[0] - a[0]) * uy + (p[1] - a[1]) * ux) > tol for p in pts):
+                continue
+            pts = sorted(pts, key=lambda p: (p[0] - a[0]) * ux + (p[1] - a[1]) * uy)
+            gaps = [((q[0] - p[0]) ** 2 + (q[1] - p[1]) ** 2) ** 0.5 for p, q in zip(pts, pts[1:])]
+            if max(gaps) - min(gaps) > tol:
+                continue
+            it.row = LN.Row(pts, sum(gaps) / len(gaps))
+            n_rows += 1
+            break
+    return n_rows
+
+
+def item_planes(items, by_id):
+    """Set no_center ("LR" / "FB": centre planes the family lacks) and box (its outline in plan, the corners of
+    its solids' convex hull) on lean items. An L-shaped countertop has neither centre plane: the engine then
+    measures it at a face. Returns the number of items lacking a plane."""
+    from Autodesk.Revit.DB import GeometryInstance, Options, Solid
+    n = 0
+    for it in items:
+        e = by_id.get(it.id)
+        if not isinstance(e, FamilyInstance):
+            continue
+        miss = tuple(k for k, t in (("LR", FamilyInstanceReferenceType.CenterLeftRight),
+                                    ("FB", FamilyInstanceReferenceType.CenterFrontBack))
+                     if not list(e.GetReferences(t)))
+        if not miss:
+            continue
+        pts = []
+
+        def walk(geo):
+            for o in geo:
+                if isinstance(o, GeometryInstance):
+                    walk(o.GetInstanceGeometry())
+                elif isinstance(o, Solid) and o.Volume > 1e-6:
+                    for ed in o.Edges:
+                        for p in (ed.AsCurve().GetEndPoint(0), ed.AsCurve().GetEndPoint(1)):
+                            pts.append((round(p.X, 6), round(p.Y, 6)))
+        try:
+            walk(e.get_Geometry(Options()))
+        except Exception:
+            pts = []
+        it.no_center = miss
+        it.box = _hull(list(set(pts))) if pts else None
+        n += 1
+    return n
+
+
+def _hull(pts):
+    """Convex hull of 2D points (monotone chain)."""
+    pts = sorted(pts)
+    if len(pts) < 3:
+        return pts
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+    lo, hi = [], []
+    for p in pts:
+        while len(lo) >= 2 and cross(lo[-2], lo[-1], p) <= 0:
+            lo.pop()
+        lo.append(p)
+    for p in reversed(pts):
+        while len(hi) >= 2 and cross(hi[-2], hi[-1], p) <= 0:
+            hi.pop()
+        hi.append(p)
+    return lo[:-1] + hi[:-1]
+
+
+def face_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64):
+    """A reference on the element's face at `pos` along nrm: a family plane there (Left, Right, Front, Back or
+    any other, found by probe_reference), else a vertical planar face of its geometry."""
+    ref = probe_reference(doc, view, inst, pos, nrm, z, tol)
+    if ref is not None:
+        return ref
+    from Autodesk.Revit.DB import GeometryInstance, Options, PlanarFace, Solid
+    opt = Options()
+    opt.ComputeReferences = True
+    opt.View = view
+    best = []
+
+    def walk(geo):
+        for o in geo:
+            if isinstance(o, GeometryInstance):
+                walk(o.GetInstanceGeometry())
+            elif isinstance(o, Solid):
+                for f in o.Faces:
+                    if not isinstance(f, PlanarFace) or f.Reference is None:
+                        continue
+                    fn = f.FaceNormal
+                    if abs(fn.X * nrm[0] + fn.Y * nrm[1]) < 0.999:
+                        continue
+                    d = abs(f.Origin.X * nrm[0] + f.Origin.Y * nrm[1] - pos)
+                    if d <= tol:
+                        best.append((d, -f.Area, f.Reference))
+    walk(inst.get_Geometry(opt))
+    best.sort(key=lambda b: (b[0], b[1]))
+    return best[0][2] if best else None
+
+
+def plane_at(doc, ref, pos, nrm, tol=1.0 / 64):
+    """True when the reference is a plane across the plan direction nrm at pos (read from a temporary sketch plane
+    made on it, rolled back)."""
+    from Autodesk.Revit.DB import SketchPlane
+    st = SubTransaction(doc)
+    st.Start()
+    try:
+        pl = SketchPlane.Create(doc, ref).GetPlane()
+        nn, o = pl.Normal, pl.Origin
+        return abs(nn.X * nrm[0] + nn.Y * nrm[1]) >= 0.999 and abs(o.X * nrm[0] + o.Y * nrm[1] - pos) <= tol
+    except Exception:
+        return False
+    finally:
+        st.RollBack()
+
+
+class DropBadDims(object):
+    """A failures preprocessor for the apply transaction: a dimension Revit cannot keep (a reference that became
+    invalid) is deleted and reported instead of rolling back the whole apply. Other errors are left to Revit."""
+
+    def __init__(self):
+        self.dropped = []
+
+    def make(self):
+        from Autodesk.Revit.DB import IFailuresPreprocessor, FailureProcessingResult, FailureSeverity
+        owner = self
+
+        class _P(IFailuresPreprocessor):
+            def PreprocessFailures(self, fa):
+                for f in fa.GetFailureMessages():
+                    if f.GetSeverity() == FailureSeverity.Warning:
+                        continue
+                    if u"dimension reference" in (f.GetDescriptionText() or u"") and f.HasResolutions():
+                        owner.dropped += [i.Value for i in f.GetFailingElementIds() if i.Value > 0]
+                        fa.ResolveFailure(f)
+                return FailureProcessingResult.Continue
+        return _P()
+
+
+_PROBED = {}
+_INST_REF_ALL = (FamilyInstanceReferenceType.CenterLeftRight, FamilyInstanceReferenceType.CenterFrontBack,
+                 FamilyInstanceReferenceType.Left, FamilyInstanceReferenceType.Right,
+                 FamilyInstanceReferenceType.Front, FamilyInstanceReferenceType.Back,
+                 FamilyInstanceReferenceType.StrongReference, FamilyInstanceReferenceType.WeakReference)
+
+
+def probe_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64):
+    """The reference of a family instance whose plane lies at `pos` along the plan direction nrm (model feet).
+    Family planes have no readable position, so each is read once from a temporary sketch plane made on it, in a
+    sub-transaction that is rolled back. (Measuring with temporary dimensions instead leaves Revit failures behind
+    for references that cannot hold a dimension, and they sink the commit.) Cached per instance and direction."""
+    from Autodesk.Revit.DB import SketchPlane
+    key = (eid(inst.Id), round(nrm[0], 4), round(nrm[1], 4))
+    found = _PROBED.get(key)
+    if found is None:
+        found = []
+        refs, seen = [], set()
+        for t in _INST_REF_ALL:
+            for r in inst.GetReferences(t):
+                k = r.ConvertToStableRepresentation(doc)
+                if k not in seen:
+                    seen.add(k)
+                    refs.append(r)
+        st = SubTransaction(doc)
+        st.Start()
+        try:
+            for r in refs:
+                try:
+                    pl = SketchPlane.Create(doc, r).GetPlane()
+                except Exception:
+                    continue
+                nn = pl.Normal
+                if abs(nn.X * nrm[0] + nn.Y * nrm[1]) < 0.999:
+                    continue            # not a plane across this direction
+                found.append((pl.Origin.X * nrm[0] + pl.Origin.Y * nrm[1], r))
+        finally:
+            st.RollBack()
+        _PROBED[key] = found
+    best = None
+    for p, r in found:
+        if abs(p - pos) <= tol and (best is None or abs(p - pos) < best[0]):
+            best = (abs(p - pos), r)
+    return best[1] if best else None
+
+
+def _reference(ref, grids, items, walls=None):
+    if ref[0] == "grid":
+        return Reference(grids[ref[1]])
+    if ref[0] in ("wall", "edge", "panel"):
+        return (walls or {}).get((ref[1], ref[2]))
+    inst = items[ref[1]]
+    refs = list(inst.GetReferences(_INST_REF[ref[2]]))
+    return refs[0] if refs else None
+
+
+def create(doc, view, dim, grids, items, dim_type, z, walls=None):
+    """Create one planned Dim. Returns the Dimension, or raises with the reason."""
+    arr = ReferenceArray()
+    nrm = tuple(getattr(dim, "u", None) or ())
+    at_u = list(getattr(dim, "at_u", None) or ())
+    for i, r in enumerate(dim.refs):
+        if r[0] == "item" and nrm and len(at_u) == len(dim.refs):
+            # a centre plane must lie across the string where the plan put it: some families assign
+            # Center (Front/Back) to a plane that cannot hold this dimension, and Revit drops it at commit
+            ref = _reference(r, grids, items, walls)
+            if ref is None or not plane_at(doc, ref, at_u[i], nrm):
+                ref = probe_reference(doc, view, items[r[1]], at_u[i], nrm, z) or                     face_reference(doc, view, items[r[1]], at_u[i], nrm, z)
+            if ref is None:
+                raise ValueError(u"element {0}: no reference plane across this string at its centre".format(r[1]))
+            arr.Append(ref)
+            continue
+        if r[0] == "arr":
+            ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z)
+            if ref is None:
+                raise ValueError(u"row {0}: the family has no reference plane through its {1}".format(
+                    r[1], u"centreline" if r[2] == "row" else u"end member"))
+        elif r[0] == "open" and len(r) > 3:
+            # an opening edge: the family plane at the opening's edge (a door's Left / Right planes are often
+            # the outside of its frame), else its Left / Right plane
+            ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z) or _reference(r[:3], grids, items, walls)
+        elif r[0] == "face":
+            ref = face_reference(doc, view, items[r[1]], r[3], r[4], z)
+            if ref is None:
+                raise ValueError(u"element {0}: no face to measure to where its outline ends".format(r[1]))
+        else:
+            ref = _reference(r, grids, items, walls)
+        if ref is None:
+            raise ValueError(u"element {0} has no center reference plane".format(r[1]))
+        arr.Append(ref)
+    a, b = XYZ(dim.a[0], dim.a[1], z), XYZ(dim.b[0], dim.b[1], z)
+    if a.DistanceTo(b) < 1e-3:
+        raise ValueError(u"zero-length dimension line")
+    line = Line.CreateBound(a, b)
+    if dim_type is not None:
+        d = doc.Create.NewDimension(view, line, arr, dim_type)
+    else:
+        d = doc.Create.NewDimension(view, line, arr)
+    if d is not None and getattr(dim, "overrides", None):
+        set_overrides(doc, d, dim.overrides)
+    for i, (cnt, s) in sorted((getattr(dim, "oc", None) or {}).items()):
+        try:        # a row's spacing as a note below the segment that locates its end member
+            from Autodesk.Revit.DB import SpecTypeId, UnitFormatUtils
+            text = u"@ {0} O.C.".format(UnitFormatUtils.Format(doc.GetUnits(), SpecTypeId.Length, s, False))
+            seg = d.Segments.get_Item(i) if d.NumberOfSegments > 1 else d
+            seg.Below = text
+        except Exception:
+            pass
+    if d is not None and dim.note:
+        try:      # the note goes below the first segment (CLEAR)
+            if d.NumberOfSegments > 1:
+                d.Segments.get_Item(0).Below = dim.note
+            else:
+                d.Below = dim.note
+        except Exception:
+            pass
+    return d
+
+
+def place_short_text(d, min_len):
+    """Move the text of segments shorter than min_len (model feet: what the text needs at the view scale) off the
+    witness lines, as a drafter drags it: the first and last segment's text past the end of the string, an inner
+    one's above the line (staggered when two in a row are short). Returns the number moved."""
+    line = d.Curve
+    try:
+        u = line.Direction.Normalize()
+    except Exception:
+        return 0
+    segs = [d.Segments.get_Item(i) for i in range(d.NumberOfSegments)] if d.NumberOfSegments > 1 else [d]
+    n, moved, last_up = len(segs), 0, -2
+    for i, s in enumerate(segs):
+        v = s.Value
+        if v is None or v >= min_len or not s.IsTextPositionAdjustable():
+            continue
+        tp, o = s.TextPosition, s.Origin
+        off = tp - o
+        side = XYZ(-u.Y, u.X, 0)
+        if off.DotProduct(side) < 0:
+            side = side.Negate()
+        gap = 0.15 * min_len
+        if i == n - 1:
+            s.TextPosition = tp + u.Multiply(v / 2.0 + min_len / 2.0 + gap)
+        elif i == 0:
+            s.TextPosition = tp - u.Multiply(v / 2.0 + min_len / 2.0 + gap)
+        else:
+            lift = 0.45 * min_len * (2 if i == last_up + 1 else 1)
+            s.TextPosition = tp + side.Multiply(lift)
+            last_up = i
+        moved += 1
+    return moved
+
+
+def _dim_text_size(d, scale):
+    """(text height, gap from the line) in model feet for a dimension's type."""
+    h, g = 3.0 / 32 / 12, 1.0 / 32 / 12
+    try:
+        t = d.DimensionType
+        h = t.get_Parameter(BuiltInParameter.TEXT_SIZE).AsDouble()
+        p = t.get_Parameter(BuiltInParameter.TEXT_DIST_TO_LINE)
+        if p is not None:
+            g = p.AsDouble()
+    except Exception:
+        pass
+    return h * scale, g * scale
+
+
+def _seg_text(s):
+    txt = getattr(s, "ValueOverride", None) or s.ValueString or u""
+    return txt
+
+
+def _note_box(note, scale):
+    """The box a text note's text covers (model feet): from its insertion point (Coord: the top of the text, at
+    its left, centre or right by its horizontal alignment), its width and its lines."""
+    from Autodesk.Revit.DB import HorizontalTextAlignment
+    try:
+        h = note.TextNoteType.get_Parameter(BuiltInParameter.TEXT_SIZE).AsDouble() * scale
+        w = note.Width * scale
+        lines = max(1, len([x for x in (note.Text or u"").splitlines() if x.strip()]))
+        c, b, up = note.Coord, note.BaseDirection, note.UpDirection
+        al = note.HorizontalAlignment
+        x0 = 0.0 if al == HorizontalTextAlignment.Left else (-w / 2.0 if al == HorizontalTextAlignment.Center else -w)
+        tall = h * 1.5 * lines
+        pts = [c + b.Multiply(x) + up.Multiply(y) for x in (x0, x0 + w) for y in (0.0, -tall)]
+    except Exception:
+        return None
+    return (min(p.X for p in pts), min(p.Y for p in pts), max(p.X for p in pts), max(p.Y for p in pts))
+
+
+def arrange_text(doc, view, new_dims, gap_in=1.0 / 32):
+    """Move the text of the new dimensions off other text, tags and dimension lines in the view (textfit).
+    Existing dimensions and annotations stay put and are obstacles. Returns (moved, stuck)."""
+    from autodim import textfit as TF
+    from Autodesk.Revit.DB import IndependentTag, TextNote
+    scale = view.Scale
+    new_ids = set(eid(d.Id) for d in new_dims if d is not None and d.IsValidObject)
+    obstacles, texts, where = [], [], {}
+    for e in FilteredElementCollector(doc, view.Id).OfClass(TextNote):
+        b = _note_box(e, scale)        # a note's bounding box runs far past its text: measure the text
+        if b is not None:
+            obstacles.append(b)
+    for e in FilteredElementCollector(doc, view.Id).OfClass(IndependentTag):
+        bb = e.get_BoundingBox(view)
+        if bb is not None:
+            obstacles.append((bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y))
+    for bic in (BuiltInCategory.OST_RoomTags, BuiltInCategory.OST_DoorTags, BuiltInCategory.OST_GenericAnnotation):
+        for e in FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType():
+            bb = e.get_BoundingBox(view)
+            if bb is not None:
+                obstacles.append((bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y))
+    for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
+        try:
+            crv = d.Curve
+        except Exception:
+            continue
+        if not isinstance(crv, Line):
+            continue
+        u = crv.Direction.Normalize()
+        segs = [d.Segments.get_Item(i) for i in range(d.NumberOfSegments)] if d.NumberOfSegments > 1 else [d]
+        h, g = _dim_text_size(d, scale)
+        new = eid(d.Id) in new_ids
+        ends = []
+        for i, s in enumerate(segs):
+            v, o, tp = s.Value, s.Origin, s.TextPosition
+            if v is None or o is None or tp is None:
+                continue
+            ends += [o - u.Multiply(v / 2.0), o + u.Multiply(v / 2.0)]
+            side = XYZ(-u.Y, u.X, 0)
+            k = (tp - o).DotProduct(side)
+            if k < 0:
+                side, k = side.Negate(), -k
+            bottom = k < g + 0.25 * h          # TextPosition at the text's foot: its centre is half a line up
+            c = tp + side.Multiply(h / 2.0) if bottom else tp
+            w = 0.62 * h * max(len(_seg_text(s)), 1)
+            a = (c - o).DotProduct(u)
+            t = TF.Text((eid(d.Id), i), (c.X, c.Y), (u.X, u.Y), (side.X, side.Y), w, h,
+                        (c - o).DotProduct(side), (-v / 2.0 - a, v / 2.0 - a),
+                        2 if len(segs) == 1 else (-1 if i == 0 else (1 if i == len(segs) - 1 else 0)), eid(d.Id))
+            if new and s.IsTextPositionAdjustable():
+                texts.append(t)
+                where[t.key] = (s, bottom, side, h, tp.Z)
+            else:
+                obstacles.append(t.box())
+        if ends:
+            xs = sorted(ends, key=lambda p: p.DotProduct(u))
+            obstacles.append((TF.line_box((xs[0].X, xs[0].Y), (xs[-1].X, xs[-1].Y), 0.02 * h), eid(d.Id)))
+    moved, stuck = TF.arrange(texts, obstacles, gap_in / 12.0 * scale)
+    for key, c in moved.items():
+        s, bottom, side, h, z = where[key]
+        p = XYZ(c[0], c[1], z)
+        s.TextPosition = p - side.Multiply(h / 2.0) if bottom else p
+    return len(moved), len(stuck)
+
+
+def override_text(doc, o):
+    """"EQ", or "n @ spacing" with the spacing in the project's length units."""
+    if o == "EQ":
+        return u"EQ"
+    from Autodesk.Revit.DB import SpecTypeId, UnitFormatUtils
+    return u"{0} @ {1}".format(o[1], UnitFormatUtils.Format(doc.GetUnits(), SpecTypeId.Length, o[2], False))
+
+
+def set_overrides(doc, d, overrides):
+    """Write segment text overrides (EQ / n @ spacing). The value stays live; nothing is constrained.
+    Returns the number written."""
+    n = 0
+    for i, o in overrides.items():
+        text = override_text(doc, o)
+        try:
+            if d.NumberOfSegments > 1:
+                d.Segments.get_Item(i).ValueOverride = text
+            else:
+                d.ValueOverride = text
+            n += 1
+        except Exception:
+            pass
+    return n
+
+
+# ---------------------------------------------------------------------------
+# Walls: finish and core face references
+# ---------------------------------------------------------------------------
+# Revit's API gives no core-face reference, but a wall answers to "<UniqueId>:-9999:<n>" references the way
+# the dimension tool picks them: n = 0, 1 the wall centerline, then from n = 2 the layer boundaries inside the
+# wall from the exterior inward (one per distinct plane, zero-width membranes share one), then core center,
+# interior face, exterior face. The index is worked out from the compound structure and checked once per
+# wall type and side with a throw-away dimension; a type that does not check out falls back to its finish face.
+CORE_TOL = 1.0 / 256.0 / 12.0
+
+
+def _layer_cuts(cs):
+    """(core exterior face, core interior face, total width, distinct inner boundaries), all as distances
+    from the exterior face."""
+    widths = [cs.GetLayerWidth(i) for i in range(cs.LayerCount)]
+    total = sum(widths)
+    k0, k1 = cs.GetFirstCoreLayerIndex(), cs.GetLastCoreLayerIndex()
+    if k0 < 0 or k1 < 0:
+        return 0.0, total, total, []
+    inner, acc = [], 0.0
+    for w in widths[:-1]:
+        acc += w
+        if CORE_TOL < acc < total - CORE_TOL and not any(abs(acc - b) < CORE_TOL for b in inner):
+            inner.append(acc)
+    return sum(widths[:k0]), sum(widths[:k1 + 1]), total, inner
+
+
+def _side_face(wall, side):
+    refs = list(HostObjectUtils.GetSideFaces(wall, side))
+    if not refs:
+        return None, None
+    face = wall.GetGeometryObjectFromReference(refs[0])
+    return refs[0], face if isinstance(face, PlanarFace) else None
+
+
+def _check_core_ref(doc, view, wall, ext_ref, core_ref, off, o, z):
+    """Throw-away dimension from the exterior face to the candidate core face: must read `off`."""
+    loc = wall.Location.Curve
+    m = loc.Evaluate(0.5, True)
+    a = XYZ(m.X - o[0] * 5, m.Y - o[1] * 5, z)
+    b = XYZ(m.X + o[0] * 5, m.Y + o[1] * 5, z)
+    arr = ReferenceArray()
+    arr.Append(ext_ref)
+    arr.Append(core_ref)
+    st = SubTransaction(doc)
+    st.Start()
+    try:
+        d = doc.Create.NewDimension(view, Line.CreateBound(a, b), arr)
+        ok = d is not None and d.Value is not None and abs(d.Value - off) < 0.002
+    except Exception:
+        ok = False
+    st.RollBack()
+    return ok
+
+
+def _yes(elem, name):
+    p = elem.LookupParameter(name) if name else None
+    try:
+        return bool(p and p.HasValue and p.AsInteger() == 1)
+    except Exception:
+        return False
+
+
+def _type_name(wt):
+    p = wt.LookupParameter("Type Name")
+    return p.AsString() if p else str(eid(wt.Id))
+
+
+def read_walls(doc, view, z, datum_param=None):
+    """Straight basic walls in the view -> (PWalls, {(wall id, face name): Reference}, notes).
+    Face names: "ext", "int" (finish faces), "core_ext", "core_int" (core boundary faces).
+    Must run inside a transaction (the per-type check makes a throw-away dimension)."""
+    pwalls, refs, notes = [], {}, []
+    checked, noted = {}, set()
+    curved = 0
+    for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+        wt = w.WallType
+        if wt.Kind != WallKind.Basic:
+            continue
+        loc = w.Location
+        if not isinstance(loc, LocationCurve) or not isinstance(loc.Curve, Line):
+            curved += 1
+            continue
+        ext_ref, ext_face = _side_face(w, ShellLayerType.Exterior)
+        int_ref, int_face = _side_face(w, ShellLayerType.Interior)
+        if ext_face is None or int_face is None:
+            continue
+        o = (w.Orientation.X, w.Orientation.Y)
+        outer = ext_face.Origin.X * o[0] + ext_face.Origin.Y * o[1]
+        inner = int_face.Origin.X * o[0] + int_face.Origin.Y * o[1]
+        faces = {"ext": outer, "int": inner}
+        wid = eid(w.Id)
+        refs[(wid, "ext")] = ext_ref
+        refs[(wid, "int")] = int_ref
+        cs = wt.GetCompoundStructure()
+        c_ext, c_int, total, cuts = _layer_cuts(cs) if cs else (0.0, outer - inner, outer - inner, [])
+        for name, off in (("core_ext", c_ext), ("core_int", c_int)):
+            ref = None
+            if off <= CORE_TOL:
+                ref, off = ext_ref, 0.0
+            elif off >= total - CORE_TOL:
+                ref, off = int_ref, outer - inner
+            else:
+                key = (eid(wt.Id), name)
+                idx = None
+                for i, b in enumerate(cuts):
+                    if abs(b - off) < CORE_TOL:
+                        idx = 2 + i
+                if idx is not None and checked.get(key) is not False:
+                    cand = Reference.ParseFromStableRepresentation(doc, u"{0}:-9999:{1}".format(w.UniqueId, idx))
+                    if key not in checked:
+                        checked[key] = _check_core_ref(doc, view, w, ext_ref, cand, off, o, z)
+                    if checked[key]:
+                        ref = cand
+                if ref is None:
+                    if key not in noted:
+                        noted.add(key)
+                        notes.append(u"{0}: core face not found, finish face used".format(_type_name(wt)))
+                    checked[key] = False
+                    ref, off = (ext_ref, 0.0) if name == "core_ext" else (int_ref, outer - inner)
+            faces[name] = outer - off
+            refs[(wid, name)] = ref
+        c = loc.Curve
+        p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
+        prm = w.get_Parameter(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT)
+        structural = bool(prm and prm.AsInteger() == 1)
+        pwalls.append(PL.PWall(wid, (p0.X, p0.Y), (p1.X, p1.Y), o, faces, w.Width,
+                               exterior=(wt.Function == WallFunction.Exterior), structural=structural,
+                               datum=_yes(w, datum_param), phase=wall_phase(w, view)))
+    if curved:
+        notes.append(u"curved walls skipped: {0}".format(curved))
+    return pwalls, refs, notes
+
+
+def exterior_fwalls(pwalls):
+    """The exterior walls as planner FWalls (core exterior face, exterior finish face)."""
+    return [PL.FWall(w.id, w.p0, w.p1, w.o, w.faces["core_ext"], w.faces["ext"], w.width)
+            for w in pwalls if w.exterior]
+
+
+def read_rooms(doc, view, clear_param=None, is_clear=None):
+    """Placed rooms on the view's level -> planner RoomInfos, with their wall boundary segments (finish
+    faces). is_clear(name, flagged) decides which get CLEAR dimensions."""
+    from Autodesk.Revit.DB import SpatialElementBoundaryLocation, SpatialElementBoundaryOptions
+    from Autodesk.Revit.DB.Architecture import Room
+    lvl = view.GenLevel
+    if lvl is None:
+        return []
+    opts = SpatialElementBoundaryOptions()
+    opts.SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish
+    out = []
+    for rm in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType():
+        if not isinstance(rm, Room) or rm.Area <= 0 or rm.LevelId != lvl.Id or rm.Location is None:
+            continue
+        name = rm.get_Parameter(BuiltInParameter.ROOM_NAME).AsString() or u""
+        flagged = _yes(rm, clear_param)
+        clear = is_clear(name, flagged) if is_clear else flagged
+        segs = []
+        for loop in rm.GetBoundarySegments(opts) or []:
+            for sg in loop:
+                crv = sg.GetCurve()
+                if not isinstance(crv, Line):
+                    continue
+                p0, p1 = crv.GetEndPoint(0), crv.GetEndPoint(1)
+                segs.append((eid(sg.ElementId), (p0.X, p0.Y), (p1.X, p1.Y)))
+        p = rm.Location.Point
+        out.append(PL.RoomInfo(eid(rm.Id), (p.X, p.Y), segs, name, clear))
+    return out
+
+
+def read_openings(doc, view, wall_ids):
+    """Doors and windows hosted in the given walls -> (Openings, {id: instance})."""
+    out, by_id = [], {}
+    for bic in (BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows):
+        col = (FilteredElementCollector(doc, view.Id).OfCategory(bic)
+               .WhereElementIsNotElementType().OfClass(FamilyInstance))
+        for inst in col:
+            host = inst.Host
+            if host is None or eid(host.Id) not in wall_ids or not isinstance(inst.Location, LocationPoint):
+                continue
+            p = inst.Location.Point
+            width = 0.0
+            for bip in (BuiltInParameter.DOOR_WIDTH, BuiltInParameter.WINDOW_WIDTH,
+                        BuiltInParameter.FAMILY_WIDTH_PARAM, BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM):
+                prm = inst.Symbol.get_Parameter(bip) or inst.get_Parameter(bip)
+                if prm and prm.HasValue and prm.AsDouble() > 0:
+                    width = prm.AsDouble()
+                    break
+            tr = inst.GetTransform()
+            op = PL.Opening(eid(inst.Id), eid(host.Id), (p.X, p.Y), width, (tr.BasisX.X, tr.BasisX.Y))
+            out.append(op)
+            by_id[op.id] = inst
+    return out, by_id
+
+
+def make_grid_room(view, grid_by_id, need):
+    """Move grid ends (in this view only) so they reach past the dimension strings. need from
+    planner.grid_room: {grid id: (side, t along the family direction)}. Returns how many moved."""
+    moved = 0
+    for gid, (side, t) in need.items():
+        g = grid_by_id.get(gid)
+        if g is None:
+            continue
+        try:
+            for end in (DatumEnds.End0, DatumEnds.End1):
+                if g.GetDatumExtentTypeInView(end, view) != DatumExtentType.ViewSpecific:
+                    g.SetDatumExtentType(end, view, DatumExtentType.ViewSpecific)
+            crv = list(g.GetCurvesInView(DatumExtentType.ViewSpecific, view))[0]
+            p0, p1 = crv.GetEndPoint(0), crv.GetEndPoint(1)
+            d = PL.canon((p1.X - p0.X, p1.Y - p0.Y))
+            t0 = p0.X * d[0] + p0.Y * d[1]
+            t1 = p1.X * d[0] + p1.Y * d[1]
+            # move the end on that side (larger t for "max") to t
+            move_p1 = (t1 >= t0) == (side == "max")
+            p = p1 if move_p1 else p0
+            tp = t1 if move_p1 else t0
+            q = XYZ(p.X + d[0] * (t - tp), p.Y + d[1] * (t - tp), p.Z)
+            new = Line.CreateBound(p0, q) if move_p1 else Line.CreateBound(q, p1)
+            g.SetCurveInView(DatumExtentType.ViewSpecific, view, new)
+            moved += 1
+        except Exception:
+            continue
+    return moved
+
+
+# ---------------------------------------------------------------------------
+# Title block / annotation crop limit
+# ---------------------------------------------------------------------------
+def _viewport(doc, view):
+    from Autodesk.Revit.DB import Viewport
+    for vp in FilteredElementCollector(doc).OfClass(Viewport):
+        if vp.ViewId == view.Id:
+            return vp
+    return None
+
+
+def _rect_of(points):
+    xs = [p.X for p in points]
+    ys = [p.Y for p in points]
+    return ((min(xs), min(ys)), (max(xs), max(ys)))
+
+
+def _intersect(a, b):
+    if a is None:
+        return b
+    if b is None:
+        return a
+    lo = (max(a[0][0], b[0][0]), max(a[0][1], b[0][1]))
+    hi = (min(a[1][0], b[1][0]), min(a[1][1], b[1][1]))
+    return (lo, hi) if lo[0] < hi[0] and lo[1] < hi[1] else None
+
+
+def sheet_rect(doc, view, rs):
+    """The title block's drawing area (less rs.tb_margins_in), as a plan rect in model feet, when the view
+    is on a sheet. None otherwise."""
+    vp = _viewport(doc, view)
+    if vp is None:
+        return None
+    sheet = doc.GetElement(vp.SheetId)
+    tb = (FilteredElementCollector(doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks)
+          .WhereElementIsNotElementType().FirstElement())
+    if tb is None:
+        return None
+    bb = tb.get_BoundingBox(sheet)
+    l, b, r, t = [m / 12.0 for m in rs.tb_margins_in]
+    corners = [XYZ(bb.Min.X + l, bb.Min.Y + b, 0), XYZ(bb.Max.X - r, bb.Min.Y + b, 0),
+               XYZ(bb.Min.X + l, bb.Max.Y - t, 0), XYZ(bb.Max.X - r, bb.Max.Y - t, 0)]
+    try:
+        m2p = list(view.GetModelToProjectionTransforms())[0].GetModelToProjectionTransform()
+        to_sheet = vp.GetProjectionToSheetTransform().Multiply(m2p)
+        back = to_sheet.Inverse
+    except Exception:
+        return None
+    return _rect_of([back.OfPoint(c) for c in corners])
+
+
+def crop_rect(view):
+    """The annotation crop as a plan rect when the crop and annotation crop are on, else None."""
+    try:
+        if not view.CropBoxActive:
+            return None
+        ann = view.get_Parameter(BuiltInParameter.VIEWER_ANNOTATION_CROP_ACTIVE)
+        if not (ann and ann.AsInteger() == 1):
+            return None
+        cb = view.CropBox
+        r = _rect_of([cb.Transform.OfPoint(cb.Min), cb.Transform.OfPoint(cb.Max)])
+        m = view.GetCropRegionShapeManager()
+        return ((r[0][0] - m.LeftAnnotationCropOffset, r[0][1] - m.BottomAnnotationCropOffset),
+                (r[1][0] + m.RightAnnotationCropOffset, r[1][1] + m.TopAnnotationCropOffset))
+    except Exception:
+        return None
+
+
+def crop_box_rect(view):
+    """The model crop as a plan rect when the crop is on, else None (interior strings stay inside it)."""
+    try:
+        if not view.CropBoxActive:
+            return None
+        cb = view.CropBox
+        return _rect_of([cb.Transform.OfPoint(cb.Min), cb.Transform.OfPoint(cb.Max)])
+    except Exception:
+        return None
+
+
+def view_limit(doc, view, rs):
+    """Where the strings must stay: title block drawing area and annotation crop, whichever is tighter."""
+    return _intersect(sheet_rect(doc, view, rs), crop_rect(view))
+
+
+# ---------------------------------------------------------------------------
+# Annotations that scoot over
+# ---------------------------------------------------------------------------
+_ANNOTATION_CATS = ("OST_RoomTags", "OST_AreaTags", "OST_MEPSpaceTags", "OST_GenericAnnotation")
+
+
+def read_annotations(doc, view):
+    """Tags, text and room tags in the view as planner Boxes (pinned ones are left alone)."""
+    from Autodesk.Revit.DB import IndependentTag, TextNote
+    seen, out = set(), []
+
+    def add(e, kind):
+        i = eid(e.Id)
+        if i in seen or e.Pinned:
+            return
+        bb = e.get_BoundingBox(view)
+        if bb is None:
+            return
+        seen.add(i)
+        out.append(PL.Box(i, (bb.Min.X, bb.Min.Y), (bb.Max.X, bb.Max.Y), kind))
+
+    for cls, kind in ((IndependentTag, u"tag"), (TextNote, u"text")):
+        for e in FilteredElementCollector(doc, view.Id).OfClass(cls):
+            add(e, kind)
+    for name in _ANNOTATION_CATS:
+        bic = getattr(BuiltInCategory, name, None)
+        if bic is None:
+            continue
+        for e in FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType():
+            add(e, u"tag")
+    return out
+
+
+def to_id(i):
+    """int -> ElementId; Revit 2024+ takes Int64 and IronPython cannot pick the overload from a plain int."""
+    import System
+    try:
+        return ElementId(System.Int64(i))
+    except Exception:
+        return ElementId(System.Int32(i))
+
+
+def move_annotations(doc, moves):
+    from Autodesk.Revit.DB import ElementTransformUtils
+    n = 0
+    for i, (dx, dy) in moves.items():
+        try:
+            ElementTransformUtils.MoveElement(doc, to_id(i), XYZ(dx, dy, 0))
+            n += 1
+        except Exception:
+            continue
+    return n
+
+
+# ---------------------------------------------------------------------------
+# Coverage (Dimension Check): plans, elevations and sections
+# ---------------------------------------------------------------------------
+# Everything is read into the view's own 2D frame: plan X / Y for plans, (right, up) on the view plane for
+# elevations and sections, so the checker treats every view the same way. Grids and levels as the view shows them
+# are the datum lines (a grid in plan, a grid or level line in elevation).
+def section_kind(view):
+    """"elevation" / "section" for those views, else None."""
+    vt = view.ViewType
+    if vt == ViewType.Elevation:
+        return "elevation"
+    if vt in (ViewType.Section, ViewType.Detail):
+        return "section"
+    return None
+
+
+def is_checkable(view):
+    return is_plan(view) or (section_kind(view) is not None and not view.IsTemplate)
+
+
+def view_frame(view):
+    """None for plans (world X / Y), else (origin, right, up) of the view plane."""
+    if is_plan(view):
+        return None
+    return (view.Origin, view.RightDirection, view.UpDirection)
+
+
+def to2d(frame, p):
+    if frame is None:
+        return (p.X, p.Y)
+    o, r, u = frame
+    d = p - o
+    return (d.DotProduct(r), d.DotProduct(u))
+
+
+def dir2d(frame, v):
+    if frame is None:
+        return (v.X, v.Y)
+    return (v.DotProduct(frame[1]), v.DotProduct(frame[2]))
+
+
+def read_datums(doc, view, frame):
+    """Grids (and in elevations / sections, levels) as the view shows them -> planner GridLines in the frame."""
+    from Autodesk.Revit.DB import Level
+    out = []
+    classes = (Grid,) if frame is None else (Grid, Level)
+    for cls in classes:
+        for g in FilteredElementCollector(doc, view.Id).OfClass(cls):
+            try:
+                curves = list(g.GetCurvesInView(DatumExtentType.ViewSpecific, view))
+            except Exception:
+                curves = []
+            if not curves or not isinstance(curves[0], Line):
+                continue
+            a, b = to2d(frame, curves[0].GetEndPoint(0)), to2d(frame, curves[0].GetEndPoint(1))
+            if abs(a[0] - b[0]) + abs(a[1] - b[1]) < 1e-6:
+                continue
+            out.append(PL.GridLine(eid(g.Id), a, b, name=g.Name))
+    return out
+
+
+def _names(inst):
+    try:
+        sym = inst.Symbol
+        return u"{0} {1}".format(sym.Family.Name, sym.LookupParameter("Type Name").AsString() or u"")
+    except Exception:
+        return u""
+
+
+def _sym_text(inst, name):
+    try:
+        return _text(inst.Symbol, name) if name else u""
+    except Exception:
+        return u""
+
+
+def _label(inst, fallback):
+    mark = inst.get_Parameter(BuiltInParameter.ALL_MODEL_MARK)
+    m = mark.AsString() if mark and mark.HasValue else u""
+    return u"{0} {1}".format(_names(inst) or fallback, u"(" + m + u")" if m else u"").strip()
+
+
+class Unsure(object):
+    """An element of a shared category nothing assigns to a discipline: id, label, category, family id, guess."""
+
+    def __init__(self, eid_, label, category, family_id, family_name, guess, in_place):
+        self.candidate = guess is not None     # its name looks like something this view type asks for
+        self.id = eid_
+        self.label = label
+        self.category = category
+        self.family_id = family_id
+        self.family_name = family_name
+        self.guess = guess
+        self.in_place = in_place
+
+
+def read_required(doc, view, reqs, R, key_param=None, family_key_param=None):
+    """The elements in the view each requirement row asks for -> (coverage CItems, [Unsure]). Each element goes to
+    the first row it matches. R: the rules module (discipline lookups). Walls: interior basic straight walls;
+    openings: doors / windows in exterior walls (plans). In elevations / sections an item is located across (right)
+    and up, or only up when its row asks for one direction (mounting heights)."""
+    from autodim import coverage as CV
+    frame = view_frame(view)
+    out, unsure, taken = [], [], set()
+    for r in reqs:
+        if r.kind == "wall":
+            if frame is not None:
+                continue
+            for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+                i = eid(w.Id)
+                if i in taken or w.WallType.Kind != WallKind.Basic or w.WallType.Function == WallFunction.Exterior:
+                    continue
+                c = getattr(w.Location, "Curve", None)
+                if not isinstance(c, Line):
+                    continue
+                m = c.Evaluate(0.5, True)
+                taken.add(i)
+                out.append(CV.CItem(i, r.key, (m.X, m.Y), [(w.Orientation.X, w.Orientation.Y)],
+                                    u"{0} wall".format(_type_name(w.WallType)), "face"))
+            continue
+        for cat in r.categories:
+            bic = getattr(BuiltInCategory, cat, None)
+            if bic is None:
+                continue
+            col = (FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()
+                   .OfClass(FamilyInstance))
+            for inst in col:
+                i = eid(inst.Id)
+                if i in taken:
+                    continue
+                if r.kind == "opening":
+                    if frame is not None:
+                        continue
+                    host = inst.Host
+                    if not isinstance(host, Wall) or host.WallType.Function != WallFunction.Exterior:
+                        continue
+                    hc = getattr(host.Location, "Curve", None)
+                    if not isinstance(hc, Line) or not isinstance(inst.Location, LocationPoint):
+                        continue
+                    p = inst.Location.Point
+                    taken.add(i)
+                    out.append(CV.CItem(i, r.key, (p.X, p.Y), [(hc.Direction.X, hc.Direction.Y)],
+                                        _label(inst, r.label), "edge"))
+                    continue
+                key = _text(inst, key_param) or _sym_text(inst, family_key_param)
+                disc, how = R.element_discipline(cat, _text(inst, R.DISCIPLINE_PARAM),
+                                                  _sym_text(inst, R.FAMILY_DISCIPLINE_PARAM), key)
+                name = _names(inst)
+                if disc is None and cat in R.SHARED_CATEGORIES:
+                    taken.add(i)
+                    fam = inst.Symbol.Family
+                    unsure.append(Unsure(i, _label(inst, r.label), cat, fam.Id, fam.Name,
+                                         R.guess_discipline(cat, name)[0], fam.IsInPlace))
+                    continue
+                if not r.matches(cat, key, name, disc, how != "category"):
+                    continue
+                tr = inst.GetTransform()
+                if frame is None:
+                    dirs = [(tr.BasisX.X, tr.BasisX.Y), (tr.BasisY.X, tr.BasisY.Y)][:r.dirs]
+                else:
+                    dirs = [(1.0, 0.0), (0.0, 1.0)] if r.dirs > 1 else [(0.0, 1.0)]
+                taken.add(i)
+                out.append(CV.CItem(i, r.key, to2d(frame, tr.Origin), dirs, _label(inst, r.label), r.measure,
+                                    bbox_edges(inst, frame, dirs) if r.measure == "edge" else None))
+    return out, unsure
+
+
+def dim_records(doc, view, name=None, rect=None):
+    """Every linear dimension in the view as coverage DimRecs (ids it references, its direction in the view's
+    frame)."""
+    from autodim import coverage as CV
+    frame = view_frame(view)
+    out = []
+    for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
+        try:
+            crv = d.Curve
+            refs = d.References
+        except Exception:
+            continue
+        if not isinstance(crv, Line) or refs is None:
+            continue
+        u = dir2d(frame, crv.Direction)
+        if abs(u[0]) + abs(u[1]) < 1e-6:
+            continue
+        out.append(CV.DimRec([eid(r.ElementId) for r in refs], u, name, rect))
+    return out
+
+
+def enlarged_dim_records(doc, view):
+    """Plans: dimensions in the enlarged plans of this plan (plan views on the same level at a larger scale),
+    each counting only inside its crop. Elevations / sections: none."""
+    lvl = view.GenLevel if is_plan(view) else None
+    out = []
+    if lvl is None:
+        return out
+    for v in FilteredElementCollector(doc).OfClass(ViewPlan):
+        if v.IsTemplate or v.Id == view.Id or v.GenLevel is None or v.GenLevel.Id != lvl.Id:
+            continue
+        if v.Scale >= view.Scale:
+            continue
+        rect = crop_box_rect(v)
+        if rect is None:
+            continue
+        sheet = v.get_Parameter(BuiltInParameter.VIEWPORT_SHEET_NUMBER)
+        nm = v.Name + (u" (sheet {0})".format(sheet.AsString()) if sheet and sheet.AsString() else u"")
+        out += dim_records(doc, v, nm, rect)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Equipment edges
+# ---------------------------------------------------------------------------
+# An item's edge references, per family axis: the family's own Left / Right (X) and Front / Back (Y) reference
+# planes when it has both of a pair, else the outermost vertical faces of its geometry. Each is measured from a
+# grid with a throw-away dimension (rolled back), which both proves Revit accepts the reference and gives its
+# position. Items whose references do not check out are reported and left alone.
+_EDGE_NAMED = (("x", "L", "Left"), ("x", "R", "Right"), ("y", "F", "Front"), ("y", "B", "Back"))
+
+
+def _named_refs(inst):
+    out = {"x": [], "y": []}
+    for ax, key, name in _EDGE_NAMED:
+        try:
+            refs = list(inst.GetReferences(getattr(FamilyInstanceReferenceType, name)))
+        except Exception:
+            refs = []
+        if refs:
+            out[ax].append((key, refs[0]))
+    return out
+
+
+def _face_refs(doc, inst, axis, ax=u"f"):
+    """[(key, Reference, position along axis)] for the lowest and highest vertical planar faces along axis.
+    Keys are per axis ("x0", "x1" / "y0", "y1") so the two axes never share one."""
+    from Autodesk.Revit.DB import GeometryInstance, Options, Solid, ViewDetailLevel
+    opts = Options()
+    opts.ComputeReferences = True
+    opts.DetailLevel = ViewDetailLevel.Fine
+    a = XYZ(axis[0], axis[1], 0).Normalize()
+    found = []
+
+    def faces(solid, tr, through_symbol):
+        for f in solid.Faces:
+            if not isinstance(f, PlanarFace) or f.Reference is None:
+                continue
+            nrm = tr.OfVector(f.FaceNormal) if tr else f.FaceNormal
+            if abs(abs(nrm.DotProduct(a)) - 1.0) > 1e-3:
+                continue
+            pos = (tr.OfPoint(f.Origin) if tr else f.Origin).DotProduct(a)
+            ref = f.Reference
+            if through_symbol:
+                try:
+                    ref = Reference.ParseFromStableRepresentation(doc, u"{0}:0:INSTANCE:{1}".format(
+                        inst.UniqueId, f.Reference.ConvertToStableRepresentation(doc)))
+                except Exception:
+                    continue
+            found.append((pos, ref))
+
+    geom = inst.get_Geometry(opts)
+    for g in geom or []:
+        if isinstance(g, Solid) and g.Faces.Size:
+            faces(g, None, False)
+        elif isinstance(g, GeometryInstance):
+            tr = g.Transform
+            for s in g.GetSymbolGeometry():
+                if isinstance(s, Solid) and s.Faces.Size:
+                    faces(s, tr, True)
+    if len(found) < 2:
+        return []
+    found.sort(key=lambda r: r[0])
+    return [(ax + "0", found[0][1], found[0][0]), (ax + "1", found[-1][1], found[-1][0])]
+
+
+def _bbox_span(inst, axis):
+    bb = inst.get_BoundingBox(None)
+    if bb is None:
+        return None
+    vals = [x * axis[0] + y * axis[1] for x in (bb.Min.X, bb.Max.X) for y in (bb.Min.Y, bb.Max.Y)]
+    return min(vals), max(vals)
+
+
+def _anchor(fams, axis, grid_by_id):
+    """A grid across the axis to measure from: (Reference, its position along axis), or None."""
+    for f in fams:
+        if PL.parallel(f.n, axis, 1e-3) and f.rows:
+            g = f.rows[0][1]
+            return Reference(grid_by_id[g.id]), PL.dot(g.p0, axis)
+    return None
+
+
+def _measure(doc, view, anchor_ref, ref, axis, c, z, reach):
+    """Value of a throw-away dimension from the anchor to ref along axis (inside a sub-transaction)."""
+    arr = ReferenceArray()
+    arr.Append(anchor_ref)
+    arr.Append(ref)
+    a = XYZ(c[0] - axis[0] * reach, c[1] - axis[1] * reach, z)
+    b = XYZ(c[0] + axis[0] * reach, c[1] + axis[1] * reach, z)
+    d = doc.Create.NewDimension(view, Line.CreateBound(a, b), arr)
+    return d.Value if d is not None else None
+
+
+def read_edge_items(doc, view, insts, fams, grid_by_id, z):
+    """Family instances -> ({id: planner.EItem}, {(id, key): Reference}, notes). Must run in a transaction."""
+    items, refs, notes = {}, {}, []
+    for inst in insts:
+        tr = inst.GetTransform()
+        c = (tr.Origin.X, tr.Origin.Y)
+        axes = {"x": PL.unit((tr.BasisX.X, tr.BasisX.Y)), "y": PL.unit((tr.BasisY.X, tr.BasisY.Y))}
+        named = _named_refs(inst)
+        edges = {}
+        for ax, axis in axes.items():
+            anc = _anchor(fams, axis, grid_by_id)
+            span = _bbox_span(inst, axis)
+            if anc is None or span is None:
+                continue
+            anchor_ref, anchor_pos = anc
+            reach = abs(PL.dot(c, axis) - anchor_pos) + (span[1] - span[0]) + 10.0
+            keys = dict(named[ax]) if len(named[ax]) == 2 else {}
+            faces = [] if keys else _face_refs(doc, inst, axis, ax)
+            got = []
+            st = SubTransaction(doc)
+            st.Start()
+            try:
+                for key, ref in keys.items():
+                    try:
+                        v = _measure(doc, view, anchor_ref, ref, axis, c, z, reach)
+                    except Exception:
+                        v = None
+                    if v is None:
+                        continue
+                    pos = min((anchor_pos + v, anchor_pos - v),
+                              key=lambda p: min(abs(p - span[0]), abs(p - span[1])))
+                    got.append((pos, key, ref))
+                for key, ref, pos in faces:
+                    try:
+                        v = _measure(doc, view, anchor_ref, ref, axis, c, z, reach)
+                    except Exception:
+                        v = None
+                    if v is not None and abs(v - abs(pos - anchor_pos)) < 1.0 / 96.0:
+                        got.append((pos, key, ref))
+            finally:
+                st.RollBack()
+            if len(got) == 2 and abs(got[0][0] - got[1][0]) > 1e-3:
+                edges[ax] = [(p, k) for p, k, _ in got]
+                for _, k, r in got:
+                    refs[(eid(inst.Id), k)] = r
+        if not edges:
+            notes.append(u"{0} ({1}): no edge references Revit accepts".format(_names(inst) or u"item", eid(inst.Id)))
+            continue
+        items[eid(inst.Id)] = PL.EItem(eid(inst.Id), c, axes["x"], axes["y"], edges,
+                                       inst.Category.Name if inst.Category else u"")
+    return items, refs, notes
+
+
+def belongs(inst, discipline, R):
+    """False when the element is marked (ODI Discipline / ODI Family Discipline) for another discipline."""
+    marked = R.parse_discipline(_text(inst, R.DISCIPLINE_PARAM)) or         R.parse_discipline(_sym_text(inst, R.FAMILY_DISCIPLINE_PARAM))
+    return marked is None or marked == discipline
+
+
+def bbox_edges(inst, frame, dirs):
+    """[(lo, hi)] of the item's bounding box along each 2D direction of the view frame (for coverage)."""
+    bb = inst.get_BoundingBox(None)
+    if bb is None:
+        return None
+    pts = [to2d(frame, XYZ(x, y, zz)) for x in (bb.Min.X, bb.Max.X) for y in (bb.Min.Y, bb.Max.Y)
+           for zz in (bb.Min.Z, bb.Max.Z)]
+    out = []
+    for d in dirs:
+        u = PL.unit(d)
+        vals = [PL.dot(p, u) for p in pts]
+        out.append((min(vals), max(vals)))
+    return out
+
+
+def wall_phase(elem, view):
+    """"new", "existing" (to remain) or "demolished" in the view's phase (03_Engine.md section 0.2)."""
+    try:
+        pid = view.get_Parameter(BuiltInParameter.VIEW_PHASE).AsElementId()
+        st = elem.GetPhaseStatus(pid)
+    except Exception:
+        return "new"
+    if st == ElementOnPhaseStatus.Existing:
+        return "existing"
+    if st == ElementOnPhaseStatus.Demolished:
+        return "demolished"
+    return "new"
+
+
+def _sheet_label(v):
+    prm = v.get_Parameter(BuiltInParameter.VIEWPORT_SHEET_NUMBER)
+    num = prm.AsString() if prm and prm.HasValue else None
+    return num if num and num.strip("- ") else None
+
+
+def larger_views(doc, view, R):
+    """Plans on the same level at a larger scale, cropped and placed on a sheet: [(rect, sheet number, purpose)].
+    Whatever lies inside one is dimensioned there, once (03_Engine.md section 0)."""
+    out = []
+    try:
+        lvl = view.GenLevel.Id
+    except Exception:
+        return out
+    for v in FilteredElementCollector(doc).OfClass(ViewPlan):
+        if v.IsTemplate or v.Id == view.Id or v.Scale >= view.Scale or v.GenLevel is None or v.GenLevel.Id != lvl:
+            continue
+        sheet = _sheet_label(v)
+        rect = crop_box_rect(v)
+        if sheet is None or rect is None:
+            continue
+        out.append((rect, sheet, R.view_purpose(is_ceiling(v), v.Name)))
+    return out
+
+
+PANEL_WORDS = (u"CUBICLE", u"PARTITION", u"URINALSCREEN", u"URINAL SCREEN", u"PILASTER", u"PRIVACY SCREEN")
+
+
+def is_panel_family(inst):
+    try:
+        name = u"{0} {1}".format(inst.Symbol.Family.Name, inst.Name).upper()
+    except Exception:
+        return False
+    return any(w in name for w in PANEL_WORDS)
+
+
+def panel_rooms(doc, view, panels):
+    """Set .room on toilet partition panels: the room (in the view's phase) at the panel's midpoint, a foot
+    above the level (partitions do not bound rooms). Returns the number set."""
+    try:
+        phase = doc.GetElement(view.get_Parameter(BuiltInParameter.VIEW_PHASE).AsElementId())
+    except Exception:
+        phase = None
+    try:
+        z = view.GenLevel.Elevation + 1.0
+    except Exception:
+        z = 1.0
+    n = 0
+    for p in panels:
+        try:
+            pt = XYZ((p.p0[0] + p.p1[0]) / 2.0, (p.p0[1] + p.p1[1]) / 2.0, z)
+            room = doc.GetRoomAtPoint(pt, phase) if phase is not None else doc.GetRoomAtPoint(pt)
+        except Exception:
+            room = None
+        if room is not None:
+            p.room = eid(room.Id)
+            n += 1
+    return n
+
+
+def read_panels(doc, view, min_height=3.0, max_thick=0.25, min_len=0.25):
+    """Toilet partitions, urinal screens and pilasters (generic models / specialty equipment named so) ->
+    ([lean.Panel], {(panel id, face name): Reference}). A panel is a pair of opposite vertical faces at most
+    max_thick apart that overlap along their length, at least min_len long (hinges and latches are not) and
+    min_height tall. References are the
+    instance's own geometry faces (stable "<UniqueId>:0:INSTANCE:<symbol face>")."""
+    from Autodesk.Revit.DB import GeometryInstance, Options, Solid, ViewDetailLevel
+    from autodim import lean as LN
+    opts = Options()
+    opts.ComputeReferences = True
+    opts.DetailLevel = ViewDetailLevel.Fine
+    panels, refs = [], {}
+    for bic in (BuiltInCategory.OST_GenericModel, BuiltInCategory.OST_SpecialityEquipment):
+        for inst in (FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()
+                     .OfClass(FamilyInstance)):
+            if not is_panel_family(inst):
+                continue
+            faces = []
+            for g in inst.get_Geometry(opts) or []:
+                if not isinstance(g, GeometryInstance):
+                    continue
+                tr = g.Transform
+                for s in g.GetSymbolGeometry():
+                    if not isinstance(s, Solid) or not s.Faces.Size:
+                        continue
+                    for f in s.Faces:
+                        if not isinstance(f, PlanarFace) or f.Reference is None:
+                            continue
+                        nrm = tr.OfVector(f.FaceNormal)
+                        if abs(nrm.Z) > 1e-3:
+                            continue
+                        ax = (1.0, 0.0) if abs(nrm.X) > 0.999 else ((0.0, 1.0) if abs(nrm.Y) > 0.999 else None)
+                        if ax is None:
+                            continue
+                        pts = [tr.OfPoint(p) for loop in f.EdgeLoops for e in loop for p in e.Tessellate()]
+                        zs = [p.Z for p in pts]
+                        if max(zs) - min(zs) < min_height:
+                            continue
+                        u = (-ax[1], ax[0])
+                        us = [p.X * u[0] + p.Y * u[1] for p in pts]
+                        pos = pts[0].X * ax[0] + pts[0].Y * ax[1]
+                        sign = 1.0 if (nrm.X * ax[0] + nrm.Y * ax[1]) > 0 else -1.0
+                        try:
+                            ref = Reference.ParseFromStableRepresentation(doc, u"{0}:0:INSTANCE:{1}".format(
+                                inst.UniqueId, f.Reference.ConvertToStableRepresentation(doc)))
+                        except Exception:
+                            continue
+                        faces.append((ax, pos, sign, min(us), max(us), ref))
+            used, k = set(), 0
+            label = u"Toilet partition" if u"SCREEN" not in inst.Symbol.Family.Name.upper() else u"Urinal screen"
+            for i, a in enumerate(faces):
+                if i in used or a[2] > 0:
+                    continue          # start from a face looking toward -axis: the panel's low face
+                best = None
+                for j, b in enumerate(faces):
+                    if j in used or b[0] != a[0] or b[2] < 0 or not (0 < b[1] - a[1] <= max_thick):
+                        continue
+                    ov = min(a[4], b[4]) - max(a[3], b[3])
+                    if ov > 0.5 * min(a[4] - a[3], b[4] - b[3]) and (best is None or b[1] < faces[best][1]):
+                        best = j
+                if best is None:
+                    continue
+                b = faces[best]
+                used.update((i, best))
+                ax = a[0]
+                u = (-ax[1], ax[0])
+                mid = (a[1] + b[1]) / 2.0
+                u0, u1 = max(a[3], b[3]), min(a[4], b[4])
+                if u1 - u0 < min_len:
+                    continue
+                p0 = (ax[0] * mid + u[0] * u0, ax[1] * mid + u[1] * u0)
+                p1 = (ax[0] * mid + u[0] * u1, ax[1] * mid + u[1] * u1)
+                pid = u"{0}:{1}".format(eid(inst.Id), k)
+                k += 1
+                panels.append(LN.Panel(pid, eid(inst.Id), p0, p1, ax, a[1], b[1], label))
+                for nm in ("int", "core_int"):
+                    refs[(pid, nm)] = a[5]
+                for nm in ("ext", "core_ext"):
+                    refs[(pid, nm)] = b[5]
+    return panels, refs

@@ -1,0 +1,278 @@
+# -*- coding: utf-8 -*-
+"""What the assistant window draws, as plain data (no Revit, no WPF), so it can be tested anywhere.
+
+A snapshot (autodim.assist_io.snapshot) holds the view's walls, openings, rooms, grids, existing dimensions,
+limits, coverage results and the planned strings, all in model feet on the plan. build() turns it into layers
+of primitives the window draws in order:
+
+  base      walls (interior muted, exterior heavy), rooms (circulation tinted), openings
+  emphasis  outside-to-outside extents, grids with bubbles, major openings
+  purpose   required items by coverage (covered / one way / missing)
+  plan      existing dimensions (grey) and the planned strings (color per rule kind)
+  limits    title block / annotation crop limit, model crop
+"""
+
+import math
+
+from autodim import coverage as CV
+from autodim import planner as PL
+
+# rule kind -> palette slot (the window maps slots to brushes for light and dark themes)
+KIND_SLOT = {"exterior": "ext", "grid_chain": "grid", "grid_overall": "grid", "interior": "inner",
+             "callout": "inner", "to_grid": "item", "to_edge": "equip"}
+CIRCULATION = (u"corridor", u"hall", u"exit", u"stair", u"vestibule", u"lobby", u"egress", u"ramp")
+STATUS_SLOT = {"covered": "ok", "partial": "warn", "missing": "bad"}
+
+
+class Prim(object):
+    """One thing to draw. kind: poly (closed), line, polyline, circle, text, dim.
+    pts in model feet; style: palette slot; key: what a click on it means (None = not clickable)."""
+
+    def __init__(self, kind, pts, style, key=None, text=u"", width=1.0, tip=u"", dash=False, size=0.0):
+        self.kind = kind
+        self.pts = pts
+        self.style = style
+        self.key = key
+        self.text = text
+        self.width = width      # stroke width on screen, pixels
+        self.tip = tip
+        self.dash = dash
+        self.size = size        # circles: radius in model feet; text: height in pixels
+
+    def __repr__(self):
+        return "<Prim {0} {1} {2}>".format(self.kind, self.style, self.key)
+
+
+def ft_in(ft, round_in=0.5):
+    """Feet as architectural feet-inches, rounded to round_in: 12'-6 1/2"."""
+    sign = u"-" if ft < 0 else u""
+    total = abs(ft) * 12.0
+    total = round(total / round_in) * round_in
+    f = int(total // 12)
+    i = total - f * 12
+    whole = int(i)
+    frac = i - whole
+    fr = u""
+    if frac > 1e-6:
+        den = int(round(1.0 / round_in))
+        num = int(round(frac * den))
+        g = _gcd(num, den)
+        fr = u" {0}/{1}".format(num // g, den // g)
+    return u"{0}{1}'-{2}{3}\"".format(sign, f, whole, fr)
+
+
+def _gcd(a, b):
+    while b:
+        a, b = b, a % b
+    return a or 1
+
+
+def wall_poly(w):
+    """A planner PWall's footprint: the location line run between its exterior and interior finish faces."""
+    u = PL.unit((w.p1[0] - w.p0[0], w.p1[1] - w.p0[1]))
+    o = w.o
+
+    def at_face(p, face):
+        off = face - PL.dot(p, o)
+        return (p[0] + o[0] * off, p[1] + o[1] * off)
+    _ = u
+    return [at_face(w.p0, w.faces["ext"]), at_face(w.p1, w.faces["ext"]),
+            at_face(w.p1, w.faces["int"]), at_face(w.p0, w.faces["int"])]
+
+
+def ticks(d):
+    """Where a planned string's witness lines meet its line: every reference when the planner kept them,
+    else its two ends."""
+    if getattr(d, "at_u", None) and getattr(d, "u", None):
+        u = d.u
+        base = PL.dot(d.a, u)
+        return [(d.a[0] + u[0] * (t - base), d.a[1] + u[1] * (t - base)) for t in d.at_u]
+    return [d.a, d.b]
+
+
+def seg_texts(d, round_in=0.5):
+    """The text on each segment of a planned record: its override (EQ, n @ spacing) or its length."""
+    out = []
+    for i, s in enumerate(segments(d["ticks"])):
+        o = (d.get("over") or {}).get(i)
+        if o == "EQ":
+            out.append(u"EQ")
+        elif o:
+            out.append(u"{0} @ {1}".format(o[1], ft_in(o[2], round_in)))
+        else:
+            out.append(ft_in(s, round_in))
+    return out
+
+
+def segments(pts):
+    """Lengths between consecutive ticks, in feet."""
+    out = []
+    for i in range(len(pts) - 1):
+        out.append(math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]))
+    return out
+
+
+def is_circulation(name):
+    n = (name or u"").lower()
+    return any(w in n for w in CIRCULATION)
+
+
+def bounds(prims, pad=0.05):
+    """((xmin, ymin), (xmax, ymax)) around every primitive, padded by a share of the size."""
+    xs, ys = [], []
+    for p in prims:
+        for q in p.pts:
+            xs.append(q[0])
+            ys.append(q[1])
+    if not xs:
+        return ((0.0, 0.0), (1.0, 1.0))
+    lo, hi = (min(xs), min(ys)), (max(xs), max(ys))
+    dx, dy = max(hi[0] - lo[0], 1.0), max(hi[1] - lo[1], 1.0)
+    return ((lo[0] - dx * pad, lo[1] - dy * pad), (hi[0] + dx * pad, hi[1] + dy * pad))
+
+
+def build(snap, skip=(), round_in=0.5, labels=None, cover_rows=None, add=(), show_alts=True):
+    """snap: dict from assist_io.snapshot. skip: dim ids left out (drawn faint). labels: {rule key: label}.
+    Returns {"base": [...], "emphasis": [...], "purpose": [...], "plan": [...], "limits": [...]}."""
+    labels = labels or {}
+    skip = set(skip)
+    L = {"base": [], "emphasis": [], "purpose": [], "plan": [], "limits": []}
+
+    # base: rooms under the walls
+    for rm in snap.get("rooms", []):
+        circ = is_circulation(rm["name"])
+        for loop in rm["loops"]:
+            if len(loop) >= 3:
+                L["base"].append(Prim("poly", loop, "circ" if circ else "room", ("room", rm["id"]),
+                                      tip=u"{0}{1}".format(rm["name"], u" (CLEAR)" if rm.get("clear") else u"")))
+        if rm.get("pt"):
+            L["base"].append(Prim("text", [rm["pt"]], "circ_text" if circ else "room_text", None,
+                                  text=rm["name"] + (u"  CLEAR" if rm.get("clear") else u""), size=11))
+
+    for w in snap.get("walls", []):
+        style = "wall_ext" if w["exterior"] else ("wall_str" if w["structural"] else "wall")
+        if w.get("datum"):
+            style = "wall_datum"
+        L["base"].append(Prim("poly", w["poly"], style, ("wall", w["id"]),
+                              tip=u"{0}{1}{2}".format(w["type"], u", exterior" if w["exterior"] else u"",
+                                                      u", ODI Dim Datum" if w.get("datum") else u"")))
+
+    for op in snap.get("openings", []):
+        major = op["width"] >= 6.0 or op["exterior"]
+        L["emphasis" if major else "base"].append(
+            Prim("line", op["span"], "open_major" if major else "open", ("item", op["id"]),
+                 width=4.0 if major else 2.0, tip=u"{0}, {1}".format(op["name"], ft_in(op["width"], round_in))))
+
+    for mk in snap.get("marks", []):          # columns and items the engine locates
+        c, r = mk["pt"], max(mk.get("r", 0.5), 0.25)
+        sq = [(c[0] - r, c[1] - r), (c[0] + r, c[1] - r), (c[0] + r, c[1] + r), (c[0] - r, c[1] + r)]
+        L["base"].append(Prim("poly", sq, "column" if mk["kind"] == "column" else "mark", ("item", mk["id"]),
+                              tip=mk["label"]))
+
+    # emphasis: extents and grids
+    ext = [w for w in snap.get("walls", []) if w["exterior"]]
+    if ext:
+        xs = [p[0] for w in ext for p in w["poly"]]
+        ys = [p[1] for w in ext for p in w["poly"]]
+        lo, hi = (min(xs), min(ys)), (max(xs), max(ys))
+        L["emphasis"].append(Prim("poly", [lo, (hi[0], lo[1]), hi, (lo[0], hi[1])], "extent", None, dash=True,
+                                  tip=u"Outside to outside {0} x {1}".format(ft_in(hi[0] - lo[0], round_in),
+                                                                            ft_in(hi[1] - lo[1], round_in))))
+    for g in snap.get("grids", []):
+        L["emphasis"].append(Prim("line", [g["p0"], g["p1"]], "grid", ("grid", g["id"]), dash=True,
+                                  tip=u"Grid {0}".format(g["name"])))
+        for end, show in ((g["p0"], g["b0"]), (g["p1"], g["b1"])):
+            if show:
+                L["emphasis"].append(Prim("circle", [end], "grid", ("grid", g["id"]), size=g.get("r", 1.0)))
+                L["emphasis"].append(Prim("text", [end], "grid_text", None, text=g["name"], size=11))
+
+    # purpose: required items by coverage
+    for it in (cover_rows if cover_rows is not None else snap.get("coverage", [])):
+        slot = STATUS_SLOT.get(it["status"], "bad")
+        L["purpose"].append(Prim("circle", [it["pt"]], slot, ("item", it["id"]), size=it.get("r", 0.75),
+                                 width=2.5, tip=u"{0}: {1}".format(it["label"], it["text"])))
+
+    # plan: existing dims, then the planned strings
+    for e in snap.get("existing", []):
+        L["plan"].append(Prim("line", [e["a"], e["b"]], "dim_old", None, width=1.0,
+                              tip=u"Existing dimension"))
+    for d in snap.get("planned", []):
+        off = d["id"] in skip
+        slot = "skip" if off else KIND_SLOT.get(d["kind"], "item")
+        segs = seg_texts(d, round_in)
+        text = u" | ".join(segs) if len(segs) <= 6 else \
+            u"{0} segments, {1}".format(len(segs), ft_in(sum(segments(d["ticks"])), round_in))
+        L["plan"].append(Prim("dim", d["ticks"], slot, ("dim", d["id"]), text=text, width=2.0, dash=off,
+                              tip=u"{0}{1}\n{2}".format(labels.get(d["rule"], d["rule"]),
+                                                       u" (left out)" if off else u"", text)))
+
+    add = set(add)
+    for d in snap.get("alternates", []):
+        on = d["id"] in add
+        if not on and not show_alts:
+            continue
+        text = u" | ".join(seg_texts(d, round_in))
+        L["plan"].append(Prim("dim", d["ticks"], KIND_SLOT.get(d["kind"], "item") if on else "alt", ("alt", d["id"]),
+                              text=text, width=2.0 if on else 1.2, dash=not on,
+                              tip=u"Alternative: {0}{1}\n{2}".format(labels.get(d["rule"], d["rule"]),
+                                                                    u" (added)" if on else u" - click to add",
+                                                                    text)))
+
+    # limits
+    for name, r in (("limit", snap.get("limit")), ("crop", snap.get("crop"))):
+        if r:
+            lo, hi = r
+            L["limits"].append(Prim("poly", [lo, (hi[0], lo[1]), hi, (lo[0], hi[1])], name, None, dash=True,
+                                    tip=u"Title block / annotation crop limit" if name == "limit" else
+                                    u"Model crop"))
+    return L
+
+
+def all_prims(layers):
+    out = []
+    for k in ("base", "emphasis", "purpose", "plan", "limits"):
+        out += layers.get(k, [])
+    return out
+
+
+def planned_record(d, rule_kinds, dim_id):
+    """A planner Dim as the plain dict a snapshot carries."""
+    return {"id": dim_id(d), "rule": d.rule_key, "kind": rule_kinds.get(d.rule_key, ""),
+            "ticks": ticks(d), "a": d.a, "b": d.b, "local": bool(getattr(d, "local", False)), "note": d.note,
+            "ids": [r[1] for r in d.refs] + list(getattr(d, "counted", [])),
+            "over": dict(getattr(d, "overrides", {}) or {}),
+            "u": PL.unit((d.b[0] - d.a[0], d.b[1] - d.a[1]))}
+
+
+ORDER = {"missing": 0, "partial": 1, "covered": 2}
+
+
+def coverage(snap, skip=(), add=()):
+    """Required items as they will be after Apply: located by the dimensions already in the view, grids,
+    enlarged plans, and the planned strings not left out. Returns (rows, now counts, after counts)."""
+    cov = snap.get("cov")
+    if not cov:
+        return [], {}, {}
+    skip = set(skip)
+    add = set(add)
+    live = [p for p in snap.get("planned", []) if p["id"] not in skip] +         [p for p in snap.get("alternates", []) if p["id"] in add]
+    planned = [CV.DimRec(p["ids"], p["u"]) for p in live
+               if p.get("ids") and (abs(p["u"][0]) + abs(p["u"][1])) > 1e-9]
+    items = cov["items"]
+    now = CV.check(items, cov["dims"], cov["datums"], cov["others"], cov["tol"])
+    after = CV.check(items, cov["dims"] + planned, cov["datums"], cov["others"], cov["tol"])
+    rows, n_now, n_after = [], {}, {}
+    for a, b in zip(now, after):
+        n_now[a.status] = n_now.get(a.status, 0) + 1
+        n_after[b.status] = n_after.get(b.status, 0) + 1
+        pt = cov["pts"].get(b.item.id)
+        if pt is None:
+            continue
+        miss = b.missing
+        text = u"located" if not miss else u"needs " + u", ".join(CV.direction_name(u) for u in miss)
+        if a.status != b.status:
+            text += u" (after Apply)"
+        rows.append({"id": b.item.id, "pt": pt, "status": b.status, "label": b.item.label, "text": text,
+                     "req": b.item.req, "r": cov.get("r", 0.75), "by_plan": a.status != b.status})
+    rows.sort(key=lambda c: (ORDER.get(c["status"], 3), c["label"]))
+    return rows, n_now, n_after

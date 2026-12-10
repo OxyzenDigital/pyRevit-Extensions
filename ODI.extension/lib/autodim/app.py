@@ -1,0 +1,390 @@
+# -*- coding: utf-8 -*-
+"""Auto Dimension: dimension the active plan view by the rules of its discipline (autodim.rules).
+
+Click: rules of the discipline read from the view. Shift-click: pick the discipline first.
+Everything is one transaction, so one undo takes it all back, and dimensions already in the view
+are not doubled when the tool runs again.
+"""
+
+from pyrevit import forms, revit
+
+from autodim import planner as PL
+from autodim import revit_io as IO
+from autodim import rules as R
+from odishared import params as P
+
+
+class _RuleItem(forms.TemplateListItem):
+    @property
+    def name(self):
+        r = self.item
+        return r.label if r.built else u"{0}  (planned, not built yet)".format(r.label)
+
+
+def _pick_discipline(detected):
+    return forms.CommandSwitchWindow.show(list(R.DISCIPLINES), message=u"Dimension rules for:",
+                                          recognize_access_key=False) or None
+
+
+def run(shift_click=False):
+    doc = revit.doc
+    view = doc.ActiveView
+    if not IO.is_plan(view):
+        forms.alert(u"Open a floor, ceiling or structural plan view first.", title=u"Auto Dimension")
+        return
+
+    disc, ask = R.detect_discipline(*IO.view_info(view, R.VIEW_PARAM))
+    save_disc = False
+    if shift_click or ask:   # coordination views: the user says which rules apply
+        disc = _pick_discipline(disc)
+        if not disc:
+            return
+        save_disc = forms.alert(
+            u"Use {0} rules for this view from now on?\n\nSaved in the view's ODI Dim Rules parameter, so the "
+            u"tool won't ask again (shift-click to change it).".format(disc),
+            title=u"Auto Dimension", yes=True, no=True)
+    rs = R.RULESETS[disc]
+    tier = R.tier(view.Scale, IO.parent_scale(doc, view))
+    kind = R.view_kind(IO.is_ceiling(view), view.Name, IO.level_name(view))
+    rules = rs.for_view(tier, kind)
+    if not rules:
+        forms.alert(u"No {0} rules apply to a {1} {2} view.".format(disc, tier, kind), title=u"Auto Dimension")
+        return
+
+    picked = forms.SelectFromList.show(
+        [_RuleItem(r, checked=r.on and r.built) for r in rules],
+        title=u"Auto Dimension - {0}, {1} scale, {2} plan  ({3})".format(disc, tier, kind, view.Name),
+        button_name=u"Dimension", multiselect=True)
+    if not picked:
+        return
+    planned = [r for r in picked if not r.built]
+    picked = [r for r in picked if r.built]
+
+    if not any(r.kind in ("exterior", "interior", "callout") for r in picked) and not IO.read_grids(doc, view)[0]:
+        forms.alert(u"No grids are visible in this view, and the rules picked measure from the grids.",
+                    title=u"Auto Dimension")
+        return
+    with revit.Transaction(u"ODI Auto Dimension"):
+        try:
+            added = P.ensure_dim_params(doc, doc.Application)
+        except Exception as ex:
+            added = [u"(could not add the ODI Dim parameters: {0})".format(ex)]
+        saved = save_disc and P.set_value(view, P.DIM_RULES, disc)
+        rep = dimension_view(doc, view, rs, picked, tier)
+
+    lines = [u"{0} plan, {1}, {2} scale.".format(disc, view.Name, tier), u""]
+    for r in picked:
+        lines.append(u"{0}: {1}".format(r.label, rep["made"].get(r.key, 0)))
+    if rep["already"]:
+        lines.append(u"Already dimensioned, left alone: {0}".format(rep["already"]))
+    if rep["spacing"] < 1.0:
+        lines.append(u"String spacing tightened to {0:.0%} to stay inside the title block".format(rep["spacing"]))
+    if rep["bleed"]:
+        lines.append(u"Still past the title block edge: {0} strings - move the viewport or the crop".format(rep["bleed"]))
+    if rep["tags_moved"] or rep["tags_stuck"]:
+        lines.append(u"Tags / text moved out of the strings: {0}{1}".format(
+            rep["tags_moved"], u", could not clear {0}".format(rep["tags_stuck"]) if rep["tags_stuck"] else u""))
+    if rep.get("text_moved"):
+        lines.append(u"Dimension text moved outside segments too short to hold it: {0}".format(rep["text_moved"]))
+    if rep["grids_moved"]:
+        lines.append(u"Grid ends moved out to make room: {0}".format(rep["grids_moved"]))
+    if rep["rotated"]:
+        lines.append(u"Elements rotated off the grids, not dimensioned: {0}".format(rep["rotated"]))
+    if rep["arc_grids"]:
+        lines.append(u"Arc grids skipped: {0}".format(rep["arc_grids"]))
+    if saved:
+        lines.append(u"Saved {0} as this view's ODI Dim Rules.".format(disc))
+    if added:
+        lines.append(u"Parameters added to the project: " + u", ".join(added))
+    for n in rep["notes"][:10]:
+        lines.append(n)
+    if planned:
+        lines.append(u"Not built yet: " + u", ".join(r.label for r in planned))
+    if rep["failed"]:
+        lines += [u"", u"Could not place {0}:".format(len(rep["failed"]))] + rep["failed"][:10]
+    forms.alert(u"\n".join(lines), title=u"Auto Dimension")
+
+
+def dimension_view(doc, view, rs, picked, tier, skip=(), theme=None, add=()):
+    """Plan and place the picked rules in the view. Call inside an open transaction. Returns a report dict.
+    skip: dim_id()s of planned strings to leave out; add: dim_id()s of alternatives to place as well (the
+    assistant window's choices). theme: a lean.THEMES key - the locate-everything engine plans the partitions,
+    doors, columns and items instead of the separate partition and item-to-grid rules."""
+    return write_plan(doc, view, rs, plan_view(doc, view, rs, picked, tier, theme), skip, add)
+
+
+def dim_id(d):
+    """A planned string's identity, stable between two plans of the same view."""
+    return u"{0}|{1}".format(d.rule_key, u",".join(u"{0}:{1}".format(r[0], r[1]) + (u":{0}".format(r[2])
+                                                                                    if len(r) > 2 else u"")
+                                                for r in d.refs))
+
+
+COLUMN_CATS = ("OST_StructuralColumns", "OST_Columns")
+FURNITURE_PLAN_CATS = ((("OST_PlumbingFixtures", "OST_SpecialityEquipment", "OST_Casework"), "item"),
+                       (("OST_FurnitureSystems", "OST_Furniture"), "furniture"))
+FURNITURE_KINDS = ("to_grid",)
+RESTROOM_KINDS = ("to_grid", "interior", "callout")   # a restroom plan also sets out its partitions      # rule kinds a furniture plan keeps: its items (the engine places them)
+
+
+def plan_view(doc, view, rs, picked, tier, theme=None):
+    """Read the view and plan the strings, writing nothing (the reads make throw-away dimensions, so call it
+    inside a transaction; the window rolls that back). Returns a plan dict for write_plan / the preview.
+
+    Order of space (rulebook section 7): the dimension strings are planned first; if the view is on a sheet
+    (or has an annotation crop) and the stack would run past the title block, the string spacing is
+    tightened (down to rs.min_spacing_ratio); grid ends then move out past the strings; last, tags and text
+    in a string's path scoot over across it."""
+    scale = view.Scale
+    p2m = R.paper_to_model
+    z = IO.view_z(view)
+    rep = {"made": {}, "failed": [], "notes": [], "already": 0, "grids_moved": 0, "rotated": 0, "arc_grids": 0,
+           "spacing": 1.0, "bleed": 0, "tags_moved": 0, "tags_stuck": 0}
+
+    grids, grid_by_id, rep["arc_grids"] = IO.read_grids(doc, view)
+    fams = PL.families(grids, rs.tol_ft)
+    vp = R.view_purpose(IO.is_ceiling(view), view.Name)
+    if vp in (R.FURNITURE, R.RESTROOM):
+        # a furniture plan sets out the furniture from its room's walls, a restroom plan its stalls, fixtures and
+        # openings: the shell and the grids are dimensioned on the floor plan, not here (03_Engine.md 10, 12)
+        keep = FURNITURE_KINDS if vp == R.FURNITURE else RESTROOM_KINDS
+        shell = [r for r in picked if r.kind not in keep]
+        picked = [r for r in picked if r.kind in keep]
+        if shell:
+            rep["notes"].append(u"{0} plan: left out the shell and grid rules ({1})".format(
+                u"Furniture" if vp == R.FURNITURE else u"Restroom", u", ".join(r.label for r in shell)))
+
+    # read once
+    item_by_id, wall_refs, pwalls, fwalls, ops, rooms = {}, {}, [], [], [], []
+    ext_rules = dict((r.rank, r) for r in picked if r.kind == "exterior")
+    in_rules = [r for r in picked if r.kind in ("interior", "callout")]
+    if ext_rules or in_rules or theme:
+        pwalls, wall_refs, notes = IO.read_walls(doc, view, z, R.WALL_DATUM_PARAM)
+        rep["notes"] += notes
+        fwalls = IO.exterior_fwalls(pwalls)
+    if ext_rules:
+        if fwalls:
+            ops, by_id = IO.read_openings(doc, view, set(w.id for w in fwalls))
+            item_by_id.update(by_id)
+        else:
+            rep["notes"].append(u"No exterior walls (wall type Function = Exterior) in this view.")
+    if any(r.clear for r in in_rules):
+        rooms = IO.read_rooms(doc, view, R.ROOM_CLEAR_PARAM, R.needs_finish_faces)
+    bounds = IO.crop_box_rect(view)
+    inner_dims, lean_out = [], None
+    if theme:
+        lean_out = _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds)
+        inner_dims += lean_out["dims"]
+        wall_refs.update(lean_out.get("panel_refs", {}))
+    for r in in_rules:
+        if r.clear:
+            inner_dims += PL.clear_dims(rooms, pwalls, r.key, rs.finish_note, p2m(0.5, scale), tol=rs.tol_ft)
+        if theme and r.kind == "interior":
+            continue                       # the engine locates the partitions
+        inner_dims += PL.interior(pwalls, r.key, "callout" if r.kind == "callout" else "corner", fams, bounds,
+                                  rs.tol_ft, p2m(rs.first_string_in, scale), r.structural_only)
+    items_by_rule = {}
+    for r in picked:
+        if theme and r.kind == "to_grid":
+            continue                       # the engine locates the items
+        if r.kind in ("to_grid", "to_edge"):
+            items, by_id = IO.read_items(doc, view, r.categories)
+            # an element marked for another discipline (ODI Discipline / ODI Family Discipline) is not this plan's
+            keep = set(i for i, e in by_id.items() if IO.belongs(e, rs.discipline, R))
+            items = [it for it in items if it.id in keep]
+            by_id = dict((i, e) for i, e in by_id.items() if i in keep)
+            item_by_id.update(by_id)
+            if r.kind == "to_grid":
+                items_by_rule[r.key] = items
+            else:
+                eitems, erefs, notes = IO.read_edge_items(doc, view, list(by_id.values()), fams, grid_by_id, z)
+                wall_refs.update(erefs)
+                rep["notes"] += notes
+                items_by_rule[r.key] = list(eitems.values())
+
+    def plan(k):
+        first_ft = p2m(rs.first_string_in, scale) * k
+        gap_ft = p2m(rs.string_gap_in, scale) * k
+        dims, outline, grid_dims, rotated = [], {}, [], []
+        if fwalls:
+            dims, outline = PL.exterior(fwalls, ops, tier, ext_rules, scale, p2m, first_ft, gap_ft, R.SMALL,
+                                        reach_ft=p2m(rs.reach_in, scale), tol=rs.tol_ft)
+        for r in picked:
+            if r.kind == "grid_chain":
+                grid_dims += PL.grid_chain(fams, r, scale, p2m, outline, first_ft, gap_ft)
+            elif r.kind == "grid_overall":
+                grid_dims += PL.grid_overall(fams, r, scale, p2m, outline, first_ft, gap_ft)
+            elif r.kind == "to_grid" and r.key in items_by_rule:
+                d, s = PL.to_grid(fams, items_by_rule[r.key], r, scale, p2m, rs.min_gap_in)
+                dims += d
+                rotated += s
+            elif r.kind == "to_edge":
+                d, s, _on, _none = PL.to_edge(fams, items_by_rule[r.key], r, scale, p2m, rs.min_gap_in)
+                dims += d
+                rotated += s
+        return dims + inner_dims, grid_dims, outline, rotated
+
+    dims, grid_dims, outline, rotated = plan(1.0)
+
+    # keep inside the title block / annotation crop: tighten the spacing if the stack runs past it
+    limit = IO.view_limit(doc, view, rs)
+    extra = p2m(rs.grid_clear_in + rs.bubble_in, scale) if grid_dims else 0.0
+    if limit and outline:
+        k, tight = PL.fit_factor(outline, dims + grid_dims, limit, extra)
+        if k < 1.0:
+            k = max(k, rs.min_spacing_ratio)
+            dims, grid_dims, outline, rotated = plan(k)
+            rep["spacing"] = k
+    rep["rotated"] = len(set(rotated))
+    if limit:
+        rep["bleed"] = len(PL.outside(limit, dims + grid_dims))
+
+    existing = IO.existing_dims(doc, view)
+    placed = PL.drop_existing(dims + grid_dims, existing, p2m(0.25, scale))
+    rep["already"] = len(dims) + len(grid_dims) - len(placed)
+    alternates = []
+    if lean_out is not None:
+        alternates = PL.drop_existing(lean_out["alternates"], existing, p2m(0.25, scale))
+        rep["notes"] += [u"Not located: {0} {1}".format(lab, i) for i, _k, lab in lean_out["unlocated"][:10]]
+        if lean_out["deferred"]:
+            sheets = sorted(set(lean_out["deferred"].values()))
+            rep["notes"].append(u"Left to the enlarged plans ({0}): {1} element(s)".format(
+                u", ".join(sheets[:6]), len(lean_out["deferred"])))
+        if lean_out.get("skipped"):
+            rep["notes"].append(u"Not for this plan (ceiling-mounted, drains, downpipes): {0} element(s)".format(
+                len(lean_out["skipped"])))
+    return {"rep": rep, "placed": placed, "grid_dims": [d for d in placed if d in grid_dims], "outline": outline,
+            "alternates": alternates, "lean": lean_out["metrics"] if lean_out else None,
+            "unlocated": lean_out["unlocated"] if lean_out else [],
+            "marks": lean_out["marks"] if lean_out else [],
+            "limit": limit, "grid_by_id": grid_by_id, "item_by_id": item_by_id, "wall_refs": wall_refs, "z": z,
+            "existing": existing, "pwalls": pwalls, "ops": ops, "grids": grids, "rooms": rooms}
+
+
+def write_plan(doc, view, rs, plan, skip=(), add=()):
+    """Place a plan_view() plan (inside an open transaction), leaving out the dim_id()s in skip and adding the
+    alternatives in add."""
+    scale = view.Scale
+    p2m = R.paper_to_model
+    rep = plan["rep"]
+    skip, add = set(skip), set(add)
+    placed = [d for d in plan["placed"] if dim_id(d) not in skip] + \
+        [d for d in plan.get("alternates", []) if dim_id(d) in add]
+    grid_dims = [d for d in plan["grid_dims"] if dim_id(d) not in skip]
+    grid_by_id, z = plan["grid_by_id"], plan["z"]
+
+    # grids make room for the strings
+    if plan["outline"] and grid_dims:
+        rep["grids_moved"] = IO.make_grid_room(view, grid_by_id, PL.grid_room(grid_dims, p2m(rs.grid_clear_in, scale)))
+
+    dim_type = IO.find_dim_type(doc, rs.dim_type)
+    made, created = [], []
+    for d in placed:
+        try:
+            created.append((d, IO.create(doc, view, d, grid_by_id, plan["item_by_id"], dim_type, z,
+                                         plan["wall_refs"])))
+        except Exception as ex:
+            rep["failed"].append(u"{0}: {1}".format(d.rule_key, ex))
+    doc.Regenerate()            # Revit drops a dimension whose references it can't keep: count only what stayed
+    for d, e in created:
+        if e is not None and e.IsValidObject:
+            rep["made"][d.rule_key] = rep["made"].get(d.rule_key, 0) + 1
+            made.append(d)
+            if getattr(d, "min_seg", None):       # text that won't fit between its witness lines moves out
+                try:
+                    rep["text_moved"] = rep.get("text_moved", 0) + IO.place_short_text(e, d.min_seg)
+                except Exception:
+                    pass
+        else:
+            rep["failed"].append(u"{0}: Revit removed it (references {1})".format(
+                d.rule_key, u", ".join(str(r[1]) for r in d.refs)))
+
+    # dimension text clear of other text, tags and dimension lines (textfit)
+    if made:
+        try:
+            doc.Regenerate()
+            rep["text_cleared"], rep["text_stuck"] = IO.arrange_text(
+                doc, view, [e for _d, e in created if e is not None and e.IsValidObject])
+        except Exception as ex:
+            rep["notes"].append(u"Text placement skipped: {0}".format(ex))
+
+    # annotations give up their place
+    if made:
+        bands = [PL.band(d, p2m(rs.path_half_in, scale), p2m(rs.path_end_in, scale)) for d in made]
+        moves, stuck = PL.clear_path(IO.read_annotations(doc, view), bands, p2m(rs.clear_margin_in, scale),
+                                     limit=plan["limit"])
+        rep["tags_moved"] = IO.move_annotations(doc, moves)
+        rep["tags_stuck"] = len(stuck)
+    return rep
+
+
+def _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds):
+    """Run the locate-everything engine for the view (lean.plan). Partitions count when an interior rule is
+    picked, items when their to_grid rule is; doors and columns by the theme."""
+    import copy
+    from autodim import lean as LN
+    th = copy.copy(LN.THEME_BY_KEY.get(theme, LN.THEMES[0]))
+    th.weights = dict(th.weights)
+    in_rule = [r for r in picked if r.kind == "interior"]
+    if not in_rule:
+        th.weights["part"] = th.weights["struct"] = 0.0
+    if any(r.structural_only for r in in_rule):
+        th.weights["part"] = 0.0
+    wall_rule = in_rule[0].key if in_rule else "lean_walls"
+    ops, by_id = IO.read_openings(doc, view, set(w.id for w in pwalls))
+    item_by_id.update(by_id)
+    items = []
+    seen = set()
+    for r in picked:
+        if r.kind != "to_grid":
+            continue
+        its, ids = IO.read_items(doc, view, r.categories)
+        for it in its:
+            if it.id in seen or not IO.belongs(ids[it.id], rs.discipline, R):
+                continue
+            seen.add(it.id)
+            kind = "column" if it.category in COLUMN_CATS else "item"
+            items.append(LN.LeanItem(it.id, it.pt, it.bx, it.by, kind, r.key, IO._names(ids[it.id]) or r.label))
+            item_by_id[it.id] = ids[it.id]
+    cols, ids = IO.read_items(doc, view, COLUMN_CATS)
+    for it in cols:
+        if it.id not in seen:
+            seen.add(it.id)
+            items.append(LN.LeanItem(it.id, it.pt, it.bx, it.by, "column", "lean_columns",
+                                     IO._names(ids[it.id]) or u"Column"))
+            item_by_id[it.id] = ids[it.id]
+    purpose = R.view_purpose(IO.is_ceiling(view), view.Name)
+    if purpose in (R.FURNITURE, R.RESTROOM):  # everything the plan shows, whatever rules are picked (crowding
+        for cats, kind in FURNITURE_PLAN_CATS:  # is judged on all of it, lean.dense_items)
+            for cat in cats:
+                fs, ids = IO.read_items(doc, view, (cat,))
+                for it in fs:
+                    if it.id not in seen and IO.belongs(ids[it.id], rs.discipline, R):
+                        seen.add(it.id)
+                        li = LN.LeanItem(it.id, it.pt, it.bx, it.by, kind, "lean_furniture",
+                                         IO._names(ids[it.id]) or u"Furniture")
+                        li.cat = cat                # plumbing fixtures lead a restroom plan (lean.importance)
+                        items.append(li)
+                        item_by_id[it.id] = ids[it.id]
+    IO.item_context(doc, view, items, item_by_id)
+    IO.read_rows(doc, items, item_by_id)       # table rows and other arrays: set out as rows, not points
+    IO.item_planes(items, item_by_id)          # no centre planes (an L countertop): measured at a face
+    defer = {}
+    if rs.defer_to_enlarged and purpose in (R.CONSTRUCTION, R.ENLARGED_DIM, R.FURNITURE):
+        # furniture plans: crowded rooms go to the enlarged plan, an open room keeps its layout here; other
+        # plans leave every item an enlarged plan shows to it
+        defer = LN.deferred(pwalls, ops, items, IO.larger_views(doc, view, R),
+                            dense=LN.dense_items(items, view.Scale) if purpose == R.FURNITURE else None)
+    panels, panel_refs = IO.read_panels(doc, view)
+    IO.panel_rooms(doc, view, panels)
+    pan_walls = [p.as_wall() for p in panels]
+    if rs.defer_to_enlarged and purpose in (R.CONSTRUCTION, R.ENLARGED_DIM, R.FURNITURE):
+        by_pid = dict((w.id, w.eid) for w in pan_walls)
+        for pid, sheet in LN.deferred(pan_walls, [], [], IO.larger_views(doc, view, R)).items():
+            defer.setdefault(by_pid[pid], sheet)
+    out =LN.plan(list(pwalls) + pan_walls, grids, ops, items, th, view.Scale, R.paper_to_model, bounds, rs.tol_ft,
+                  {"part": wall_rule, "struct": wall_rule, "door": "lean_doors", "panel": "lean_panels"},
+                  purpose=purpose, office_face=rs.wall_face, defer=defer,
+                  given=IO.given_dims(doc, view), oc_noted=IO.oc_noted(doc, view))
+    out["panel_refs"] = panel_refs
+    return out

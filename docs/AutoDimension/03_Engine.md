@@ -1,0 +1,355 @@
+# Auto Dimension Engine: locate everything, once, then lay it out
+
+Status: **first version built** (2026-12-09), `lib/autodim/lean.py`. Replaces the separate partition and
+item-to-grid planners when a **theme** is picked in the assistant window.
+
+The goal is lean documentation. Every architectural and structural element is located in each direction it can move,
+by one dimension, from a datum a builder can find. Nothing is dimensioned twice, and the drawing reads as a set of
+strings a person can trace.
+
+Two separate passes:
+
+1. **Decide what to dimension** (selection). The architecture is in this pass.
+2. **Lay it out** (arrangement). This pass is only about reading: strings share lanes, chains run continuous,
+   positions are predictable.
+
+---
+
+## 0. What a dimension is for (the judgement before the algorithm)
+
+A dimension tells a builder where something is **relative to something more stable that is already there**. So the
+engine answers three questions in order, before any geometry:
+
+1. **Does this element deserve a dimension in this view at all?**
+2. **What does it hang from?** Always something more stable, built earlier.
+3. **Which face?** The one the person setting it out can see at that moment of construction.
+
+Layout (lanes, chains) comes after, and only serves tracing.
+
+### 0.1 The stability ladder
+
+A dimension only ever runs from a more stable rung to a less stable one, never the reverse.
+
+| Rung | What | Why it is stable |
+|---|---|---|
+| 0 | Survey control, grids | Defines the coordinates everything else is set out from |
+| 1 | Exterior shell | Set first, fixed by the structure and the site |
+| 2 | Structure (columns, bearing and shear walls) | Built before the fit-out, cannot move |
+| 3 | Partitions | Set out from 0-2 |
+| 4 | Openings (doors, windows) | Live in a wall; located along their host |
+| 5 | Fixed equipment, fixtures | Set after the walls, against finished surfaces |
+| 6 | Furniture, loose FF&E | Movable; placed by the layout drawing, not dimensioned |
+
+### 0.2 Construction order decides the face
+
+Dimension what is **visible and buildable** when the trade reads the drawing. Anything later work hides, or that
+already exists and will not be opened up, is not a reference.
+
+| Element | Layout / construction plan | Finish, enlarged, interior plan | Demolition plan |
+|---|---|---|---|
+| New wall | Core or stud face (the framer sets out studs) | Finish face | - |
+| Existing wall to remain | **Finish face** (studs are hidden; measure what you can see in the field) | Finish face | Finish face |
+| Existing wall to be removed | Not dimensioned | Not shown | Only where removal is partial |
+| Above-ceiling items in a floor plan | Not dimensioned | Not dimensioned | - |
+
+So there are **never** dimensions to the studs of existing walls, and never dimensions from studs on a finish plan.
+
+### 0.3 Dimension, or a rule that locates it
+
+Many elements are located better by a system than by a string. The engine picks the cheapest **honest** way:
+
+| Situation | How it is located | Not |
+|---|---|---|
+| Ceiling grid (RCP) | **One** dimension per direction setting the grid line from a wall (or "grid centred in room") | A string to every grid line |
+| Light fixture or diffuser in a ceiling grid | **Cell count** from the set line ("3rd tile from N"), shown as a tag | A dimension per fixture |
+| Equal spacing (fixtures, studs, toilet partitions) | EQ string or "n @ spacing" note | Every segment measured |
+| Item centred in a room or wall | CL / EQ | Two dimensions |
+| Door near a corner at the office standard | Typical note ("4\" from adjacent wall unless noted") | A dimension per door |
+| Furniture | The furniture plan and tags | Dimensions |
+
+### 0.4 Close to what it locates
+
+A string sits on the nearest clear lane to the elements it locates: inside the room it serves for interior work,
+outside the shell only for shell strings. A reader should find the dimension next to the thing, not at the edge of
+the sheet.
+
+---
+
+## 1. The model: what needs locating
+
+Per direction (each string measures along **n** and runs along **u**), everything is a **node**: a reference
+line at a position along n.
+
+| Node | Role | Rank |
+|---|---|---|
+| Grid | Datum from the start | 0 |
+| Exterior wall (core exterior face) | Datum from the start (the exterior strings locate it) | 1 |
+| Structural wall | Target; once located, a datum | 2 |
+| Partition (core face looking toward its datum) | Target; once located, a datum for what is beyond it | 3 |
+| Door / opening in a partition (center or jamb) | Target | 4 |
+| Column, fixture, equipment (center plane) | Target | 4 |
+
+A target is **located** when a dimension connects it to a datum of an allowed rank. Collinear nodes count as one, so
+a wall in line with a located wall is located. That is the *align* convention.
+
+The **theme** says which ranks each target may hang from. "Layout" ties every partition to grids, exterior or structure,
+so a builder never chains off a stud wall. "Lean" lets a partition locate from the nearest located wall, which is
+the recursive nearest-datum pattern.
+
+## 2. Candidates: every dimension that could be drawn
+
+A **lane** is a line position t along u where a string could run:
+
+- midway between the walls a string would run along (the gaps between perpendicular walls)
+- just off a partition, on each side (where door strings run)
+- through each item's center
+
+On each lane, the nodes the line crosses are sorted along n. The unlocated targets split into **runs** between
+datums the theme allows. Each run gives two candidates: the run measured from the nearest allowed datum below it, and
+from the one above it. Each target uses the face that looks toward that datum.
+
+All these candidates are what the window can show as alternatives.
+
+## 3. Selection: greedy weighted cover
+
+Each candidate has:
+
+- **value**: the summed theme weight of the targets it newly locates
+- **cost**: string cost + per-reference cost + length (share of the plan) + datum-rank penalty + a penalty for each
+  segment too short for its text at this scale
+
+The engine repeatedly takes the candidate with the best value / cost and marks its targets located. The datum set
+then grows: a newly located partition can anchor the next string, which is where the recursion comes from. Candidates
+are rebuilt after each pick. It stops when nothing adds value. Whatever is left is reported as **not located**, with
+the reason (no lane reaches it, or no allowed datum on any lane).
+
+Greedy cover is a known good approximation for this kind of problem, and it is fast enough for an interactive window.
+It never dimensions a located target again, so there are no closed loops.
+
+## 4. Arrangement: strings humans can trace
+
+1. **Merge.** Strings on the same lane that share a datum become one continuous chain.
+2. **Snap to shared lanes.** A string moves to a lane another string already uses when it still crosses all its
+   references there and doesn't overlap that string. The busiest lanes are tried first, so strings line up in rows
+   across the plan instead of scattering.
+3. The exterior and grid strings keep their stacked lanes outside the building (`01_Rules.md`).
+
+## 5. Themes (what the set looks like)
+
+| Theme | For | Character |
+|---|---|---|
+| **Lean** | Construction documents, small teams | Fewest strings; partitions from the nearest located wall; doors to center |
+| **Layout** | Contractor layout | Every partition tied to grids, exterior or structure (no chaining off partitions); doors by jamb |
+| **Schematic** | Design development | Structure and partitions only; no doors or items |
+| **Enlarged** | Restrooms, kitchens | Items and doors from the nearest wall face; jambs; short strings welcome |
+
+Each theme is a small table of weights, allowed datum ranks and costs (`lean.THEMES`). An office preset is a copy
+with other numbers.
+
+## 6. Scoring the result
+
+The window shows, per run:
+
+- located: n of m targets
+- strings, segments, lanes used
+- short segments
+- not located
+
+Comparing two themes on the same plan is a matter of switching the theme and reading these.
+
+## 7. What the user does
+
+- Pick a theme.
+- The window shows the chosen strings, plus the best alternative candidates dotted.
+- Click a chosen string to leave it out; click an alternative to add it.
+- Coverage after Apply updates as you go. Apply is one undo.
+
+## 8. Construction order: what is built (2026-12-09)
+
+| Rule (section 0) | Built |
+|---|---|
+| View purpose from the plan type and name: construction, enlarged, furniture, finish, demolition, RCP (`rules.view_purpose`) | Yes |
+| New walls to the office face (`RuleSet.wall_face`, "core" default; "finish" is an option); existing walls always to the finish face. Decided 2026-12-09: keep core faces as the ODI default, even though the venue sheets measure to finish faces | Yes |
+| Existing walls to remain are datums from the start, never targets; demolished walls are left out | Yes |
+| Furniture rung: fixed furniture (furniture systems) only in furniture plans; loose furniture never | Yes |
+| Furniture plans: walls are datums (built already), grids cost more than wall faces (hidden behind the finishes) | Yes |
+| Dimension once, in the largest-scale view on a sheet that shows it (`lean.deferred`, `RuleSet.defer_to_enlarged`) | Yes |
+| RCP: no wall or item strings | Yes (the ceiling set-out rule itself is not built) |
+| Selection is incremental (only lanes crossing what changed are re-scored) | Yes: 263-wall floor 44 s -> 1.5 s |
+| **EQ strings**: a target centred between two located datums, or several evenly spaced between them, become datum - targets - datum with every segment reading EQ; cheaper than a measured string (`Theme.eq_factor`), so it wins when it applies | Yes |
+| **n @ spacing**: four or more targets of one kind at equal spacing (within 1/8") on a string keep only the first and last reference; the segment reads "4 @ 6'-0\"" in the project's units; the ones between are located by count | Yes |
+| **Align**: items of one kind on the same line (a row of lavatories, a grab bar on its toilet's centre line) are located by one reference; the rest align | Yes |
+| Overrides are text only (Revit segment ValueOverride): nothing is constrained, the real value stays live | Yes, checked in Revit 2027 |
+| **Construction tiers**: selection runs structural walls first, then partitions and toilet partitions, then doors, fixtures and furniture; each tier hangs only from what earlier tiers located (a panel is never set out from a toilet) | Yes |
+| **Reach**: an item's witness line may run along the string's direction up to the first wall or panel across its path (at most 2" on paper), so one string passes several items in a room instead of one string each | Yes |
+| **Field tolerance**: an item within 1" of a datum or of another item of its kind on the string is in line with it (against the wall, aligned) and gets no segment of its own | Yes |
+| **Proximity cost**: witness-line length costs (`c_near`), so a string sits close to what it locates | Yes |
+| **TYP.**: the same family at the same distance (to 1/8") off the same kind of datum, or centred the same way (EQ), in two or more places costs a quarter from the start; the drawn strings that repeat one relation collapse to one with a TYP. note below it, which locates the rest | Yes; the note reaches Revit as the segment's Below text |
+| **Short segments**: a segment too short for its text costs more the shorter it is (min length / segment), and a string may stop at the targets nearest its datum, so a cramped pair of fixtures is split and the next one measured from the wall (only an element alone between its datums can be TYP.) | Yes |
+| **Text moved out** of segments that still can't hold it, as a drafter drags it: first and last segment past the end of the string, inner ones above the line (staggered); values stay live (`revit_io.place_short_text`, after the one Regenerate in Apply) | Yes; checked in a blank Revit 2027 project |
+| **Run caching**: a run's candidates depend only on its targets and its two datums, so they are built once and copied to each lane (only witness length and the TYP. discount are lane- or time-dependent); datum search uses one stability limit per run; plain loops in the inner functions (IronPython is slow with generators). Output identical on plans B and C and the synthetic floors | Yes |
+| **Toilet partitions** (manufacturer cubicle arrays, urinal screens, pilasters; generic models or specialty equipment by family name): each panel read from the family geometry as a pair of opposite faces at most 3" apart, at least 3" long and 3 ft tall; located from the walls, then datums for the fixtures (`revit_io.read_panels`, `lean.Panel`) | Yes; references checked on a copy of the office's cubicle family in a blank project |
+
+### Checked against a real project (event venue, 198 walls, read-only)
+
+| View | Office | Engine | Notes |
+|---|---|---|---|
+| Dimension plan L01, 1:96 | 15 strings: shell and grids | 176 elements left to A-111A-D; 4 strings left over | Matches the office split |
+| Dimension plan L02, 1:96 | 47 strings incl. partitions and mullions | 62 elements left to A-121A-D | The office dimensioned L02 on the overall plan instead: `defer_to_enlarged` is an office choice |
+| Enlarged dimension plan L01-D, 1:48 | 6 strings | 19 strings, all 29 targets | Overlap 9 of 21 office references |
+| Enlarged furniture plan L01-B, 1:48 | 36 strings, EQ strings, stall chains | First run: ~85 strings, 29 not located. With EQ, repetition, align and toilet partitions: 66 strings, 123 of 125 located. With reach, field tolerance, proximity and TYP.: 53 strings, 125 of 125 located, 8 EQ, 3 "n @ spacing". With short-segment splitting: 58 strings, 13 short segments (was 33), none under 12" | 59 of the office's 69 references covered; 4.2 s in IronPython |
+| Enlarged furniture plan L01-C, 1:48 | 15 references | 32 strings, 35 of 36 located | 14 of the 15 office references covered |
+| RCP L02 | Spot elevations only | Nothing | As intended |
+
+## Not yet
+
+- **Curtain-wall mullions** on exterior strings.
+- **String count in furniture plans** is still above the office's (58 vs 36 in L01-B). The remaining 13 short
+  segments are fixtures 12-16" off a wall; their text is moved out in Revit, which the preview does not show yet.
+- **Speed**: plan B takes 4.9 s in IronPython (0.25 s in CPython). Run caching (below) took it from 17 s; what is
+  left is scanning lanes, about 2,700 lane scorings for 125 targets. Lanes that cross the same elements could be
+  merged, but that changes where strings sit, so it was not done.
+- **Typical notes** (a door at the office's standard distance from a corner).
+- **Grids in a linked model**: the office's grids live in the structural link; the engine reads them for planning
+  tests, but placing dimensions to them needs link references.
+- **The last 2 items not located in furniture plan B**: not diagnosed.
+- **Ceiling grid set-out** plus fixture cell counts in RCPs.
+- **Lane distance** to the located elements as a cost (proximity).
+- Room-tag and text avoidance as a cost (today tags move afterwards).
+- Openings in curved walls.
+- Learning weights from an office's past sheets.
+
+## 10. Lessons from a hand-dimensioned furniture plan (2026-12-10)
+
+A Claude session dimensioned FURNITURE AND EQUIPMENT PLAN LEVEL 01 - OVERALL (1/8") by judgement: 9 dimensions
+and one note, all setting out the Great Hall tables, and it removed 18 building-shell dimensions that had no
+meaning there. On the same view the engine draws either nothing (every item lies inside an enlarged plan on a
+sheet, so all 281 defer) or, without deferral, 85 strings to grab bars, floor drains, exit signs, downpipes and
+grids. What the session did that the engine does not:
+
+| # | The session | The engine today |
+|---|---|---|
+| 1 | Chose by scale and room: the overall plan sets out the big open room (the Great Hall seating); dense rooms (kitchen, storage, restrooms) are left to their enlarged plans because at 1/8" they would not be legible | Defers by crop alone: whatever an enlarged view covers goes, so the overall plan is empty |
+| 2 | Dimensioned what defines the room's use: tables and seating. Fixtures, drains, signs, downpipes are not furniture | Every item category weighs the same |
+| 3 | Read each table array as a row: its centreline and its first table; the spacing along the row as a note, "TABLES AT 10'-0" O.C. ALONG EACH ROW, TYP." | An array is one point, hung from a grid |
+| 4 | One chain through the pattern: south wall to north wall through all six row centrelines, cross aisle included | Rows located one by one, wherever a lane passes |
+| 5 | Staggered rows: one dimension per row type (rows 1/6 and 2/5) | No notion of row types |
+| 6 | Free-standing objects (the 10-seat rounds) located both ways to the nearest walls of their room | Nearest datum on whatever lane, often a grid |
+| 7 | Datums are the walls of the room the furniture is in; no grids at all | 35 of 85 strings hang from grids |
+| 8 | Reviewed the existing dimensions and deleted (after asking) the 18 that describe the shell | Leaves existing dimensions alone |
+| 9 | Checked every value against the model, removed five with wrong references, and looked at the view to keep text clear of walls and stairs | Trusts the references; no value check, no look |
+| 10 | Said what it left undimensioned and why (shelving with no front reference, kitchen to its enlarged plan) | Reports counts only |
+
+Plan to close the gaps (in order): a legibility rule for deferral (size and density at the view scale, not crop
+alone); item importance by category and size for each view purpose; arrays and rows as patterns (row lines, first
+element, spacing note, one chain across the room); room-bounded datums (the room's walls, grids last); review of
+existing dimensions by purpose; a value check after Apply.
+
+**Built 2026-12-10 (gaps 1 and 2):**
+- *Legibility*: in furniture plans an item defers to an enlarged plan on a sheet only when its room is crowded at
+  this view's scale, more than 1 element per square inch of the room on paper (`lean.dense_items`). The Great
+  Hall at 1/8" (about 0.1) keeps its layout; restrooms, kitchen and storage (2-3) go to A-112/A-113. Other plan
+  purposes defer every item an enlarged plan shows, as before.
+- *Importance*: `lean.importance` drops drains, floor sinks, faucets, downpipes and other MEP points, and
+  anything ceiling-hosted or with its bottom above 7 ft, from floor plans (`not_this_plan` in the metrics and the
+  report). Furniture plans now read loose furniture (tables) as well as furniture systems.
+- Overall furniture plan L01: the engine now picks the same nine elements the session did (six table rows, two
+  10-seat rounds) plus one L-shaped countertop, in 10 strings, and leaves 280 to the enlarged plans. Still wrong:
+  8 of the 10 strings hang from grids, and each table array is one point (gaps 3, 4, 7).
+
+**Built 2026-12-10 (gaps 3, 4 and 7):**
+- *Rows*: `revit_io.read_rows` reads a line-based or ARRAY-named family as a row when its geometry has three or
+  more solids of equal volume whose centres lie on one line at equal spacing (the table tops; the banquet array
+  family flattens its nested tables into plain solids, so there is nothing else to read). `lean.Row` keeps the
+  member centres, direction and spacing. Across the row the engine dimensions its centreline; along the row, its
+  first (or last) member, with "@ 10'-0" O.C." written below that segment. Row centrelines are never noted TYP.
+- *Row references*: family reference planes carry no readable position, so at Apply `revit_io.probe_reference`
+  measures every reference of the instance against a temporary detail line in a sub-transaction that is rolled
+  back, and keeps the one at the target position (to 1/64"). Cached per instance and direction. Checked in a blank
+  project with the office's array family: values exact, O.C. note placed.
+- *Room-bounded datums*: `item_context` reads each room's boundary walls. In furniture and finish plans a string
+  hangs only from a wall of the items' own room; meeting another room's wall ends the search that way. Grids are
+  passed over (they no longer split a run of targets) and serve as a datum only where no wall lies that way
+  (outdoor equipment).
+- Overall furniture plan L01: 6 strings (was 10), no grids. One chain from the south wall through all six row
+  centrelines; the first table of each row type from the west wall with its O.C. note; the rounds and the
+  countertop to their room walls. Plan B 40 strings (was 57), plan C 17 (was 23), all targets located.
+  Still to do: gaps 5 (one dimension per row type is partly there through alignment), 8, 9 and 10.
+
+**Fixed 2026-12-10 after the first Apply on the overall furniture plan:**
+- A furniture plan keeps only its item rules (`app.FURNITURE_KINDS`): the exterior, grid and partition rules the
+  floor-plan defaults turn on are left out, with a note in the report. The first Apply placed 17 such strings.
+- Dimensions already in the view count (`revit_io.given_dims` -> `lean.plan(given=...)`): an element an existing
+  dimension measures along a direction is located in it, so it is not dimensioned again and other strings may
+  hang from it (`already` in the metrics). The first Apply repeated the hand-drawn row chain.
+- No "@ s O.C." text when a note in the view already gives the spacing (`revit_io.oc_noted`).
+- Overall furniture plan L01 now: 3 strings, the ones the hand-drawn set lacks (the staggered row type's first
+  table, the L countertop both ways); 8 elements already located by the view's dimensions.
+- The app's furniture plan reads the same categories as the engine tests (`app.FURNITURE_PLAN_CATS`: plumbing
+  fixtures, specialty equipment, casework, furniture systems, furniture), whatever rules are picked. With only
+  furniture read, Storage 112 did not look crowded and its shelving was dimensioned here instead of on A-112.
+- Applied 2026-12-10: the first table of each staggered row (rows 2 and 5) from the west wall, 15'-2 5/16".
+  Not placed: the L countertop (3656678); its family has no centre reference planes. Next: items without centre
+  planes are measured at a face, the reference found by `probe_reference`.
+- Items without centre planes (`revit_io.item_planes`): an element whose family lacks the centre left/right or
+  front/back plane gets its plan outline (convex hull of its solids) and is measured at the face of that outline
+  nearest the datum. At Apply `revit_io.face_reference` takes a family plane there (`probe_reference`) or else a
+  vertical planar face of its geometry. Checked in a blank project with the office's L countertop: values exact.
+- Furniture and finish plans measure from an exterior wall's inside face (both faces offered, as partitions do).
+  The countertop's first string measured from the outside face (1'-0 3/4", the wall's thickness); with the inside
+  faces it sits tight against both walls of its corner and needs no dimension, as a drafter would leave it.
+
+## 11. Openings by edge, and dimension text placement (2026-12-10)
+
+**Openings.** At 1/8" an interior opening is located by its centre: the jambs would crowd the string. In an
+enlarged plan (purpose "enlarged", or any plan at 1/4" or larger) it is set out by its two edges, each a target,
+so the string reads wall - edge - edge: where the opening starts and how wide it is (`door_ref = "edges"`).
+The edge reference is the family plane at the opening's edge, found by `probe_reference`: in Revit's default
+door family the Left / Right planes are the outside of the frame (34" apart for a 30" door), not the opening.
+Checked in a blank project: wall to edge 7'-9 7/16", opening 2'-6", values exact. Families with no width
+parameter fall back to the rough width.
+
+**Text placement** (`textfit.py`, `revit_io.arrange_text`, run after every Apply). Each new segment's text is
+measured (dimension type text size and offset; TextPosition is the foot of the text) and tried, in order: where
+Revit put it; slid along its segment between the witness lines; the other side of the line; further off the line;
+past the string's end (first and last segment). The first position clear of text notes, tags, other dimensions'
+text and lines, and the text already placed, wins; others stay and are reported. Text-note boxes are measured
+from the note's insertion point, width and lines: Revit's bounding box for a one-line note is far larger.
+Not yet: model geometry (walls, stairs, door swings) as obstacles.
+
+## 12. Restroom plans (2026-12-10)
+
+A plan named W/C, RESTROOM, TOILET, WASHROOM or LAVATORY (after the furniture and finish words, before
+ENLARGED) is a restroom plan (`rules.RESTROOM`, `lean.PURPOSES["restroom"]`). Its intent is the accessibility
+and fixture set-out, measured where the inspector measures:
+
+| Rule | How |
+|---|---|
+| Datums are the room's finished wall faces | face "finish"; room-bounded datums (section 10); no grids at all (`no_grids`) |
+| Stalls by their partitions | toilet partition panels are targets; equal stalls read "n @ spacing" |
+| Fixtures by centreline | plumbing fixtures (category, or WC / urinal / lavatory / sink ... in the name) weigh 1.5 |
+| A fixture centred in its stall, TYP. | an EQ string gets a TYP. key (family, datum kinds, width of the space) |
+| Openings by edge | `door_ref = "edges"` (section 11) |
+| Accessories not here | grab bars, dispensers, dryers, mirrors, shelving, bins, hooks, signs: importance 0 (`ACCESSORY_RE`); their mounting locations belong in the interior elevations |
+| Located only by something as important | `_thin`: a target in line with another counts as located only if that one weighs as much (a WC is never located by the grab bar behind it) |
+| One string per room | a run of targets breaks where the room changes (items and panels carry their room; `revit_io.panel_rooms`) |
+
+The app reads plumbing fixtures, specialty equipment, casework and furniture on a restroom plan whatever rules are
+picked, and leaves out the exterior and grid rules. Dimensions already in the view count by element, so a
+cubicle family dimensioned by hand locates its panels.
+
+ENLARGED PLAN - W/C, read-only: before, 29 strings, a third from grids, grab bars, shelving and bins dimensioned,
+WCs and urinals never dimensioned (located through their grab bars). Now 15 strings on its own, 13 added to the
+7 hand-drawn ones: the Men's stall chain (accessible stall 7'-0", the rest by count), WC and urinal centred in
+their stalls TYP., the lavatories, the two openings by edge (5'-0" and 5 1/2" to the wall); 35 accessories left out.
+Fixed after the first Apply:
+- A fixture hung on a wall, or on wall backing (face-based), is located across that wall by its host; it is never
+  dimensioned that way (`LeanItem.host_n`). Revit rejected the string to the lavatory's front/back plane.
+- A centre plane is checked where the plan puts it before it is used (`revit_io.plane_at`); family planes are read
+  from a temporary sketch plane, not a temporary dimension (that left failures that sank the commit).
+- One string per set of fixtures (`one_family`): lavatories don't share a string with the urinal beside them, and a
+  string reaching past a nearer wall of the room to a far one costs a string of its own. Lavatories now read
+  "3 @ 2'-5 13/16"" and 1'-3 9/16" to the room's own end wall.
+- An element counts as aligned only with one of the same room and at least its importance.
+- Running again adds nothing already covered: a TYP. dimension locates every instance of that type, and an
+  "n @" segment the elements of its category between its ends (`given_dims`).

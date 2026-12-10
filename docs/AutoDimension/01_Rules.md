@@ -1,0 +1,147 @@
+# Auto Dimension — ODI Rulebook
+
+The rules the **Auto Dimension** button follows. Code lives in `ODI.extension/lib/autodim/`; the values
+below are in `rules.py`. Status: **draft, agreed in principle 2026-12-09**, open points at the end.
+
+Background: AIA Best Practices, *The lost art of dimensioning* (Schmalz) — dimension from the column lines,
+round to 1/2", open strings, locate each element once per direction, fewest strings.
+
+---
+
+## 1. Which rule set a view gets
+
+1. **ODI Dim Rules** (view parameter, text) — if filled in, it decides: `Architectural`, `Structural`,
+   `Mechanical`, `Electrical`, `Plumbing`. This is how automation runs without questions.
+2. Otherwise, a plan **dedicated to one discipline** (view Discipline / Sub-Discipline / name) follows that
+   discipline's rules.
+3. **Coordination views** (or anything unclear): the user is **asked** which rules to apply, and can save the
+   answer to *ODI Dim Rules* on the view (the tool offers it; shift-click to change it later).
+
+The three ODI Dim parameters are in the ODI shared parameter file (`odishared/params.py`) and are added to the
+project the first time Auto Dimension runs: *ODI Dim Rules* on views, *ODI Dim Clear* on Rooms, *ODI Dim Datum*
+on walls.
+
+## 2. Scale decides how much detail
+
+Typical ODI plans are 1/4"; larger buildings are 1/8" or 1/16". All of those are **Plan** tier.
+
+| Tier | Views | Exterior | Interior |
+|---|---|---|---|
+| **Small** — smaller than 1/16" (key plans) | `scale > 192` | Wall edge to wall edge and overall; **openings not dimensioned** | None |
+| **Plan** — 1/16", 1/8", 1/4" | `scale <= 192` | Three strings (§3) incl. column to openings and opening sizes | Partitions to datum / grid |
+| **Enlarged** — a view that refers back to a **parent view at a smaller scale** (callouts) | parent scale > view scale | Three strings | From **one side of the datum wall** (§5) |
+
+## 3. Exterior strings (outside the building, inside to outside)
+
+1. **First (innermost): openings and details** — opening sizes, column to opening.
+2. **Second: edges** — wall edge to opening, and the corners / jogs that form the exterior.
+3. **Third (outermost): overall** — visible extent to visible extent, so the strings tally.
+
+4. **Grid strings outside the overall** — grid chain, then the overall grid dimension. Grid ends and bubbles
+   move out to make room, and no string bleeds past the **title block edges** when the view is on a sheet.
+
+**Which side, and from what.** Each wall and opening is dimensioned on the side it faces, from its nearest datum:
+
+- The **main strings** sit just outside the side's outermost face and take everything within **reach** of it
+  (`reach_in`, 1" on paper: 8'-0" at 1/8", 4'-0" at 1/4"). A shallow jog or bump-out still reads from the main strings.
+- A run of wall **deeper than reach** gets its own **short strings** just outside its own face, between the
+  walls it meets. Examples are a recessed leg, the inside of a notch or U, and the flank of a bump-out. Its witness lines never cross the plan to
+  the far side.
+- **Nothing is measured whose witness line would cross another wall.** A short string's witness lines only need to
+  reach that string, so a window facing into a notch is dimensioned inside the notch.
+- The **overall** runs between the outermost corners whose witness lines reach it without crossing a wall.
+- A short string that only measures between corners is dropped when a parallel string already has the same points.
+  For example, the two sides of a notch measure the same depth: it is kept once, on the side with the opening.
+
+Strings are **chain** dimensions wherever possible, spaced `string_gap_in` apart on paper. When the view is on a
+sheet, the title block's drawing area (less `tb_margins_in` - set the title strip width there) and the annotation
+crop are the limit: the spacing tightens to fit, never below `min_spacing_ratio` (60%); strings that still don't fit
+are placed and reported, so the viewport or crop can be moved.
+
+## 4. What a dimension measures to
+
+| Case | Reference |
+|---|---|
+| Walls, default (framing layout) | **Core boundary** (face of stud / face of masonry / face of concrete) |
+| Egress corridors, stairs, accessible toilet rooms, spaces with strict clearances | **Finish face to finish face** |
+| Any string that uses finish faces | The **first string carries the note `CLEAR`** on the dimension |
+| Columns, grids | Centerline |
+| Openings | Per tier: size + location (Plan / Enlarged) |
+
+Strict-clearance spaces are found from: Room name (CORRIDOR, EXIT, STAIR, TOILET, RESTROOM, ...), ODI
+clearance zones in the room, or an override on the Room (*ODI Dim Clear*, yes/no).
+
+## 5. Where a string starts (datum)
+
+1. **The nearest exterior wall the string meets** — each string starts at the exterior wall it crosses before its first partition (core exterior face), so a string never runs out through open air past a bump-out to reach the far corner. In a plain rectangle that is the **bottom-left** building corner, so every string in that direction starts there.
+2. If that is not possible, the **nearest grid line**.
+3. **Callouts / enlarged plans**: from **one side of the datum wall** (marked *ODI Dim Datum* on the wall, or the
+   longest core wall of the room).
+4. Not every wall ties to the building grid; a wall that does not is located from the datum, not forced to a grid.
+
+## 6. MEP
+
+| Discipline | What | Measured to | From |
+|---|---|---|---|
+| Mechanical | Equipment | **Edge** of equipment | Two references (one per direction) |
+| Mechanical / Plumbing | **Roof penetrations** (roof plans): vents, curbs, RTUs, fans | Center (curbs: edge) | Two references |
+| Plumbing | Fixtures | **Center** of fixture | Two sources (one per direction) |
+| Electrical | Equipment | **Edge** | Two references |
+| Electrical | **Lights** (lighting plan / RCP) | **Center** | Two sources |
+
+References are the datum (§5) first, the nearest grid second, and a core wall face when it is closer and in
+the same room.
+
+## 7. Space and clearing the path
+
+Priority for space on the sheet, highest first:
+
+1. **Dimension strings** — first choice of space.
+2. **Grids** — grid ends / bubbles move out to make room for the strings.
+3. **Annotations** (tags, text, keynotes) — give up their place and **scoot over** out of the string's path.
+
+Before placing, every string is checked against the others and against tags / text so nothing overlaps.
+Strings are spaced evenly (see `string_gap_in`).
+
+## 8. Always
+
+- Round to **1/2"** (1/4" only where stated); no 1/256" values.
+- **Chain** strings; one string per direction per element; don't repeat what enlarged plans, schedules or
+  details already show.
+- Re-running adds nothing already dimensioned; one undo takes a run back.
+
+---
+
+## Decisions (2026-12-09)
+
+- **A.** Grid strings go **outside the overall**, kept inside the title block edges.
+- **B.** Finish-face note: **CLEAR**.
+- **C.** 1/4", 1/8", 1/16" plans are all Plan tier; enlarged = a view whose parent view is at a smaller scale.
+- **D.** Building corner: the tool picks the bottom-left exterior corner.
+
+## Build status (2026-12-09)
+
+| Piece | Status |
+|---|---|
+| Grid chain + overall, outside the building overall; grid ends move out to make room | Built, tested in Revit 2027 |
+| Exterior strings 1-3 on every facade, core exterior face references | Built, tested in Revit 2027 |
+| Locate-everything engine with themes (`03_Engine.md`): candidates on lanes, greedy weighted cover from the nearest allowed datum, merged and lane-aligned strings; doors in partitions and columns included | Built, tested in Revit 2027 |
+| Assistant window (Auto Dimension button): preview over a plan backdrop, rule / string / room / datum choices pending, coverage after Apply, one-undo Apply (see 02_Assistant.md section 10) | Built, tested in Revit 2027 |
+| Exterior: nearest side within reach, short strings for deep walls, no witness line across a wall, overall between visible extremes, repeated depths dropped | Built, tested in Revit 2027 |
+| Elements center to nearest grid (columns, plumbing fixtures, lights, roof penetrations) | Built |
+| Title block edge (and annotation crop) check: spacing tightens to fit, down to 60%; what still doesn't fit is reported | Built, tested in Revit 2027 |
+| Tags, text, room / area / space tags scoot across a string: **outward** (away from the building) unless that leaves the title block, then the shorter way; moved tags don't land on each other; pinned ones stay | Built, tested in Revit 2027 |
+| Interior partitions: chain strings from the exterior wall each string meets before its first partition (core exterior face; the bottom-left corner in a plain rectangle), else the nearest grid; each partition located once per direction, to the stud / core face looking toward the datum; walls in line with one already located are not repeated; strings sit midway between the walls they run along, inside the crop | Built, tested in Revit 2027 |
+| Callouts (enlarged plans): same strings from one side of the datum wall (*ODI Dim Datum*, else the longest wall), the side facing the room | Built, tested in Revit 2027 |
+| CLEAR: egress / clearance rooms (name words or *ODI Dim Clear*) get finish face to finish face across the room with **CLEAR** below the dimension; corridors (2:1 or longer) only their width | Built, tested in Revit 2027 |
+| Structural walls (Structural rule set): same strings, only walls marked Structural | Built |
+| **Dimension Check** button: what the plan / elevation / section type requires (`rules.REQUIREMENTS`), covered / one way / missing per item; a dimension, a grid or level the item sits on, or an enlarged plan that shows it counts; then dimension the missing (centers to nearest grid), select it, or mark the discipline of unsure elements | Built, tested in Revit 2027 |
+| Discipline of shared categories: *ODI Discipline* (element), *ODI Family Discipline* (written into the family), ODI Item Key; category otherwise (see `02_Assistant.md` §4a) | Built, tested in Revit 2027 |
+| Equipment edges (mechanical, electrical, plumbing equipment; interceptors and water heaters in Dimension Check): one dimension per grid direction, from the nearest grid to the **nearer edge**; an edge on a grid needs none; the line runs just past the unit. Edges are the family's **Left / Right / Front / Back** reference planes when it has the pair, else its **outermost faces**; each is checked with a throw-away dimension, and a dimension Revit drops after regenerating is reported, not counted. Elements marked for another discipline are left alone | Built, tested in Revit 2027 |
+| Pipe / duct runs, doors in partitions, edges to a wall face or the corner datum (no grid) | Not built |
+| *ODI Dim Rules* (views, text), *ODI Dim Clear* (Rooms, yes/no), *ODI Dim Datum* (walls, yes/no): ODI shared parameters with fixed GUIDs, added to the project the first time the tool runs; after a discipline is picked the tool offers to save it to the view | Built, tested in Revit 2027 |
+
+Core faces: Revit's API has no core-face reference; the tool uses the `<wall UniqueId>:-9999:<n>` references the
+dimension tool itself picks, works out `n` from the wall type's layers and checks it once per wall type with a
+throw-away dimension. A wall type that does not check out is dimensioned to its exterior face and named in the
+report.
