@@ -260,18 +260,74 @@ def _ui_views(uidoc):
     return dict((IO.eid(uv.ViewId), uv) for uv in uidoc.GetOpenUIViews())
 
 
+def _overlap(a, b):
+    """Overlap area of two (x0, y0, x1, y1) boxes."""
+    w = min(a[2], b[2]) - max(a[0], b[0])
+    h = min(a[3], b[3]) - max(a[1], b[1])
+    return w * h if w > 0 and h > 0 else 0.0
+
+
+def _main_title(uidoc):
+    """Revit's main window title ("... - [file - Sheet: A-103 - NAME]"), or u"" when it cannot be read."""
+    try:
+        import ctypes
+        h = uidoc.Application.MainWindowHandle
+        buf = ctypes.create_unicode_buffer(512)
+        ctypes.windll.user32.GetWindowTextW(h.ToInt64() if hasattr(h, "ToInt64") else h, buf, 512)
+        return buf.value or u""
+    except Exception:
+        return u""
+
+
+def activated_on(doc, uidoc, act, uvs):
+    """(sheet, viewport) when `act` is a viewport activated on its sheet, else None. Revit then lists the
+    activated view's window, not the sheet's, and reports it in sheet coordinates times the view's scale (not
+    model coordinates). The API has no flag for it: Revit's main window title names the sheet while one of its
+    viewports is activated (it names the view when the view is open on its own); failing that, the window
+    shows the title block (x scale) rather than the view's crop."""
+    sheet, vp = _sheet_of(doc, act)
+    aid = IO.eid(act.Id)
+    if sheet is None or IO.eid(sheet.Id) in uvs or aid not in uvs:
+        return None
+    title = _main_title(uidoc)                  # Revit's title names the sheet while a viewport is activated
+    if title:
+        return (sheet, vp) if u"Sheet: {0} - {1}".format(sheet.SheetNumber, sheet.Name) in title else None
+    try:
+        c = uvs[aid].GetZoomCorners()
+        win = (min(c[0].X, c[1].X), min(c[0].Y, c[1].Y), max(c[0].X, c[1].X), max(c[0].Y, c[1].Y))
+    except Exception:
+        return None
+    sc = float(act.Scale or 1)
+    from Autodesk.Revit.DB import BuiltInCategory, FilteredElementCollector
+    tb = FilteredElementCollector(doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).FirstElement()
+    bb = tb.get_BoundingBox(sheet) if tb is not None else None
+    if bb is not None:
+        paper = (bb.Min.X * sc, bb.Min.Y * sc, bb.Max.X * sc, bb.Max.Y * sc)
+    else:
+        ol = vp.GetBoxOutline()
+        paper = (ol.MinimumPoint.X * sc, ol.MinimumPoint.Y * sc, ol.MaximumPoint.X * sc, ol.MaximumPoint.Y * sc)
+    crop = IO.crop_box_rect(act)
+    crop = (crop[0][0], crop[0][1], crop[1][0], crop[1][1]) if crop else None
+    if crop is None:
+        return (sheet, vp) if _overlap(win, paper) > 0 else None
+    return (sheet, vp) if _overlap(win, paper) > _overlap(win, crop) else None
+
+
 def zoom_to(uidoc, view, box):
-    """Zoom Revit to a model box (x0, y0, x1, y1) of the view. On the sheet when the sheet showing it is the
-    active view, or its viewport is activated there (through the viewport); else in the view itself, opened when
-    it is not active. "sheet" or "view" where Revit zoomed; None lets the caller fall back to ShowElements."""
+    """Zoom Revit to a model box (x0, y0, x1, y1) of the view:
+    - the sheet showing it is the active view: on the sheet, through the viewport;
+    - a viewport of that sheet is activated (this view's or another's): in the activated window, whose
+      coordinates are sheet coordinates times the activated view's scale;
+    - else in the view itself, opened when it is not active.
+    "sheet" or "view" where Revit zoomed; None lets the caller fall back to ShowElements."""
     from Autodesk.Revit.DB import XYZ
     doc = uidoc.Document
     x0, y0, x1, y1 = box
     act = uidoc.ActiveView
     uvs = _ui_views(uidoc)
     vid = IO.eid(view.Id)
-    sheet, vp = _sheet_of(doc, view)
     aid = IO.eid(act.Id)
+    sheet, vp = _sheet_of(doc, view)
     if sheet is not None:
         sid = IO.eid(sheet.Id)
         pts = [IO.sheet_point(vp, view, (x, y)) for x in (x0, x1) for y in (y0, y1)]
@@ -280,16 +336,13 @@ def zoom_to(uidoc, view, box):
             b = XYZ(max(q.X for q in pts), max(q.Y for q in pts), 0)
             uvs[sid].ZoomAndCenterRectangle(a, b)
             return "sheet"
-        if aid != vid and aid in uvs and sid not in uvs:
-            # Another viewport of this sheet is activated: Revit lists the activated view's window (in its model
-            # space), not the sheet's. Through the sheet into that view, rather than leaving the activated viewport.
-            a_sheet, a_vp = _sheet_of(doc, act)
-            if a_sheet is not None and IO.eid(a_sheet.Id) == sid:
-                ms = [IO.from_sheet(a_vp, act, q) for q in pts]
-                lo = XYZ(min(q.X for q in ms), min(q.Y for q in ms), min(q.Z for q in ms))
-                hi = XYZ(max(q.X for q in ms), max(q.Y for q in ms), max(q.Z for q in ms))
-                uvs[aid].ZoomAndCenterRectangle(lo, hi)
-                return "sheet"
+        on = activated_on(doc, uidoc, act, uvs)
+        if on is not None and IO.eid(on[0].Id) == sid:      # a viewport of this sheet is activated
+            sc = float(act.Scale or 1)
+            a = XYZ(min(q.X for q in pts) * sc, min(q.Y for q in pts) * sc, 0)
+            b = XYZ(max(q.X for q in pts) * sc, max(q.Y for q in pts) * sc, 0)
+            uvs[aid].ZoomAndCenterRectangle(a, b)
+            return "sheet"
     if aid != vid:
         uidoc.ActiveView = view
         uvs = _ui_views(uidoc)
