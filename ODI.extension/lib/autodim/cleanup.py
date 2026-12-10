@@ -15,7 +15,7 @@ import System
 clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
-from System.Windows import Point
+from System.Windows import Point, FontWeights
 from System.Windows.Controls import ComboBoxItem, ListBoxItem, TextBlock, Canvas
 from System.Windows.Media import (BrushConverter, DoubleCollection, PathFigure, PathGeometry, PolyLineSegment,
                                   RotateTransform)
@@ -140,6 +140,22 @@ BODY = u"""
                                Text="Ctrl+click dimension strings on the preview (the first is the line the others join), then Align."/>
                     <Button x:Name="align_btn" Content="Align strings" Margin="0,4,0,0" IsEnabled="False"
                             ToolTip="Move the picked parallel strings onto the first one's line (one undo). Strings over the same stretch are refused."/>
+                    <TextBlock Style="{StaticResource Header}" Text="Room and door numbers"/>
+                    <ComboBox x:Name="num_mode" Margin="0,2"
+                              ToolTip="Along the street: the corridor takes the level's base number, rooms on the left of its walk odd, on the right even. Keep: rooms keep their numbers and the doors follow them."/>
+                    <StackPanel Orientation="Horizontal" Margin="0,4,0,2">
+                        <TextBlock Text="Level starts at:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                        <TextBox x:Name="num_base" Width="60"
+                                 ToolTip="The corridor's number on this level (level 1: 100, level 2: 200)."/>
+                    </StackPanel>
+                    <CheckBox x:Name="num_existing" Content="Existing doors too" IsChecked="False" Margin="0,2"
+                              ToolTip="Off: doors built before the view's phase keep their marks."/>
+                    <TextBlock x:Name="num_hint" Style="{StaticResource Hint}" TextWrapping="Wrap"/>
+                    <Button x:Name="num_btn" Content="Apply numbers" Margin="0,4,0,4" IsEnabled="False"
+                            ToolTip="Set the room numbers and door marks listed below (one undo)."/>
+                    <ListBox x:Name="num_list" MaxHeight="200" Background="{DynamicResource ControlBrush}"
+                             BorderBrush="{DynamicResource BorderBrush}" Foreground="{DynamicResource TextBrush}"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
                     <TextBlock Style="{StaticResource Header}" Text="Result"/>
                     <TextBlock x:Name="summary" Style="{StaticResource Hint}"/>
                     <TextBlock Style="{StaticResource Header}" Text="To fix - click one to see it in Revit"/>
@@ -388,14 +404,21 @@ def read_view(doc, view):
                     labels[("host", tg.eid)] = tg.label or _element_name(doc, tg.eid)
     except Exception:
         pass
-    return {"data": data, "labels": labels, "hosts": hosts, "missing": missing, "disc": disc, "tag_rules": rules}
+    nums = None
+    try:
+        from autodim import numbering_io as NIO
+        nums = NIO.read(doc, view)
+    except Exception:
+        nums = None
+    return {"data": data, "labels": labels, "hosts": hosts, "missing": missing, "disc": disc, "tag_rules": rules,
+            "numbers": nums}
 
 
 def _xaml():
     """The Auto Dimension window's resources (brushes, styles) with this window's body."""
     src = open(os.path.join(os.path.dirname(__file__), "assistant.xaml"), "rb").read().decode("utf-8")
     head = src[:src.index(u"</Window.Resources>") + len(u"</Window.Resources>")]
-    head = head.replace(u'Title="ODI Auto Dimension"', u'Title="ODI Clean Up Annotations"')
+    head = head.replace(u'Title="ODI Auto Dimension"', u'Title="ODI Manage Annotations"')
     head = head.replace(u'Width="1280"', u'Width="1100"').replace(u'Height="800"', u'Height="720"')
     return head + BODY
 
@@ -450,7 +473,19 @@ class CleanupWindow(forms.WPFWindow):
         self.refresh_btn.Click += self._refresh
         self.cancel_btn.Click += lambda s, e: self.Close()
         self.moves_list.SelectionChanged += self._on_list
+        self.PreviewKeyDown += self._on_key
+        self._nudge = None              # (key, (dx, dy)) pressed and not yet written
+        self._nudge_timer = None
         self.add_tags_btn.Click += self._add_tags
+        for label in (u"Number rooms along the street", u"Keep room numbers (doors follow)"):
+            self.num_mode.Items.Add(label)
+        self.num_mode.SelectedIndex = 0
+        self.num_base.Text = u"{0}".format(self.nums["base"]) if self.nums else u""
+        self.num_mode.SelectionChanged += self._num_changed
+        self.num_existing.Click += self._num_changed
+        self.num_base.LostFocus += self._num_changed
+        self.num_btn.Click += self._apply_numbers
+        self.num_list.SelectionChanged += self._on_num_list
         self.align_btn.Click += self._align
         self.multi = []                 # string ids Ctrl+clicked for Align, in order
         self.Closed += self._on_closed
@@ -474,6 +509,10 @@ class CleanupWindow(forms.WPFWindow):
         self.view = view
         self.data, self.labels, self.hosts = b["data"], b["labels"], b["hosts"]
         self.missing, self.disc, self.tag_rules = b["missing"], b["disc"], b["tag_rules"]
+        self.nums = b.get("numbers")
+        self.num_res = None
+        if hasattr(self, "num_base"):
+            self.num_base.Text = u"{0}".format(self.nums["base"]) if self.nums else u""
         self._mark_fixed(self.data)
         self.multi = [i for i in getattr(self, "multi", []) if any(st.id == i for st in self.data["strings"])]
 
@@ -575,6 +614,83 @@ class CleanupWindow(forms.WPFWindow):
                                  else u"Nothing to move.")
         self.apply_btn.IsEnabled = n > 0 and not self.busy
         self._fill_moves()
+        self._compute_numbers()
+
+    # ---------------------------------------------------------------- room and door numbers
+    def _num_changed(self, sender, e):
+        self._compute_numbers()
+        self._draw()
+
+    def _compute_numbers(self):
+        """numbering.plan for the view's level; fills the list (room -> number, door -> mark)."""
+        from autodim import numbering_io as NIO
+        self.num_list.Items.Clear()
+        self.num_res = None
+        n = self.nums
+        if not n or not n["rooms"]:
+            self.num_hint.Text = (u"Plans only: the rooms of the view's level, in its phase." if not n
+                                  else u"No rooms on {0} in this phase.".format(n["level"]))
+            self.num_btn.IsEnabled = False
+            return
+        try:
+            base = int(self.num_base.Text.strip())
+        except Exception:
+            base = n["base"]
+            self.num_base.Text = u"{0}".format(base)
+        r = NIO.plan(n, renumber_rooms=self.num_mode.SelectedIndex == 0,
+                     existing_doors=bool(self.num_existing.IsChecked), base=base)
+        self.num_res = r
+        rm = dict((x.id, x) for x in n["rooms"])
+        dr = dict((x.id, x) for x in n["doors"])
+        rows = []
+        for i in sorted(r["rooms"], key=lambda i: int(r["rooms"][i]) if r["rooms"][i].isdigit() else 0):
+            rows.append((("room", i), u"Room {0} {1}  \u2192  {2}".format(rm[i].number, rm[i].name, r["rooms"][i])))
+        for i in sorted(r["doors"], key=lambda i: r["doors"][i]):
+            rows.append((("door", i), u"Door {0}  \u2192  {1}".format(dr[i].mark or u"(no mark)", r["doors"][i])))
+        for i, m in r["clash"]:
+            rows.append((("door", i), u"Clash: {0} is already another door's mark".format(m)))
+        for i, why in r["skipped"]:
+            rows.append(((("room" if i in rm else "door"), i), u"Left as is ({0}): {1}".format(
+                why, n["labels"].get(i, u""))))
+        for key, text in rows:
+            it = ListBoxItem()
+            it.Content = text
+            it.Tag = key
+            self.num_list.Items.Add(it)
+        st = [rm[i].name for i in r["street"]]
+        kept = sum(1 for d in n["doors"] if not d.new and d.id not in r["doors"] and d.id in r["owner"])
+        self.num_hint.Text = (u"{0}, phase {1}. Street: {2}. {3} room(s) and {4} door(s) to change{5}.".format(
+            n["level"], n["phase"], u", ".join(st) or u"none (no doors between rooms)", len(r["rooms"]),
+            len(r["doors"]), u"; {0} existing door(s) keep their marks".format(kept) if kept else u""))
+        self.num_btn.IsEnabled = bool(r["rooms"] or r["doors"]) and not self.busy
+
+    def _on_num_list(self, sender, e):
+        it = self.num_list.SelectedItem
+        if it is not None and it.Tag is not None:
+            self._go_to(it.Tag, from_list=True)
+
+    def _apply_numbers(self, sender, e):
+        from autodim import numbering_io as NIO
+        res = self.num_res
+        if not res or not (res["rooms"] or res["doors"]):
+            return
+
+        def work(uidoc):
+            doc = self._same_doc(uidoc)
+            out = NIO.write(doc, res)
+            view = doc.GetElement(self.view_id)
+            return out, view, read_view(doc, view)
+
+        def done(out):
+            (nr, nd, failed), view, b = out
+            self._take(view, b)
+            self.picked = None
+            self._compute()
+            self._compute_numbers()
+            self._draw()
+            self.status_text.Text = (u"Numbered {0} room(s) and {1} door(s) (Ctrl+Z in Revit undoes it).{2}".format(
+                nr, nd, u" Revit refused {0}.".format(len(failed)) if failed else u""))
+        self._in_revit(u"Numbering in Revit...", work, done)
 
     def _fill_moves(self):
         """The moves list: what moves, then what has no clear spot (worth a look)."""
@@ -714,6 +830,22 @@ class CleanupWindow(forms.WPFWindow):
             Canvas.SetTop(tb, p.Y + max(lead, 0))
         self.world.Children.Add(tb)
 
+    def _label(self, pt, text, color, size, tip=None):
+        """A short label centred on a model point (numbers)."""
+        if not text:
+            return
+        tb = TextBlock()
+        tb.Text = text
+        tb.FontSize = size
+        tb.FontWeight = FontWeights.SemiBold
+        tb.Foreground = _brush(color)
+        if tip:
+            tb.ToolTip = tip
+        q = self._p(pt[0], pt[1])
+        Canvas.SetLeft(tb, q.X - 0.3 * size * len(text))
+        Canvas.SetTop(tb, q.Y - 0.65 * size)
+        self.world.Children.Add(tb)
+
     def _after_box(self, a):
         mv = self.res["annots"].get(a.id) if self.res else None
         b = a.box
@@ -797,6 +929,18 @@ class CleanupWindow(forms.WPFWindow):
                 else:
                     tb = t.box()
                 self._text(tb, self.labels.get(("raw", t.key), u""), c["label"])
+        # room and door numbers after (numbering)
+        nr = self.num_res
+        if nr and self.nums:
+            for x in self.nums["rooms"]:
+                v = nr["numbers"].get(x.id, x.number)
+                col = c["line_new"] if x.id in nr["rooms"] else c["label"]
+                self._label(x.c, v, col, 13, u"Room {0} {1}".format(x.number, x.name))
+            for d in self.nums["doors"]:
+                if d.id in nr["doors"]:
+                    self._label(d.pt, nr["doors"][d.id], c["ann_new"], 10, u"Door " + (d.mark or u"(no mark)"))
+                elif d.id in nr["owner"]:
+                    self._label(d.pt, d.mark, c["ann_old"], 9, u"Door " + (d.mark or u"(no mark)"))
         # elements that still need a tag
         for k, m in enumerate(self.missing):
             q = self._p(*m["pt"])
@@ -935,6 +1079,55 @@ class CleanupWindow(forms.WPFWindow):
             if ("texts", st.id) in self.fixed:
                 st.texts_fixed = True
 
+    # ---------------------------------------------------------------- nudge with the arrow keys
+    NUDGE_IN, NUDGE_BIG_IN = 1.0 / 16.0, 0.25          # on paper; Shift: the big step
+
+    def _on_key(self, sender, e):
+        """Arrow keys nudge the picked dimension string, dimension text, tag or note (1/16 in on paper, Shift
+        1/4 in). Presses add up and go to Revit once they stop, as one undo."""
+        from System.Windows.Input import Key, Keyboard, ModifierKeys
+        from System.Windows.Controls import ComboBox, TextBox
+        steps = {Key.Left: (-1, 0), Key.Right: (1, 0), Key.Up: (0, 1), Key.Down: (0, -1)}
+        if e.Key not in steps or self.picked is None or self.picked[0] not in ("annot", "string", "text"):
+            return
+        if isinstance(Keyboard.FocusedElement, (ComboBox, TextBox)):
+            return
+        e.Handled = True
+        big = (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift
+        step = (self.NUDGE_BIG_IN if big else self.NUDGE_IN) / 12.0 * self.view.Scale
+        dx, dy = steps[e.Key]
+        key = self.picked
+        if self._nudge is not None and self._nudge[0] != key:
+            self._flush_nudge()
+        off = self._nudge[1] if self._nudge else (0.0, 0.0)
+        self._nudge = (key, (off[0] + dx * step, off[1] + dy * step))
+        o = self._nudge[1]
+        self.status_text.Text = u"Nudge {0}: {1:+.3f} in across, {2:+.3f} in up on paper (goes to Revit when you "             u"stop).".format(self.labels.get(key, u""), o[0] / self.view.Scale * 12.0, o[1] / self.view.Scale * 12.0)
+        if self._nudge_timer is None:
+            from System.Windows.Threading import DispatcherTimer
+            from System import TimeSpan
+            self._nudge_timer = DispatcherTimer()
+            self._nudge_timer.Interval = TimeSpan.FromMilliseconds(600)
+            self._nudge_timer.Tick += self._on_nudge_tick
+        self._nudge_timer.Stop()
+        self._nudge_timer.Start()
+
+    def _on_nudge_tick(self, sender, e):
+        self._flush_nudge()
+
+    def _flush_nudge(self):
+        if self._nudge_timer is not None:
+            self._nudge_timer.Stop()
+        if self._nudge is None:
+            return
+        if self.busy:                                   # Revit is still on the last one: shortly
+            self._nudge_timer.Start()
+            return
+        key, off = self._nudge
+        self._nudge = None
+        if abs(off[0]) + abs(off[1]) > 1e-9:
+            self._drop(key, off)
+
     def _drop(self, key, off):
         """Move the dragged item in Revit: from where the preview shows it (after Clean Up's plan) by the drag."""
         r, data = self.res, self.data
@@ -1002,6 +1195,12 @@ class CleanupWindow(forms.WPFWindow):
                 return None, None
             return (min(q[0] for q in pts), min(q[1] for q in pts), max(q[0] for q in pts),
                     max(q[1] for q in pts)), None
+        if kind == "door":
+            d = [x for x in ((self.nums or {}).get("doors") or []) if x.id == key[1]]
+            if not d:
+                return None, None
+            q, h = d[0].pt, max(d[0].width, 3.0) / 2.0 + 1.0
+            return (q[0] - h, q[1] - h, q[0] + h, q[1] + h), None
         if kind == "missing":
             m = self.missing[key[1]]
             if m.get("box"):
@@ -1034,7 +1233,7 @@ class CleanupWindow(forms.WPFWindow):
         dimension text's dimension, an untagged element."""
         if key[0] == "missing":
             return [self.missing[key[1]]["eid"]]
-        if key[0] == "room":
+        if key[0] in ("room", "door"):
             return [key[1]]
         if key[0] == "text":
             return [key[1][0]]
@@ -1118,7 +1317,9 @@ class CleanupWindow(forms.WPFWindow):
         def done(out):
             on_sheet, picked = out
             self._done_status(u"Zoomed to " + name + (u" on the sheet" if on_sheet else u"") +
-                              (u" (selected in Revit)." if picked else u"."))
+                              (u" (selected in Revit)." if picked else u".") +
+                              (u" Arrow keys nudge it (Shift: bigger steps)." if key[0] in ("annot", "string", "text")
+                               else u""))
         self._in_revit(u"Zooming to it in Revit...", work, done)
 
     def _done_status(self, text):

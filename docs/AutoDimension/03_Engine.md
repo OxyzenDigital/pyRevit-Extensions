@@ -579,3 +579,40 @@ everything must be dimensioned in it. For a drawing that must carry it all, *Cop
 tags here* copies those dimensions, and those views' tags of anything this view shows that is not tagged here
 yet, into the view (Revit's view-to-view copy, one undo; `check.copy_from_views`); Clean Up then spaces them.
 
+### 16.3 Phase, spacing and nudge (2026-12-10)
+
+Everything follows the view's phase: only its rooms; existing walls drawn grey (references still), demolished
+left out; only elements new in the view's phase are required, set out or tagged (`revit_io.is_new`,
+`room_in_phase`, `tags_io.targets`). Discipline hints in view names match at the start of a word only
+("CONSTRUCTION" is not structural).
+
+Clean Up spaces strings in two passes: `tidy.respace` stacks strings that face the same way outward from what
+they measure; `tidy.separate` then pushes apart any parallel strings over a common stretch still closer than the
+spacing - strings facing each other or with an unknown side - half each, or all of it on the one not pinned.
+Strings end to end on one line stay. For the last touch, the arrow keys nudge the picked string, dimension
+text, tag or note by 1/16 in on paper (Shift: 1/4 in); presses add up and go to Revit once they stop, as one
+undo, and Clean Up leaves the item there.
+
+## 17. Manage Annotations: room and door numbers
+
+Clean Up Annotations is now **Manage Annotations**: the same window, plus room and door numbers for a plan's
+level (`numbering.py` pure, `numbering_io.py` Revit).
+
+- **Street.** The corridor is the street: a room named corridor / hall / hallway / aisle / circulation /
+  passage / gallery / concourse (at the start of a word), else the room most rooms open off.
+- **Base.** The level's base number: the first number in its name (LEVEL 01 -> 100, L2 -> 200), else its
+  place among levels with rooms. Editable in the window. The street takes the base number.
+- **Left odd, right even.** The walk starts at the street's entrance (its widest outside door) and runs along
+  its long side. A room opening off it on the left takes the next odd number (101, 103...), on the right the
+  next even one (102, 104...), in the order the doors come along the walk. A room reached only through another
+  follows it on the same side. Rooms no door reaches come last, in reading order.
+- **Keep room numbers** instead: rooms are left as they are and the doors follow them (syncing marks after a
+  room is renumbered by hand).
+- **Doors.** A door belongs to the room it leads into from the street side (an outside door to its one room).
+  The room's main door - the one it is entered by, widest first - takes A (101A), the others B, C... by
+  distance from it (no I or O). Doors with no room are left alone; doors built before the view's phase keep
+  their marks unless "Existing doors too" is on. Mark and Number vary per group copy, so doors and rooms in
+  groups are numbered too.
+- **Write.** One undo, two passes (temporary values first), so numbers that swap never clash; a mark another
+  door already has is listed as a clash before Apply.
+

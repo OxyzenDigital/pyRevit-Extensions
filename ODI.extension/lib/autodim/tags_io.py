@@ -167,8 +167,14 @@ def targets(doc, view, rule, tagged, z0, region=None):
         b = _bic(cname)
         if b is None:
             continue
+        vphase = IO.view_phase_id(view)
         for e in FilteredElementCollector(doc, view.Id).OfCategory(b).WhereElementIsNotElementType():
             i = IO.eid(e.Id)
+            if rule.room_tag:
+                if not IO.room_in_phase(e, vphase):
+                    continue                    # another phase's room
+            elif not IO.is_new(e, view):
+                continue                        # existing to remain / demolished: the view's phase does not tag it
             if rule.room_tag:
                 try:
                     if e.Area <= 0 or e.Location is None:

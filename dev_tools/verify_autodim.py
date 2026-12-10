@@ -1111,5 +1111,64 @@ check(R.detect_discipline("Architectural", u"", u"SELECTIVE DEMO PLAN")[0] == R.
 check(R.detect_discipline("Coordination", u"", u"* Work - Level 01 Power")[0] == R.ELEC, "a Power view is electrical")
 check(R.detect_discipline("Architectural", u"", u"FLOOR PLAN - P-101")[0] == R.PLUMB, "a P- sheet prefix is plumbing")
 
+# Clean Up: strings facing each other / unknown side, too close, pushed apart
+fa = TD.Str("fa", (1.0, 0.0), 1.0, 0.0, 20.0, side=1)      # elements above
+fb = TD.Str("fb", (1.0, 0.0), 1.05, 2.0, 18.0, side=-1)    # elements below, 0.05' away
+fc = TD.Str("fc", (1.0, 0.0), 1.0, 20.0, 30.0, side=0)     # end to end with fa on the same line: stays
+fd = TD.Str("fd", (1.0, 0.0), 3.0, 0.0, 10.0, side=0)      # unknown side, far: stays
+sh = TD.separate([fa, fb, fc, fd], TD.respace([fa, fb, fc, fd], 0.5), 0.5)
+ka, kb = fa.pos + sh.get("fa", 0.0), fb.pos + sh.get("fb", 0.0)
+check(abs(abs(kb - ka) - 0.5) < 1e-6 and abs(sh.get("fa", 0) + 0.225) < 1e-6 and abs(sh.get("fb", 0) - 0.225) < 1e-6,
+      "facing strings too close: pushed apart, half each")
+check("fc" not in sh and "fd" not in sh, "strings end to end, or far apart, stay")
+fp = TD.Str("fp", (1.0, 0.0), 1.0, 0.0, 20.0, side=1, movable=False)
+fq = TD.Str("fq", (1.0, 0.0), 1.1, 0.0, 20.0, side=0)
+sh2 = TD.separate([fp, fq], {}, 0.5)
+check("fp" not in sh2 and abs(sh2.get("fq", 0) - 0.4) < 1e-6, "a pinned string stays; the other takes all of it")
+
+# Manage Annotations: room and door numbers along the street
+from autodim import numbering as NB
+check(NB.level_base(u"LEVEL 01") == 100 and NB.level_base(u"L2") == 200 and NB.level_base(u"Ground", 1) == 100,
+      "level base number from the level name (ground floor = level 1)")
+check(NB.is_street(u"CORRIDOR") and NB.is_street(u"MAIN HALL") and not NB.is_street(u"HALLOWEEN STORE")
+      and not NB.is_street(u"SHALL"), "corridors found by name, at the start of a word")
+check([NB.letter(k) for k in (0, 1, 7, 8, 23, 24)] == [u"A", u"B", u"H", u"J", u"Z", u"AA"], "door letters skip I and O")
+# corridor west-east 0..60 x 0..6, entrance at the west end; rooms north (left walking east) and south
+cor = NB.Rm(1, u"7", u"CORRIDOR", 360, (30, 3), (0, 0, 60, 6))
+n1 = NB.Rm(2, u"x", u"OFFICE", 200, (10, 16), (0, 6, 20, 26))
+n2 = NB.Rm(3, u"x", u"OFFICE", 200, (30, 16), (20, 6, 40, 26))
+s1 = NB.Rm(4, u"x", u"STORE", 200, (10, -10), (0, -20, 20, 0))
+s2 = NB.Rm(5, u"x", u"STORE", 200, (45, -10), (30, -20, 60, 0))
+cl = NB.Rm(6, u"x", u"CLOSET", 40, (45, -25), (40, -30, 50, -20))     # through s2 only
+far = NB.Rm(7, u"x", u"SHED", 40, (100, 100), (95, 95, 105, 105))     # no door to it
+doors = [NB.Dr(10, u"", (0, 3), (None, 1), 3.0),               # entrance
+         NB.Dr(11, u"", (10, 6), (2, 1), 3.0),
+         NB.Dr(12, u"", (30, 6), (1, 3), 3.0),
+         NB.Dr(13, u"", (10, 0), (1, 4), 3.0),
+         NB.Dr(14, u"", (45, 0), (1, 5), 3.0),
+         NB.Dr(15, u"", (45, -20), (5, 6), 2.5),
+         NB.Dr(16, u"", (20, 16), (2, 3), 2.5),                # between two offices
+         NB.Dr(17, u"", (55, -20), (None, 5), 3.0),            # s2 to outside
+         NB.Dr(18, u"OLD", (35, 6), (1, 3), 3.0, new=False),   # existing: keeps its mark
+         NB.Dr(19, u"", (200, 200), (None, None), 3.0)]        # no room: left alone
+res = NB.plan([cor, n1, n2, s1, s2, cl, far], doors, 100)
+nb = res["numbers"]
+check(nb[1] == u"100" and nb[2] == u"101" and nb[3] == u"103" and nb[4] == u"102" and nb[5] == u"104"
+      and nb[6] == u"106", "corridor 100; left rooms odd, right even, in walking order; a room through another follows it")
+check(nb[7] == u"105", "a room no door reaches comes after, on its side")
+dm = res["doors"]
+check(dm.get(10) == u"100A" and dm.get(11) == u"101A" and dm.get(12) == u"103A" and dm.get(14) == u"104A"
+      and dm.get(17) == u"104B" and dm.get(15) == u"106A", "main door A, the room's other doors B, C...")
+check(dm.get(16) in (u"101B", u"103B"), "a door between two rooms off the street goes to one of them")
+check(18 not in dm and 19 not in dm, "existing doors keep their marks; doors with no room are left alone")
+res2 = NB.plan([cor, n1, n2, s1, s2, cl, far], doors, 100, existing_doors=True)
+check(res2["doors"].get(18) == u"103B" or res2["doors"].get(18) == u"103C", "existing doors too, when asked")
+keep = NB.plan([NB.Rm(1, u"200", u"CORRIDOR", 360, (30, 3), (0, 0, 60, 6)),
+                NB.Rm(2, u"215", u"OFFICE", 200, (10, 16), (0, 6, 20, 26))], doors[:2], 200, renumber_rooms=False)
+check(keep["rooms"] == {} and keep["doors"] == {10: u"200A", 11: u"215A"}, "rooms kept: doors follow their numbers")
+grp = NB.plan([cor, NB.Rm(2, u"x", u"OFFICE", 200, (10, 16), (0, 6, 20, 26), movable=False)], doors[:2], 100)
+check(2 not in grp["rooms"] and grp["doors"].get(11) == u"xA" and (2, u"in a group") in grp["skipped"],
+      "a room in a group keeps its number; its doors follow it")
+
 print("{0} failure(s)".format(len(FAILS)))
 sys.exit(1 if FAILS else 0)

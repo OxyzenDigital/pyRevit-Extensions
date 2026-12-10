@@ -1,5 +1,0 @@
-title: "Clean Up\nAnnotations"
-tooltip: "Makes the active view's dimensions, tags and text notes legible: parallel dimension strings over the same stretch are stacked a set distance apart on paper (out from what they measure), dimension text is moved clear of other text and lines (and of walls and fixtures where there is room), and tags and notes sitting on a dimension or each other go to the nearest clear spot, with a leader if they move far. A preview shows every move first; Apply is one undo. Pinned elements never move. With elements selected, it can move only those. Logic lives in lib/autodim/tidy.py."
-author: Oxyzen Digital Inc
-context: doc-project
-highlight: new

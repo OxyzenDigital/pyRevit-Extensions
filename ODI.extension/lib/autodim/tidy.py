@@ -105,6 +105,57 @@ def respace(strings, spacing, tol=1e-4):
     return shift
 
 
+def separate(strings, shift, spacing, can_move=None, tol=1e-4, rounds=12):
+    """After respace: parallel strings over a common stretch (not just touching end to end) still closer than
+    `spacing` - strings facing each other (their elements on opposite sides) or with an unknown side - are pushed
+    apart, half each, or all of it on the one that may move. Updates and returns `shift` ({id: shift along s.n})."""
+    can_move = can_move or (lambda s: s.movable)
+    groups = []
+    for s in strings:
+        for g in groups:
+            if _same_dir(g[0].u, s.u):
+                g.append(s)
+                break
+        else:
+            groups.append([s])
+    for g in groups:
+        c = _canon(g[0].u)
+        n = (-c[1], c[0])
+        sn = dict((s.id, 1 if (s.n[0] * n[0] + s.n[1] * n[1]) > 0 else -1) for s in g)
+        ext = {}
+        for s in g:
+            su = 1 if (s.u[0] * c[0] + s.u[1] * c[1]) > 0 else -1
+            ext[s.id] = (s.a, s.b) if su > 0 else (-s.b, -s.a)
+        for _r in range(rounds):
+            changed = False
+            k = dict((s.id, (s.pos + shift.get(s.id, 0.0)) * sn[s.id]) for s in g)
+            order = sorted(g, key=lambda s: k[s.id])
+            for i, lo in enumerate(order):
+                for hi in order[i + 1:]:
+                    gap = k[hi.id] - k[lo.id]
+                    if gap >= spacing - tol:
+                        break                   # sorted: the rest are farther
+                    e1, e2 = ext[lo.id], ext[hi.id]
+                    if min(e1[1], e2[1]) - max(e1[0], e2[0]) <= tol:
+                        continue                # end to end or apart along the line
+                    need = spacing - gap
+                    m_lo, m_hi = can_move(lo), can_move(hi)
+                    if not (m_lo or m_hi):
+                        continue
+                    d_lo = need / 2.0 if (m_lo and m_hi) else (need if m_lo else 0.0)
+                    d_hi = need - d_lo
+                    if d_lo:
+                        shift[lo.id] = shift.get(lo.id, 0.0) - d_lo * sn[lo.id]
+                        k[lo.id] -= d_lo
+                    if d_hi:
+                        shift[hi.id] = shift.get(hi.id, 0.0) + d_hi * sn[hi.id]
+                        k[hi.id] += d_hi
+                    changed = True
+            if not changed:
+                break
+    return shift
+
+
 def _shifted(t, d):
     """A copy of text t moved by d (dx, dy)."""
     t2 = TF.Text(t.key, (t.c[0] + d[0], t.c[1] + d[1]), t.u, t.side, t.w, t.h, t.off, t.seg, t.end, t.owner,
@@ -171,6 +222,8 @@ def plan(strings, annots, soft=(), spacing=0.0, gap=0.0, step=0.0, reach=0.0, so
     # 1. strings apart
     shift = respace([s for s in strings], spacing) if (do_space and spacing > 0) else {}
     shift = dict((i, v) for i, v in shift.items() if may(i))
+    if do_space and spacing > 0:            # facing / unknown-side strings still too close: apart
+        shift = separate(strings, shift, spacing, lambda s: s.movable and may(s.id))
     pos = {}
     for s in strings:
         k = shift.get(s.id, 0.0)
