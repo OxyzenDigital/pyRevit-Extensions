@@ -786,7 +786,12 @@ def _note_box(note, scale):
     try:
         h = note.TextNoteType.get_Parameter(BuiltInParameter.TEXT_SIZE).AsDouble() * scale
         w = note.Width * scale
-        lines = max(1, len([x for x in (note.Text or u"").splitlines() if x.strip()]))
+        try:
+            factor = note.TextNoteType.get_Parameter(BuiltInParameter.TEXT_WIDTH_SCALE).AsDouble() or 1.0
+        except Exception:
+            factor = 1.0
+        from autodim import textfit as TF
+        lines = TF.wrapped_lines(note.Text or u"", w, h, factor)
         c, b, up = note.Coord, note.BaseDirection, note.UpDirection
         al = note.HorizontalAlignment
         x0 = 0.0 if al == HorizontalTextAlignment.Left else (-w / 2.0 if al == HorizontalTextAlignment.Center else -w)

@@ -40,11 +40,13 @@ COLORS = {
     False: {"model": "#D1D5DB", "line_old": "#A3A3A3", "line_new": "#2563EB", "text_ok": "#16A34A",
             "text_bad": "#DC2626", "text_model": "#D97706", "ann_old": "#A3A3A3", "ann_new": "#C026D3",
             "arrow": "#C026D3", "room": "#E5E7EB", "host": "#0EA5E9", "link": "#0EA5E9", "missing": "#DC2626",
-            "label": "#111827", "room_fill": "#1460A5FA", "room_pick": "#3360A5FA"},
+            "label": "#111827", "room_fill": "#1460A5FA", "room_pick": "#3360A5FA",
+            "mark": "#EA580C", "mark_fill": "#22EA580C"},
     True: {"model": "#4B5563", "line_old": "#737373", "line_new": "#60A5FA", "text_ok": "#4ADE80",
            "text_bad": "#F87171", "text_model": "#FBBF24", "ann_old": "#737373", "ann_new": "#E879F9",
            "arrow": "#E879F9", "room": "#374151", "host": "#38BDF8", "link": "#38BDF8", "missing": "#F87171",
-           "label": "#F3F4F6", "room_fill": "#1A60A5FA", "room_pick": "#4060A5FA"},
+           "label": "#F3F4F6", "room_fill": "#1A60A5FA", "room_pick": "#4060A5FA",
+           "mark": "#FB923C", "mark_fill": "#33FB923C"},
 }
 SPACINGS = ((u'1/4"', 0.25), (u'3/8"', 0.375), (u'1/2"', 0.5))
 ENVVAR_KEY = "ODI_CLEANUP_ANNOTATIONS"
@@ -738,7 +740,8 @@ class CleanupWindow(forms.WPFWindow):
                           ("line_new", u"Dimension line after"), ("text_ok", u"Dimension text after"),
                           ("text_model", u"Text on a wall or fixture"), ("text_bad", u"No clear spot"),
                           ("ann_new", u"Tag or note after"), ("host", u"Element a tag is on (line to its tag)"),
-                          ("missing", u"Needs a tag (tag rules)")):
+                          ("missing", u"Needs a tag (tag rules)"),
+                          ("mark", u"Section / elevation marker (fixed)")):
             tb = TextBlock()
             tb.Text = u"■  " + text
             tb.Foreground = _brush(c[key])
@@ -867,6 +870,10 @@ class CleanupWindow(forms.WPFWindow):
         for b in self.data["soft"]:
             if bb is None or TF.overlap(b, (bb[0], bb[1], bb[2], bb[3])):
                 self._box(b, c["model"], 0.6)
+        for b, k in self.data.get("marks") or ():          # section / elevation markers: fixed
+            self._box(b, c["mark"], 1.4 if k == "head" else 0.8, dash=k == "line",
+                      fill=c["mark_fill"] if k == "head" else None,
+                      tip=u"Section / elevation marker: nothing goes on it")
         r = self.res
         stuck, on_model = set(r["stuck"]), set(r["on_model"])
         for s in self.data["strings"]:

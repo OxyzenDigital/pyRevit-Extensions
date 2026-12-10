@@ -616,3 +616,14 @@ level (`numbering.py` pure, `numbering_io.py` Revit).
 - **Write.** One undo, two passes (temporary values first), so numbers that swap never clash; a mark another
   door already has is listed as a clash before Apply.
 
+### 17.1 Markers, wrapped notes and room between annotations
+
+- **Markers** (`tidy_io.markers`). Elevation markers and each end of a section line (its head and tail) are
+  "heads": no tag, note or dimension text sits on one, and a dimension string running through one moves
+  outward off it (`tidy.off_marks`), then strings are spaced apart again. Section lines and callout outlines are
+  "lines": text and tags step off them only when a clear spot is within 3/16 in, like walls. Markers never move.
+- **Text notes** are measured with their wrapped lines (`textfit.wrapped_lines`: words wrapped at the note's
+  width, by a per-character width estimate and the type's width factor), not one line per paragraph.
+- **Between annotations** tags and notes keep 3/32 in on paper (`annot_gap_in`); walls keep the placer's own
+  1/32 in, so wall tags stay against their wall.
+

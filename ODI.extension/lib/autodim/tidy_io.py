@@ -11,7 +11,7 @@ from autodim import tidy as TD
 
 # paper inches; turned into model feet by the view scale
 DEFAULTS = {"spacing_in": 0.375, "gap_in": 1.0 / 16, "step_in": 1.0 / 16, "reach_in": 1.0,
-            "soft_reach_in": 3.0 / 16, "leader_in": 0.375}
+            "soft_reach_in": 3.0 / 16, "leader_in": 0.375, "annot_gap_in": 3.0 / 32}
 TAG_CATS = ("OST_RoomTags", "OST_AreaTags", "OST_MEPSpaceTags", "OST_GenericAnnotation", "OST_KeynoteTags")
 
 
@@ -42,6 +42,49 @@ def _side(doc, view, d, n, pos, h):
         if abs(k) > h:
             vote += 1.0 if k > 0 else -1.0
     return 1 if vote > 0 else (-1 if vote < 0 else 0)
+
+
+def markers(doc, view):
+    """[(box, kind)] of the view's section, elevation and callout markers, in the view's 2D: "head" for an
+    elevation marker and each end of a section (its head and tail symbols), "line" for a section's line and a
+    callout's outline. Nothing is placed on them; a dimension string through a head moves off it."""
+    from Autodesk.Revit.DB import BuiltInCategory as BIC
+    out = []
+    fr = IO.view_frame(view)
+    scale = float(view.Scale or 1)
+    thin = 1.0 / 64 / 12.0 * scale             # half the width a line is given
+    for e in FilteredElementCollector(doc, view.Id).OfCategory(BIC.OST_Elev).WhereElementIsNotElementType():
+        try:
+            bb = e.get_BoundingBox(view)
+        except Exception:
+            bb = None
+        if bb is not None:
+            out.append((IO.box2d(fr, bb), "head"))
+    for e in FilteredElementCollector(doc, view.Id).OfCategory(BIC.OST_Viewers).WhereElementIsNotElementType():
+        try:
+            bb = e.get_BoundingBox(view)
+        except Exception:
+            bb = None
+        if bb is None:
+            continue
+        b = IO.box2d(fr, bb)
+        w, h = b[2] - b[0], b[3] - b[1]
+        lo, hi = min(w, h), max(w, h)
+        if lo <= 0:
+            continue
+        if hi > 3 * lo and lo * 12.0 / scale < 1.5:     # a section: a line with a symbol at each end
+            if w >= h:
+                cy = (b[1] + b[3]) / 2.0
+                out += [((b[0], b[1], b[0] + lo, b[3]), "head"), ((b[2] - lo, b[1], b[2], b[3]), "head"),
+                        ((b[0] + lo, cy - thin, b[2] - lo, cy + thin), "line")]
+            else:
+                cx = (b[0] + b[2]) / 2.0
+                out += [((b[0], b[1], b[2], b[1] + lo), "head"), ((b[0], b[3] - lo, b[2], b[3]), "head"),
+                        ((cx - thin, b[1] + lo, cx + thin, b[3] - lo), "line")]
+        else:                                           # a callout (or an elevation's extent): its outline
+            out += [((b[0], b[1] - thin, b[2], b[1] + thin), "line"), ((b[0], b[3] - thin, b[2], b[3] + thin), "line"),
+                    ((b[0] - thin, b[1], b[0] + thin, b[3]), "line"), ((b[2] - thin, b[1], b[2] + thin, b[3]), "line")]
+    return out
 
 
 def _tag_box(doc, view, tag):
@@ -143,7 +186,12 @@ def read(doc, view, selection=None):
     only = None
     if selection:
         only = set(selection)
+    try:
+        marks = markers(doc, view)
+    except Exception:
+        marks = []
     data = {"strings": strings, "annots": annots, "soft": IO.model_obstacles(doc, view), "scale": scale,
+            "marks": marks,
             "dims": dims, "tags": tags, "frames": frames, "only": only}
     try:
         from autodim import place_io as PIO
@@ -162,10 +210,11 @@ def plan(data, opts=None):
     res = TD.plan(strings, data["annots"], data["soft"], spacing=_ft(o["spacing_in"], sc),
                   gap=_ft(o["gap_in"], sc), step=_ft(o["step_in"], sc), reach=_ft(o["reach_in"], sc),
                   soft_reach=_ft(o["soft_reach_in"], sc), do_space=o.get("space", True),
-                  do_text=o.get("text", True), do_annots=o.get("annots", True), only=data.get("only"))
+                  do_text=o.get("text", True), do_annots=o.get("annots", True), only=data.get("only"),
+                  marks=data.get("marks", ()), annot_gap=_ft(o["annot_gap_in"], sc))
     if o.get("annots", True) and o.get("place", True) and data.get("place"):
         from autodim import place_io as PIO
-        PIO.replan(data, res)           # tags: near their element, in its room (placer)
+        PIO.replan(data, res, gap_in=o["annot_gap_in"])     # tags: near their element, in its room (placer)
     return res
 
 

@@ -256,7 +256,7 @@ def read_tags(doc, view, data):
     data["region"] = TGI.visible_region(view)
 
 
-def replan(data, res):
+def replan(data, res, gap_in=None):
     """Clean Up's tags through placer: each movable tag (and its TYP. note) gets a spot near its element, in its
     room, clear of dimension text, notes and other tags, or keeps the one it has when that is allowed and nearly
     as good. Updates res["annots"] (moves) and sets res["leader"], res["hand"]."""
@@ -289,6 +289,10 @@ def replan(data, res):
     if region is not None:
         m = R.paper_to_model(1.0 / 16, sc)
         region = (region[0] + m, region[1] + m, region[2] - m, region[3] - m)
+    hard += [b for b, k in data.get("marks", ()) if k == "head"]   # section / elevation heads: never under a tag
+    extra = R.paper_to_model(gap_in - PL.DEFAULTS["gap_in"], sc) if gap_in and gap_in > PL.DEFAULTS["gap_in"] else 0.0
+    if extra > 0:       # tags, notes, dimension text and markers: gap_in apart; walls keep the placer's own gap
+        hard = [(b[0] - extra, b[1] - extra, b[2] + extra, b[3] + extra) for b in hard]
     hard += data.get("walls", [])
     pz = PL.Placer(sc, region, hard, data["ink"], data["kinds"], None, lines)
     loops = data["loops"]

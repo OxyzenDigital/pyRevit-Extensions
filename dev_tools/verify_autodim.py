@@ -1170,5 +1170,27 @@ grp = NB.plan([cor, NB.Rm(2, u"x", u"OFFICE", 200, (10, 16), (0, 6, 20, 26), mov
 check(2 not in grp["rooms"] and grp["doors"].get(11) == u"xA" and (2, u"in a group") in grp["skipped"],
       "a room in a group keeps its number; its doors follow it")
 
+# Clean Up: section / elevation markers, wrapped notes, room between tags
+from autodim import textfit as TF2
+check(TF2.wrapped_lines(u"ELECTRICAL PANEL", 2.39, 0.25) == 2 and TF2.wrapped_lines(u"ELECTRICAL PANEL", 4.0, 0.25) == 1
+      and TF2.wrapped_lines(u"A\nB", 9.0, 0.25) == 2, "a text note's lines: its own breaks and words wrapped at its width")
+mk = TD.Str("mk", (1.0, 0.0), 1.0, 0.0, 20.0, side=-1, h=0.25)          # elements below: out is up
+hd = [((8.0, 0.5, 10.0, 1.5), "head")]
+sh = TD.off_marks([mk], {}, hd, 0.25, 2.0)
+check(sh.get("mk", 0) > 0.5 - 1e-9 and not TF2.overlap(mk.line_box(mk.pos + sh["mk"]), hd[0][0]),
+      "a string through a section head moves off it, away from what it measures")
+check("mk" not in TD.off_marks([mk], {}, [((8.0, 0.5, 10.0, 1.5), "line")], 0.25, 2.0),
+      "a string crossing a section line stays")
+ta = TD.Annot("t1", (0.0, 0.0, 1.0, 0.5), u"tag", True, False)
+tb = TD.Annot("t2", (1.08, 0.0, 2.0, 0.5), u"tag", False, False)        # 0.08 apart: clear at 1/16, not at 1/8
+r1 = TD.plan([], [ta, tb], gap=0.0625, step=0.05, reach=1.0)
+r2 = TD.plan([], [ta, tb], gap=0.0625, step=0.05, reach=1.0, annot_gap=0.125)
+check("t1" not in r1["annots"] and "t2" not in r2["annots"] and "t1" in r2["annots"],
+      "tags kept the wider annotation gap apart (the movable one moves)")
+tm = TD.Annot("t3", (5.0, 5.0, 6.0, 5.5), u"tag", True, False)
+r3 = TD.plan([], [tm], gap=0.0625, step=0.05, reach=1.5, marks=[((4.8, 4.8, 6.2, 5.8), "head")])
+b3 = TD._move_box(tm.box, r3["annots"].get("t3", (0, 0)))
+check("t3" in r3["annots"] and not TF2.overlap(b3, (4.8, 4.8, 6.2, 5.8)), "a tag on an elevation marker moves off it")
+
 print("{0} failure(s)".format(len(FAILS)))
 sys.exit(1 if FAILS else 0)

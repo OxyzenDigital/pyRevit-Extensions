@@ -127,3 +127,38 @@ def arrange(texts, obstacles, gap=0.0, soft=(), report=None):
     if report is not None:
         report["on_model"] = on_model
     return moved, stuck
+
+
+def _char_w(ch):
+    """A character's width as a share of the text size (Revit's text size is about the capital height)."""
+    if ch == u" ":
+        return 0.35
+    if ch in u"il.,:;'|!":
+        return 0.3
+    if ch in u"MWmw@%":
+        return 1.15
+    if ch.isupper() or ch.isdigit() or not ch.isalpha():
+        return 0.9
+    return 0.68
+
+
+def wrapped_lines(text, width, size, factor=1.0):
+    """How many lines a text note's text takes at `width` (model or paper units, as `size`): its own line breaks,
+    and words wrapped where they pass the width."""
+    if width <= 0 or size <= 0:
+        return max(1, len([x for x in (text or u"").splitlines() if x.strip()]))
+    n = 0
+    for para in (text or u"").splitlines():
+        if not para.strip():
+            continue
+        n += 1
+        line = 0.0
+        for k, word in enumerate(para.split(u" ")):
+            ww = sum(_char_w(c) for c in word) * size * factor
+            sp = _char_w(u" ") * size * factor if line > 0 else 0.0
+            if line > 0 and line + sp + ww > width:
+                n += 1
+                line = ww
+            else:
+                line += sp + ww
+    return max(1, n)

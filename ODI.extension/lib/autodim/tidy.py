@@ -206,24 +206,58 @@ def _move_box(b, d):
     return (b[0] + d[0], b[1] + d[1], b[2] + d[0], b[3] + d[1])
 
 
+def off_marks(strings, shift, marks, step, reach, can_move=None):
+    """Strings whose line runs through a section / elevation head (marks of kind "head") go outward, away from
+    what they measure, by `step` until clear, at most `reach`. Updates and returns `shift`."""
+    can_move = can_move or (lambda s: s.movable)
+    heads = [b for b, k in marks if k == "head"]
+    if not heads or step <= 0:
+        return shift
+    for s in strings:
+        if not can_move(s) or s.side == 0:
+            continue
+        k0 = shift.get(s.id, 0.0)
+        if not any(TF.overlap(s.line_box(s.pos + k0), h) for h in heads):
+            continue
+        out = -s.side                       # away from the measured elements, along s.n
+        k = k0
+        moved = 0.0
+        while moved < reach - 1e-9:
+            k += out * step
+            moved += step
+            if not any(TF.overlap(s.line_box(s.pos + k), h) for h in heads):
+                shift[s.id] = k
+                break
+    return shift
+
+
 def plan(strings, annots, soft=(), spacing=0.0, gap=0.0, step=0.0, reach=0.0, soft_reach=0.0,
-         do_space=True, do_text=True, do_annots=True, only=None):
+         do_space=True, do_text=True, do_annots=True, only=None, marks=(), annot_gap=None):
     """The moves, in model feet:
       {"strings": {id: (dx, dy)}, "texts": {(id, seg): (x, y) new centre}, "annots": {id: (dx, dy)},
        "stuck": [keys left overlapping], "on_model": [text keys left on walls / fixtures],
        "before": overlaps before, "after": overlaps after}
     spacing: between parallel strings; gap: between texts; step / reach: the ring step and the farthest a tag or
     note goes; soft_reach: the farthest one goes only to get off a wall or fixture. only: ids allowed to move
-    (the selection); None = everything not pinned."""
+    (the selection); None = everything not pinned. marks: [(box, kind)] section / elevation heads ("head"), section
+    lines and callout outlines ("line"): they never move; dimension text, tags and notes keep clear of heads, and
+    off lines where a spot is close (like walls); a string through a head moves off it. annot_gap: between tags and notes (default gap)."""
+    annot_gap = gap if annot_gap is None else annot_gap
+    mark_boxes = [b for b, k in marks if k == "head"]          # heads: nothing on them
     def may(i):
         return only is None or i in only
     out = {"strings": {}, "texts": {}, "annots": {}, "stuck": [], "on_model": []}
-    soft = list(soft)
+    soft = list(soft) + [b for b, k in marks if k != "head"]   # section lines, callouts: off them if a spot is close
     # 1. strings apart
     shift = respace([s for s in strings], spacing) if (do_space and spacing > 0) else {}
     shift = dict((i, v) for i, v in shift.items() if may(i))
     if do_space and spacing > 0:            # facing / unknown-side strings still too close: apart
         shift = separate(strings, shift, spacing, lambda s: s.movable and may(s.id))
+    if do_space and marks:                  # off section / elevation heads, then apart again
+        shift = off_marks(strings, shift, marks, spacing / 2.0 if spacing > 0 else step, 4 * max(spacing, step),
+                          lambda s: s.movable and may(s.id))
+        if spacing > 0:
+            shift = separate(strings, shift, spacing, lambda s: s.movable and may(s.id))
     pos = {}
     for s in strings:
         k = shift.get(s.id, 0.0)
@@ -240,9 +274,9 @@ def plan(strings, annots, soft=(), spacing=0.0, gap=0.0, step=0.0, reach=0.0, so
             (texts if free else fixed).append(t2)
     lines = [(s.line_box(pos[s.id]), s.id) for s in strings]
     before = _count_overlaps([t for s in strings for t in s.texts], [(s.line_box(), s.id) for s in strings],
-                             [a.box for a in annots])
+                             [a.box for a in annots], mark_boxes)
     # 2. dimension text
-    obstacles = list(lines) + [t.box() for t in fixed] + [a.box for a in annots if not (a.movable and may(a.id)
+    obstacles = list(lines) + mark_boxes + [t.box() for t in fixed] + [a.box for a in annots if not (a.movable and may(a.id)
                                                                                       and do_annots)]
     placed = {}
     if texts:
@@ -255,14 +289,14 @@ def plan(strings, annots, soft=(), spacing=0.0, gap=0.0, step=0.0, reach=0.0, so
         placed[t.key] = t.box(out["texts"].get(t.key, t.c))
     text_boxes = list(placed.values()) + [t.box() for t in fixed]
     # 3. tags and notes
-    taken = [b for b, _o in lines] + text_boxes
+    taken = [b for b, _o in lines] + text_boxes + mark_boxes
     still = [a for a in annots if not (a.movable and may(a.id) and do_annots)]
     taken += [a.box for a in still]
     for a in sorted([a for a in annots if a.movable and may(a.id) and do_annots],
                     key=lambda a: -(a.box[2] - a.box[0]) * (a.box[3] - a.box[1])):
         b = a.box
         sa = soft if a.own is None else [o for o in soft if not _same_box(o, a.own)]
-        hard = any(TF.overlap(b, o, gap) for o in taken)
+        hard = any(TF.overlap(b, o, annot_gap) for o in taken)
         on_soft = any(TF.overlap(b, o) for o in sa)
         if not hard and not on_soft:
             taken.append(b)
@@ -272,7 +306,7 @@ def plan(strings, annots, soft=(), spacing=0.0, gap=0.0, step=0.0, reach=0.0, so
         rings = int(lim / step) if step > 0 else 0
         for d in _ring(b, step, rings):
             nb = _move_box(b, d)
-            if any(TF.overlap(nb, o, gap) for o in taken):
+            if any(TF.overlap(nb, o, annot_gap) for o in taken):
                 continue
             if not any(TF.overlap(nb, o) for o in sa):
                 best = d
@@ -298,7 +332,8 @@ def plan(strings, annots, soft=(), spacing=0.0, gap=0.0, step=0.0, reach=0.0, so
                 after_texts.append(_shifted(t, out["strings"].get(s.id, (0.0, 0.0))))
     out["before"] = before
     out["after"] = _count_overlaps(after_texts, lines,
-                                   [_move_box(a.box, out["annots"].get(a.id, (0.0, 0.0))) for a in annots])
+                                   [_move_box(a.box, out["annots"].get(a.id, (0.0, 0.0))) for a in annots],
+                                   mark_boxes)
     return out
 
 
@@ -306,10 +341,12 @@ def _same_box(a, b, tol=1e-3):
     return all(abs(x - y) <= tol for x, y in zip(a, b))
 
 
-def _count_overlaps(texts, lines, boxes):
+def _count_overlaps(texts, lines, boxes, marks=()):
     """Pairs that touch: text-text, text-line (other strings), text-annotation, annotation-annotation,
-    annotation-line."""
+    annotation-line, text or annotation on a marker."""
     n = 0
+    for m in marks:
+        n += sum(1 for t in texts if TF.overlap(t.box(), m)) + sum(1 for b in boxes if TF.overlap(b, m))
     tb = [(t.box(), t.owner) for t in texts]
     for i in range(len(tb)):
         for j in range(i + 1, len(tb)):
