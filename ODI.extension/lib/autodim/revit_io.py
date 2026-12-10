@@ -258,7 +258,85 @@ def oc_noted(doc, view):
     return False
 
 
-def find_dim_type(doc, name):
+_CFG = "ODI_AutoDimension"
+
+
+def _cfg_key(doc):
+    import re
+    return "dimtype_" + re.sub(r"[^A-Za-z0-9]", "_", doc.Title or u"project")
+
+
+def chosen_dim_type(doc):
+    """The dimension type picked in the window for this project ("" = none picked: the rule set's, else the
+    project's default)."""
+    try:
+        from pyrevit import script
+        return script.get_config(_CFG).get_option(_cfg_key(doc), u"") or u""
+    except Exception:
+        return u""
+
+
+def choose_dim_type(doc, name):
+    """Save the window's pick for this project ("" clears it)."""
+    from pyrevit import script
+    cfg = script.get_config(_CFG)
+    setattr(cfg, _cfg_key(doc), name or u"")
+    script.save_config()
+
+
+def _type_label(t):
+    try:
+        return t.LookupParameter("Type Name").AsString() or t.Name
+    except Exception:
+        return getattr(t, "Name", u"")
+
+
+def linear_dim_types(doc):
+    """Names of the project's linear dimension types, sorted."""
+    out = []
+    for t in FilteredElementCollector(doc).OfClass(DimensionType):
+        try:
+            nm = _type_label(t)
+            arc = u"ARC LENGTH" in ((t.FamilyName or u"") + u" " + (nm or u"")).upper()
+            if t.StyleType == DimensionStyleType.Linear and not arc:
+                out.append(nm)
+        except Exception:
+            continue
+    return sorted(set(x for x in out if x))
+
+
+def default_dim_type_name(doc, rule_name=u""):
+    """What strings are placed with when nothing is picked: the rule set's type, else the project's default."""
+    if rule_name and find_dim_type(doc, rule_name, use_choice=False) is not None:
+        return rule_name
+    try:
+        from Autodesk.Revit.DB import ElementTypeGroup
+        t = doc.GetElement(doc.GetDefaultElementTypeId(ElementTypeGroup.LinearDimensionType))
+        return _type_label(t) if t is not None else u""
+    except Exception:
+        return u""
+
+
+def dim_type_usage(doc, view):
+    """{type name: [dimension ids]} for the linear dimensions in the view."""
+    from Autodesk.Revit.DB import DimensionShape
+    out = {}
+    for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
+        try:
+            if d.DimensionShape != DimensionShape.Linear:
+                continue
+            t = doc.GetElement(d.GetTypeId())
+        except Exception:
+            continue
+        out.setdefault(_type_label(t) if t is not None else u"?", []).append(eid(d.Id))
+    return out
+
+
+def find_dim_type(doc, name, use_choice=True):
+    """The linear dimension type to place strings with: the one picked in the window for this project, else
+    `name` (the rule set's), else None (Revit's default)."""
+    if use_choice:
+        name = chosen_dim_type(doc) or name
     if not name:
         return None
     for t in FilteredElementCollector(doc).OfClass(DimensionType):
@@ -669,10 +747,11 @@ def _note_box(note, scale):
         al = note.HorizontalAlignment
         x0 = 0.0 if al == HorizontalTextAlignment.Left else (-w / 2.0 if al == HorizontalTextAlignment.Center else -w)
         tall = h * 1.5 * lines
-        pts = [c + b.Multiply(x) + up.Multiply(y) for x in (x0, x0 + w) for y in (0.0, -tall)]
+        fr = frame_of(note)
+        pts = [to2d(fr, c + b.Multiply(x) + up.Multiply(y)) for x in (x0, x0 + w) for y in (0.0, -tall)]
     except Exception:
         return None
-    return (min(p.X for p in pts), min(p.Y for p in pts), max(p.X for p in pts), max(p.Y for p in pts))
+    return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
 
 
 MODEL_OBSTACLES = (BuiltInCategory.OST_PlumbingFixtures, BuiltInCategory.OST_Furniture,
@@ -686,7 +765,10 @@ def model_obstacles(doc, view):
     """Plan boxes of what dimension text should not sit on: each straight wall's footprint, and the extents of
     fixtures, furniture, equipment, casework, doors and their swings, windows, stairs and columns in the view."""
     out = []
+    fr = view_frame(view)
     for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+        if fr is not None:
+            break               # an elevation shows walls face on: they are the background, not obstacles
         crv = getattr(w.Location, "Curve", None)
         if not isinstance(crv, Line):
             continue
@@ -702,7 +784,7 @@ def model_obstacles(doc, view):
             except Exception:
                 bb = None
             if bb is not None:
-                out.append((bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y))
+                out.append(box2d(fr, bb))
     return out
 
 
@@ -717,7 +799,9 @@ def dim_texts(d, scale):
         return None
     if not isinstance(crv, Line):
         return None
+    fr = frame_of(d)                 # elevations / sections: all in the view's 2D
     u = crv.Direction.Normalize()
+    u2 = PL.unit(dir2d(fr, u))
     segs = [d.Segments.get_Item(i) for i in range(d.NumberOfSegments)] if d.NumberOfSegments > 1 else [d]
     h, g = _dim_text_size(d, scale)
     out, ends = [], []
@@ -725,25 +809,29 @@ def dim_texts(d, scale):
         v, o, tp = s.Value, s.Origin, s.TextPosition
         if v is None or o is None or tp is None:
             continue
-        ends += [o - u.Multiply(v / 2.0), o + u.Multiply(v / 2.0)]
-        ur = u if (u.X > 1e-6 or (abs(u.X) <= 1e-6 and u.Y > 0)) else u.Negate()
-        up = XYZ(-ur.Y, ur.X, 0)
-        c = tp + up.Multiply(h / 2.0)
-        side = XYZ(-u.Y, u.X, 0)
-        if (c - o).DotProduct(side) < 0:
-            side = side.Negate()
+        o2 = to2d(fr, o)
+        ends += [(o2[0] - u2[0] * v / 2.0, o2[1] - u2[1] * v / 2.0), (o2[0] + u2[0] * v / 2.0, o2[1] + u2[1] * v / 2.0)]
+        ur = u2 if (u2[0] > 1e-6 or (abs(u2[0]) <= 1e-6 and u2[1] > 0)) else (-u2[0], -u2[1])
+        up2 = (-ur[1], ur[0])               # Revit reads left to right, or bottom to top
+        up = _n3(fr, up2)
+        t2 = to2d(fr, tp)
+        c = (t2[0] + up2[0] * h / 2.0, t2[1] + up2[1] * h / 2.0)
+        side = (-u2[1], u2[0])
+        rel = (c[0] - o2[0], c[1] - o2[1])
+        if rel[0] * side[0] + rel[1] * side[1] < 0:
+            side = (-side[0], -side[1])
         note = _seg_below(s)
         w = 0.62 * h * max(len(_seg_text(s)), len(note), 1)
-        a = (c - o).DotProduct(u)
-        t = TF.Text((eid(d.Id), i), (c.X, c.Y), (u.X, u.Y), (side.X, side.Y), w, h,
-                    (c - o).DotProduct(side), (-v / 2.0 - a, v / 2.0 - a),
+        a = rel[0] * u2[0] + rel[1] * u2[1]
+        t = TF.Text((eid(d.Id), i), c, u2, side, w, h,
+                    rel[0] * side[0] + rel[1] * side[1], (-v / 2.0 - a, v / 2.0 - a),
                     2 if len(segs) == 1 else (-1 if i == 0 else (1 if i == len(segs) - 1 else 0)), eid(d.Id),
-                    below=2.0 * h if note else 0.0, down=(-up.X, -up.Y))
-        out.append((t, s, up, h, tp.Z))
+                    below=2.0 * h if note else 0.0, down=(-up2[0], -up2[1]))
+        out.append((t, s, up, h, tp))
     line = None
     if ends:
-        xs = sorted(ends, key=lambda p: p.DotProduct(u))
-        line = TF.line_box((xs[0].X, xs[0].Y), (xs[-1].X, xs[-1].Y), 0.02 * h)
+        xs = sorted(ends, key=lambda p: p[0] * u2[0] + p[1] * u2[1])
+        line = TF.line_box(xs[0], xs[-1], 0.02 * h)
     return out, line
 
 
@@ -754,6 +842,7 @@ def arrange_text(doc, view, new_dims, gap_in=1.0 / 32, write=True):
     from autodim import textfit as TF
     from Autodesk.Revit.DB import IndependentTag, TextNote
     scale = view.Scale
+    fr = view_frame(view)
     new_ids = set(eid(d.Id) for d in new_dims if d is not None and d.IsValidObject)
     obstacles, texts, where = [], [], {}
     for e in FilteredElementCollector(doc, view.Id).OfClass(TextNote):
@@ -763,12 +852,12 @@ def arrange_text(doc, view, new_dims, gap_in=1.0 / 32, write=True):
     for e in FilteredElementCollector(doc, view.Id).OfClass(IndependentTag):
         bb = e.get_BoundingBox(view)
         if bb is not None:
-            obstacles.append((bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y))
+            obstacles.append(box2d(fr, bb))
     for bic in (BuiltInCategory.OST_RoomTags, BuiltInCategory.OST_DoorTags, BuiltInCategory.OST_GenericAnnotation):
         for e in FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType():
             bb = e.get_BoundingBox(view)
             if bb is not None:
-                obstacles.append((bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y))
+                obstacles.append(box2d(fr, bb))
     for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
         got = dim_texts(d, scale)
         if got is None:
@@ -789,8 +878,8 @@ def arrange_text(doc, view, new_dims, gap_in=1.0 / 32, write=True):
     if not write:
         return len(moved), len(stuck)
     for key, c in moved.items():
-        s, up, h, z = where[key]
-        s.TextPosition = XYZ(c[0], c[1], z) - up.Multiply(h / 2.0)
+        s, up, h, tp = where[key]
+        s.TextPosition = at2(fr, tp, c) - up.Multiply(h / 2.0)
     return len(moved), len(stuck)
 
 
@@ -1235,6 +1324,33 @@ def _pt3(frame, q, z=0.0):
     if frame is None:
         return XYZ(q[0], q[1], z)
     return frame[0].Add(frame[1].Multiply(q[0])).Add(frame[2].Multiply(q[1]))
+
+
+def box2d(frame, bb):
+    """A BoundingBoxXYZ as (x0, y0, x1, y1) in the view's 2D (plan X / Y, or the frame's right / up)."""
+    if bb is None:
+        return None
+    if frame is None:
+        return (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y)
+    pts = [to2d(frame, XYZ(x, y, z)) for x in (bb.Min.X, bb.Max.X) for y in (bb.Min.Y, bb.Max.Y)
+           for z in (bb.Min.Z, bb.Max.Z)]
+    return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
+
+def at2(frame, p, c):
+    """The model point at the view's 2D point c, at the depth of model point p (a plan: p's height)."""
+    if frame is None:
+        return XYZ(c[0], c[1], p.Z)
+    q = to2d(frame, p)
+    return p.Add(_n3(frame, (c[0] - q[0], c[1] - q[1])))
+
+
+def frame_of(e):
+    """The frame of the view an annotation is drawn in (None: a plan)."""
+    try:
+        return view_frame(e.Document.GetElement(e.OwnerViewId))
+    except Exception:
+        return None
 
 
 def dir2d(frame, v):

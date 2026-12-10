@@ -6,6 +6,7 @@ from Autodesk.Revit.DB import (Dimension, DimensionShape, ElementTransformUtils,
                                IndependentTag, TextNote, Transaction, XYZ)
 
 from autodim import revit_io as IO
+from autodim import planner as PL
 from autodim import tidy as TD
 
 # paper inches; turned into model feet by the view scale
@@ -35,7 +36,8 @@ def _side(doc, view, d, n, pos, h):
             bb = None
         if bb is None:
             continue
-        c = ((bb.Min.X + bb.Max.X) / 2.0, (bb.Min.Y + bb.Max.Y) / 2.0)
+        b = IO.box2d(IO.view_frame(view), bb)
+        c = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
         k = c[0] * n[0] + c[1] * n[1] - pos
         if abs(k) > h:
             vote += 1.0 if k > 0 else -1.0
@@ -48,7 +50,8 @@ def _tag_box(doc, view, tag):
     bb = tag.get_BoundingBox(view)
     if bb is None:
         return None, False, False
-    box = (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y)
+    fr = IO.view_frame(view)
+    box = IO.box2d(fr, bb)
     lead = False
     try:
         lead = bool(tag.HasLeader)
@@ -64,7 +67,7 @@ def _tag_box(doc, view, tag):
         doc.Regenerate()
         bb2 = tag.get_BoundingBox(view)
         if bb2 is not None:
-            box = (bb2.Min.X, bb2.Min.Y, bb2.Max.X, bb2.Max.Y)
+            box = IO.box2d(fr, bb2)
         t.RollBack()
         return box, True, True
     except Exception:
@@ -80,6 +83,7 @@ def read(doc, view, selection=None):
     """The view in tidy's terms: {"strings", "annots", "soft", "scale", "dims" {id: Dimension}, "tags" {id: el},
     "frames" {(id, seg): (segment, up, h, z)}, "only"}. selection: element ids to move (None = all)."""
     scale = view.Scale
+    fr = IO.view_frame(view)          # elevations / sections: the view's 2D
     strings, dims, frames = [], {}, {}
     for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
         try:
@@ -91,19 +95,19 @@ def read(doc, view, selection=None):
         if got is None or not got[0]:
             continue
         crv = d.Curve
-        u = crv.Direction.Normalize()
-        n = (-u.Y, u.X)
-        o = crv.Origin
-        pos = o.X * n[0] + o.Y * n[1]
+        u = PL.unit(IO.dir2d(fr, crv.Direction))
+        n = (-u[1], u[0])
+        o = IO.to2d(fr, crv.Origin)
+        pos = o[0] * n[0] + o[1] * n[1]
         along = []
-        for t, s, up, h, z in got[0]:
-            c = s.Origin
-            k = c.X * u.X + c.Y * u.Y
+        for t, s, up, h, tp in got[0]:
+            c = IO.to2d(fr, s.Origin)
+            k = c[0] * u[0] + c[1] * u[1]
             along += [k - (s.Value or 0.0) / 2.0, k + (s.Value or 0.0) / 2.0]
-            frames[t.key] = (s, up, h, z)
+            frames[t.key] = (s, up, h, tp)
         h = got[0][0][3]
         i = IO.eid(d.Id)
-        st = TD.Str(i, (u.X, u.Y), pos, min(along), max(along), _side(doc, view, d, n, pos, h),
+        st = TD.Str(i, u, pos, min(along), max(along), _side(doc, view, d, n, pos, h),
                     [t for t, _s, _u, _h, _z in got[0]], not d.Pinned, h)
         st.texts_fixed = not all(s.IsTextPositionAdjustable() for _t, s, _u, _h, _z in got[0])
         strings.append(st)
@@ -170,6 +174,8 @@ def write(doc, data, res, opts=None, name=u"ODI Clean Up Annotations"):
     o = dict(DEFAULTS)
     o.update(opts or {})
     lead = _ft(o["leader_in"], data["scale"])
+    fr = IO.frame_of(next(iter(data["dims"].values()))) if data["dims"] else \
+        (IO.frame_of(next(iter(data["tags"].values()))) if data["tags"] else None)
     n = {"strings": 0, "texts": 0, "annots": 0, "leaders": 0}
     t = Transaction(doc, name)
     t.Start()
@@ -178,23 +184,23 @@ def write(doc, data, res, opts=None, name=u"ODI Clean Up Annotations"):
             d = data["dims"].get(i)
             if d is None:
                 continue
-            ElementTransformUtils.MoveElement(doc, d.Id, XYZ(dx, dy, 0))
+            ElementTransformUtils.MoveElement(doc, d.Id, IO._n3(fr, (dx, dy)))
             n["strings"] += 1
         doc.Regenerate()
         for key, c in res["texts"].items():
-            fr = data["frames"].get(key)
-            if fr is None:
+            fr_ = data["frames"].get(key)
+            if fr_ is None:
                 continue
             d = data["dims"].get(key[0])
             seg = (d.Segments.get_Item(key[1]) if d.NumberOfSegments > 1 else d)   # fresh after the move
-            up, h, z = fr[1], fr[2], fr[3]
-            seg.TextPosition = XYZ(c[0], c[1], z) - up.Multiply(h / 2.0)
+            up, h, tp = fr_[1], fr_[2], fr_[3]
+            seg.TextPosition = IO.at2(fr, tp, c) - up.Multiply(h / 2.0)
             n["texts"] += 1
         for i, (dx, dy) in res["annots"].items():
             e = data["tags"].get(i)
             if e is None:
                 continue
-            ElementTransformUtils.MoveElement(doc, e.Id, XYZ(dx, dy, 0))
+            ElementTransformUtils.MoveElement(doc, e.Id, IO._n3(fr, (dx, dy)))
             n["annots"] += 1
             want = res.get("leader", {}).get(i)
             if want is not None:

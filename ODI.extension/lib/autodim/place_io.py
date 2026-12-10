@@ -19,32 +19,32 @@ INK_CATS = (BuiltInCategory.OST_PlumbingFixtures, BuiltInCategory.OST_Furniture,
             BuiltInCategory.OST_StairsRailing)
 
 
-def _add_curve(ink, c):
+def _add_curve(ink, c, fr=None):
     try:
         if isinstance(c, Line):
             p, q = c.GetEndPoint(0), c.GetEndPoint(1)
-            ink.add_segment((p.X, p.Y), (q.X, q.Y))
+            ink.add_segment(IO.to2d(fr, p), IO.to2d(fr, q))
             return
         pts = list(c.Tessellate())
     except Exception:
         return
     for a, b in zip(pts[:-1], pts[1:]):
-        ink.add_segment((a.X, a.Y), (b.X, b.Y))
+        ink.add_segment(IO.to2d(fr, a), IO.to2d(fr, b))
 
 
-def _add_geom(ink, geom, depth=0):
+def _add_geom(ink, geom, depth=0, fr=None):
     if geom is None or depth > 4:
         return
     for g in geom:
         if isinstance(g, Curve):
-            _add_curve(ink, g)
+            _add_curve(ink, g, fr)
         elif isinstance(g, PolyLine):
             pts = list(g.GetCoordinates())
             for a, b in zip(pts[:-1], pts[1:]):
-                ink.add_segment((a.X, a.Y), (b.X, b.Y))
+                ink.add_segment(IO.to2d(fr, a), IO.to2d(fr, b))
         elif isinstance(g, GeometryInstance):
             try:
-                _add_geom(ink, g.GetInstanceGeometry(), depth + 1)
+                _add_geom(ink, g.GetInstanceGeometry(), depth + 1, fr)
             except Exception:
                 pass
         elif isinstance(g, Solid):
@@ -53,10 +53,10 @@ def _add_geom(ink, geom, depth=0):
                     continue
                 for e in g.Edges:
                     c = e.AsCurve()
-                    p, q = c.GetEndPoint(0), c.GetEndPoint(1)
-                    if abs(p.Z - q.Z) > 1e-3 and abs(p.X - q.X) < 1e-4 and abs(p.Y - q.Y) < 1e-4:
-                        continue        # a vertical edge draws a point in plan
-                    _add_curve(ink, c)
+                    p2, q2 = IO.to2d(fr, c.GetEndPoint(0)), IO.to2d(fr, c.GetEndPoint(1))
+                    if abs(p2[0] - q2[0]) < 1e-4 and abs(p2[1] - q2[1]) < 1e-4:
+                        continue        # an edge along the view direction draws a point
+                    _add_curve(ink, c, fr)
             except Exception:
                 pass
 
@@ -65,7 +65,16 @@ def ink(doc, view, cell):
     """The plan's model linework on a grid: walls (both faces of each straight or curved wall) and the drawn lines
     of fixtures, furniture, equipment, doors, windows, stairs, columns and generic models."""
     k = PL.Ink(cell)
+    fr = IO.view_frame(view)
+    opt = Options()
+    opt.View = view
     for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+        if fr is not None:                  # elevations / sections: the wall's edges as the view draws them
+            try:
+                _add_geom(k, w.get_Geometry(opt), 0, fr)
+            except Exception:
+                pass
+            continue
         crv = getattr(w.Location, "Curve", None)
         if crv is None:
             continue
@@ -76,12 +85,10 @@ def ink(doc, view, cell):
                 _add_curve(k, off)
         except Exception:
             _add_curve(k, crv)
-    opt = Options()
-    opt.View = view
     for bic in INK_CATS:
         for e in FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType():
             try:
-                _add_geom(k, e.get_Geometry(opt))
+                _add_geom(k, e.get_Geometry(opt), 0, fr)
             except Exception:
                 continue
     return k
@@ -89,6 +96,8 @@ def ink(doc, view, cell):
 
 def room_loops(doc, view):
     """{room id: [outer loop, holes...]} as point lists, for the placed rooms in the view (finish faces)."""
+    if IO.view_frame(view) is not None:
+        return {}                       # elevations / sections: no room outlines
     opts = SpatialElementBoundaryOptions()
     opts.SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish
     out = {}
@@ -148,6 +157,8 @@ def element_room(e, box, loops):
 def box_of(e, view):
     try:
         bb = e.get_BoundingBox(view)
+        if bb is not None and IO.view_frame(view) is not None:
+            return IO.box2d(IO.view_frame(view), bb)
     except Exception:
         bb = None
     return (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y) if bb is not None else None
@@ -156,6 +167,8 @@ def box_of(e, view):
 def wall_boxes(doc, view):
     """Plan footprints of the straight walls in the view: no tag sits on a wall, and no leader crosses one.
     Walls at an angle are left to the ink grid (their box would cover the floor beside them)."""
+    if IO.view_frame(view) is not None:
+        return []                       # elevations / sections: walls face on, not footprints
     out = []
     for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
         crv = getattr(w.Location, "Curve", None)

@@ -457,6 +457,11 @@
                 BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="12,8">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
+                    <TextBlock Text="Dimension type:" VerticalAlignment="Center" Margin="0,0,6,0"/>
+                    <ComboBox x:Name="dimtype_combo" Width="200" Margin="0,0,6,0"
+                              ToolTip="Every string Auto Dimension places in this project uses this type (saved for the project)."/>
+                    <Button x:Name="other_types_btn" Content="Select others" Margin="0,0,14,0" Visibility="Collapsed"
+                            ToolTip="Select the dimensions in this view that use another type (change them in Revit's Properties)."/>
                     <Button x:Name="discard_btn" Content="Discard edits" Margin="0,0,8,0"/>
                     <Button x:Name="apply_btn" Content="Apply" Style="{StaticResource PrimaryButtonStyle}" MinWidth="110"/>
                 </StackPanel>

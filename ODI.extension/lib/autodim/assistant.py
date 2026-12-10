@@ -121,7 +121,12 @@ def _check_view(doc, view, disc):
              "elev_grids": u"grids overall"}
     lines += [u"", u"Place strings adds: " + (u", ".join(u"{0} {1}".format(v, names.get(k, k))
                                                        for k, v in sorted(kinds.items())) or u"nothing")] + pnotes
-    return {"check_only": True, "planned": len(planned), "view": view.Name, "disc": d, "tier": tier, "kind": kind, "bad": rows, "n": n,
+    try:
+        esnap = CK.elevation_snapshot(doc, view, d, data, planned)
+    except Exception as ex:
+        esnap = None
+        lines.append(u"No preview: {0}".format(ex))
+    return {"check_only": True, "planned": len(planned), "snap": esnap, "view": view.Name, "disc": d, "tier": tier, "kind": kind, "bad": rows, "n": n,
             "has_reqs": bool(data["reqs"]), "unsure": len(data["unsure"]), "report": u"\n".join(lines)}
 
 
@@ -212,6 +217,9 @@ class AssistantWindow(forms.WPFWindow):
         self.apply_btn.Click += self._on_apply
         self.discard_btn.Click += self._on_discard
         self.missing_btn.Click += self._on_missing
+        self.dimtype_combo.SelectionChanged += self._on_dimtype
+        self.other_types_btn.Click += self._select_other_types
+        self.types = None             # {"names", "chosen", "default", "usage", "doc"} of the last read
         self.unsure_btn.Click += self._on_unsure
         self.disc_combo.SelectionChanged += self._on_disc
         self.theme_combo.SelectionChanged += self._on_theme
@@ -251,14 +259,18 @@ class AssistantWindow(forms.WPFWindow):
         else:
             self.Dispatcher.BeginInvoke(System.Action(fn))
 
-    def _in_revit(self, label, work, done=None):
-        """Run work(uidoc) in Revit's API context, then done(result) on the window thread."""
+    def _in_revit(self, label, work, done=None, quiet=False):
+        """Run work(uidoc) in Revit's API context, then done(result) on the window thread. quiet: a background
+        read (the dimension types) - no status, Apply left as it is, skipped when busy."""
         if self.busy:
-            self._status(u"Busy - one moment.")
+            if not quiet:
+                self._status(u"Busy - one moment.")
             return
         self.busy = True
-        self._status(label)
-        self.apply_btn.IsEnabled = False
+        was = self.apply_btn.IsEnabled
+        if not quiet:
+            self._status(label)
+            self.apply_btn.IsEnabled = False
 
         def run():
             res, err = None, None
@@ -272,17 +284,19 @@ class AssistantWindow(forms.WPFWindow):
 
             def back():
                 self.busy = False
-                self.apply_btn.IsEnabled = True
+                self.apply_btn.IsEnabled = was if quiet else True
                 if err:
-                    self._status(u"Failed: " + err.strip().splitlines()[-1])
-                    self.notes_text.Text = err[-1200:]
+                    if not quiet:
+                        self._status(u"Failed: " + err.strip().splitlines()[-1])
+                        self.notes_text.Text = err[-1200:]
                 elif done:
                     done(res)
             self._ui(back)
         if not events.execute_in_revit_context(run):
             self.busy = False
-            self.apply_btn.IsEnabled = True
-            self._status(u"Revit is busy; try again.")
+            self.apply_btn.IsEnabled = was if quiet else True
+            if not quiet:
+                self._status(u"Revit is busy; try again.")
 
     def _status(self, text):
         self.status_text.Text = text
@@ -317,6 +331,9 @@ class AssistantWindow(forms.WPFWindow):
         def done(snap):
             if snap.get("check_only"):
                 return self._show_check(snap)
+            if self.check is not None:
+                self.skip = set()             # back from an elevation: its left-out strings are not this plan's
+                self._elev_view = None
             self.check = None
             self.mode_tabs.IsEnabled = True
             if snap.get("error"):
@@ -339,7 +356,10 @@ class AssistantWindow(forms.WPFWindow):
             if first:
                 self.fit()
             self._summary()
-        self._in_revit(u"Reading the view and planning...", work, done)
+        def done_then_types(snap):
+            done(snap)
+            self._load_types()          # the picker and what the view's dimensions use
+        self._in_revit(u"Reading the view and planning...", work, done_then_types)
 
     def _fill_left(self):
         snap = self.snap
@@ -480,6 +500,8 @@ class AssistantWindow(forms.WPFWindow):
         self.overlay.Children.Clear()
         self.shapes, self.labels = [], []
         if not self.snap:
+            if self.check is not None and self.check.get("snap"):
+                self._draw_elev()
             return
         self.empty_text.Visibility = Visibility.Collapsed
         labels = dict((k, l) for k, l, _b, _o in self.snap.get("rows", []))
@@ -536,7 +558,8 @@ class AssistantWindow(forms.WPFWindow):
         return None
 
     def _tick_len(self):
-        return R.paper_to_model(1.0 / 16.0, self.snap.get("scale", 96))
+        snap = self.snap or (self.check or {}).get("snap") or {}
+        return R.paper_to_model(1.0 / 16.0, snap.get("scale", 96))
 
     def _add(self, p):
         if p.kind == "text":
@@ -655,6 +678,17 @@ class AssistantWindow(forms.WPFWindow):
         if not key:
             return
         kind = key[0]
+        if self.check is not None and not self.snap:
+            if kind == "dim":
+                if key[1] in self.skip:
+                    self.skip.discard(key[1])
+                else:
+                    self.skip.add(key[1])
+                self.draw()
+                self._status(u"{0} string(s) to place.".format(self._elev_count()))
+            elif kind == "item":
+                self._select([key[1]])
+            return
         if self.hand_pick is not None:
             if kind in ("wall", "grid", "item"):
                 k = (kind, key[1])
@@ -827,6 +861,111 @@ class AssistantWindow(forms.WPFWindow):
         self._in_revit(u"Placing the strings...", work, done)
 
     # ------------------------------------------------------------------ elevations and sections: check only
+    # ------------------------------------------------------------------ dimension type
+    def _load_types(self):
+        """Read the project's linear dimension types, the one strings are placed with, and what the view's
+        dimensions use; fill the picker and the Select others button."""
+        disc = (self.snap or {}).get("disc") or (self.check or {}).get("disc")
+
+        def work(uidoc):
+            from autodim import revit_io as IO
+            doc, view = uidoc.Document, uidoc.ActiveView
+            rule = R.RULESETS[disc].dim_type if disc in R.RULESETS else u""
+            return {"names": IO.linear_dim_types(doc), "chosen": IO.chosen_dim_type(doc),
+                    "default": IO.default_dim_type_name(doc, rule),
+                    "usage": dict((k, list(v)) for k, v in IO.dim_type_usage(doc, view).items())}
+        self._in_revit(None, work, self._show_types, quiet=True)
+
+    def _show_types(self, ty):
+        self.types = ty
+        self._filling_types = True
+        try:
+            self.dimtype_combo.Items.Clear()
+            first = ComboBoxItem()
+            first.Content = u"Default ({0})".format(ty["default"] or u"project")
+            first.Tag = u""
+            self.dimtype_combo.Items.Add(first)
+            pick = first
+            for nm in ty["names"]:
+                it = ComboBoxItem()
+                it.Content = nm
+                it.Tag = nm
+                self.dimtype_combo.Items.Add(it)
+                if nm == ty["chosen"]:
+                    pick = it
+            self.dimtype_combo.SelectedItem = pick
+        finally:
+            self._filling_types = False
+        self._show_type_usage()
+
+    def _used_type(self):
+        ty = self.types or {}
+        return ty.get("chosen") or ty.get("default") or u""
+
+    def _show_type_usage(self):
+        ty = self.types or {}
+        use = self._used_type()
+        usage = ty.get("usage") or {}
+        others = sorted((k, len(v)) for k, v in usage.items() if k != use)
+        n = sum(c for _k, c in others)
+        self.other_types_btn.Visibility = Visibility.Visible if n else Visibility.Collapsed
+        self.other_types_btn.Content = u"Select {0} other".format(n)
+        self.other_types_btn.ToolTip = (u"Dimensions here not in {0}: ".format(use) +
+                                        u", ".join(u"{0} ({1})".format(k, c) for k, c in others) +
+                                        u". Select them, then change their type in Revit's Properties.") if n             else u""
+        here = u", ".join(u"{0} ({1})".format(k, len(v)) for k, v in sorted(usage.items()))
+        self.dimtype_combo.ToolTip = u"Strings are placed with {0}. In this view: {1}.".format(
+            use or u"the project default", here or u"no dimensions")
+
+    def _on_dimtype(self, sender, e):
+        if getattr(self, "_filling_types", False) or self.types is None:
+            return
+        it = self.dimtype_combo.SelectedItem
+        name = getattr(it, "Tag", u"") or u""
+
+        def work(uidoc):
+            from autodim import revit_io as IO
+            IO.choose_dim_type(uidoc.Document, name)
+            return name
+
+        def done(nm):
+            self.types["chosen"] = nm
+            self._show_type_usage()
+            self._status(u"Strings will be placed with {0}.".format(nm or self.types.get("default") or
+                                                                     u"the project default"))
+        self._in_revit(None, work, done, quiet=True)
+
+    def _select_other_types(self, sender, e):
+        use = self._used_type()
+        ids = [i for k, v in ((self.types or {}).get("usage") or {}).items() if k != use for i in v]
+        if ids:
+            self._select(ids)
+            self._status(u"Selected {0} dimension(s) not in {1}: change their type in Properties.".format(
+                len(ids), use))
+
+    def _draw_elev(self):
+        """An elevation / section: walls and items as outlines, levels and grids, the dimensions there, the planned
+        strings (click one to leave it out), and each required item's status."""
+        snap = self.check["snap"]
+        self.empty_text.Visibility = Visibility.Collapsed
+        self.layers = S.build(snap, self.skip, cover_rows=snap.get("coverage", []), show_alts=False)
+        for layer in ("base", "emphasis", "purpose", "plan"):
+            box = LAYER_BOX.get(layer)
+            if box and not getattr(self, box).IsChecked:
+                continue
+            for p in self.layers[layer]:
+                if layer == "plan" and p.style == "dim_old" and not self.show_old.IsChecked:
+                    continue
+                self._add(p)
+        self._apply_transform()
+
+    def _elev_count(self):
+        n = len([p for p in self.check["snap"]["planned"] if p["id"] not in self.skip]) \
+            if self.check.get("snap") else self.check.get("planned", 0)
+        self.apply_btn.IsEnabled = n > 0
+        self.apply_btn.Content = u"Place {0} string(s)".format(n)
+        return n
+
     def _show_check(self, chk):
         """An elevation or section: what its type must dimension, what is located and what is missing. Auto
         Dimension plans strings on plans only, so here it is the check, a list to select from, and disciplines."""
@@ -863,16 +1002,22 @@ class AssistantWindow(forms.WPFWindow):
         self.missing_btn.Visibility = Visibility.Visible
         self.missing_btn.IsEnabled = bool(chk["bad"])
         self.unsure_btn.Visibility = Visibility.Visible if chk["unsure"] else Visibility.Collapsed
-        self.apply_btn.IsEnabled = bool(chk.get("planned"))
-        self.apply_btn.Content = u"Place {0} string(s)".format(chk.get("planned", 0))
+        if chk.get("snap") and chk["snap"].get("view") != getattr(self, "_elev_view", None):
+            self.skip = set()                       # a new view: nothing left out yet
+            self._elev_view = chk["snap"].get("view")
+        self._elev_count()
+        if chk.get("snap"):
+            self.draw()
+            self.fit()
         rep = chk["report"]
         k = rep.find(u"Place strings adds")
-        self.notes_text.Text = rep[k:] if k >= 0 else u""      # what Place strings adds, and why not
+        self.notes_text.Text = rep if chk.get("snap") else (rep[k:] if k >= 0 else u"")   # the drawing covers the report
         self._status(u"{0}: {1} item(s) to dimension.".format(chk["view"], len(chk["bad"])))
 
     def _apply_elevation(self):
         """Elevations / sections: place the planned strings (levels, openings, heights, across) in one undo."""
         disc = self.check["disc"]
+        skip = set(self.skip)
 
         def work(uidoc):
             from Autodesk.Revit.DB import Transaction
@@ -881,7 +1026,7 @@ class AssistantWindow(forms.WPFWindow):
             t = Transaction(doc, u"ODI Auto Dimension (elevation)")
             t.Start()
             try:
-                _dims, lines = CK.elevation_strings(doc, view, disc, write=True)
+                _dims, lines = CK.elevation_strings(doc, view, disc, write=True, skip=skip)
                 t.Commit()
             except Exception:
                 if t.HasStarted() and not t.HasEnded():

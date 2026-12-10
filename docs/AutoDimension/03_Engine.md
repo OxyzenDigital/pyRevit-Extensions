@@ -546,4 +546,21 @@ rule tables (`elev_openings`, `accessory_heights`, `fixture_heights`, `device_he
    zooms through the frame; tags place by the same scoring with the frame's boxes.
 
 Each phase stands on its own and is tested in a blank project before the user's model.
+   *Done (2026-12-10).* Clean Up, tags and the preview read and write through the view's frame
+   (`revit_io.box2d`, `at2`, `frame_of`, `_n3`): dimension texts (`dim_texts`), note boxes, obstacles, the ink
+   grid (wall edges as the view draws them), the visible region, tag targets and moves. In elevations there are
+   no rooms: "one per type per room" tag rules become one per type in the view; doors, windows, casework,
+   specialty equipment, plumbing and electrical fixtures are tagged there (`tags.ELV`). Auto Dimension draws
+   the elevation: walls and required items as outlines, levels and grids trimmed to what the view shows
+   (`check.content_box`), the dimensions there and the planned strings - click one to leave it out; *Place N
+   strings* places the rest. Elevation strings sit beside what the view shows, not at the crop's edge.
+   Tested in a blank project, elevation and section: tags found and placed beside their door / window, Clean Up
+   read 5 strings and 3 tags with their hosts, moved 2 texts, and a second pass moved nothing.
+
+### 16.1 Dimension type (2026-12-10)
+
+The window's *Dimension type* picker (bottom bar) sets the linear type every string is placed with in this
+project (saved per project in the pyRevit config; *Default* = the rule set's type, else the project's
+default). Beside it, *Select N other* selects the view's dimensions in another type, to change in Properties
+(its tooltip lists them by type). `revit_io.find_dim_type` reads the pick; `dim_type_usage` reads the view.
 

@@ -19,6 +19,7 @@ A, S, M, E, P = R.ARCH, R.STRUCT, R.MECH, R.ELEC, R.PLUMB
 CON, ENL, FUR, FIN, DEM, RCP, WC = (R.CONSTRUCTION, R.ENLARGED_DIM, R.FURNITURE, R.FINISH, R.DEMOLITION, R.RCP,
                                     R.RESTROOM)
 PLANS = (CON, ENL, FUR, FIN, WC)
+ELV = R.ELEVATION          # elevations and sections (tags_io.snapshot): what they show is tagged there
 
 
 class TagRule(object):
@@ -46,8 +47,8 @@ class TagRule(object):
 TAG_RULES = [
     TagRule("tag_rooms", u"Rooms", ["OST_Rooms"], "OST_RoomTags", EACH,
             {A: PLANS + (RCP,)}, room_tag="room"),
-    TagRule("tag_doors", u"Doors", ["OST_Doors"], "OST_DoorTags", EACH, {A: (CON, ENL, WC)}),
-    TagRule("tag_windows", u"Windows", ["OST_Windows"], "OST_WindowTags", EACH, {A: (CON, ENL)}),
+    TagRule("tag_doors", u"Doors", ["OST_Doors"], "OST_DoorTags", EACH, {A: (CON, ENL, WC, ELV)}),
+    TagRule("tag_windows", u"Windows", ["OST_Windows"], "OST_WindowTags", EACH, {A: (CON, ENL, ELV)}),
     TagRule("tag_walls", u"Wall types (one per room)", ["OST_Walls"], "OST_WallTags", TYPE_ROOM,
             {A: (CON, ENL, WC)}),
     TagRule("tag_stairs", u"Stairs", ["OST_Stairs"], "OST_StairsTags", EACH, {A: (CON, ENL)}),
@@ -55,11 +56,11 @@ TAG_RULES = [
     TagRule("tag_curtain", u"Curtain panels", ["OST_CurtainWallPanels"], "OST_CurtainWallPanelTags", EACH, {}),
     TagRule("tag_furniture", u"Furniture", ["OST_Furniture", "OST_FurnitureSystems"], "OST_FurnitureTags", EACH,
             {A: (FUR,)}, beside=True),
-    TagRule("tag_casework", u"Casework", ["OST_Casework"], "OST_CaseworkTags", EACH, {A: (FUR, ENL)}, beside=True),
+    TagRule("tag_casework", u"Casework", ["OST_Casework"], "OST_CaseworkTags", EACH, {A: (FUR, ENL, ELV)}, beside=True),
     TagRule("tag_specialty", u"Specialty equipment and accessories", ["OST_SpecialityEquipment"],
-            "OST_SpecialityEquipmentTags", EACH, {A: (FUR, WC, ENL)}, beside=True),
+            "OST_SpecialityEquipmentTags", EACH, {A: (FUR, WC, ENL, ELV)}, beside=True),
     TagRule("tag_plumbing_fix", u"Plumbing fixtures", ["OST_PlumbingFixtures"], "OST_PlumbingFixtureTags", EACH,
-            {A: (WC, ENL, FUR), P: (CON, ENL, WC)}, beside=True),
+            {A: (WC, ENL, FUR, ELV), P: (CON, ENL, WC, ELV)}, beside=True),
     TagRule("tag_generic", u"Generic models", ["OST_GenericModel"], "OST_GenericModelTags", EACH, {}, beside=True),
     TagRule("tag_ceilings", u"Ceiling types (one per room)", ["OST_Ceilings"], "OST_CeilingTags", TYPE_ROOM,
             {A: (RCP,)}),
@@ -85,7 +86,7 @@ TAG_RULES = [
     TagRule("tag_elec_equip", u"Electrical equipment", ["OST_ElectricalEquipment"], "OST_ElectricalEquipmentTags",
             EACH, {E: PLANS}, beside=True),
     TagRule("tag_elec_fix", u"Electrical fixture types (one per room)", ["OST_ElectricalFixtures"],
-            "OST_ElectricalFixtureTags", TYPE_ROOM, {E: (CON, ENL)}),
+            "OST_ElectricalFixtureTags", TYPE_ROOM, {E: (CON, ENL, ELV)}),
     TagRule("tag_areas", u"Areas", ["OST_Areas"], "OST_AreaTags", EACH, {}, room_tag="area"),
 ]
 RULE_BY_KEY = dict((r.key, r) for r in TAG_RULES)

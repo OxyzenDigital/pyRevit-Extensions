@@ -159,9 +159,10 @@ def targets(doc, view, rule, tagged, z0, region=None):
     """[tags.Target] for one rule: the rule's elements visible in the view and whether a tag of its category
     (or a multi-category tag) in this view tags each."""
     out = []
+    fr = IO.view_frame(view)          # elevations / sections: the view's 2D, no rooms
     tag_int = _cat_int(rule.tag_cat)
     done = tagged.get(tag_int, set()) | tagged.get("any", set())
-    phase = _phase(doc, view) if (rule.mode == TG.TYPE_ROOM or rule.typ) else None
+    phase = _phase(doc, view) if (fr is None and (rule.mode == TG.TYPE_ROOM or rule.typ)) else None
     for cname in rule.cats:
         b = _bic(cname)
         if b is None:
@@ -180,14 +181,15 @@ def targets(doc, view, rule, tagged, z0, region=None):
             if crv is not None:
                 try:
                     m = crv.Evaluate(0.5, True)
-                    pt = (m.X, m.Y)
-                    d = crv.GetEndPoint(1) - crv.GetEndPoint(0)
-                    along = (d.X, d.Y)
+                    pt = IO.to2d(fr, m)
+                    along = IO.dir2d(fr, crv.GetEndPoint(1) - crv.GetEndPoint(0))
+                    if fr is not None and abs(along[0]) + abs(along[1]) < 1e-6:
+                        along = None        # a wall seen end on
                 except Exception:
                     pt = None
             elif loc is not None and hasattr(loc, "Point"):
                 try:
-                    pt = (loc.Point.X, loc.Point.Y)
+                    pt = IO.to2d(fr, loc.Point)
                 except Exception:
                     pt = None
             bb = None
@@ -195,7 +197,7 @@ def targets(doc, view, rule, tagged, z0, region=None):
                 bb = e.get_BoundingBox(view)
             except Exception:
                 pass
-            box = (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y) if bb is not None else None
+            box = IO.box2d(fr, bb)
             if pt is None:
                 if box is None:
                     continue
@@ -208,7 +210,9 @@ def targets(doc, view, rule, tagged, z0, region=None):
                 else:
                     pt = _clamp(pt, region)
             t = TG.Target(i, rule.key, pt, IO.eid(e.GetTypeId()), (), i in done, _label(doc, e), box, along)
-            if rule.mode == TG.TYPE_ROOM:
+            if rule.mode == TG.TYPE_ROOM and fr is not None:
+                t.rooms = ()                # an elevation: one per type in the view
+            elif rule.mode == TG.TYPE_ROOM:
                 rooms = []
                 if cname == "OST_Walls" and crv is not None and along is not None:
                     L = (along[0] ** 2 + along[1] ** 2) ** 0.5 or 1.0
@@ -232,7 +236,7 @@ def targets(doc, view, rule, tagged, z0, region=None):
                     if r is not None:
                         rooms.append(r)
                 t.rooms = tuple(rooms)
-            if rule.typ and rule.mode == TG.EACH:
+            if rule.typ and rule.mode == TG.EACH and fr is None:
                 r = _room_at(doc, phase, pt[0], pt[1], z0 + 1.0)
                 t.rooms = (r,) if r is not None else ()
             out.append(t)
@@ -243,7 +247,7 @@ def snapshot(doc, view, disc, keys=None):
     """What the Tags tab shows: {"purpose", "rows": [(key, label, on, missing, tagged, note)],
     "targets": {rule key: [Target]}, "keys"}. note is empty when the rule can place tags, else why not: no tag
     family loaded, or the tag category is hidden in this view (by the view or its template)."""
-    purpose = R.view_purpose(IO.is_ceiling(view), view.Name)
+    purpose = R.view_purpose(IO.is_ceiling(view), view.Name) if IO.is_plan(view) else TG.ELV
 
     def note(r):
         if category_hidden(view, r.tag_cat):
@@ -295,9 +299,9 @@ def visible_region(view):
         for lp in loops:
             for c in lp:
                 for k in (0, 1):
-                    q = c.GetEndPoint(k)
-                    xs.append(q.X)
-                    ys.append(q.Y)
+                    q = IO.to2d(IO.view_frame(view), c.GetEndPoint(k))
+                    xs.append(q[0])
+                    ys.append(q[1])
         return (min(xs), min(ys), max(xs), max(ys)) if xs else None
     except Exception:
         return None
@@ -322,10 +326,11 @@ def fit_inside(doc, view, ids, region, margin):
             continue
         if bb is None:
             continue
-        dx = (x0 - bb.Min.X) if bb.Min.X < x0 else ((x1 - bb.Max.X) if bb.Max.X > x1 else 0.0)
-        dy = (y0 - bb.Min.Y) if bb.Min.Y < y0 else ((y1 - bb.Max.Y) if bb.Max.Y > y1 else 0.0)
+        b = IO.box2d(IO.view_frame(view), bb)
+        dx = (x0 - b[0]) if b[0] < x0 else ((x1 - b[2]) if b[2] > x1 else 0.0)
+        dy = (y0 - b[1]) if b[1] < y0 else ((y1 - b[3]) if b[3] > y1 else 0.0)
         if dx or dy:
-            ElementTransformUtils.MoveElement(doc, e.Id, XYZ(dx, dy, 0))
+            ElementTransformUtils.MoveElement(doc, e.Id, IO._n3(IO.view_frame(view), (dx, dy)))
             n += 1
     return n
 
@@ -346,19 +351,21 @@ def _step_in(doc, view, e, region, margin, tries=24):
     p = _head(e)
     if p is None:
         return False
+    fr = IO.view_frame(view)
+    q = IO.to2d(fr, p)
     cx, cy = (region[0] + region[2]) / 2.0, (region[1] + region[3]) / 2.0
-    vx, vy = cx - p.X, cy - p.Y
+    vx, vy = cx - q[0], cy - q[1]
     L = (vx * vx + vy * vy) ** 0.5
     if L < 1e-6:
         return False
     step = max(margin, 0.25)
     sx, sy = vx / L * step, vy / L * step
     for k in range(tries):
-        ElementTransformUtils.MoveElement(doc, e.Id, XYZ(sx, sy, 0))
+        ElementTransformUtils.MoveElement(doc, e.Id, IO._n3(fr, (sx, sy)))
         doc.Regenerate()
         if e.get_BoundingBox(view) is not None:
             return True
-    ElementTransformUtils.MoveElement(doc, e.Id, XYZ(-sx * tries, -sy * tries, 0))
+    ElementTransformUtils.MoveElement(doc, e.Id, IO._n3(fr, (-sx * tries, -sy * tries)))
     return False
 
 
@@ -377,7 +384,8 @@ def _create(doc, view, rule, e, t, sym):
         orient = TagOrientation.Horizontal
         if rule.linear and t.along is not None and abs(t.along[1]) > abs(t.along[0]):
             orient = TagOrientation.Vertical
-        tag = IndependentTag.Create(doc, sym, view.Id, Reference(e), False, orient, XYZ(p[0], p[1], 0))
+        tag = IndependentTag.Create(doc, sym, view.Id, Reference(e), False, orient,
+                                    IO._pt3(IO.view_frame(view), p, 0.0))
     if tag is not None and sym is not None and rule.room_tag:
         try:
             if tag.GetTypeId() != sym:
@@ -480,14 +488,13 @@ def apply(doc, view, disc, keys, skip=(), add=(), opts=None):
 
 
 def _box(e, view):
-    bb = e.get_BoundingBox(view)
-    return (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y) if bb is not None else None
+    return IO.box2d(IO.view_frame(view), e.get_BoundingBox(view))
 
 
 def _typ_note(doc, view, at):
     from Autodesk.Revit.DB import ElementTypeGroup, TextNote
     tid = doc.GetDefaultElementTypeId(ElementTypeGroup.TextNoteType)
-    return TextNote.Create(doc, view.Id, XYZ(at[0], at[1], 0), u"TYP.", tid)
+    return TextNote.Create(doc, view.Id, IO._pt3(IO.view_frame(view), at, 0.0), u"TYP.", tid)
 
 
 def _anchors(doc, view, tg, rule, loops):
@@ -547,6 +554,7 @@ def _place_scored(doc, view, made, ids, region, margin, targets_by_rule, opts=No
     if region is not None:
         inner = (region[0] + margin, region[1] + margin, region[2] - margin, region[3] - margin)
     pz = PL.Placer(sc, inner, hard, ink, kinds, opts, lines)
+    vf = IO.view_frame(view)
     ngap = R.paper_to_model(1 / 32.0, sc)
     labels, nbox = [], {}
     for i in ids:
@@ -589,10 +597,10 @@ def _place_scored(doc, view, made, ids, region, margin, targets_by_rule, opts=No
             nb = nbox[i]
             want_t, want_n = PL.typ_layout(c.shape, c.box, tb[2] - tb[0], tb[3] - tb[1], nb[2] - nb[0],
                                            nb[3] - nb[1], ngap)
-            ElementTransformUtils.MoveElement(doc, tag.Id, XYZ(want_t[0] - tb[0], want_t[1] - tb[1], 0))
-            ElementTransformUtils.MoveElement(doc, notes[i].Id, XYZ(want_n[0] - nb[0], want_n[1] - nb[1], 0))
+            ElementTransformUtils.MoveElement(doc, tag.Id, IO._n3(vf, (want_t[0] - tb[0], want_t[1] - tb[1])))
+            ElementTransformUtils.MoveElement(doc, notes[i].Id, IO._n3(vf, (want_n[0] - nb[0], want_n[1] - nb[1])))
         else:
-            ElementTransformUtils.MoveElement(doc, tag.Id, XYZ(c.box[0] - tb[0], c.box[1] - tb[1], 0))
+            ElementTransformUtils.MoveElement(doc, tag.Id, IO._n3(vf, (c.box[0] - tb[0], c.box[1] - tb[1])))
         if c.leader:
             try:
                 tag.HasLeader = True
@@ -604,8 +612,8 @@ def _place_scored(doc, view, made, ids, region, margin, targets_by_rule, opts=No
         hand.append(u"{0} {1}".format(TG.RULE_BY_KEY[tg.rule].label, tg.label))
         if i in notes:                          # keep the TYP. beside the tag where it is
             tb, nb = size[i], nbox[i]
-            ElementTransformUtils.MoveElement(doc, notes[i].Id, XYZ(tb[2] + ngap - nb[0],
-                                                                    (tb[1] + tb[3]) / 2.0 - (nb[1] + nb[3]) / 2.0, 0))
+            ElementTransformUtils.MoveElement(doc, notes[i].Id, IO._n3(vf, (tb[2] + ngap - nb[0],
+                                                                          (tb[1] + tb[3]) / 2.0 - (nb[1] + nb[3]) / 2.0)))
     return moved, hand, list(left)
 
 
@@ -620,7 +628,7 @@ def _write_moves(doc, data, res, opts=None):
         e = data["tags"].get(i)
         if e is None:
             continue
-        ElementTransformUtils.MoveElement(doc, e.Id, XYZ(dx, dy, 0))
+        ElementTransformUtils.MoveElement(doc, e.Id, IO._n3(IO.frame_of(e), (dx, dy)))
         n["annots"] += 1
         want = res.get("leader", {}).get(i)
         if want is not None:

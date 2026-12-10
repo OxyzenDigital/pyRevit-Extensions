@@ -169,17 +169,41 @@ def _dimension_missing_frame(doc, view, rs, data):
     return made, none, failed
 
 
-def _frame_bounds(view, boxes, levels, grids):
-    """What the elevation shows, in its frame: the crop when it is on, else the items, grids and levels."""
-    frame = IO.view_frame(view)
+def content_box(doc, view):
+    """What the elevation / section shows, in its frame: its walls, floors, roofs, ceilings, doors and windows
+    (inside the crop when it is on). The strings go beside this, not at the crop's edge."""
+    from Autodesk.Revit.DB import BuiltInCategory as B, FilteredElementCollector
+    fr = IO.view_frame(view)
+    boxes = []
+    for bic in (B.OST_Walls, B.OST_Floors, B.OST_Roofs, B.OST_Ceilings, B.OST_Doors, B.OST_Windows,
+                B.OST_StructuralColumns, B.OST_Columns):
+        for e in FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType():
+            try:
+                b = IO.box2d(fr, e.get_BoundingBox(view))
+            except Exception:
+                b = None
+            if b is not None:
+                boxes.append(b)
+    if not boxes:
+        return None
+    box = [min(b[0] for b in boxes), min(b[1] for b in boxes), max(b[2] for b in boxes), max(b[3] for b in boxes)]
     try:
         if view.CropBoxActive:
             cb = view.CropBox
-            pts = [IO.to2d(frame, cb.Transform.OfPoint(IO.XYZ(x, y, cb.Min.Z)))
+            pts = [IO.to2d(fr, cb.Transform.OfPoint(IO.XYZ(x, y, cb.Min.Z)))
                    for x in (cb.Min.X, cb.Max.X) for y in (cb.Min.Y, cb.Max.Y)]
-            return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+            box = [max(box[0], min(p[0] for p in pts)), max(box[1], min(p[1] for p in pts)),
+                   min(box[2], max(p[0] for p in pts)), min(box[3], max(p[1] for p in pts))]
     except Exception:
         pass
+    return tuple(box) if box[2] > box[0] and box[3] > box[1] else None
+
+
+def _frame_bounds(doc, view, boxes, levels, grids):
+    """Where the strings go around: what the view shows (content_box), else the items, grids and levels."""
+    got = content_box(doc, view)
+    if got is not None:
+        return got
     xs = [b[0] for b in boxes] + [b[2] for b in boxes] + [g.p0[0] for g in grids]
     ys = [b[1] for b in boxes] + [b[3] for b in boxes] + [g.p0[1] for g in levels]
     if not xs or not ys:
@@ -237,7 +261,7 @@ def _typ_types(doc, view):
     return out
 
 
-def elevation_strings(doc, view, disc, data=None, write=False):
+def elevation_strings(doc, view, disc, data=None, write=False, skip=()):
     """Elevations / sections: plan the strings (elev.plan) for what the check finds not yet located, leaving out
     what the view's dimensions already measure. write (inside a transaction): place them.
     Returns (dims, report lines)."""
@@ -267,7 +291,7 @@ def elevation_strings(doc, view, disc, data=None, write=False):
         items.append({"id": x.item.id, "req": x.item.req, "box": box,
                       "kind": "opening" if x.item.req in CV.BOTH_EDGES else "mount",
                       "type": IO.eid(e.GetTypeId()), "typ": IO.eid(e.GetTypeId()) in typ})
-    bounds = _frame_bounds(view, [i["box"] for i in items], levels, grids)
+    bounds = _frame_bounds(doc, view, [i["box"] for i in items], levels, grids)
     if bounds is None:
         return [], [u"Nothing to dimension in this view."]
     p2m = R.paper_to_model
@@ -275,6 +299,9 @@ def elevation_strings(doc, view, disc, data=None, write=False):
                           p2m(rs.string_gap_in, view.Scale))
     have = [k for k, _a, _b in IO.existing_dims(doc, view)]
     dims = [d for d in dims if not any(d.key() <= k for k in have)]     # already measured by a dimension there
+    if skip:
+        from autodim import app as A
+        dims = [d for d in dims if A.dim_id(d) not in set(skip)]        # left out in the window
     if not write:
         return dims, lines
     datum_el = {}
@@ -295,6 +322,61 @@ def elevation_strings(doc, view, disc, data=None, write=False):
     if failed:
         out.append(u"Could not place {0}: {1}".format(len(failed), u"; ".join(failed[:3])))
     return dims, out
+
+
+ELEV_KINDS = {"elev_levels": "exterior", "elev_overall": "exterior", "elev_openings": "interior",
+              "elev_heights": "interior", "elev_across": "grid_chain", "elev_grids": "grid_chain"}
+
+
+def elevation_snapshot(doc, view, disc, data, planned):
+    """What the window draws for an elevation / section, in its frame (scene.build's snapshot shape): walls and
+    the required items as outlines, levels and grids, the dimensions there and the planned strings, and each
+    required item's status."""
+    from autodim import app as A
+    from autodim import scene as S
+    from autodim import tidy_io as TI
+    from Autodesk.Revit.DB import FilteredElementCollector, Wall
+    fr = IO.view_frame(view)
+    p2m = R.paper_to_model
+    walls = []
+    for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+        b = IO.box2d(fr, w.get_BoundingBox(view))
+        if b is None:
+            continue
+        walls.append({"id": IO.eid(w.Id), "poly": [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])],
+                      "exterior": False, "structural": False, "type": IO._type_name(w.WallType)})
+    marks, cov = [], []
+    for x in data["results"]:
+        e = doc.GetElement(IO.to_id(x.item.id))
+        b = IO.box2d(fr, e.get_BoundingBox(view)) if e is not None else None
+        if b is None:
+            continue
+        c = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
+        marks.append({"id": x.item.id, "pt": c, "kind": "item", "label": x.item.label,
+                      "r": max(min(b[2] - b[0], b[3] - b[1]) / 2.0, p2m(0.03, view.Scale))})
+        need = u", ".join(u"height" if abs(v[1]) > 0.5 else u"across" for v in x.missing)
+        cov.append({"id": x.item.id, "pt": c, "status": x.status, "label": x.item.label,
+                    "text": (need + u" missing") if need else u"located", "r": p2m(0.08, view.Scale)})
+    r = p2m(0.25, view.Scale)
+    cb = content_box(doc, view)
+    grids = []
+    for g in data["datums"]:
+        p0, p1 = g.p0, g.p1
+        if cb is not None:                  # levels and grids trimmed to what the view shows, and a margin
+            m = p2m(1.5, view.Scale)
+            if abs(p1[1] - p0[1]) < abs(p1[0] - p0[0]):
+                p0, p1 = (cb[0] - m, p0[1]), (cb[2] + m, p1[1])
+            else:
+                p0, p1 = (p0[0], cb[1] - m), (p1[0], cb[3] + m)
+        grids.append({"id": g.id, "name": g.name, "p0": p0, "p1": p1, "b0": True, "b1": True, "r": r})
+    existing = []
+    for st in TI.read(doc, view)["strings"]:
+        a = (st.u[0] * st.a + st.n[0] * st.pos, st.u[1] * st.a + st.n[1] * st.pos)
+        b = (st.u[0] * st.b + st.n[0] * st.pos, st.u[1] * st.b + st.n[1] * st.pos)
+        existing.append({"a": a, "b": b})
+    return {"view": view.Name, "scale": view.Scale, "walls": walls, "openings": [], "rooms": [], "marks": marks, "grids": grids,
+            "existing": existing, "coverage": cov, "alternates": [],
+            "planned": [S.planned_record(d, ELEV_KINDS, A.dim_id) for d in planned]}
 
 
 def mark_unsure(doc, unsure):

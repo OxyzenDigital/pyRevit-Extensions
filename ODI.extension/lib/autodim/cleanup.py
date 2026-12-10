@@ -266,7 +266,8 @@ def zoom_to(uidoc, view, box):
         sheet, vp = _sheet_of(doc, view)
         if sheet is not None and sheet.Id == act.Id:
             tr = vp.GetProjectionToSheetTransform()
-            pts = [tr.OfPoint(XYZ(x, y, 0)) for x in (x0, x1) for y in (y0, y1)]
+            fr = IO.view_frame(view)          # elevations / sections: the box is in the view's 2D
+            pts = [tr.OfPoint(IO._pt3(fr, (x, y), 0.0)) for x in (x0, x1) for y in (y0, y1)]
             a = XYZ(min(q.X for q in pts), min(q.Y for q in pts), 0)
             b = XYZ(max(q.X for q in pts), max(q.Y for q in pts), 0)
             for uv in uidoc.GetOpenUIViews():
@@ -277,7 +278,8 @@ def zoom_to(uidoc, view, box):
         uidoc.ActiveView = view
     for uv in uidoc.GetOpenUIViews():
         if uv.ViewId == view.Id:
-            uv.ZoomAndCenterRectangle(XYZ(x0, y0, 0), XYZ(x1, y1, 0))
+            fr = IO.view_frame(view)
+            uv.ZoomAndCenterRectangle(IO._pt3(fr, (x0, y0), 0.0), IO._pt3(fr, (x1, y1), 0.0))
             return
 
 
@@ -300,7 +302,7 @@ def read_view(doc, view):
     missing, disc, rules = [], None, []
     try:
         from autodim import assist_io as AIO, tags_io as TGI, tags as TG, revit_io as IO
-        if IO.is_plan(view):
+        if IO.is_checkable(view):            # plans, elevations and sections
             disc = AIO.view_profile(doc, view)[0]
             snap = TGI.snapshot(doc, view, disc)
             for key, label, on, _miss, _done, note in snap["rows"]:
