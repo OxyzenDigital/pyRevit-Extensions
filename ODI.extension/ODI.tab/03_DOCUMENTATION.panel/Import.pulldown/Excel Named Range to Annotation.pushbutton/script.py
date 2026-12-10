@@ -20,6 +20,10 @@ import shutil
 from pyrevit import HOST_APP, revit, DB, forms, script
 from Autodesk.Revit.DB.ExtensibleStorage import SchemaBuilder, Schema, Entity, DataStorage, AccessLevel
 from Autodesk.Revit.Exceptions import OperationCanceledException
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
 from System.Windows import SystemColors
 from System.Windows.Media import BrushConverter
 

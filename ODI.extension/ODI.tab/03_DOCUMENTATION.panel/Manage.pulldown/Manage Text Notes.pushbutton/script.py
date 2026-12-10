@@ -5,6 +5,10 @@ __author__ = "Oxyzen Digital Inc"
 import os
 from pyrevit import forms, revit, HOST_APP
 from System.Collections.Generic import List
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
 from System.Windows.Media import SolidColorBrush, Colors
 from System.Windows.Media import Color as WpfColor
 from view_model import ManageTextNotesViewModel

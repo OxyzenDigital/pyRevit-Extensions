@@ -13,6 +13,10 @@ __context__ = "doc-project"
 import traceback
 from pyrevit import HOST_APP, forms, script
 from pyrevit.revit import events
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
 from System.Windows import MessageBox
 
 

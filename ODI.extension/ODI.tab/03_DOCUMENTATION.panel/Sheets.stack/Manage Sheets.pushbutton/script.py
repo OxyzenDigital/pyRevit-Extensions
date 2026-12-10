@@ -6,6 +6,10 @@ __doc__ = """Modeless NCS / AIA Deterministic Sheet Alignment workbench grouped 
 import traceback
 from pyrevit import forms, script
 from pyrevit.revit import events
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
 from System.Windows import MessageBox
 
 
