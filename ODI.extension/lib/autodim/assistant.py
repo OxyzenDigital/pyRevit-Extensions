@@ -847,11 +847,12 @@ class AssistantWindow(forms.WPFWindow):
                                if chk["has_reqs"] else u"No requirements for this view type yet.")
         if chk["unsure"]:
             self.cover_sum.Text += u" {0} element(s) of unknown discipline: set it below.".format(chk["unsure"])
-        self.missing_btn.Visibility = Visibility.Collapsed
+        self.missing_btn.Visibility = Visibility.Visible
+        self.missing_btn.IsEnabled = bool(chk["bad"])
         self.unsure_btn.Visibility = Visibility.Visible if chk["unsure"] else Visibility.Collapsed
         self.apply_btn.IsEnabled = False
-        self.notes_text.Text = u"Elevations and sections are checked, not dimensioned: dimension the missing " \
-                               u"items by hand, then Refresh."
+        self.notes_text.Text = u"Dimension the missing adds each item's height from the level below (doors and " \
+                               u"windows: sill and head) and its place across from the nearest grid, in one undo."
         self._status(u"{0}: {1} item(s) to dimension.".format(chk["view"], len(chk["bad"])))
 
     def _on_unsure(self, sender, e):
@@ -871,10 +872,10 @@ class AssistantWindow(forms.WPFWindow):
         self._in_revit(u"Asking for disciplines...", work, done)
 
     def _on_missing(self, sender, e):
-        if not self.snap:
+        if not self.snap and not self.check:
             return
         from autodim import assist_io as AIO
-        disc = self.snap["disc"]
+        disc = self.snap["disc"] if self.snap else self.check["disc"]
 
         def work(uidoc):
             return AIO.dimension_missing(uidoc.Document, uidoc.ActiveView, disc)

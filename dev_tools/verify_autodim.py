@@ -1005,6 +1005,30 @@ check(d3 is None and why3, "hand string: walls at an angle to each other are ref
 d4, why4 = PN.pick_string([("wall", 1)], pw, {}, pit, 1.0)
 check(d4 is None and why4, "hand string: one pick is not a string")
 
+# elevations: what is missing, dimensioned in the view's frame (x across, y up)
+from autodim import coverage as CVf  # noqa: E402
+from autodim import planner as PNf  # noqa: E402
+lv1 = PNf.GridLine(101, (-10.0, 0.0), (40.0, 0.0), name=u"L1")
+lv2 = PNf.GridLine(102, (-10.0, 12.0), (40.0, 12.0), name=u"L2")
+g1 = PNf.GridLine(201, (0.0, -2.0), (0.0, 20.0), name=u"1")
+door = CVf.CItem(7, "elev_openings", (5.0, 3.5), [(1.0, 0.0), (0.0, 1.0)], u"Door", "edge", [(4.5, 7.5), (0.0, 7.0)])
+gb = CVf.CItem(8, "accessory_heights", (12.0, 3.0), [(0.0, 1.0)], u"Grab bar", "edge", [(2.75, 3.25)])
+rs_ = CVf.check([door, gb], [], (), (), 1.0 / 256)
+fd, fnone = CVf.suggest_frame(rs_, [lv1, lv2, g1], 0.5)
+ups = [d for d in fd if d.u == (0.0, 1.0)]
+acr = [d for d in fd if d.u == (1.0, 0.0)]
+dgb = [d for d in ups if any(r[1] == 8 for r in d.refs)]
+check(len(dgb) == 1 and dgb[0].at_u == [0.0, 2.75] and dgb[0].refs[0] == ("grid", 101),
+      "elevation: a grab bar's mounting height runs from the level below to its bottom edge")
+ddo = [d for d in ups if any(r[1] == 7 for r in d.refs)]
+check(len(ddo) == 1 and ddo[0].at_u == [0.0, 7.0] and abs(ddo[0].a[0] - 8.0) < 1e-9,
+      "elevation: a door's height from the level (sill on it, so its head), the string beside it")
+check(len(acr) == 1 and acr[0].refs[0] == ("grid", 201) and acr[0].at_u == [0.0, 4.5] and abs(acr[0].a[1] + 0.5) < 1e-9,
+      "elevation: a door located across from the nearest grid to its nearer edge, the string below it")
+check(not fnone, "elevation: every missing item got a string")
+fd2, fnone2 = CVf.suggest_frame(rs_, [lv1, lv2], 0.5)
+check(not [d for d in fd2 if d.u == (1.0, 0.0)], "elevation: no grid, no string across (only the heights)")
+
 # --- restroom plans ----------------------------------------------------------------------------------------------
 check(R.view_purpose(False, u"ENLARGED PLAN - W/C") == R.RESTROOM and
       R.view_purpose(False, u"ENLARGED EQUIPMENT PLAN - LEVEL 01 - WC") == R.FURNITURE and

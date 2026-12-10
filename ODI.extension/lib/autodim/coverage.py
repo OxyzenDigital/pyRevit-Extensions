@@ -159,3 +159,78 @@ def suggest(results, fams, rule, scale, p2m, min_gap_in, eitems=None):
         else:
             none.append(it.id)
     return dims, none
+
+
+BOTH_EDGES = ("elev_openings",)      # doors / windows in elevation: sill and head (else the bottom: mounting height)
+
+
+def suggest_frame(results, datums, offset_ft, rule_key="check_missing", both=BOTH_EDGES, tol=1.0 / 256.0):
+    """Elevations / sections (the view's frame: x across, y up): dimensions for the missing directions.
+    Up: from the nearest level at or below the item to its bottom edge (mounting height), or its sill and head
+    (rows in `both`), or its centre (centre items); the string runs beside the item. Across: from the nearest
+    grid to the item's centre, or its edge nearer that grid; the string runs below the item.
+    datums: planner.GridLines in the frame (levels horizontal, grids vertical). Each Dim has u (its direction)
+    and at_u (each reference's position along u) so the writer finds the planes by position.
+    Returns (dims, item ids that got none)."""
+    levels = [g for g in datums if PL.parallel(g.dir, (1.0, 0.0), 1e-3)]
+    grids = [g for g in datums if PL.parallel(g.dir, (0.0, 1.0), 1e-3)]
+    dims, none = [], []
+    for res in results:
+        it = res.item
+        miss = res.missing
+        if not miss:
+            continue
+        span = {}                                   # "x" / "y": (lo, hi) of the item's box
+        for k, d in enumerate(it.dirs):
+            if it.edges and k < len(it.edges) and it.edges[k]:
+                span["y" if abs(d[1]) > abs(d[0]) else "x"] = tuple(it.edges[k])
+        got = False
+        for u in miss:
+            up = abs(u[1]) > abs(u[0])
+            if up:
+                lo = span.get("y", (it.pt[1], it.pt[1]))[0]
+                if it.measure == "center" or "y" not in span:
+                    pts = [(it.pt[1], "TB")]
+                elif it.req in both:
+                    pts = [(span["y"][0], "B"), (span["y"][1], "T")]      # sill and head: Bottom / Top planes
+                else:
+                    pts = [(span["y"][0], "B")]
+                below = [g for g in levels if g.p0[1] <= lo + tol]
+                pool = below or levels
+                if not pool:
+                    continue
+                lv = max(pool, key=lambda g: g.p0[1]) if below else min(pool, key=lambda g: abs(g.p0[1] - lo))
+                dpos = lv.p0[1]
+                x = span.get("x", (it.pt[0], it.pt[0]))[1] + offset_ft
+                row = sorted([(dpos, ("grid", lv.id))] + [(p, ("item", it.id, k)) for p, k in pts],
+                             key=lambda r: r[0])
+                a, b = (x, row[0][0]), (x, row[-1][0])
+                n = (0.0, 1.0)
+            else:
+                if not grids:
+                    continue
+                c = it.pt[0]
+                gr = min(grids, key=lambda g: abs(g.p0[0] - c))
+                dpos = gr.p0[0]
+                if it.measure == "center" or "x" not in span:
+                    p = c
+                else:
+                    p = min(span["x"], key=lambda v: abs(v - dpos))
+                row = sorted([(dpos, ("grid", gr.id)), (p, ("item", it.id, "LR"))], key=lambda r: r[0])
+                y = span.get("y", (it.pt[1], it.pt[1]))[0] - offset_ft
+                a, b = (row[0][0], y), (row[-1][0], y)
+                n = (1.0, 0.0)
+            merged = []
+            for r in row:                           # a sill on the level: measured once
+                if not merged or abs(r[0] - merged[-1][0]) > tol:
+                    merged.append(r)
+            row = merged
+            if len(row) < 2:
+                continue                            # already on the datum
+            d = PL.Dim(rule_key, [r[1] for r in row], a, b)
+            d.u, d.at_u = n, [r[0] for r in row]
+            dims.append(d)
+            got = True
+        if not got:
+            none.append(it.id)
+    return dims, none

@@ -104,6 +104,8 @@ def dimension_missing(doc, view, disc, data):
     """Dimension the missing directions to the nearest grid (plans): center items from their center, equipment
     (edge items) from the edge nearer the grid. Inside a transaction. Returns (made, none, failed)."""
     rs = R.RULESETS[disc]
+    if IO.view_frame(view) is not None:
+        return _dimension_missing_frame(doc, view, rs, data)
     rule = R.Rule("check_missing", "to_grid", u"Missing (Dimension Check)", paper_offset_in=0.375)
     fams = PL.families([g for g in data["datums"]], rs.tol_ft)
     grids, grid_by_id, _ = IO.read_grids(doc, view)
@@ -127,6 +129,38 @@ def dimension_missing(doc, view, disc, data):
         except Exception as ex:
             failed.append(u"{0}".format(ex))
     doc.Regenerate()            # count only what Revit kept
+    for e in created:
+        if e is not None and e.IsValidObject:
+            made += 1
+        else:
+            failed.append(u"Revit removed a dimension it could not keep")
+    return made, none, failed
+
+
+def _dimension_missing_frame(doc, view, rs, data):
+    """Elevations / sections: heights from the level below, locations across from the nearest grid
+    (coverage.suggest_frame), written in the view plane. Inside a transaction. Returns (made, none, failed)."""
+    datums = data["datums"]
+    dims, none = CV.suggest_frame(data["results"], datums, R.paper_to_model(0.375, view.Scale))
+    dims = PL.drop_existing(dims, IO.existing_dims(doc, view), R.paper_to_model(0.25, view.Scale))
+    datum_el = {}
+    for g in datums:
+        e = doc.GetElement(IO.to_id(g.id))
+        if e is not None:
+            datum_el[g.id] = e
+    items = {}
+    for d in dims:
+        for r in d.refs:
+            if r[0] == "item" and r[1] not in items:
+                items[r[1]] = doc.GetElement(IO.to_id(r[1]))
+    dim_type = IO.find_dim_type(doc, rs.dim_type)
+    made, failed, created = 0, [], []
+    for d in dims:
+        try:
+            created.append(IO.create(doc, view, d, datum_el, items, dim_type, 0.0))
+        except Exception as ex:
+            failed.append(u"{0}".format(ex))
+    doc.Regenerate()
     for e in created:
         if e is not None and e.IsValidObject:
             made += 1

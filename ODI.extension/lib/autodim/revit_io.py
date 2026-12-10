@@ -168,7 +168,9 @@ def item_context(doc, view, items, by_id):
 
 
 def existing_dims(doc, view):
-    """(key, a, b) for every linear dimension already in the view, for planner.drop_existing."""
+    """(key, a, b) for every linear dimension already in the view, for planner.drop_existing (in the view's frame
+    in elevations and sections)."""
+    frame = view_frame(view)
     out = []
     for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
         try:
@@ -180,7 +182,7 @@ def existing_dims(doc, view):
             continue
         ids = frozenset(eid(r.ElementId) for r in refs)
         o, v = crv.Origin, crv.Direction
-        out.append((ids, (o.X, o.Y), (o.X + v.X, o.Y + v.Y)))
+        out.append((ids, to2d(frame, o), to2d(frame, o.Add(v))))
     return out
 
 
@@ -277,7 +279,11 @@ _INST_REF = {
     "C": FamilyInstanceReferenceType.CenterLeftRight,
     "L": FamilyInstanceReferenceType.Left,
     "R": FamilyInstanceReferenceType.Right,
+    "TB": FamilyInstanceReferenceType.CenterElevation,
+    "T": FamilyInstanceReferenceType.Top,
+    "B": FamilyInstanceReferenceType.Bottom,
 }
+FRAME_REACH_FT = 0.75       # elevations: an item's box edge (trim, frame) to its own plane (sill, head, side)
 
 
 def read_rows(doc, items, by_id, min_n=3, tol=0.05):
@@ -388,12 +394,13 @@ def _hull(pts):
     return lo[:-1] + hi[:-1]
 
 
-def face_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64):
+def face_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64, frame=None):
     """A reference on the element's face at `pos` along nrm: a family plane there (Left, Right, Front, Back or
     any other, found by probe_reference), else a vertical planar face of its geometry."""
-    ref = probe_reference(doc, view, inst, pos, nrm, z, tol)
+    ref = probe_reference(doc, view, inst, pos, nrm, z, tol, frame)
     if ref is not None:
         return ref
+    N = _n3(frame, nrm)
     from Autodesk.Revit.DB import GeometryInstance, Options, PlanarFace, Solid
     opt = Options()
     opt.ComputeReferences = True
@@ -408,10 +415,9 @@ def face_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64):
                 for f in o.Faces:
                     if not isinstance(f, PlanarFace) or f.Reference is None:
                         continue
-                    fn = f.FaceNormal
-                    if abs(fn.X * nrm[0] + fn.Y * nrm[1]) < 0.999:
+                    if abs(f.FaceNormal.DotProduct(N)) < 0.999:
                         continue
-                    d = abs(f.Origin.X * nrm[0] + f.Origin.Y * nrm[1] - pos)
+                    d = abs(_pos(frame, f.Origin, nrm) - pos)
                     if d <= tol:
                         best.append((d, -f.Area, f.Reference))
     walk(inst.get_Geometry(opt))
@@ -419,7 +425,7 @@ def face_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64):
     return best[0][2] if best else None
 
 
-def plane_at(doc, ref, pos, nrm, tol=1.0 / 64):
+def plane_at(doc, ref, pos, nrm, tol=1.0 / 64, frame=None):
     """True when the reference is a plane across the plan direction nrm at pos (read from a temporary sketch plane
     made on it, rolled back)."""
     from Autodesk.Revit.DB import SketchPlane
@@ -427,8 +433,7 @@ def plane_at(doc, ref, pos, nrm, tol=1.0 / 64):
     st.Start()
     try:
         pl = SketchPlane.Create(doc, ref).GetPlane()
-        nn, o = pl.Normal, pl.Origin
-        return abs(nn.X * nrm[0] + nn.Y * nrm[1]) >= 0.999 and abs(o.X * nrm[0] + o.Y * nrm[1] - pos) <= tol
+        return abs(pl.Normal.DotProduct(_n3(frame, nrm))) >= 0.999 and abs(_pos(frame, pl.Origin, nrm) - pos) <= tol
     except Exception:
         return False
     finally:
@@ -462,16 +467,19 @@ _PROBED = {}
 _INST_REF_ALL = (FamilyInstanceReferenceType.CenterLeftRight, FamilyInstanceReferenceType.CenterFrontBack,
                  FamilyInstanceReferenceType.Left, FamilyInstanceReferenceType.Right,
                  FamilyInstanceReferenceType.Front, FamilyInstanceReferenceType.Back,
+                 FamilyInstanceReferenceType.Top, FamilyInstanceReferenceType.Bottom,
+                 FamilyInstanceReferenceType.CenterElevation,
                  FamilyInstanceReferenceType.StrongReference, FamilyInstanceReferenceType.WeakReference)
 
 
-def probe_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64):
+def probe_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64, frame=None):
     """The reference of a family instance whose plane lies at `pos` along the plan direction nrm (model feet).
     Family planes have no readable position, so each is read once from a temporary sketch plane made on it, in a
     sub-transaction that is rolled back. (Measuring with temporary dimensions instead leaves Revit failures behind
     for references that cannot hold a dimension, and they sink the commit.) Cached per instance and direction."""
     from Autodesk.Revit.DB import SketchPlane
-    key = (eid(inst.Id), round(nrm[0], 4), round(nrm[1], 4))
+    key = (eid(inst.Id), round(nrm[0], 4), round(nrm[1], 4), eid(view.Id) if frame is not None else None)
+    N = _n3(frame, nrm)
     found = _PROBED.get(key)
     if found is None:
         found = []
@@ -490,10 +498,9 @@ def probe_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64):
                     pl = SketchPlane.Create(doc, r).GetPlane()
                 except Exception:
                     continue
-                nn = pl.Normal
-                if abs(nn.X * nrm[0] + nn.Y * nrm[1]) < 0.999:
+                if abs(pl.Normal.DotProduct(N)) < 0.999:
                     continue            # not a plane across this direction
-                found.append((pl.Origin.X * nrm[0] + pl.Origin.Y * nrm[1], r))
+                found.append((_pos(frame, pl.Origin, nrm), r))
         finally:
             st.RollBack()
         _PROBED[key] = found
@@ -506,10 +513,15 @@ def probe_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64):
 
 def _reference(ref, grids, items, walls=None):
     if ref[0] == "grid":
-        return Reference(grids[ref[1]])
+        g = grids[ref[1]]
+        if hasattr(g, "GetPlaneReference"):     # a level (elevations and sections)
+            return g.GetPlaneReference()
+        return Reference(g)
     if ref[0] in ("wall", "edge", "panel"):
         return (walls or {}).get((ref[1], ref[2]))
     inst = items[ref[1]]
+    if len(ref) < 3 or ref[2] not in _INST_REF:
+        return None
     refs = list(inst.GetReferences(_INST_REF[ref[2]]))
     return refs[0] if refs else None
 
@@ -517,6 +529,7 @@ def _reference(ref, grids, items, walls=None):
 def create(doc, view, dim, grids, items, dim_type, z, walls=None):
     """Create one planned Dim. Returns the Dimension, or raises with the reason."""
     arr = ReferenceArray()
+    frame = view_frame(view)          # elevations / sections: the string lies in the view plane
     nrm = tuple(getattr(dim, "u", None) or ())
     at_u = list(getattr(dim, "at_u", None) or ())
     for i, r in enumerate(dim.refs):
@@ -524,23 +537,28 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
             # a centre plane must lie across the string where the plan put it: some families assign
             # Center (Front/Back) to a plane that cannot hold this dimension, and Revit drops it at commit
             ref = _reference(r, grids, items, walls)
-            if ref is None or not plane_at(doc, ref, at_u[i], nrm):
-                ref = probe_reference(doc, view, items[r[1]], at_u[i], nrm, z) or                     face_reference(doc, view, items[r[1]], at_u[i], nrm, z)
+            if frame is not None and ref is not None and len(r) > 2 and r[2] in ("T", "B") and                     plane_at(doc, ref, at_u[i], nrm, tol=FRAME_REACH_FT, frame=frame):
+                arr.Append(ref)             # the family's own sill / head (Bottom / Top) plane near its box edge
+                continue
+            if ref is None or not plane_at(doc, ref, at_u[i], nrm, frame=frame):
+                ref = probe_reference(doc, view, items[r[1]], at_u[i], nrm, z, frame=frame) or                     face_reference(doc, view, items[r[1]], at_u[i], nrm, z, frame=frame)
+            if ref is None and frame is not None:      # elevations: the box edge is trim; its nearest own plane
+                ref = probe_reference(doc, view, items[r[1]], at_u[i], nrm, z, tol=FRAME_REACH_FT, frame=frame)
             if ref is None:
                 raise ValueError(u"element {0}: no reference plane across this string at its centre".format(r[1]))
             arr.Append(ref)
             continue
         if r[0] == "arr":
-            ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z)
+            ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame)
             if ref is None:
                 raise ValueError(u"row {0}: the family has no reference plane through its {1}".format(
                     r[1], u"centreline" if r[2] == "row" else u"end member"))
         elif r[0] == "open" and len(r) > 3:
             # an opening edge: the family plane at the opening's edge (a door's Left / Right planes are often
             # the outside of its frame), else its Left / Right plane
-            ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z) or _reference(r[:3], grids, items, walls)
+            ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame) or _reference(r[:3], grids, items, walls)
         elif r[0] == "face":
-            ref = face_reference(doc, view, items[r[1]], r[3], r[4], z)
+            ref = face_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame)
             if ref is None:
                 raise ValueError(u"element {0}: no face to measure to where its outline ends".format(r[1]))
         else:
@@ -548,7 +566,7 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
         if ref is None:
             raise ValueError(u"element {0} has no center reference plane".format(r[1]))
         arr.Append(ref)
-    a, b = XYZ(dim.a[0], dim.a[1], z), XYZ(dim.b[0], dim.b[1], z)
+    a, b = _pt3(frame, dim.a, z), _pt3(frame, dim.b, z)
     if a.DistanceTo(b) < 1e-3:
         raise ValueError(u"zero-length dimension line")
     line = Line.CreateBound(a, b)
@@ -1192,6 +1210,26 @@ def to2d(frame, p):
     o, r, u = frame
     d = p - o
     return (d.DotProduct(r), d.DotProduct(u))
+
+
+def _n3(frame, d):
+    """A 2D direction of the view (plan X / Y, or the frame's right / up) as a model vector."""
+    if frame is None:
+        return XYZ(d[0], d[1], 0.0)
+    return frame[1].Multiply(d[0]).Add(frame[2].Multiply(d[1]))
+
+
+def _pos(frame, p, d):
+    """Position of a model point along a 2D direction of the view."""
+    q = to2d(frame, p)
+    return q[0] * d[0] + q[1] * d[1]
+
+
+def _pt3(frame, q, z=0.0):
+    """A 2D point of the view as a model point (plans at height z; frames on the view plane)."""
+    if frame is None:
+        return XYZ(q[0], q[1], z)
+    return frame[0].Add(frame[1].Multiply(q[0])).Add(frame[2].Multiply(q[1]))
 
 
 def dir2d(frame, v):

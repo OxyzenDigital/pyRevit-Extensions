@@ -500,3 +500,42 @@ Christensen, Marks & Shieber (1995): candidate spots per label, a cost, most-con
 - W/C plan, 36 tags re-placed: wrong room 0, leaders 0, farthest 0.39", linework under tags 81 -> 31 cells,
   no tag on a wall. Left for a hand: the Women's E55 TYP. (3'-1" stalls, every spot within 3/4" touches a toilet,
   partition or dimension) and the Men's PB-08 TYP. (the urinal side is taken by the "5 @ 3'-1"" string and EQ text).
+
+
+## 16. Elevations and sections: the port (plan, 2026-12-10)
+
+Same flow as plans: what the view must show, what is missing, place it, tag it, clean up, navigate. The engine
+already works in 2D: an elevation or section is read in its own frame (`view_frame`: origin, right, up;
+`to2d`), and its levels come in as datums with the grids (`read_datums`). Its requirements are already in the
+rule tables (`elev_openings`, `accessory_heights`, `fixture_heights`, `device_heights`). What is plan-only:
+
+- **Writing a string** (`revit_io.create`, `probe_reference`, `face_reference`): the line is built at the plan's
+  z, and reference planes are probed in plan. In a frame, the line is `origin + x*right + y*up`, a level's
+  reference is `Reference(level)` like a grid's, and a probe's direction is the frame's.
+- **Reading**: walls and rooms are plan lines and loops. An elevation needs what it shows: floor, ceiling and
+  roof lines (horizontal), wall ends and openings (their edges and heights), and items as boxes in the frame.
+- **Preview, tags, Clean Up**: they read element and annotation boxes in plan X / Y.
+
+### Phases
+
+1. **Fix what is missing, in a frame.** `create` and the reference probes take the view's frame; levels join the
+   datums a string can measure from. Then *Dimension the missing* works in elevations: each item's mounting
+   height to the nearest level (edge items from their bottom or top), door and window heights, and their
+   horizontal location to a grid. The check already lists them, so this closes the loop
+   missing -> fix for elevations. Tests: a blank project with a level pair, a wall, a door and a wall-mounted
+   item, in an elevation and in a section.
+   *Done (2026-12-10).* `revit_io.create` and the probes work in the view's frame (`_n3`, `_pos`, `_pt3`); a
+   level is a datum (`GetPlaneReference`); `coverage.suggest_frame` plans the strings; `check.dimension_missing`
+   takes that path in elevations and sections, and the window's *Dimension the missing* is on there. Heights go
+   to the family's own Bottom (sill) and Top (head) planes when they are within 3/4" of the box edge (the box
+   takes in trim and frames), else the nearest plane across. Tested in a blank project, South elevation and a
+   section: a window got level / sill / head and its place from the nearest grid, a door its place.
+2. **Plan elevation strings like plan strings.** A level chain and the overall height at the side (the grid
+   chain and overall logic with levels as a family), a string per opening (level, sill, head), mounting-height
+   strings with TYP. for repeats, a horizontal chain of grids and opening edges at the bottom. Add string works
+   in the frame too.
+3. **Preview, tags and Clean Up in the frame.** Snapshot boxes and annotations read through `to2d`; clicking
+   zooms through the frame; tags place by the same scoring with the frame's boxes.
+
+Each phase stands on its own and is tested in a blank project before the user's model.
+

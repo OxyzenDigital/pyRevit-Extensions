@@ -25,6 +25,8 @@ from odishared import params as P
 
 def view_profile(doc, view, disc=None):
     """(discipline, ask, tier, kind) for the view; disc forces the discipline."""
+    if not IO.is_plan(view):
+        return C.profile(doc, view, disc)           # elevations / sections
     d, ask = R.detect_discipline(*IO.view_info(view, R.VIEW_PARAM))
     tier = R.tier(view.Scale, IO.parent_scale(doc, view))
     kind = R.view_kind(IO.is_ceiling(view), view.Name, IO.level_name(view))
