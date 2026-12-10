@@ -251,7 +251,8 @@ def replan(data, res):
     sc = data["scale"]
     only = data.get("only")
     place, typ = data["place"], data.get("typ", {})
-    ids = [i for i in place if only is None or i in only]
+    fixed = set(a.id for a in data["annots"] if not a.movable)      # pinned, or placed by hand
+    ids = [i for i in place if (only is None or i in only) and i not in fixed]
     moving = set(ids) | set(typ[i] for i in ids if i in typ)
     boxes = dict((a.id, a.box) for a in data["annots"])
     # obstacles where tidy left them: strings shifted, dimension text at its new place, other annotations moved

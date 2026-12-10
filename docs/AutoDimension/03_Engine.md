@@ -387,6 +387,16 @@ Blank project: three strings 0.3' and 0.2' apart and a note on a line: strings e
 overlaps 9 -> 0, a second run moves nothing. W/C plan (preview only): 25 strings, overlaps 6 -> 0, 2 strings
 moved apart, 9 texts moved; 6 texts stay on a wall or fixture for want of a clear spot.
 
+### 13.1 Modeless window, zoom to an item, move by hand (2026-12-10)
+
+- The window stays open: Apply writes in Revit's API context, reads the view back and shows what is left; Refresh
+  reads the active view again (another view, or after editing).
+- Moves list (left): every move, then items with no clear spot. Clicking one, or an item on the preview, centres
+  the preview on it, zooms Revit to it (at least 4" of paper across, 1 1/2" around it) and selects it.
+- Dragging an item on the preview moves it in Revit at once (one undo each): a tag or note anywhere, a string
+  across itself only, dimension text anywhere. Clean Up leaves a hand-placed item where it was put, and the tag
+  placer skips pinned or hand-placed tags.
+
 ## 14. Tags (2026-12-10)
 
 The Auto Dimension window has two tabs: Dimensions (as before) and Tags. The Tags tab works out what the view's
