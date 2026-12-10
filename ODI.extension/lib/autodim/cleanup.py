@@ -41,18 +41,22 @@ COLORS = {
             "text_bad": "#DC2626", "text_model": "#D97706", "ann_old": "#A3A3A3", "ann_new": "#C026D3",
             "arrow": "#C026D3", "room": "#E5E7EB", "host": "#0EA5E9", "link": "#0EA5E9", "missing": "#DC2626",
             "label": "#111827", "room_fill": "#1460A5FA", "room_pick": "#3360A5FA",
-            "mark": "#EA580C", "mark_fill": "#22EA580C"},
+            "mark": "#EA580C", "mark_fill": "#22EA580C", "door": "#6B7280"},
     True: {"model": "#4B5563", "line_old": "#737373", "line_new": "#60A5FA", "text_ok": "#4ADE80",
            "text_bad": "#F87171", "text_model": "#FBBF24", "ann_old": "#737373", "ann_new": "#E879F9",
            "arrow": "#E879F9", "room": "#374151", "host": "#38BDF8", "link": "#38BDF8", "missing": "#F87171",
            "label": "#F3F4F6", "room_fill": "#1A60A5FA", "room_pick": "#4060A5FA",
-           "mark": "#FB923C", "mark_fill": "#33FB923C"},
+           "mark": "#FB923C", "mark_fill": "#33FB923C", "door": "#9CA3AF"},
 }
 SPACINGS = ((u'1/4"', 0.25), (u'3/8"', 0.375), (u'1/2"', 0.5))
 ENVVAR_KEY = "ODI_CLEANUP_ANNOTATIONS"
 WINDOW_POS_KEY = "ODI_CleanUpAnnotations"
 ZOOM_PAD_IN = 1.5           # paper inches around an item when zooming Revit to it
 ZOOM_MIN_IN = 4.0           # the zoomed area is at least this wide on paper, so the item reads at a sensible size
+
+
+def TD_same(a, b, tol=1e-3):
+    return all(abs(x - y) <= tol for x, y in zip(a, b))
 
 
 def _ui_doc():
@@ -412,8 +416,13 @@ def read_view(doc, view):
         nums = NIO.read(doc, view)
     except Exception:
         nums = None
+    try:
+        from autodim import revit_io as IO
+        doors = IO.opening_graphics(doc, view)
+    except Exception:
+        doors = []
     return {"data": data, "labels": labels, "hosts": hosts, "missing": missing, "disc": disc, "tag_rules": rules,
-            "numbers": nums}
+            "numbers": nums, "doors": doors}
 
 
 def _xaml():
@@ -512,6 +521,7 @@ class CleanupWindow(forms.WPFWindow):
         self.data, self.labels, self.hosts = b["data"], b["labels"], b["hosts"]
         self.missing, self.disc, self.tag_rules = b["missing"], b["disc"], b["tag_rules"]
         self.nums = b.get("numbers")
+        self.door_g = b.get("doors") or []
         self.num_res = None
         if hasattr(self, "num_base"):
             self.num_base.Text = u"{0}".format(self.nums["base"]) if self.nums else u""
@@ -867,9 +877,18 @@ class CleanupWindow(forms.WPFWindow):
                     p = self._poly(list(lp), c["host"] if pick else c["room"], True, 2.0 if pick else 1.0,
                                    fill=c["room_pick"] if pick else c["room_fill"])
                     p.ToolTip = self.labels.get(("room", rid), u"Room")
+        drawn = [g["box"] for g in self.door_g if g["box"] is not None]
         for b in self.data["soft"]:
+            if any(TD_same(b, d) for d in drawn):
+                continue                                    # a door / window: drawn as itself below
             if bb is None or TF.overlap(b, (bb[0], bb[1], bb[2], bb[3])):
                 self._box(b, c["model"], 0.6)
+        for g in self.door_g:                               # doors and windows as Revit draws them
+            if g["box"] is not None and bb is not None and not TF.overlap(g["box"], bb):
+                continue
+            for pts, closed in g["lines"]:
+                if len(pts) >= 2:
+                    self._poly(list(pts), c["door"], closed, 0.9)
         for b, k in self.data.get("marks") or ():          # section / elevation markers: fixed
             self._box(b, c["mark"], 1.4 if k == "head" else 0.8, dash=k == "line",
                       fill=c["mark_fill"] if k == "head" else None,

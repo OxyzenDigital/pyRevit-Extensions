@@ -219,6 +219,10 @@ def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):
         snap["walls"] = _wall_records(doc, pw)
         ext_ids = set(w.id for w in pw if w.exterior)
         snap["openings"] = _openings(doc, view, ext_ids)
+        try:
+            snap["opening_lines"] = IO.opening_graphics(doc, view)     # leaf, swing, frame as Revit draws them
+        except Exception:
+            snap["opening_lines"] = []
         snap["rooms"] = _rooms(doc, view)
         grids = plan["grids"] or IO.read_grids(doc, view)[0]
         r = p2m(rs.bubble_in / 2.0, scale)

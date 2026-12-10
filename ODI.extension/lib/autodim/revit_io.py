@@ -1935,3 +1935,86 @@ def read_panels(doc, view, min_height=3.0, max_thick=0.25, min_len=0.25):
                 for nm in ("ext", "core_ext"):
                     refs[(pid, nm)] = b[5]
     return panels, refs
+
+
+def plan_graphics(elem, view, max_pts=24):
+    """A door's or window's plan graphics as Revit draws them in `view`, in model XY: [(points, closed)].
+    Its symbolic lines and arcs as they are (the swing), and each solid (leaf, frame) as its outline rectangle
+    in the element's own frame (along its width and its facing), so a leaf at an angle reads right. [] on
+    failure."""
+    from Autodesk.Revit.DB import Options, GeometryInstance, Curve, Solid, Line
+    try:
+        opt = Options()
+        opt.View = view
+        geo = elem.get_Geometry(opt)
+    except Exception:
+        return []
+    if geo is None:
+        return []
+    try:
+        hu = elem.HandOrientation
+        u = (hu.X, hu.Y)
+        n = abs(u[0]) + abs(u[1])
+        if n < 1e-6:
+            raise ValueError
+        ln = (u[0] ** 2 + u[1] ** 2) ** 0.5
+        u = (u[0] / ln, u[1] / ln)
+    except Exception:
+        u = (1.0, 0.0)
+    f = (-u[1], u[0])
+    out = []
+
+    def curve_pts(c):
+        if isinstance(c, Line):
+            a, b = c.GetEndPoint(0), c.GetEndPoint(1)
+            return [(a.X, a.Y), (b.X, b.Y)]
+        pts = [(q.X, q.Y) for q in c.Tessellate()]
+        if len(pts) > max_pts:
+            step = len(pts) / float(max_pts)
+            pts = [pts[int(k * step)] for k in range(max_pts)] + [pts[-1]]
+        return pts
+
+    def walk(g):
+        for o in g:
+            if isinstance(o, GeometryInstance):
+                walk(o.GetInstanceGeometry())
+            elif isinstance(o, Curve):
+                try:
+                    out.append((curve_pts(o), False))
+                except Exception:
+                    pass
+            elif isinstance(o, Solid):
+                try:
+                    if o.Faces.Size == 0:
+                        continue
+                    ks = []
+                    for ed in o.Edges:
+                        for q in ed.Tessellate():
+                            ks.append((q.X * u[0] + q.Y * u[1], q.X * f[0] + q.Y * f[1]))
+                    if not ks:
+                        continue
+                    a0, a1 = min(k[0] for k in ks), max(k[0] for k in ks)
+                    b0, b1 = min(k[1] for k in ks), max(k[1] for k in ks)
+                    out.append(([(a * u[0] + b * f[0], a * u[1] + b * f[1]) for a, b in
+                                 ((a0, b0), (a1, b0), (a1, b1), (a0, b1))], True))
+                except Exception:
+                    pass
+    walk(geo)
+    return out
+
+
+def opening_graphics(doc, view):
+    """Every door and window in a plan view: [{"id", "lines": plan_graphics, "box"}]. [] in elevations."""
+    if view_frame(view) is not None:
+        return []
+    out = []
+    for bic in (BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows):
+        for e in FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType():
+            g = plan_graphics(e, view)
+            if not g:
+                continue
+            bb = e.get_BoundingBox(view)
+            out.append({"id": eid(e.Id), "lines": g,
+                        "box": (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y) if bb is not None else None})
+    return out
+

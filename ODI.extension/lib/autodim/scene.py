@@ -166,6 +166,11 @@ def build(snap, skip=(), round_in=0.5, labels=None, cover_rows=None, add=(), sho
             Prim("line", op["span"], "open_major" if major else "open", ("item", op["id"]),
                  width=4.0 if major else 2.0, tip=u"{0}, {1}".format(op["name"], ft_in(op["width"], round_in))))
 
+    for og in snap.get("opening_lines", []):  # doors and windows as drawn: leaf, swing, frame
+        for pts, closed in og["lines"]:
+            if len(pts) >= 2:
+                L["base"].append(Prim("poly" if closed else "polyline", list(pts), "open_detail", None, width=0.8))
+
     for mk in snap.get("marks", []):          # columns and items the engine locates
         c, r = mk["pt"], max(mk.get("r", 0.5), 0.25)
         sq = [(c[0] - r, c[1] - r), (c[0] + r, c[1] - r), (c[0] + r, c[1] + r), (c[0] - r, c[1] + r)]
