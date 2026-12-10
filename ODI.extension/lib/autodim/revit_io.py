@@ -258,6 +258,21 @@ def oc_noted(doc, view):
     return False
 
 
+def sheet_point(vp, view, p2):
+    """A point of the view (its 2D: plan XY, or the elevation / section frame) on the sheet the viewport is on.
+    Revit's projection-to-sheet transform takes the view's crop coordinates on paper (model feet / scale);
+    viewports without one (legends) go by the box centre."""
+    fr = view_frame(view)
+    cb = view.CropBox
+    q = cb.Transform.Inverse.OfPoint(_pt3(fr, p2, 0.0))
+    s = float(view.Scale or 1)
+    if vp.HasViewportTransforms():
+        return vp.GetProjectionToSheetTransform().OfPoint(XYZ(q.X / s, q.Y / s, 0.0))
+    bc = vp.GetBoxCenter()
+    cx, cy = (cb.Min.X + cb.Max.X) / 2.0, (cb.Min.Y + cb.Max.Y) / 2.0
+    return XYZ(bc.X + (q.X - cx) / s, bc.Y + (q.Y - cy) / s, 0.0)
+
+
 _CFG = "ODI_AutoDimension"
 
 

@@ -28,6 +28,7 @@ from pyrevit.revit import events
 from autodim import tidy as TD
 from autodim import tidy_io as TI
 from autodim import textfit as TF
+from autodim import revit_io as IO
 
 try:
     import odi_theme
@@ -255,32 +256,39 @@ def zoom_box(view, box):
             max(box[2] + pad, cx + half), max(box[3] + pad, cy + half))
 
 
+def _ui_views(uidoc):
+    return dict((IO.eid(uv.ViewId), uv) for uv in uidoc.GetOpenUIViews())
+
+
 def zoom_to(uidoc, view, box):
-    """Zoom Revit to a model box (x0, y0, x1, y1) of the view: on the sheet when the active view is the sheet
-    showing it (through the viewport), else in the view itself (made active)."""
-    from Autodesk.Revit.DB import XYZ, ViewType
+    """Zoom Revit to a model box (x0, y0, x1, y1) of the view. On the sheet when the sheet showing it is the
+    active view, or its viewport is activated there (through the viewport); else in the view itself, opened when
+    it is not active. "sheet" or "view" where Revit zoomed; None lets the caller fall back to ShowElements."""
+    from Autodesk.Revit.DB import XYZ
     doc = uidoc.Document
     x0, y0, x1, y1 = box
     act = uidoc.ActiveView
-    if act.ViewType == ViewType.DrawingSheet:
-        sheet, vp = _sheet_of(doc, view)
-        if sheet is not None and sheet.Id == act.Id:
-            tr = vp.GetProjectionToSheetTransform()
-            fr = IO.view_frame(view)          # elevations / sections: the box is in the view's 2D
-            pts = [tr.OfPoint(IO._pt3(fr, (x, y), 0.0)) for x in (x0, x1) for y in (y0, y1)]
+    uvs = _ui_views(uidoc)
+    vid = IO.eid(view.Id)
+    sheet, vp = _sheet_of(doc, view)
+    if sheet is not None:
+        sid = IO.eid(sheet.Id)
+        on_sheet = IO.eid(act.Id) == sid or (IO.eid(act.Id) == vid and vid not in uvs)   # sheet, or activated
+        if on_sheet and sid in uvs:
+            pts = [IO.sheet_point(vp, view, (x, y)) for x in (x0, x1) for y in (y0, y1)]
             a = XYZ(min(q.X for q in pts), min(q.Y for q in pts), 0)
             b = XYZ(max(q.X for q in pts), max(q.Y for q in pts), 0)
-            for uv in uidoc.GetOpenUIViews():
-                if uv.ViewId == act.Id:
-                    uv.ZoomAndCenterRectangle(a, b)
-                    return
-    if act.Id != view.Id:
+            uvs[sid].ZoomAndCenterRectangle(a, b)
+            return "sheet"
+    if IO.eid(act.Id) != vid:
         uidoc.ActiveView = view
-    for uv in uidoc.GetOpenUIViews():
-        if uv.ViewId == view.Id:
-            fr = IO.view_frame(view)
-            uv.ZoomAndCenterRectangle(IO._pt3(fr, (x0, y0), 0.0), IO._pt3(fr, (x1, y1), 0.0))
-            return
+        uvs = _ui_views(uidoc)
+    uv = uvs.get(vid)
+    if uv is None:
+        return None
+    fr = IO.view_frame(view)
+    uv.ZoomAndCenterRectangle(IO._pt3(fr, (x0, y0), 0.0), IO._pt3(fr, (x1, y1), 0.0))
+    return "view"
 
 
 def read_view(doc, view):
@@ -1033,13 +1041,16 @@ class CleanupWindow(forms.WPFWindow):
             from Autodesk.Revit.DB import ElementId, XYZ, ViewType
             from autodim import revit_io as IO
             doc = self._same_doc(uidoc)
-            zoom_to(uidoc, doc.GetElement(self.view_id), (x0, y0, x1, y1))
+            lst = List[ElementId]([IO.to_id(i) for i in ids])
+            where = zoom_to(uidoc, doc.GetElement(self.view_id), (x0, y0, x1, y1))
+            if where is None and lst.Count:
+                uidoc.ShowElements(lst)                 # the view would not open here: Revit's own zoom
             try:
-                uidoc.Selection.SetElementIds(List[ElementId]([IO.to_id(i) for i in ids]))
+                uidoc.Selection.SetElementIds(lst)
                 picked = True
             except Exception:
                 picked = False
-            return on_sheet, picked
+            return where == "sheet", picked
 
         def done(out):
             on_sheet, picked = out

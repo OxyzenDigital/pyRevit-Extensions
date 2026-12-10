@@ -1080,7 +1080,7 @@ class AssistantWindow(forms.WPFWindow):
 
     def _point_of(self, i):
         """Where an element is on the preview (coverage, marks, openings), or None."""
-        snap = self.snap or {}
+        snap = self.snap or ((self.check or {}).get("snap")) or {}
         for r in list(self.cover_rows or []) + list(snap.get("marks", [])):
             if r.get("id") == i and r.get("pt"):
                 return r["pt"]
@@ -1094,7 +1094,7 @@ class AssistantWindow(forms.WPFWindow):
         """Select the elements in Revit and zoom Revit to them (the sheet, when the view is on the active sheet)."""
         if pt is None and len(ids) == 1:
             pt = self._point_of(ids[0])
-        vid = (self.snap or self.tsnap or {}).get("view_id")
+        vid = (self.snap or self.tsnap or ((self.check or {}).get("snap")) or {}).get("view_id")
 
         def work(uidoc):
             from System.Collections.Generic import List
@@ -1107,8 +1107,7 @@ class AssistantWindow(forms.WPFWindow):
                 try:
                     view = uidoc.Document.GetElement(IO.to_id(vid))
                     if view is not None:
-                        CU.zoom_to(uidoc, view, CU.zoom_box(view, (pt[0], pt[1], pt[0], pt[1])))
-                        zoomed = True
+                        zoomed = CU.zoom_to(uidoc, view, CU.zoom_box(view, (pt[0], pt[1], pt[0], pt[1])))
                 except Exception:
                     pass
             if not zoomed and lst.Count:            # elevations, sections, items with no point: Revit's own zoom

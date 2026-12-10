@@ -374,7 +374,7 @@ def elevation_snapshot(doc, view, disc, data, planned):
         a = (st.u[0] * st.a + st.n[0] * st.pos, st.u[1] * st.a + st.n[1] * st.pos)
         b = (st.u[0] * st.b + st.n[0] * st.pos, st.u[1] * st.b + st.n[1] * st.pos)
         existing.append({"a": a, "b": b})
-    return {"view": view.Name, "scale": view.Scale, "walls": walls, "openings": [], "rooms": [], "marks": marks, "grids": grids,
+    return {"view": view.Name, "view_id": IO.eid(view.Id), "scale": view.Scale, "walls": walls, "openings": [], "rooms": [], "marks": marks, "grids": grids,
             "existing": existing, "coverage": cov, "alternates": [],
             "planned": [S.planned_record(d, ELEV_KINDS, A.dim_id) for d in planned]}
 
