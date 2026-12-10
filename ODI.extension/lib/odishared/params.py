@@ -131,9 +131,15 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SP_FILE = os.path.join(HERE, "ODI_SharedParameters.txt")
 
 
+_GUIDS = {}
+
+
 def guid(name):
-    import System
-    return System.Guid(DEFS[name][1])
+    g = _GUIDS.get(name)                     # parsed once: get_text() asks for it for every element it reads
+    if g is None:
+        import System
+        g = _GUIDS[name] = System.Guid(DEFS[name][1])
+    return g
 
 
 def _spec(kind):

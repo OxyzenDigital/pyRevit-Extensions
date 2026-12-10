@@ -4,6 +4,10 @@ as one of Revit's selection sets. (Revit / IronPython.)"""
 
 import os
 
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
 from System.Windows import HorizontalAlignment, TextTrimming
 from System.Windows.Controls import CheckBox, Dock, DockPanel, TextBlock
 
@@ -19,9 +23,13 @@ ALL = [k for k, _n, _t in U.PARTS]
 
 
 class _InUnit(ISelectionFilter):
+    """Only elements of the listed units: a set lookup on hover, not a read of the element's parameters."""
+    def __init__(self, units):
+        self.want = set(U._val(i) for u in units for i in u.ids())
+
     def AllowElement(self, e):
         try:
-            return U.of(e) is not None
+            return U._val(e.Id) in self.want
         except Exception:
             return False
 
@@ -87,15 +95,18 @@ class Window(forms.WPFWindow):
         parts = self.parts()
         return [i for k in self.ticked() for i in self.units[k].ids(parts)]
 
+    def _count(self, mine, parts):
+        return sum(len(u.parts[k]) for u in mine for k in parts)
+
     def _show(self, *_args):
         if self._busy:
             return
         mine = [self.units[k] for k in self.ticked()]
         for k, n in zip(ALL, self.part_counts):
-            n.Text = str(sum(len(u.parts[k]) for u in mine)) if mine else u""
+            n.Text = str(self._count(mine, [k])) if mine else u""
         parts = self.parts()
         self.chkAll.IsChecked = len(parts) == len(ALL)
-        n = len(self.ids())
+        n = self._count(mine, parts)                     # counted, not listed: this runs on every tick
         self.txtCount.Text = (u"{0} elements".format(n) if n else u"Tick a unit, or pick one in the model" if not mine
                               else u"Tick a part" if not parts else u"None of these in the unit")
         for b in (self.btnSelect, self.btnAdd, self.btnSave):
@@ -153,7 +164,7 @@ def _pick(uidoc, units):
     """Index of the unit of an element the user clicks, or None."""
     with forms.WarningBar(title=u"Pick any element of a unit (Esc: back)"):
         try:
-            ref = uidoc.Selection.PickObject(ObjectType.Element, _InUnit(), u"Pick any element of a unit")
+            ref = uidoc.Selection.PickObject(ObjectType.Element, _InUnit(units), u"Pick any element of a unit")
         except OperationCanceledException:
             return None
     for u in U.containing(units, [ref.ElementId]):

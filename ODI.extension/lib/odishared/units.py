@@ -182,8 +182,10 @@ def of(e):
 
 def _marked(doc):
     """Every element that carries a mark of a unit."""
-    from Autodesk.Revit.DB import (BuiltInParameter, ElementId, ElementParameterFilter, FilteredElementCollector,
-                                   ParameterFilterRuleFactory as F, ReferencePlane, SharedParameterElement)
+    from System.Collections.Generic import List
+    from Autodesk.Revit.DB import (BuiltInParameter, ElementFilter, ElementId, ElementParameterFilter,
+                                   FilteredElementCollector, LogicalOrFilter, ParameterFilterRuleFactory as F,
+                                   ReferencePlane, SharedParameterElement)
     rules = []
     for n in (P.UNIT_ID, P.RESTROOM_ID):
         sp = SharedParameterElement.Lookup(doc, P.guid(n))
@@ -203,11 +205,13 @@ def _marked(doc):
         from Autodesk.Revit.DB.ExtensibleStorage import ExtensibleStorageFilter
         for e in FilteredElementCollector(doc).WherePasses(ExtensibleStorageFilter(System.Guid(SCHEMA))):
             seen[_val(e.Id)] = e
-    for r in rules:
-        for e in FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(ElementParameterFilter(r)):
-            # a pipe's centre line shows its owner's values too: it has a subcategory, and goes with its owner
-            if e.Category is not None and e.Category.Parent is None:
-                seen[_val(e.Id)] = e
+    # one pass over the model for every rule, not one pass each
+    filters = [ElementParameterFilter(r) for r in rules]
+    either = filters[0] if len(filters) == 1 else LogicalOrFilter(List[ElementFilter](filters))
+    for e in FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(either):
+        # a pipe's centre line shows its owner's values too: it has a subcategory, and goes with its owner
+        if e.Category is not None and e.Category.Parent is None:
+            seen[_val(e.Id)] = e
     return [seen[k] for k in sorted(seen)]
 
 

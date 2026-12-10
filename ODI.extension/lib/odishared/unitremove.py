@@ -237,13 +237,13 @@ def last_clean(doc):
     return n
 
 
-def _shared(doc, units, ids):
+def _shared(doc, units, ids, every=None):
     """{element id value: other Unit} of the elements another unit still needs: walls that bound its Room, and walls,
     floors and ceilings its elements are hosted by (units in a row share a wall, which carries one unit's mark)."""
     from Autodesk.Revit.DB import SpatialElementBoundaryOptions
     from Autodesk.Revit.DB.Architecture import Room
     going = set(u.uid for u in units)
-    others = [u for u in U.read(doc) if u.uid not in going]
+    others = [u for u in (U.read(doc) if every is None else every) if u.uid not in going]
     if not others:
         return {}
     mine = set(_val(i) for i in ids)
@@ -273,15 +273,17 @@ def _shared(doc, units, ids):
     return need
 
 
-def remove(doc, units, clean=True):
-    """Take the units out (in the caller's transaction). Returns {what: how many} and [notes]."""
+def remove(doc, units, clean=True, every=None):
+    """Take the units out (in the caller's transaction). every: U.read(doc), when the caller has it. Returns {what:
+    how many} and [notes]."""
     ids = []
     for u in units:
         ids += u.ids()
     ids = [i for i in ids if doc.GetElement(i) is not None]
-    handed = _shared(doc, units, ids)
+    handed = _shared(doc, units, ids, every)
+    by_val = dict((_val(i), i) for i in ids)
     for v, o in handed.items():                         # kept, and made part of the unit that needs it
-        U.mark(doc.GetElement([i for i in ids if _val(i) == v][0]), o.uid, o.name)
+        U.mark(doc.GetElement(by_val[v]), o.uid, o.name)
     ids = [i for i in ids if _val(i) not in handed]
     gone = set(_val(i) for i in ids)
     systems = _systems(doc, ids)
@@ -374,7 +376,7 @@ def run():
     t = Transaction(doc, u"ODI - Remove unit")
     t.Start()
     try:
-        out, notes = remove(doc, pick, clean=opt.startswith(u"Remove, and purge"))
+        out, notes = remove(doc, pick, clean=opt.startswith(u"Remove, and purge"), every=units)
         if t.Commit() != TransactionStatus.Committed:
             raise Exception(u"Revit did not accept the removal.")
     except Exception as ex:
