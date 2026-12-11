@@ -48,6 +48,10 @@ WATER_TYPE = "ODI - CK Domestic Water"
 GAS_TYPE = "ODI - CK Gas - Black Steel"
 GAS_SYSTEM = "ODI - CK Natural Gas"
 CEILING_TYPE = "ODI - CK Ceiling - ACT 2x4 vinyl-faced washable"
+DRAINS = ("grease", "san", "indirect")
+WYE_NAME = "ODI - Wye - DWV"                       # the ADA restroom's 45 degree wye (adarestroom.fittings), shared
+COMBO_FAMILY = "Wye Combination"                  # e.g. "Wye Combination with 8th Bend - PVC - Sch 40 - DWV"
+LONG_SWEEP_FAMILY = "Long Sweep"                  # e.g. "Bend Long Sweep - PVC - Sch 40 - DWV"
 GRID_LONG_IN = 48.0
 
 
@@ -195,6 +199,8 @@ def build(doc, mp, sc, fr, insts, fams, place_family, notes, tag=u""):
 
     ptypes = pipe_types(doc)
     psys = pipe_systems(doc)
+    dwv = dwv_fittings(doc)
+    stats["dwv"] = dict((k, v is not None) for k, v in dwv.items())
     like = dict((k, t.Id) for k, t in ptypes.items() if t is not None)
     dtype, ftype = duct_types(doc)
     dsys = duct_systems(doc)
@@ -288,7 +294,7 @@ def build(doc, mp, sc, fr, insts, fams, place_family, notes, tag=u""):
                 if c is not None and d < 6.0 * IN:
                     fam_cs.append(c)
             try:
-                f = _join(doc, [c for c, _e in cs], [e for _c, e in cs], fam_cs, g, n)
+                f = _join(doc, [c for c, _e in cs], [e for _c, e in cs], fam_cs, g, n, dwv)
                 if f is not None:
                     stats["fittings"] += 1
                     fits.append((f, cs[0][1]))
@@ -425,8 +431,105 @@ def _dir_from(c, g, e, n):
     return XYZ(d[0], d[1], d[2])
 
 
-def _join(doc, cs, es, fam_cs, g, n):
-    """The fitting at a node, or None when the ends join without one."""
+def dwv_fittings(doc):
+    """The drainage fittings IPC 706.3 asks for, where the project has them: {"wye": the ODI 45 degree wye symbol,
+    "combo": a combination wye and 1/8 bend symbol, "sweep": a long sweep bend symbol} (None when missing)."""
+    from Autodesk.Revit.DB import FamilySymbol
+    out = {"wye": None, "combo": None, "sweep": None}
+    for fs in FilteredElementCollector(doc).OfClass(FamilySymbol):
+        try:
+            fam = fs.Family.Name
+        except Exception:
+            continue
+        if fam == WYE_NAME and out["wye"] is None:
+            out["wye"] = fs
+        elif COMBO_FAMILY in fam and "DWV" in fam and out["combo"] is None:
+            out["combo"] = fs
+        elif LONG_SWEEP_FAMILY in fam and "DWV" in fam and out["sweep"] is None:
+            out["sweep"] = fs
+    return out
+
+
+def ensure_wye(doc):
+    """Load the ODI wye before the MEP transaction: from the ADA restroom's _Resources when there (read only), else
+    built by adarestroom.fittings in the temp folder. Outside a transaction. Returns a note, or None."""
+    import os
+    try:
+        from adarestroom import families as AF, fittings as AFT
+    except Exception as ex:
+        return u"45 degree wyes not available ({0}): branches get sanitary tees".format(ex)
+    try:
+        if AF.find_family(doc, WYE_NAME) is None:
+            here = os.path.dirname(os.path.abspath(__file__))
+            rfa = os.path.join(here, "..", "..", "ODI.tab", "01_MODELING.panel", "Restrooms.pulldown", "_Resources",
+                               WYE_NAME + ".rfa")
+            if os.path.isfile(rfa):
+                AF._load_rfa(doc, os.path.normpath(rfa))
+        AFT.ensure_wye(doc, doc.Application, None)
+        return None
+    except Exception as ex:
+        return u"45 degree wye not loaded ({0}): branches get sanitary tees".format(ex)
+
+
+def _swap(doc, f, sym):
+    """Change a fitting to another family's type of the same part; keep it when Revit refuses."""
+    if f is None or sym is None:
+        return f
+    try:
+        if not sym.IsActive:
+            sym.Activate()
+        f.ChangeTypeId(sym.Id)
+        doc.Regenerate()
+    except Exception:
+        pass
+    return f
+
+
+def _wye(doc, sym, cs, es, dirs, run_up, run_dn, br):
+    """The ODI wye at a 45 degree branch: its run along the flow (inlet upstream, outlet downstream), its branch back
+    toward the inlet; the three pipes cut back to its connectors and joined."""
+    from Autodesk.Revit.DB.Structure import StructuralType
+    from adarestroom import dwv as AD
+    p = cs[run_up].Origin
+    x = dirs[run_dn].Normalize()
+    d = dirs[br]
+    y = (d - x.Multiply(d.DotProduct(x))).Normalize()
+    if not sym.IsActive:
+        sym.Activate()
+    inst = doc.Create.NewFamilyInstance(p, sym, StructuralType.NonStructural)
+    for nm, v in (("Nominal Radius", es[run_dn][2] / 2.0), ("Branch Diameter", es[br][2])):
+        q = inst.LookupParameter(nm)
+        if q is not None and not q.IsReadOnly:
+            q.Set(v * IN)
+    doc.Regenerate()
+    AD._orient(doc, inst, p, x, y)
+    wc = connectors(inst)
+    for i in (run_up, run_dn, br):
+        want = p.Add(dirs[i].Multiply(0.4))       # toward that pipe
+        c = min(wc, key=lambda w: w.Origin.DistanceTo(want))
+        wc = [w for w in wc if w is not c]
+        pipe = cs[i].Owner
+        far = None
+        for o in connectors(pipe):
+            if o.Origin.DistanceTo(cs[i].Origin) > 1e-6:
+                far = o.Origin
+        if far is None or far.DistanceTo(c.Origin) < 0.25 * IN:
+            raise Exception(u"no room for the wye")
+        pipe.Location.Curve = Line.CreateBound(far, c.Origin) if \
+            pipe.Location.Curve.GetEndPoint(0).DistanceTo(far) < 1e-6 else Line.CreateBound(c.Origin, far)
+        doc.Regenerate()
+        mine, _d = nearest(pipe, c.Origin)
+        if mine is not None:
+            mine.ConnectTo(c)
+    return inst
+
+
+def _join(doc, cs, es, fam_cs, g, n, dwv=None):
+    """The fitting at a node, or None when the ends join without one. Drains (IPC 706.3, Table 706.3): a branch at 45
+    degrees takes the ODI wye; a level branch into a level run, a combination wye and 1/8 bend; a bend from
+    vertical to horizontal under 3", a long sweep; a sanitary tee only where a level branch meets a vertical run
+    (its sweep down, toward the waste)."""
+    dwv = dwv or {}
     k = len(cs)
     if k == 1:
         for fc in fam_cs:
@@ -434,6 +537,7 @@ def _join(doc, cs, es, fam_cs, g, n):
                 cs[0].ConnectTo(fc)
         return None
     dirs = [_dir_from(c, g, e, n) for c, e in zip(cs, es)]
+    drain = all(e[4] in DRAINS for e in es)
     if k == 2 and any(e[3] == "flex" for e in es):
         cs[0].ConnectTo(cs[1])                      # a flex leaves the duct end straight on: no fitting
         return None
@@ -447,15 +551,33 @@ def _join(doc, cs, es, fam_cs, g, n):
             except Exception:
                 cs[0].ConnectTo(cs[1])
                 return None
-        return doc.Create.NewElbowFitting(cs[0], cs[1])
+        f = doc.Create.NewElbowFitting(cs[0], cs[1])
+        vert = [abs(d.Z) > 0.95 for d in dirs]
+        if drain and vert[0] != vert[1] and min(es[0][2], es[1][2]) < 3.0 and abs(dot) < 0.1:
+            f = _swap(doc, f, dwv.get("sweep"))    # vertical to horizontal under 3": long sweep
+        return f
     if k == 3:
         for i in range(3):
             for j in range(i + 1, 3):
                 if dirs[i].DotProduct(dirs[j]) < -0.97:
                     br = [x for x in range(3) if x not in (i, j)][0]
-                    # the larger of the run first (a reducing tee takes the run sizes in order)
-                    a, b = (i, j) if es[i][2] >= es[j][2] else (j, i)
-                    return doc.Create.NewTeeFitting(cs[a], cs[b], cs[br])
+                    # which way the run flows: down its slope
+                    up, dn = (i, j) if dirs[i].Z > dirs[j].Z else (j, i)
+                    if drain and dwv.get("wye") is not None and 0.6 < dirs[br].DotProduct(dirs[up]) < 0.8 and \
+                            abs(es[up][2] - es[dn][2]) < 0.01:
+                        try:
+                            return _wye(doc, dwv["wye"], cs, es, dirs, up, dn, br)
+                        except Exception:
+                            pass                    # falls back to the tee below
+                    if drain and abs(es[i][2] - es[j][2]) < 0.01:
+                        a, b = up, dn               # the downstream main second: the tee's sweep turns into the flow
+                    else:
+                        # the larger of the run first (a reducing tee takes the run sizes in order)
+                        a, b = (i, j) if es[i][2] >= es[j][2] else (j, i)
+                    f = doc.Create.NewTeeFitting(cs[a], cs[b], cs[br])
+                    if drain and abs(dirs[br].Z) < 0.1 and abs(dirs[a].Z) < 0.5:
+                        f = _swap(doc, f, dwv.get("combo"))   # level into level: no sanitary tee
+                    return f
         raise Exception(u"tee without a straight run")
     if k == 4:
         return doc.Create.NewCrossFitting(cs[0], cs[1], cs[2], cs[3])

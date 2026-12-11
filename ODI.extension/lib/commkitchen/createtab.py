@@ -291,6 +291,7 @@ class CreateTab(object):
         f.check(cfg, "floor_sinks", u"Floor sinks under indirect wastes")
         f.check(cfg, "floor_drain", u"Floor drain at the cook line")
         f.check(cfg, "grease_int", u"Grease interceptor outside")
+        f.check(cfg, "insp_chamber", u"Inspection / sampling chamber after it")
         f.num(cfg, "gi_min_gal", u"Interceptor minimum (gal)", lo=0.0, whole=True)
         f.num(cfg, "gi_gal", u"Interceptor size (gal)", u"Blank: from the fixture units", blank=True, whole=True)
         f.compass(cfg, "flow_world")

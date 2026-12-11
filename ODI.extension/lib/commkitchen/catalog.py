@@ -73,6 +73,7 @@ GGI_DIMS = {500: (54, 84, 66), 750: (60, 96, 72), 1000: (66, 108, 72), 1250: (72
             5000: (108, 204, 102), 7500: (120, 240, 108), 10000: (132, 276, 114), 15000: (144, 336, 120)}
 GGI_GAP = 60.0               # tank face 5 ft from the building (footing / excavation clearance)
 GGI_INLET_DROP = 3.0         # outlet invert 3" below the inlet invert (typical precast)
+IC_GAP = 36.0                # inspection / sampling chamber this far past the interceptor's outlet face
 
 # Sanitary: IPC 704.1 slope (1/4" per ft below 3", 1/8" per ft 3" and up), IPC 906.1 trap arm length,
 # IPC 912 combination waste and vent (floor sinks / floor drains), IPC 708 cleanouts.
@@ -272,6 +273,10 @@ _E = [
     Equip("grease_int", u"Gravity grease interceptor, precast concrete, buried outside", "ODI - CK Grease Interceptor",
           "plumbing", 54.0, 84.0, 66.0, mount=BURIED, short=u"GGI", rgb=(120, 113, 108),
           ref=u"IPC 1003.3 / 1003.3.1; DFU per IPC 709; capacity per UPC Table 1014.3.6 (AHJ)", work=False),
+    Equip("insp_chamber", u"Inspection / sampling chamber, precast 24\" (after the interceptor)",
+          "ODI - CK Inspection Chamber", "plumbing", 30.0, 30.0, 48.0, mount=BURIED, short=u"IC", rgb=(120, 113, 108),
+          ref=u"Sample port on the interceptor outlet before other waste joins (local FOG / pretreatment ordinance, "
+              u"AHJ); access to the building sewer (IPC 708.1)", work=False),
     Equip("floor_sink", u"Floor sink 12\"x12\" pan type, 8\" deep, half grate", "ODI - CK Floor Sink 12x12", "plumbing",
           12.0, 12.0, 0.0, mount=INFLOOR, short=u"FS", drain=3.0, rgb=(30, 41, 59),
           ref=u"IPC 802.4 receptor; trap primer (IPC 1002.4)", work=False),
@@ -343,6 +348,8 @@ DFU_NOTE = {"three_comp": u"sink, per 1-1/2\" bowl outlet (709.2)", "prep_sink":
             "dump_sink": u"sink (709.1)", "ice": u"3/4\" indirect (709.2)", "hand_sink": u"lavatory (709.1)",
             "mop_sink": u"service sink (709.1)", "floor_sink": u"floor drain / receptor (709.1, 709.4)",
             "water_heater": u"relief - not counted"}
+for _k, _e in EQUIP.items():                  # per drain outlet; a prepared family / the ODI DFU parameter overrides it
+    _e.dfu = DFU.get(_k)
 
 # Cleaning: one group, the mop sink at its outer end, the dump sink (then a prep sink) on the side of the kitchen.
 CLEAN_KEYS = ("mop_sink", "three_comp", "dump_sink")        # what must not splash on the rest
@@ -415,6 +422,16 @@ KEYWORDS = [
     ("light", ("troffer", "light fixture")),
     ("recept", ("receptacle", "gfci")),
 ]
+
+
+def bowl_width(eq, w=None):
+    """Bowl width of a sink `w` long: a 3-compartment sink longer than the catalog's has wider bowls between its
+    drainboards (the family and the floor sinks under it agree)."""
+    n = int(getattr(eq, "bowls", 1) or 1)
+    b = float(getattr(eq, "bowl", 0.0) or 0.0)
+    if eq.key == "three_comp" and w:
+        b = max(b, (float(w) - 2.0 * float(getattr(eq, "drainboard", 0.0) or 0.0)) / n)
+    return b
 
 
 def ggi_size(dfu, min_gal=GI_MIN_GAL):

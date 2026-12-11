@@ -191,8 +191,9 @@ class Inst(object):
         self.wall, self.along = wall, float(along)
         self.solid = self.eq.mount in (C.FLOOR, C.WALL)
         a0, a1 = along - self.w / 2.0, along + self.w / 2.0
-        if self.eq.mount == C.BURIED:      # outside, GGI_GAP beyond the wall face, extending away from it
-            self.body = wall_rect(wall, a0, a1, -(C.GGI_GAP + self.d), -C.GGI_GAP, W, D)
+        if self.eq.mount == C.BURIED:      # outside, its gap beyond the wall face, extending away from it
+            g = buried_gap(self)
+            self.body = wall_rect(wall, a0, a1, -(g + self.d), -g, W, D)
         elif self.eq.mount == C.EXTERIOR or self.source == "exterior":
             self.body = wall_rect(wall, a0, a1, -self.d, 0.0, W, D)
         else:
@@ -294,6 +295,12 @@ class Scene(object):
 # ---------------------------------------------------------------------------
 # Family-local -> room coordinates (how the builder places every family)
 # ---------------------------------------------------------------------------
+def buried_gap(inst):
+    """Wall face to the near face of a buried item: the interceptor GGI_GAP out, the chamber past it."""
+    g = getattr(inst, "gap", None)
+    return C.GGI_GAP if g is None else g
+
+
 def base_of(inst, W, D, ceiling_h, roof_h=None, t_wall=6.0):
     """(u, v, z, nu, nv): the family origin in the room and the direction its local -Y faces."""
     m = inst.eq.mount
@@ -303,8 +310,12 @@ def base_of(inst, W, D, ceiling_h, roof_h=None, t_wall=6.0):
         z = {C.CEILING: ceiling_h, C.INFLOOR: 0.0, C.ROOF: roof_h or ceiling_h}[m]
         return u, v, z + (getattr(inst, "zoff", 0.0) or 0.0), nu, nv
     if m == C.BURIED:
-        u, v = wall_point(inst.wall, inst.along, -C.GGI_GAP, W, D)
-        return u, v, getattr(inst, "zoff", 0.0) or 0.0, -nu, -nv
+        z = getattr(inst, "zoff", 0.0) or 0.0
+        at, face = getattr(inst, "origin", None), getattr(inst, "face", None)
+        if at is not None and face is not None:      # where it is in the model, turned as it is (moved by hand)
+            return at[0], at[1], z, face[0], face[1]
+        u, v = wall_point(inst.wall, inst.along, -buried_gap(inst), W, D)
+        return u, v, z, -nu, -nv
     if inst.source == "exterior":
         u, v = wall_point(inst.wall, inst.along, -t_wall, W, D)
         return u, v, inst.z0 - inst.eq.z0, -nu, -nv

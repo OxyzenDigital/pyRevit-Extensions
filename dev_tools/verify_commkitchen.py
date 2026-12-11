@@ -436,6 +436,85 @@ def as_model(sc):
     return s
 
 
+def test_drainage():
+    """Floor sinks by the size of the sink and the DFU; every bowl over a floor sink; pipe and vent sizes by DFU."""
+    from commkitchen import drainage as DR
+    from commkitchen import famspecs as FS
+    from commkitchen import mep as M
+    check(DR.size_for(DR.CWV_DFU, 14, 2) == 2.5 and DR.size_for(DR.CWV_DFU, 21) == 5.0, "CWV size by DFU (IPC 915.2.2)")
+    # every branch into the drain at 45 degrees (or square through a combination wye); cleanouts in reach
+    for shape in ("rect", "L-left", "L-right", "galley"):
+        sc, _i = L.plan(L.Config(shape=shape, sides=dict(L.SHAPE_SIDES[shape])))
+        mp = M.get(sc)
+        acc = [i for i, it in enumerate(sc.insts) if it.key in ("grease_int", "insp_chamber")]
+        co = M.cleanouts(mp, access=acc)
+        check(all([c["far"] <= 1200.0 and c["bend"] <= 480.0 for c in co.values()]) and "grease" in co,
+              "cleanouts %s: %s" % (shape, dict((k, (round(c["far"]), round(c["bend"]))) for k, c in co.items())))
+        n = mp.net("grease")
+        sq = [tuple(q) for q in mp.data.get("combo_wyes", [])]
+        bad = []
+        for e in [e for e in n.edges if e[3] == "spine"]:
+            for i in (e[0], e[1]):
+                br = [f for f in n.edges if f[3] == "branch" and i in (f[0], f[1])]
+                for f in br:
+                    o = n.pts[f[1] if f[0] == i else f[0]]
+                    d = M._unit(n.pts[i], o)
+                    flat = abs(d[2]) < 0.2
+                    if flat and abs(abs(d[0]) - abs(d[1])) > 0.1 and n.pts[i] not in sq:
+                        bad.append(n.pts[i])
+        check(not bad, "45 degree branch entries %s: %s" % (shape, bad[:2]))
+    # the DFU in the families: the ODI ones carry it, a placed family's own value wins
+    info = dict((x[0], x[3]) for x in FS._info(C.EQUIP["three_comp"]))
+    check(info.get("ODI DFU") == "2" and DR.dfu_of(u"3 DFU", None) == 3.0 and DR.dfu_of(u"", 1.0) == 1.0,
+          "ODI DFU in the families: %s" % info.get("ODI DFU"))
+    sc, _i = L.plan(L.Config())
+    mop = sc.of("mop_sink")[0]
+    g0 = R.gi_calc(sc.cfg, sc.insts, sc.W, sc.D)["dfu"]
+    mop.dfu_own = DR.eq_dfu(mop) + 4.0
+    g1 = R.gi_calc(sc.cfg, sc.insts, sc.W, sc.D)["dfu"]
+    del mop.dfu_own
+    check(abs(g1 - g0 - 4.0) < 1e-6, "a family's own DFU sizes the interceptor: %s -> %s" % (g0, g1))
+    check(DR.vent_size(3.0) == 1.5 and DR.vent_size(1.5) == 1.25 and DR.vent_size(4.0, 50.0) == 2.5,
+          "vent half the drain, 1-1/4 min, one size up past 40 ft (IPC 906.2)")
+    eq = C.EQUIP["three_comp"]
+    check(len(DR.groups(eq)) == 1, "default 3-comp sink: one floor sink")
+    w0, b0 = eq.w, eq.bowls
+    try:
+        eq.w = 120.0
+        check(len(DR.groups(eq)) == 2, "120 in 3-comp sink: bowls too far apart for one floor sink -> 2")
+        eq.w, eq.bowls = 132.0, 5
+        check(len(DR.groups(eq)) >= 2, "5-bowl sink: more lines than one floor sink takes -> 2+")
+        eq.w, eq.bowls = 120.0, 3
+        L._PLANS.clear()
+        FS._CACHE[:] = []                      # the family as the longer sink: wider bowls
+        sc, _i = L.plan(L.Config(W=300.0, D=168.0))
+        tc = sc.get("three_comp")
+        fs = [f for f in sc.insts if f.key == "floor_sink" and "three_comp" in f.serves]
+        check(tc is not None and len(fs) == 2, "120 in sink placed with two floor sinks (%d)" % len(fs))
+        g = R.gi_calc(sc.cfg, sc)
+        check(abs(sum(r[1] for r in g["rows"]) - g["dfu"]) < 1e-6 and all(x["ok"] for x in g["sinks"]),
+              "floor sinks within their lines and DFU %s" % [(x["lines"], x["dfu"]) for x in g["sinks"]])
+        tot = sum(d for f in sc.insts if f.key == "floor_sink" for _k, _n, d in getattr(f, "outlets", []) if _k == "three_comp")
+        check(abs(tot - 6.0) < 1e-6, "the sink's 6 DFU counted once over its two floor sinks (%g)" % tot)
+        mp = M.get(sc)
+        ind = mp.net("indirect")
+        lines = [e for e in ind.edges if e[3] == "indirect three_comp"]
+        mine = set([e[0] for e in lines] + [e[1] for e in lines])
+        ends = [ind.pts[n] for n, k in ind.ends.items() if k == "air gap" and n in mine]
+        near = [min(math.hypot(p[0] - f.centre()[0], p[1] - f.centre()[1]) for f in fs) for p in ends]
+        check(lines and max(near) < 9.0, "every bowl's air gap over a floor sink (%.1f in)" % max(near))
+        sz = mp.data["dfu_sizes"]
+        check(sz["grease_main"] >= sz["grease_req"] and sz["cwv_vent"] >= sz["cwv_vent_req"], "drains and vents at least the DFU size %s" % sz)
+        check(not M.problems(mp), "long sink routes clean %s" % M.problems(mp)[:3])
+        from commkitchen import replan as RP
+        r = RP.replan(as_model(sc))
+        check(not r.removed and not [i for i in r.insts if i.elem_id is None], "long sink: Kitchen Check keeps both floor sinks %s" % r.changes)
+    finally:
+        eq.w, eq.bowls = w0, b0
+        L._PLANS.clear()
+        FS._CACHE[:] = []
+
+
 def test_replan():
     """Update: nothing changes when nothing moved; the hood and the devices follow what did."""
     from commkitchen import mep as M
@@ -784,6 +863,7 @@ if __name__ == "__main__":
     test_rules()
     test_ell()
     test_grid()
+    test_drainage()
     test_replan()
     test_replan_shapes()
     test_sparse()

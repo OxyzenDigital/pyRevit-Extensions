@@ -42,6 +42,7 @@ SIDE_IN = 18.0               # a vertical drop enters a sloped drain from the si
                              # branch square to the run only: a drop straight into the top of a sloped pipe is not)
 RING = {"cw": 4.0, "hw": 8.0, "gas": 12.0, "vent": 16.0}          # main offset from the wall faces
 TOL = 0.05
+SQ2 = math.sqrt(2.0)
 
 
 class Net(object):
@@ -651,9 +652,10 @@ def _drains(mp, sc, cfg, of, port, t_wall):
         targets = fs_of.get(it.key) or []
         if not targets:
             continue
-        fk = min(targets, key=lambda f: _dist(sc.insts[f].centre(), it.centre()))
         for p in sorted([p for p in mp.data["ports"].get(k, []) if p[0] == "Sanitary"],
                         key=lambda p: (round(p[2][0], 1), round(p[2][1], 1))):
+            # every outlet to the nearest of its floor sinks with room (a long sink drains to more than one)
+            fk = min(targets, key=lambda f: (not slots[f], _dist(sc.insts[f].centre(), p[2][:2])))
             if not slots[fk]:
                 mp.notes.append(u"No room over the floor sink for the {0} drain".format(it.name))
                 break
@@ -770,8 +772,10 @@ def _drains(mp, sc, cfg, of, port, t_wall):
                               "dia": 3.0, "name": it.name})
             continue
         junctions.append({"k": k, "a": oa, "y": oy, "z_out": oz, "pt": (ou, ov, oz), "dia": 3.0, "name": it.name})
+    sz = drain_sizes(sc, cfg)
+    mp.data["dfu_sizes"] = sz
     if junctions:
-        _slab_spine(mp, grease, sc, cfg, wall, y_s, a_exit, junctions, 4.0, 3.0, t_wall, vent_risers, cwv=True,
+        _slab_spine(mp, grease, sc, cfg, wall, y_s, a_exit, junctions, sz["grease_main"], 3.0, t_wall, vent_risers, cwv=True,
                     gi=gi[0] if gi else None, port=port, top_margin=7.5 if has_hs else 0.0)
 
     # hand sinks: trap arm into the wall, sanitary tee: vent up, waste down below the slab
@@ -786,16 +790,33 @@ def _drains(mp, sc, cfg, of, port, t_wall):
         zt = pz                                       # a 3" trap arm, level: its tee takes it square
         san.path([(pu, pv, pz), (wu, wv, zt)], p[1], "trap arm")
         san.attach_to((pu, pv, pz), ("port", k, p[4]))
-        vent_risers.append((h.wall, a, (wu, wv, zt), 1.5, san))
+        vent_risers.append((h.wall, a, (wu, wv, zt), sz["hand_vent"], san))
         ea, ey = _wall_xy(wall, wu, wv, W, D)
         hs.append({"k": k, "a": ea, "y": ey, "z_out": zt, "pt": (wu, wv, zt), "dia": 2.0, "name": h.name,
                    "drop_in_wall": True, "trap_arm": _dist((pu, pv), (wu, wv))})
     if hs:
         y2 = _san_depth(hs, junctions, y_s, _depth(cfg, wall, W, D), wall, mp.tweak.get("san", 0))
-        _slab_spine(mp, san, sc, cfg, wall, y2, a_exit, hs, 3.0, 2.0, t_wall, vent_risers, cwv=False,
+        _slab_spine(mp, san, sc, cfg, wall, y2, a_exit, hs, sz["san_main"], 2.0, t_wall, vent_risers, cwv=False,
                     gi=gi[0] if gi else None, port=port, join=grease)
     mp.data["hand_trap_arms"] = [(h["name"], h["trap_arm"]) for h in hs]
     _vents(mp, vent, sc, cfg, vent_risers, t_wall)
+
+
+def drain_sizes(sc, cfg):
+    """Pipe sizes from the DFU (drainage.py): what the code asks for, and what is used - never below the practice
+    minimums (4\" grease CWV main, 3\" floor sink branches, 3\" sanitary building drain, 2\" vents under the slab)."""
+    from commkitchen import drainage as DR
+    from commkitchen import rules as R
+    g = R.gi_calc(cfg, sc)
+    h = R.san_calc(sc)
+    req_g = DR.size_for(DR.CWV_DFU, g["dfu"], 2)
+    req_s = DR.size_for(DR.DRAIN_DFU, h["dfu"] + g["dfu"])
+    vg = DR.vent_size(DR.size_for(DR.BRANCH_DFU, g["dfu"]))
+    vh = DR.vent_size(DR.size_for(DR.BRANCH_DFU, max([r[1] for r in h["rows"]] or [1.0])))
+    return {"grease_dfu": g["dfu"], "san_dfu": h["dfu"], "grease_req": req_g, "grease_main": max(4.0, req_g),
+            "san_req": DR.size_for(DR.DRAIN_DFU, h["dfu"]), "san_main": max(3.0, DR.size_for(DR.DRAIN_DFU, h["dfu"])),
+            "sewer_req": req_s, "cwv_vent_req": vg, "cwv_vent": max(2.0, vg), "hand_vent_req": vh,
+            "hand_vent": max(1.5, vh)}
 
 
 def _san_depth(hs, junctions, y_s, depth, wall, nth=0):
@@ -811,7 +832,8 @@ def _san_depth(hs, junctions, y_s, depth, wall, nth=0):
             lo, hi = min(j["y"], y_s) - 4.0, max(j["y"], y_s) + 4.0
             if lo < c < hi:
                 ok = False
-        if ok and any([abs(c - y) < 2.0 * fit_len(3.0) + 1.0 for y in side]):
+        if ok and any([abs(c - y) < (8.0 + 2.0 * fit_len(2.0) + 1.0 if y > 0.0 else 2.0 * fit_len(3.0) + 1.0)
+                       for y in side + [h["y"] for h in hs if h["y"] <= 0.0]]):    # room for its 45 entry
             ok = False
         if ok or nth:                                # another try: any line, the good ones first
             got.append((not ok, abs(c - y0), c))
@@ -974,6 +996,14 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
     b_ex = fm + 1.0 + gap
     b_up = (gap + 2.0 * fit_len(2.0) + 2.0 if cwv else fm + 1.0) + gap     # cleanout run, the vent's wall turn
     lo_b, hi_b = (b_ex, L - b_up) if exit_lo else (b_up, L - b_ex)
+    # a branch enters at 45 degrees in the direction of flow: its junction one offset downstream of its drop
+    alo, ahi = min([j["a"] for j in js]), max([j["a"] for j in js])
+    flow_lo = exit_lo if join is None else abs(alo - a_out) <= abs(ahi - a_out)
+    fl = -1.0 if flow_lo else 1.0
+    for j in js:
+        j["a0"] = j["a"]
+        j["a"] += fl * (min(SIDE_IN, abs(j["y"] - y_s)) if j.get("drop_in_wall") else SIDE_IN)
+    js.sort(key=lambda j: j["a"])
     prev = None
     for j in js:
         ja = min(max(j["a"], lo_b), hi_b)
@@ -991,6 +1021,8 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
             if 0.0 < abs(j["ja"] - j["a"]) < jog and j["a"] - jog <= lim:
                 j["ja"] = min(j["a"] - jog, lim) if j["ja"] < j["a"] else j["ja"]
         nxt = j["ja"]
+    for j in js:
+        j["a"] = j.pop("a0")
     if js[0]["ja"] < lo_b - 0.5 or (len(js) > 1 and min([b["ja"] - a["ja"] for a, b in zip(js, js[1:])]) < gap - 0.5):
         mp.notes.append(u"{0}: {1} branches crowd a {2:.0f}\" spine - check the fittings".format(net.label, len(js), L))
     alongs = [j["ja"] for j in js]
@@ -1090,7 +1122,7 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
                 hi_e = e
             a_out = e
             pick = best
-    if (exit_lo if join is None else abs(lo_e - a_out) <= abs(hi_e - a_out)):
+    if flow_lo:                                     # the way the branches were set to enter
         e_x, e_up, dirn = lo_e, hi_e, 1.0
     else:
         e_x, e_up, dirn = hi_e, lo_e, -1.0
@@ -1134,12 +1166,36 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         close = not (abs(off - SIDE_IN) < 0.01 or off >= SIDE_IN + 2.0 * fb + 1.0)
         j["side"] = -own if close else own
         j["flip"] = close
+    for j in trap:
+        # a 45 that would start upstream, over a neighbour's trap arm: its drop on the spine's other side
+        je = j["ja"] - fl * SIDE_IN
+        if (je - j["a"]) * fl < -TOL and not j["flip"] and any(
+                [i is not j and i["side"] == j["side"] and min(j["a"], je) - fb - 2.0 <= i["a"] <=
+                 max(j["a"], je) + fb + 2.0 for i in trap]) and not any(
+                [i is not j and i["side"] == -j["side"] and min(j["a"], je) - fb - 2.0 <= i["a"] <=
+                 max(j["a"], je) + fb + 2.0 for i in trap]):
+            j["side"], j["flip"] = -j["side"], True
+
+    def jog_end(j):
+        """Where its drop stands: one 45 offset before the junction; at the junction when that would mean running
+        against the flow first (then a combination wye and 1/8 bend takes it square: IPC Table 706.3)."""
+        je = j["ja"] - fl * (SIDE_IN + j["k"] * lvl)
+        return j["ja"] if square(j, je) else je
+
+    def square(j, je):
+        if j.get("drop_in_wall") or (je - j["a"]) * fl >= -TOL:
+            return False
+        if 0.0 < abs(j["ja"] - j["a"]) < 2.0 * fb + 1.0:
+            return False                            # its square jog would be too short for its elbows
+        return any([i is not j and not i.get("drop_in_wall") and i.get("side") == j.get("side") and
+                    min(j["a"], je) - fb - 2.0 <= i["a"] <= max(j["a"], je) + fb + 2.0 for i in js])
     for _it in range(len(trap)):
         for i in trap:
             for j in trap:
-                if i is j or i["side"] != j["side"] or abs(j["ja"] - j["a"]) < TOL:
+                je = jog_end(j)
+                if i is j or i["side"] != j["side"] or abs(je - j["a"]) < TOL:
                     continue
-                if min(j["a"], j["ja"]) - fb <= i["a"] <= max(j["a"], j["ja"]) + fb and j["k"] <= i["k"]:
+                if min(j["a"], je) - fb - 2.0 <= i["a"] <= max(j["a"], je) + fb + 2.0 and j["k"] <= i["k"]:
                     j["k"] = i["k"] + 1
     for j in trap:
         while j["k"] and not j["flip"] and SIDE_IN + j["k"] * lvl > abs(j["y"] - y_s) - TOL:
@@ -1149,27 +1205,53 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         dy = j["y"] - y_s
         ou, ov, oz = j["pt"]
         pts = ([j["lead"]] if j.get("lead") else []) + [(ou, ov, oz)]
+        # every branch enters the spine at 45 degrees in the direction of flow: a wye (with the 1/8 bend before it,
+        # a combination wye and 1/8 bend) - a horizontal drain takes no sanitary tee (IPC 706.3, Table 706.3)
+        f = 1.0 if e_x > j["ja"] else -1.0
         if j.get("drop_in_wall"):
-            zb = zj + s * (abs(dy) + abs(j["ja"] - j["a"]))
+            sg_ = 1.0 if dy > 0 else -1.0
+            off = min(SIDE_IN, abs(dy))
+            jd = j["ja"] - f * off
+            if 0.0 < abs(jd - j["a"]) < 2.0 * fb + 1.0 and 8.0 <= (j["ja"] - j["a"]) * f <= abs(dy):
+                off = abs(j["ja"] - j["a"])
+                jd = j["a"]
+            if (jd - j["a"]) * f < -TOL and abs(dy) - off < 2.0 * fb + 1.0 and abs(dy) - 2.0 * fb - 1.0 >= 8.0:
+                off = abs(dy) - 2.0 * fb - 1.0             # against the flow first: square to the spine, then the 45
+                jd = j["ja"] - f * off
+            zd = zj + s * off * SQ2
+            zy = zd + s * (abs(dy) - off)
+            zb = zy + s * abs(jd - j["a"])
             if oz - zb > 0.25:
                 pts.append((ou, ov, zb))               # down in the wall, then out under the slab
-            if abs(j["ja"] - j["a"]) > TOL:
-                pts.append(P(j["ja"], j["y"], zj + s * abs(dy)))
+            if abs(jd - j["a"]) > TOL:
+                pts.append(P(jd, j["y"], zy))
+            if abs(dy) - off > TOL:
+                pts.append(P(jd, y_s + sg_ * off, zd))
             pts.append(P(j["ja"], y_s, zj))
             drop = oz - zb
         else:
             # trap arm (1/4" per ft) to beside the spine, a vertical drop (CWV: IPC 912.2.1), into its side
             yd = y_s + j["side"] * (SIDE_IN + j["k"] * lvl)
+            jd = j["ja"] - f * abs(yd - y_s)
+            combo = square(j, jd)
+            if combo:
+                jd = j["ja"]
+            y2 = y_s + j["side"] * abs(j["ja"] - j["a"])
+            if 0.0 < abs(jd - j["a"]) < 2.0 * fb + 1.0 and (j["ja"] - j["a"]) * f >= 8.0 and not j["k"] and                     (abs(y2 - j["y"]) < TOL or abs(y2 - j["y"]) >= 2.0 * fb + 1.0):
+                yd = y2                                   # the drop under the trap arm, the 45 longer
+                jd = j["a"]
             z1 = oz
             if abs(yd - j["y"]) > TOL:
                 z1 = oz - s * abs(yd - j["y"])
                 pts.append(P(j["a"], yd, z1))
-            if abs(j["ja"] - j["a"]) > TOL:
-                z1 -= s * abs(j["ja"] - j["a"])
-                pts.append(P(j["ja"], yd, z1))
-            zl = zj + s * abs(yd - y_s)
-            pts.append(P(j["ja"], yd, zl))
+            if abs(jd - j["a"]) > TOL:
+                z1 -= s * abs(jd - j["a"])
+                pts.append(P(jd, yd, z1))
+            zl = zj + s * abs(yd - y_s) * (1.0 if combo else SQ2)
+            pts.append(P(jd, yd, zl))
             pts.append(P(j["ja"], y_s, zj))
+            if combo:
+                mp.data.setdefault("combo_wyes", []).append(P(j["ja"], y_s, zj))
             drop = z1 - zl
             busy = mp.data.setdefault("grease_pts", [])
             for q0, q1 in zip(pts, pts[1:]):           # the branch in plan, every 4"
@@ -1192,11 +1274,20 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         mp.data.setdefault("grease_pts", []).extend([(a, y_s, ze, ze) for a in frange(e_up, ce, 4.0)])
         mp.data["grease_pts"].append((ce, y_s, ze, -0.5))
         sd = 1.0 if y_s < depth / 2.0 else -1.0
-        yc = y_s + sd * SIDE_IN
         lo_end = dirn > 0 and False or e_up < e_x
         ea = -t_wall / 2.0 if lo_end else L + t_wall / 2.0
+        # its line to the wall: clear of the branches' drops and 45s (the CWV pipe is the spine's size)
+        a_lo, a_hi = min(e_up, ea) - 4.0, max(e_up, ea) + 4.0
+        gp_ = [q for q in mp.data.get("grease_pts", []) if a_lo <= q[0] <= a_hi and abs(q[1] - y_s) > 1.0]
+        yc = y_s + sd * SIDE_IN
+        for sd_, off_ in ((sd, SIDE_IN), (-sd, SIDE_IN), (sd, SIDE_IN + 12.0), (-sd, SIDE_IN + 12.0),
+                          (sd, SIDE_IN + 24.0), (-sd, SIDE_IN + 24.0)):
+            c_ = y_s + sd_ * off_
+            if 6.0 <= c_ <= depth - 6.0 and not any([abs(q[1] - c_) < main_dia / 2.0 + 4.0 for q in gp_]):
+                yc = c_
+                break
         side = LY.corner_walls(LY.walls(cfg, W, D), wall)[0 if lo_end else 1]
-        z1 = ze + s * SIDE_IN
+        z1 = ze + s * abs(yc - y_s)
         z_end = z1 + s * abs(ea - e_up)
         pts = [P(e_up, y_s, ze), P(e_up, yc, z1), P(ea, yc, z_end)]
         vu, vv, _z = pts[-1]
@@ -1206,7 +1297,12 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
             z_end += s * abs(sa2 - sa)
             vu, vv = _wp(side, sa2, -t_wall / 2.0, W, D)
             pts.append((vu, vv, z_end))
-        net.path(pts, 2.0, "cwv vent")
+        # the CWV pipe itself runs on to the wall (sloped back to drain): a dry vent may not run flat below the
+        # flood rim (IPC 905.4); it leaves vertically (IPC 915.2.3), reduced to its size once it is up
+        rise = 1.86 * main_dia + 1.5                # its elbow, then the reducer (as the DWV fittings measure)
+        pts.append((vu, vv, z_end + rise))
+        net.path(pts, main_dia, "cwv")
+        z_end += rise
         for q0, q1 in zip(pts, pts[1:]):
             a0, y0 = _wall_xy(wall, q0[0], q0[1], W, D)
             a1, y1 = _wall_xy(wall, q1[0], q1[1], W, D)
@@ -1214,7 +1310,7 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
             mp.data.setdefault("grease_pts", []).extend([
                 (a0 + (a1 - a0) * t / float(n), y0 + (y1 - y0) * t / float(n), min(q0[2], q1[2]), max(q0[2], q1[2]))
                 for t in range(n + 1)])
-        vent_risers.append((side, sa2, (vu, vv, z_end), 2.0, net))
+        vent_risers.append((side, sa2, (vu, vv, z_end), mp.data["dfu_sizes"]["cwv_vent"], net))
     else:
         net.path([P(e_up, y_s, ze), P(e_up, y_s, -0.5)], main_dia, "cleanout")
         net.end(P(e_up, y_s, -0.5), "cap", u"Floor cleanout (IPC 708.1.1)")
@@ -1233,31 +1329,59 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         gq = port(gk, "Sanitary", 1)
         if gp is None:
             return
-        ga_in, gy_in = _wall_xy(wall, gp[2][0], gp[2][1], W, D)
+        busy = mp.data.setdefault("grease_pts", [])
+
+        def mark(q0, q1):                              # the run in plan, every 4" (other lines keep off it)
+            a0, y0 = _wall_xy(wall, q0[0], q0[1], W, D)
+            a1, y1 = _wall_xy(wall, q1[0], q1[1], W, D)
+            n = int(max(abs(a1 - a0), abs(y1 - y0)) / 4.0) + 1
+            busy.extend([(a0 + (a1 - a0) * t / float(n), y0 + (y1 - y0) * t / float(n), min(q0[2], q1[2]),
+                          max(q0[2], q1[2])) for t in range(n + 1)])
+
+        def fall(pts, z0, slope):
+            """The points again with their invert, falling `slope` per inch from z0 along the run."""
+            out, z = [], z0
+            for i, q in enumerate(pts):
+                if i:
+                    z -= slope * _dist(pts[i - 1][:2], q[:2])
+                out.append((q[0], q[1], z))
+            return out
+
+        # the inlet: straight into it along its connector (the tank may stand turned, or further out, in the model)
+        nin = _unit2(gp[3])
+        lead = 2.0 * fm + 6.0
+        pre = (gp[2][0] + nin[0] * lead, gp[2][1] + nin[1] * lead)
+        pa, py = _wall_xy(wall, pre[0], pre[1], W, D)
         co_y = -(t_wall + 24.0)
+        if py > co_y - 2.0 * fm:                       # an inlet close to the wall: the jog stays inside the lead
+            co_y = min(-(t_wall + fm + 1.0), py)
         mp.data["ggi_co_y"] = co_y
-        zco = zo - s * 24.0
-        far = abs(gy_in - co_y) + abs(ga_in - e_x)
+        zco = zo - s * abs(co_y + t_wall)
+        if _wall_xy(wall, gp[2][0] + nin[0], gp[2][1] + nin[1], W, D)[1] < _wall_xy(wall, gp[2][0], gp[2][1], W, D)[1]:
+            mp.notes.append(u"The interceptor's inlet faces away from the building: turn it so the drain comes in "
+                            u"straight")
+        plan_pts = [(e_x, co_y), (pa, co_y)] if abs(pa - e_x) > TOL else [(e_x, co_y)]
+        plan_pts = [_wp(wall, a, y, W, D) for a, y in plan_pts] + [pre, gp[2][:2]]
+        plan_pts = _no_inline(plan_pts)
+        far = sum(_dist(a, b) for a, b in zip(plan_pts, plan_pts[1:]))
         sg = s + mp.tweak.get("gi", 0) / max(far, 1.0)    # steeper: the tank sits deeper, under the sanitary drain
-        z_in = zco - sg * far
+        pts = fall([(q[0], q[1], 0.0) for q in plan_pts], zco, sg)
+        z_in = pts[-1][2]
         dz = z_in - gp[2][2]                           # interceptor depth: its inlet at the drain invert
         mp.moves[gk] = dz
-        gin = (gp[2][0], gp[2][1], z_in)
-        co = P(e_x, co_y, zco)
-        pts = [out0, co]
-        if abs(ga_in - e_x) > TOL:
-            pts.append(P(ga_in, co_y, zco - sg * abs(ga_in - e_x)))
-        pts.append(gin)
-        net.path(pts, main_dia, "building drain")
-        # two-way cleanout: straight on from the jog's run, up to grade
+        gin = pts[-1]
+        co = pts[0]
+        net.path([out0] + pts, main_dia, "building drain")
+        for q0, q1 in zip(pts, pts[1:]):
+            mark(q0, q1)
+        # two-way cleanout: straight on from the jog's run, up to grade (IPC 708.1.11)
         cl = max(SIDE_IN, 2.0 * fm + 1.0)
+        ga_in, _gy = _wall_xy(wall, pts[1][0], pts[1][1], W, D) if len(pts) > 1 else (e_x, co_y)
         ca = e_x - cl if ga_in >= e_x else e_x + cl
         cg = P(ca, co_y, -1.0)
-        net.path([co, P(ca, co_y, zco + sg * cl), cg], main_dia, "cleanout")
-        busy = mp.data.setdefault("grease_pts", [])
-        for a0, a1 in ((e_x, ca), (e_x, ga_in)):
-            n = int(abs(a1 - a0) / 4.0) + 1
-            busy += [(a0 + (a1 - a0) * t / float(n), co_y, min(zco, z_in), max(zco, z_in)) for t in range(n + 1)]
+        c1 = P(ca, co_y, zco + sg * cl)
+        net.path([co, c1, cg], main_dia, "cleanout")
+        mark(co, c1)
         net.end(cg, "cap", u"Two-way cleanout at grade (IPC 708.1.11)")
         net.attach_to(gin, ("port", gk, gp[4]))
         mp.data["ggi_inlet_z"] = z_in
@@ -1265,17 +1389,52 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         if gq is not None:
             gout = (gq[2][0], gq[2][1], gq[2][2] + dz)
             net.attach_to(gout, ("port", gk, gq[4]))
-            ga, gy = _wall_xy(wall, gout[0], gout[1], W, D)
-            jpt = P(ga, gy - 24.0, gout[2] - s * 24.0)
-            ta, ty = _turned(LY.sewer_turn(cfg), 36.0)         # toward the sewer, as the waste water is set to go:
-            bend = P(ga, gy - 36.0, gout[2] - s * 36.0)       # straight on past the sanitary line's tee, then the bend
-            end = P(ga + ta, gy - 36.0 + ty, gout[2] - s * 72.0)
-            net.path([gout, jpt, bend, end] if ta else [gout, jpt, end], main_dia, "building sewer")
+            nout = _unit2(gq[3])
+            last, d_last = gout, nout
+            ic = next(((k, i) for k, i in enumerate(sc.insts) if i.key == "insp_chamber"), None)
+            cp = port(ic[0], "Sanitary", 0) if ic else None
+            cq = port(ic[0], "Sanitary", 1) if ic else None
+            if cp is not None and cq is not None:
+                # out of the interceptor along its outlet, into the chamber along its inlet: the sample is its own
+                nci = _unit2(cp[3])
+                lc = min(lead, _dist(gout[:2], cp[2][:2]) / 2.0 - 0.5)       # the leads meet at most half way
+                a1 = (gout[0] + nout[0] * lc, gout[1] + nout[1] * lc)
+                b1 = (cp[2][0] + nci[0] * lc, cp[2][1] + nci[1] * lc)
+                seg = _no_inline([gout[:2], a1, b1, cp[2][:2]])
+                cpts = fall([(q[0], q[1], 0.0) for q in seg], gout[2], s)
+                net.path(cpts, main_dia, "building sewer")
+                dzc = cpts[-1][2] - cp[2][2]
+                mp.moves[ic[0]] = dzc
+                net.attach_to(cpts[-1], ("port", ic[0], cp[4]))
+                last = (cq[2][0], cq[2][1], cq[2][2] + dzc)
+                net.attach_to(last, ("port", ic[0], cq[4]))
+                d_last = _unit2(cq[3])
+                mp.data["chamber_depth"] = -dzc
+            # the sanitary line joins past it; then the bend toward the sewer, as the waste water is set to go
+            jpt = (last[0] + d_last[0] * 24.0, last[1] + d_last[1] * 24.0, last[2] - s * 24.0)
+            bend = (last[0] + d_last[0] * 36.0, last[1] + d_last[1] * 36.0, last[2] - s * 36.0)
+            ta, ty = _turned(LY.sewer_turn(cfg), 36.0)
+            ea, ey = _wall_xy(wall, bend[0], bend[1], W, D)
+            eu, ev = _wp(wall, ea + ta, ey + ty, W, D)
+            end = (eu, ev, bend[2] - s * 36.0)
+            straight = abs(_dot2(_unit2((eu - bend[0], ev - bend[1], 0.0)), d_last) - 1.0) < 1e-3
+            net.path([last, jpt, end] if straight else [last, jpt, bend, end], main_dia, "building sewer")
             net.end(end, "open", u"To the building sewer / public main")
-            mp.data["ggi_join"] = (jpt, ga, gy - 24.0)
+            ja, jy = _wall_xy(wall, jpt[0], jpt[1], W, D)
+            mp.data["ggi_join"] = (jpt, ja, jy, d_last)
     elif join is not None and "ggi_join" in mp.data:
-        jpt, ga, gy = mp.data["ggi_join"]
-        z1 = jpt[2] + s * abs(e_x - ga)
+        jpt, ga, gy, dl = mp.data["ggi_join"]
+        # into the outlet line with a wye, at 45 degrees in the direction of flow (IPC 706.3)
+        bu, bv = _wp(wall, e_x, gy, W, D)
+        q = (bu - jpt[0], bv - jpt[1])
+        along_d = _dot2(q, dl)
+        sv = _unit2((q[0] - dl[0] * along_d, q[1] - dl[1] * along_d))
+        side_d = abs(_dot2(q, sv))                      # how far beside the outlet line the drain comes out
+        off = SIDE_IN if side_d - SIDE_IN >= 2.0 * fm + 1.0 else side_d     # the 45 straight from it when close
+        ent = (jpt[0] + off * (sv[0] - dl[0]), jpt[1] + off * (sv[1] - dl[1]))
+        ea_, gy = _wall_xy(wall, ent[0], ent[1], W, D)
+        z_ent = jpt[2] + s * off * SQ2
+        z1 = z_ent + s * abs(e_x - ea_)
         if z1 > zo - s * (abs(gy) - t_wall):
             z1 = zo - s * (abs(gy) - t_wall)
             mp.notes.append(u"Sanitary drain meets the interceptor outlet line lower than it: check the inverts")
@@ -1286,10 +1445,11 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         zq = z_wall + s * yq
         zq2 = z1 + s * (abs(gy) + yq)
         if zq - zq2 >= 2.0 * fm + 0.5 and abs(gy) > abs(yq) + 2.0 * fm:
-            net.path([P(e_x, y_s, zs(e_x)), P(e_x, yq, zq), P(e_x, yq, zq2), P(e_x, gy, z1), jpt], main_dia,
-                     "building drain")
+            net.path(_no_inline([P(e_x, y_s, zs(e_x)), P(e_x, yq, zq), P(e_x, yq, zq2), P(e_x, gy, z1),
+                                 (ent[0], ent[1], z_ent), jpt]), main_dia, "building drain")
         else:
-            net.path([P(e_x, y_s, zs(e_x)), P(e_x, gy, z1), jpt], main_dia, "building drain")
+            net.path(_no_inline([P(e_x, y_s, zs(e_x)), P(e_x, gy, z1), (ent[0], ent[1], z_ent), jpt]), main_dia,
+                     "building drain")
         mp.data.setdefault("joins", []).append((net.key, join.key, jpt))
     else:
         ta, ty = _turned(LY.sewer_turn(cfg), 36.0)
@@ -1823,6 +1983,32 @@ def merged(mp, kind):
     return pts, edges
 
 
+def _unit2(d):
+    """Plan unit vector of a direction (u, v[, z])."""
+    n = math.hypot(d[0], d[1]) or 1.0
+    return (d[0] / n, d[1] / n)
+
+
+def _dot2(a, b):
+    return a[0] * b[0] + a[1] * b[1]
+
+
+def _no_inline(pts):
+    """Plan points without repeats and without the ones in line with their neighbours (no fitting there)."""
+    out = []
+    for p in pts:
+        if out and _dist(out[-1][:2], p[:2]) < TOL:
+            continue
+        if len(out) >= 2:
+            a, b = out[-2], out[-1]
+            u, v = _unit2((b[0] - a[0], b[1] - a[1])), _unit2((p[0] - b[0], p[1] - b[1]))
+            if _dot2(u, v) > 1.0 - 1e-6:
+                out[-1] = p
+                continue
+        out.append(p)
+    return out
+
+
 def _unit(p, q):
     x, y, z = q[0] - p[0], q[1] - p[1], q[2] - p[2]
     L = math.sqrt(x * x + y * y + z * z) or 1.0
@@ -1932,6 +2118,68 @@ def short_edges(pts, edges, kind):
     return out
 
 
+def cleanouts(mp, keys=("grease", "san"), access=()):
+    """Cleanouts on the horizontal drains (IPC 708.1.1, 708.1.4): {net key: {"n": how many, "far": the most developed
+    length (in) from a point of the horizontal drain to a cleanout, "bend": the most from a change of direction over
+    45 degrees to one, "where": that bend}}. access: scene indices whose connectors are access points too (the
+    interceptor's and the sampling chamber's manholes)."""
+    import heapq
+    out = {}
+    seen = {}                                       # net key -> {node: developed length to a cleanout}
+    nets = [n for n in mp.nets if n.key in keys and n.kind == PIPE]
+    joins = mp.data.get("joins", [])
+    nets.sort(key=lambda n: [j[0] for j in joins].count(n.key))     # a net others join first
+    for n in nets:
+        cos = [i for i, k in n.ends.items() if k == "cap"]
+        acc = [i for i, refs in n.attach.items() if any([r[0] == "port" and r[1] in access for r in refs])]
+        if not n.edges:
+            continue
+        adj = {}
+        for a, b, _d, _r in [e[:4] for e in n.edges]:
+            w = _dist(n.pts[a], n.pts[b])
+            adj.setdefault(a, []).append((b, w))
+            adj.setdefault(b, []).append((a, w))
+        dist = dict((c, 0.0) for c in cos + acc)
+        for src, dst, jp in joins:                  # where it joins another drain: that drain's cleanouts serve it
+            if src == n.key and dst in seen:
+                o = [m for m in mp.nets if m.key == dst][0]
+                k = o.node(jp) if any([_dist(jp, q_) < 0.1 for q_ in o.pts]) else None
+                i = n.node(jp) if any([_dist(jp, q_) < 0.1 for q_ in n.pts]) else None
+                if k is not None and i is not None and k in seen[dst]:
+                    dist[i] = min(dist.get(i, 1e18), seen[dst][k])
+        q = [(d_, c) for c, d_ in dist.items()]
+        heapq.heapify(q)
+        while q:
+            d, u = heapq.heappop(q)
+            if d > dist.get(u, 1e18):
+                continue
+            for v, w in adj.get(u, []):
+                if d + w < dist.get(v, 1e18):
+                    dist[v] = d + w
+                    heapq.heappush(q, (d + w, v))
+
+        def level(e):
+            a, b = n.pts[e[0]], n.pts[e[1]]
+            return abs(a[2] - b[2]) < 0.5 * math.hypot(a[0] - b[0], a[1] - b[1])
+        hz = [e for e in n.edges if level(e) and e[3] not in ("branch", "trap arm", "cleanout", "indirect")]
+        nodes = set([e[0] for e in hz] + [e[1] for e in hz])
+        far = max([dist.get(i, 1e9) for i in nodes] or [0.0])
+        bend, where = 0.0, None
+        for i in nodes:
+            es = [e for e in hz if i in (e[0], e[1])]
+            if len(es) != 2:
+                continue
+            ds = []
+            for e in es:
+                o = n.pts[e[1] if e[0] == i else e[0]]
+                ds.append(_unit2((o[0] - n.pts[i][0], o[1] - n.pts[i][1])))
+            if _dot2(ds[0], ds[1]) > -0.7072 and dist.get(i, 1e9) > bend:
+                bend, where = dist.get(i, 1e9), n.pts[i]
+        seen[n.key] = dist
+        out[n.key] = {"n": len(cos), "far": far, "bend": bend, "where": where, "label": n.label}
+    return out
+
+
 def problems(mp, clash=True, kinds=(PIPE, DUCT), limit=None):
     """What the builder could not make or what runs into something, as text. Stops once `limit` are found."""
     out = []
@@ -1960,7 +2208,8 @@ def problems(mp, clash=True, kinds=(PIPE, DUCT), limit=None):
                                                                              [edges[i][3] for i in es]))
             elif len(es) == 2 and not any(edges[i][3] == "flex" for i in es):
                 if _dot(dirs[0], dirs[1]) > 0.5:
-                    out.append(u"%s: pipe doubles back at %s (%s)" % (kind, _fmt(pts[n]), [edges[i][3] for i in es]))
+                    out.append(u"%s: %s pipe doubles back at %s (%s)" % (kind, edges[es[0]][4], _fmt(pts[n]),
+                                                                       [edges[i][3] for i in es]))
         # a node in the middle of another edge (should be split into a tee)
         for i, (a, b, d, r, k) in enumerate(edges):
             if a == b or r == "flex":

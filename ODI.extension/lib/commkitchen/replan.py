@@ -19,6 +19,7 @@ import math
 
 from commkitchen import assembly as A
 from commkitchen import catalog as C
+from commkitchen import drainage as DR
 from commkitchen import layout as L
 from commkitchen import sprites as S
 
@@ -100,19 +101,28 @@ def _device_ok(P, it, cfg, W, D):
     return True
 
 
+def _moved_by_hand(o, W, D):
+    """A buried item read from the model that is not where the tool puts it: turned, or another distance out."""
+    nu, nv = S.wall_normal(o.wall)
+    if abs(o.face[0] + nu) > 0.02 or abs(o.face[1] + nv) > 0.02:
+        return True
+    _a, y = S.wall_xy(o.wall, o.origin[0], o.origin[1], W, D)
+    return abs(-y - C.GGI_GAP) > 1.0 if o.key == "grease_int" else True
+
+
 def _sink_roles(P, cfg, W, D, sinks):
     """What each floor sink read from the model does: the indirect wastes within reach, the floor drain, the relief."""
     hood = P.hood()
     for fs in sinks:
         fs.serves, fs.role = [], None
     for it in [i for i in P.insts if i.eq.indirect]:
-        dp = S.wall_point(it.wall, it.along, it.y0 + it.d, W, D)
-        near = [f for f in sinks if math.hypot(f.centre()[0] - dp[0], f.centre()[1] - dp[1]) <= C.INDIRECT_MAX]
-        if near:
-            f = min(near, key=lambda f: math.hypot(f.centre()[0] - dp[0], f.centre()[1] - dp[1]))
-            f.role = "indirect waste"
-            if it.key not in f.serves:
-                f.serves.append(it.key)
+        for dp in DR.outlet_points(it, W, D):            # every outlet: the sink under it (a long sink has two)
+            near = [f for f in sinks if math.hypot(f.centre()[0] - dp[0], f.centre()[1] - dp[1]) <= C.INDIRECT_MAX]
+            if near:
+                f = min(near, key=lambda f: math.hypot(f.centre()[0] - dp[0], f.centre()[1] - dp[1]))
+                f.role = "indirect waste"
+                if it.key not in f.serves:
+                    f.serves.append(it.key)
     free = [f for f in sinks if f.role is None and not any([i.solid and L.overlaps(i.body, f.body, 1.0)
                                                             for i in P.insts])]
     if free:
@@ -123,10 +133,14 @@ def _sink_roles(P, cfg, W, D, sinks):
 
 
 def _wall_of(f, it, W, D):
-    """it.wall when the floor sink stands where the build puts it for `it`: centred on it, at its front edge."""
-    p = S.wall_point(it.wall, it.along, it.y0 + it.d, W, D)
+    """it.wall when the floor sink stands where the build puts it for `it`: under one of its outlet groups
+    (drainage.groups: centred on a short sink, spread under a long one), at its front edge."""
     c = f.centre()
-    return it.wall if math.hypot(c[0] - p[0], c[1] - p[1]) < 1.0 else None
+    for g in DR.groups(it.eq, it.w):
+        p = S.wall_point(it.wall, it.along + sum(g) / len(g), it.y0 + it.d, W, D)
+        if math.hypot(c[0] - p[0], c[1] - p[1]) < 1.0:
+            return it.wall
+    return None
 
 
 def _same(a, b):
@@ -267,6 +281,17 @@ def _replan(sc, cfg=None, free=()):
             ogi.family == gi.family:
         gi.along = ogi.along                          # the same tank stays where it is buried
         gi.relocate(gi.wall, ogi.along, W, D, cfg.aisle)
+    for key in ("grease_int", "insp_chamber"):         # moved or turned by hand: stays so (a new size too)
+        o = next((i for i in old if i.key == key), None)
+        n = next((i for i in P.insts if i.key == key), None)
+        if key == "insp_chamber" and o is None and n is not None:
+            P.insts.remove(n)                         # a new chamber: past the interceptor as it now stands
+            L.place_chamber(P, cfg, W, D)
+            continue
+        if o is not None and n is not None and n is not o and getattr(o, "origin", None) is not None and \
+                getattr(o, "face", None) is not None and _moved_by_hand(o, W, D):
+            L.set_buried(n, o.origin, o.face)
+            n.wall, n.along = o.wall, o.along
     for h in [i for i in P.insts if i.key in C.CLEAN_KEYS + ("hand_sink",) and getattr(i, "tool", False)]:
         if cfg.auto_guard and set(h.guards) != set(h.guard_need):
             h.guards = list(h.guard_need)
@@ -276,7 +301,7 @@ def _replan(sc, cfg=None, free=()):
     out = []
     for it in P.insts:
         if _new(it):
-            m = next((o for o in pool if _same(it, o) or (it.key == "grease_int" and o.key == it.key and
+            m = next((o for o in pool if _same(it, o) or (it.eq.mount == C.BURIED and o.key == it.key and
                                                           o.family == it.family and o.wall == it.wall)), None)
             if m is not None:
                 pool.remove(m)

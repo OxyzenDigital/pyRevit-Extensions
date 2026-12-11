@@ -25,6 +25,25 @@
   grid is lined up to match (an ACT type for that position is made from the ODI ceiling type). **None** gives a
   gypsum board ceiling and places lights freely. The plan shows the grid; the Ceiling check reports small border
   tiles and anything not in a tile.
+- **Floor sinks by the fixture.** Every bowl of a 3-compartment sink drains through its own air gap to a floor sink
+  right under it. A longer sink gets wider bowls and as many floor sinks as its outlets, DFU and reach need. The dump
+  sink, ice machine and other indirect wastes share a floor sink only when it has room for their lines and DFU. Each
+  floor sink's DFU is counted once, and the interceptor is sized from it.
+- **Hand sinks within 20 ft walking**, around the equipment rather than straight across, and placed for the cook
+  line first, then the entry and prep.
+- **Inspection / sampling chamber** after the grease interceptor (on by default). The interceptor and the chamber
+  can be moved and turned in Revit; the pipes follow them.
+- **Drains and vents sized by DFU** (IPC 709, 710, 906.2, 915.2.2). Each size is checked, required against used.
+  The combination waste-and-vent's dry vent rises 6" over the flood rim before it turns (915.2.3).
+- **Code fittings** (IPC 706.3). Branches enter the horizontal drains at 45° in the direction of flow, as
+  **ODI - Wye - DWV** (shared with ADA Restroom). Where a branch must come in square, a combination wye and 1/8 bend
+  is used if the project has one. A long sweep turns vertical to horizontal under 3". Sanitary tees are used only
+  where a level arm meets a vertical pipe.
+- **Cleanout check** (IPC 708.1.1, 708.1.4): the most horizontal drain from a cleanout (100 ft max) and from a change
+  of direction over 45° (40 ft max). The interceptor and chamber manholes count as access.
+- **ODI DFU** in the families. The ODI families carry their DFU, and their vent size where they drain directly.
+  **Prepare Family** writes ODI DFU into a vendor family that has none and keeps the value of one that has. A
+  value edited in Revit is what the tool sizes from.
 
 ## 1.5.0 — 2026-12-07
 

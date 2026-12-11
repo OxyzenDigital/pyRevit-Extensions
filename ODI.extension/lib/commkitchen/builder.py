@@ -563,6 +563,9 @@ def _move(doc, inst, fr, base):
 def _mep(doc, mp, sc, fr, by_index, fams, res, tag):
     from commkitchen import mepbuild as MB
     notes = res["notes"]
+    w = MB.ensure_wye(doc)                          # loads a family: outside the transaction
+    if w:
+        notes.append(w)
     t = Transaction(doc, "Kitchen MEP")
     t.Start()
     MB.quiet(t)

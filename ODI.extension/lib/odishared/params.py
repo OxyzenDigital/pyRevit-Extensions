@@ -68,6 +68,7 @@ DIM_CLEAR = "ODI Dim Clear"
 DIM_DATUM = "ODI Dim Datum"
 DISCIPLINE = "ODI Discipline"
 FAMILY_DISCIPLINE = "ODI Family Discipline"
+DFU = "ODI DFU"                            # type parameter: drainage fixture units of one drain outlet
 SHARED_CATEGORIES = ("OST_GenericModel", "OST_SpecialityEquipment", "OST_Furniture", "OST_Casework",
                      "OST_FoodServiceEquipment", "OST_MedicalEquipment", "OST_Columns", "OST_Entourage")
 
@@ -115,6 +116,9 @@ DEFS = {
                  "Discipline whose plans show this element: Architectural, Structural, Mechanical, Electrical, Plumbing."),
     FAMILY_DISCIPLINE: ("text", "41157095-07b8-4986-9c65-9b58341287bd",
                         "Discipline whose plans show this family (every type). ODI Discipline on an element overrides it."),
+    DFU: ("text", "cfe668fd-1f52-4429-ae6e-78c331010f0c",
+          "Drainage fixture units of one drain outlet (IPC Table 709.1 / 709.2). The ODI tools size the floor sinks, "
+          "drains, vents and the grease interceptor from it: set the fixture's own value here."),
 }
 
 ITEM_PARAMS = [ITEM_KEY, ITEM_SOURCE, ITEM_PARENT, ITEM_OFFSET]

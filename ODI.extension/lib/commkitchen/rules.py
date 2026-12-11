@@ -14,6 +14,7 @@ edition your AHJ adopted.
 import math
 
 from commkitchen import catalog as C
+from commkitchen import drainage as DR
 from commkitchen import layout as L
 from commkitchen import sprites as S
 
@@ -121,38 +122,42 @@ def hw_calc(cfg, sc):
 
 
 def _fixture_dfu(key, eq=None):
-    """(dfu, note) of one fixture outlet set (a 3-comp sink counts every bowl outlet)."""
+    """(dfu, note) of one fixture outlet set (a 3-comp sink counts every bowl outlet). eq: the catalog item or a
+    placed one (its family's ODI DFU first)."""
     eq = eq or C.EQUIP.get(key)
-    v = C.DFU.get(key, 0.0)
-    if key == "three_comp" and eq is not None:
-        v *= getattr(eq, "bowls", 3)
-    return v, C.DFU_NOTE.get(key, u"")
+    if eq is None:
+        return C.DFU.get(key, 0.0), C.DFU_NOTE.get(key, u"")
+    return DR.fixture_dfu(eq), C.DFU_NOTE.get(key, u"")
 
 
-def gi_calc(cfg, sc_or_insts):
+def gi_calc(cfg, sc_or_insts, W=None, D=None):
     """Gravity grease interceptor: DFU of everything that drains to it (IPC 709.1 / 709.2 / 709.4), then the
-    capacity for that DFU (UPC Table 1014.3.6), not less than the set minimum."""
+    capacity for that DFU (UPC Table 1014.3.6), not less than the set minimum. Every floor sink carries the outlets
+    that drain to it (a long 3-compartment sink over two sinks: each its share)."""
     insts = getattr(sc_or_insts, "insts", sc_or_insts)
-    rows = []
+    W = getattr(sc_or_insts, "W", W) or 0.0
+    D = getattr(sc_or_insts, "D", D) or 0.0
+    loads = DR.outlet_loads(insts, W, D)
+    rows, sinks = [], []
     for f in [i for i in insts if i.key == "floor_sink"]:
-        served = []
-        tot = 0.0
-        for k in f.serves:
-            if k == "floor":
-                continue
-            v, _n = _fixture_dfu(k)
-            served.append(u"{0} {1:g}".format(C.EQUIP[k].short if k in C.EQUIP else k, v))
-            tot += v
-        own = C.DFU["floor_sink"]
-        v = max(tot, own)
+        v, got = DR.receptor_dfu(f, loads)
+        own = DR.eq_dfu(C.EQUIP["floor_sink"])
+        served = [u"{0} {1}{2:g}".format(C.EQUIP[k].short if k in C.EQUIP else k,
+                                         u"{0} outlets ".format(n) if n > 1 else u"", d) for k, n, d in got]
+        tot = sum(r[2] for r in got)
         what = u"Floor sink ({0})".format(f.role or u"receptor")
         if served:
             note = u"receives {0} = {1:g}; receptor {2:g} min (IPC 709.4)".format(u" + ".join(served), tot, own)
+        elif "water_heater" in f.serves:
+            note = u"relief receptor, {0:g} (IPC 709.4)".format(own)
         else:
             note = u"floor drain (IPC 709.1)"
         rows.append((what, v, note))
+        lines = sum(r[1] for r in got)
+        sinks.append({"name": what, "dfu": v, "lines": lines, "outlet": DR.size_for(DR.BRANCH_DFU, v),
+                      "ok": lines <= DR.FS_LINES and v <= DR.fs_dfu_max() + 1e-9})
     for m in [i for i in insts if i.key == "mop_sink"]:
-        v, n = _fixture_dfu("mop_sink")
+        v, n = _fixture_dfu("mop_sink", m)
         rows.append((u"Mop sink", v, n + u"; water heater relief / condensate discharge here (not counted)"))
     dfu = sum(r[1] for r in rows)
     min_gal = int(getattr(cfg, "gi_min_gal", C.GI_MIN_GAL) or 0)
@@ -161,14 +166,19 @@ def gi_calc(cfg, sc_or_insts):
     if getattr(cfg, "gi_gal", None):
         gal = int(cfg.gi_gal)
     return {"rows": rows, "dfu": dfu, "table_gal": table, "gal": gal, "min_gal": min_gal,
-            "dims": C.ggi_dims(gal) if gal else None}
+            "dims": C.ggi_dims(gal) if gal else None, "sinks": sinks,
+            "cwv": DR.size_for(DR.CWV_DFU, dfu), "branch": DR.size_for(DR.BRANCH_DFU, dfu),
+            "vent": DR.vent_size(DR.size_for(DR.BRANCH_DFU, dfu))}
 
 
 def san_calc(sc_or_insts):
-    """DFU on the sanitary (non-grease) line: hand sinks."""
+    """DFU on the sanitary (non-grease) line: hand sinks; the drain and vent sizes they need."""
     insts = getattr(sc_or_insts, "insts", sc_or_insts)
-    rows = [(i.name, _fixture_dfu(i.key)[0]) for i in insts if i.key == "hand_sink"]
-    return {"rows": rows, "dfu": sum(r[1] for r in rows)}
+    rows = [(i.name, _fixture_dfu(i.key, i)[0]) for i in insts if i.key == "hand_sink"]
+    dfu = sum(r[1] for r in rows)
+    br = DR.size_for(DR.BRANCH_DFU, dfu)
+    return {"rows": rows, "dfu": dfu, "branch": br, "drain": DR.size_for(DR.DRAIN_DFU, dfu),
+            "vent": DR.vent_size(br)}
 
 
 def light_calc(cfg, W, D):
@@ -451,16 +461,17 @@ def r_handsinks(sc):
         return out                    # reported (with a suggested spot) under Required items
     lim = sc.cfg.handsink_dist
     far = []
+    wk = L.room_walk(sc.cfg, sc.W, sc.D, sc.solids())        # walked round the equipment, not through it
     for st in [i for i in sc.solids() if i.eq.station]:
         p = st.front_point(sc.W, sc.D)
-        best = min(_manhattan(p, h.front_point(sc.W, sc.D)) for h in hs)
+        best = min(wk.dist(p, h.front_point(sc.W, sc.D)) for h in hs)
         if best > lim + TOL:
             far.append((st, best))
     for st, d in far:
-        out.append(Check(False, "FDA 5-204.11", u"{0}: nearest hand sink {1} away ({2} max, local)".format(
+        out.append(Check(False, "FDA 5-204.11", u"{0}: nearest hand sink {1} walk away, round the equipment ({2} max, local)".format(
             _name(st), ft(d), ft(lim)), keys=(st.key,), group=G))
     if not far:
-        out.append(Check(True, "FDA 5-204.11", u"Every food station within {0} of a hand sink ({1} hand sinks)".format(
+        out.append(Check(True, "FDA 5-204.11", u"Every food station within a {0} walk of a hand sink, round the equipment ({1} hand sinks)".format(
             ft(lim), len(hs)), group=G))
     for h in hs:
         need = getattr(h, "guard_need", None)
@@ -743,12 +754,40 @@ def r_mep(sc):
     if drops:
         worst = max(drops, key=lambda t: t[1])
         out.append(Check(worst[1] <= 96.0 + TOL, "IPC 912.2.1", u"Combination waste and vent: trap-to-horizontal "
-                         u"drops {0:.0f}\" max ({1}), 8 ft limit; branches 1/4\" per ft, side entry".format(
+                         u"drops {0:.0f}\" max ({1}), 8 ft limit; branches 1/4\" per ft, into the drain at 45 degrees".format(
                              worst[1], worst[0]), group=GP))
     for key, dia, _y, zw, sl, n in d.get("spines", []):
         out.append(Check(True, "IPC 704.1 / 708", u"{0}: {1:g}\" below the slab at 1/4\" per ft, {2} branch(es), "
                          u"invert {3:.0f}\" at the wall; cleanouts at the upper end and outside".format(
                              mp.net(key).label if mp.net(key) else key, dia, n, -zw), "info", group=GP))
+    sz = d.get("dfu_sizes")
+    if sz:
+        ok = sz["grease_main"] >= sz["grease_req"] and sz["cwv_vent"] >= sz["cwv_vent_req"]
+        out.append(Check(ok, "IPC 709 / 915.2.2 / 906.2", u"Grease waste {0:g} DFU: combination waste and vent "
+                         u"{1:g}\" needed, {2:g}\" used (4\" min. for the interceptor line); its dry vent {3:g}\" needed "
+                         u"(half the drain, 1-1/4\" min.), {4:g}\" used, rising 6\" over the flood rim before it turns "
+                         u"(915.2.3)".format(sz["grease_dfu"], sz["grease_req"], sz["grease_main"], sz["cwv_vent_req"],
+                                              sz["cwv_vent"]), "fail", keys=("grease_int",), group=GP))
+        if sz["san_dfu"]:
+            ok = sz["san_main"] >= sz["san_req"] and sz["hand_vent"] >= sz["hand_vent_req"]
+            out.append(Check(ok, "IPC 710.1 / 906.2", u"Sanitary {0:g} DFU: drain {1:g}\" needed, {2:g}\" used "
+                             u"(3\" min. under the slab); hand sink vents {3:g}\" needed, {4:g}\" used".format(
+                                 sz["san_dfu"], sz["san_req"], sz["san_main"], sz["hand_vent_req"], sz["hand_vent"]),
+                             "fail", keys=("hand_sink",), group=GP))
+        out.append(Check(True, "IPC 903.2", u"Vent through the roof 3\" min. where the design temperature is below "
+                         u"0 F (frost closure); the vents tie in above the flood rims (905.4), taken off above the "
+                         u"drain's centreline (905.2)", "info", group=GP))
+        out.append(Check(True, "IPC 706.3 / Table 706.3", u"Fittings: branches join the horizontal drains at 45 "
+                         u"degrees in the direction of flow (wye), or square through a combination wye and 1/8 bend; "
+                         u"sanitary tees only where a level arm meets a vertical pipe; long sweeps from vertical to "
+                         u"horizontal under 3\"", "info", group=GP))
+    acc = [i for i, it in enumerate(sc.insts) if it.key in ("grease_int", "insp_chamber")]
+    for key, c in sorted(M.cleanouts(mp, access=acc).items()):
+        ok = c["far"] <= 1200.0 + TOL and c["bend"] <= 480.0 + TOL
+        out.append(Check(ok, "IPC 708.1.1 / 708.1.4", u"{0}: {1} cleanout(s){2}; {3} of horizontal drain from one "
+                         u"at most (100 ft max), {4} from a change of direction over 45 degrees (40 ft max)".format(
+                             c["label"], c["n"], u" + interceptor access" if key == "grease" and acc else u"",
+                             ft(min(c["far"], 99999.0)), ft(c["bend"])), "warn", group=GP))
     if "ggi_depth" in d:
         out.append(Check(True, "IPC 1003.3", u"Grease interceptor buried {0:.0f}\" deeper than set: inlet at the "
                          u"building drain invert, outlet to the building sewer".format(d["ggi_depth"]), "info",

@@ -322,9 +322,34 @@ def mark_discipline(doc, app, family, discipline):
         fdoc.Close(False)
 
 
-def adopt(doc, app, found, key, turn, resources_dir, work_plane=False):
+def type_values(fdoc, app, values):
+    """values {shared parameter name: text}: added to the family as type parameters set in every type where it has
+    none; where it has one, its own value is kept. Inside a transaction of the family. Returns {name: value used}."""
+    fm = fdoc.FamilyManager
+    out = {}
+    for name, v in (values or {}).items():
+        p = next((p for p in fm.Parameters if p.Definition.Name == name), None)
+        if p is not None:
+            got = fm.CurrentType.AsString(p) if fm.CurrentType is not None else None
+            out[name] = got if got else v
+            if got:
+                continue
+        else:
+            p = PA.with_definitions(app, [name], lambda d: fm.AddParameter(d[name], GroupTypeId.Plumbing, False))
+        was = fm.CurrentType
+        for ty in list(fm.Types):
+            if (ty.Name or u"").strip():
+                fm.CurrentType = ty
+                fm.Set(p, v)
+        fm.CurrentType = was
+        out[name] = v
+    return out
+
+
+def adopt(doc, app, found, key, turn, resources_dir, work_plane=False, values=None):
     """Give the family what the tool reads, save it with the standards, load it back. work_plane: placed on a face or
-    plane (else stands on the level). Returns (record, [controls added])."""
+    plane (else stands on the level). values: {shared parameter name: text} the tool reads from the family too (see
+    type_values; the record keeps them under "params"). Returns (record, [controls added])."""
     sym = found.sym
     name, tname = sym.Family.Name, type_name(sym)
     fdoc = doc.EditFamily(sym.Family)
@@ -334,6 +359,7 @@ def adopt(doc, app, found, key, turn, resources_dir, work_plane=False):
         t.Start()
         try:
             identify(fdoc, app, key)
+            kept = type_values(fdoc, app, values)
             wp = fdoc.OwnerFamily.get_Parameter(BuiltInParameter.FAMILY_WORK_PLANE_BASED)
             if wp is not None and not wp.IsReadOnly and bool(wp.AsInteger()) != work_plane:
                 wp.Set(1 if work_plane else 0)
@@ -357,6 +383,8 @@ def adopt(doc, app, found, key, turn, resources_dir, work_plane=False):
         w, d = d, w
     rec = dict(family=name, type=tname, file=fname, w=round(w, 2), d=round(d, 2), h=round(h, 2), turn=turn,
                controls=sorted(CONTROL[a] for a in found.drivers if CONTROL[a] in added))
+    if values:
+        rec["params"] = kept
     put(resources_dir, key, rec)
     return rec, added
 
@@ -390,10 +418,10 @@ def selected(doc, uidoc, what):
     return e.Symbol if isinstance(e, FamilyInstance) else None
 
 
-def run(resources_dir, what, items, guess, kinds, work_plane, after=None, fmt=None, front=True):
+def run(resources_dir, what, items, guess, kinds, work_plane, after=None, fmt=None, front=True, values=None):
     """The button. what: 'kitchen tool'; items: [(key, label)]; guess(sym) -> key or None; kinds: placement types it
     takes; work_plane(key) -> bool; after(): the tool takes up the new record; fmt(inches) -> text; front: ask which
-    way its front faces."""
+    way its front faces; values(key) -> {shared parameter name: text} written to the family where it has none."""
     from Autodesk.Revit.Exceptions import OperationCanceledException
     from pyrevit import HOST_APP, forms
     doc, uidoc, app = HOST_APP.doc, HOST_APP.uidoc, HOST_APP.app
@@ -439,7 +467,8 @@ def run(resources_dir, what, items, guess, kinds, work_plane, after=None, fmt=No
                    warn_icon=False) != u"Prepare":
         return
     try:
-        rec, added = adopt(doc, app, found, key, turn, resources_dir, work_plane(key))
+        rec, added = adopt(doc, app, found, key, turn, resources_dir, work_plane(key),
+                           values(key) if values is not None else None)
         if after is not None:
             after()
     except Exception:

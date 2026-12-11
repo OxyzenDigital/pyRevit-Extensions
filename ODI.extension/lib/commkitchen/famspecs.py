@@ -15,7 +15,7 @@ Connectors: (system, dia_in, prim_index, face_normal)
 
 from commkitchen import catalog as C
 
-FAMILY_VERSION = "6"
+FAMILY_VERSION = "7"
 VERSION_PARAM = "ODI Family Version"
 GENERATED_MAKER = "ODI Generic"
 DUCT_SYSTEMS = ("SupplyAir", "ReturnAir", "ExhaustAir")
@@ -68,6 +68,13 @@ def _info(eq):
             p.append((name, "text", False, C.fmt_pipe(v), None))
     if eq.indirect:
         p.append(("ODI Indirect Waste", "text", False, "Indirect to floor sink, air gap 2x pipe dia (IPC 802)", None))
+    if eq.dfu:
+        # what the kitchen tool sizes the floor sinks, drains, vents and interceptor from: edit it to the fixture's own
+        p.append(("ODI DFU", "text", False, "{0:g}".format(eq.dfu), None))
+        if eq.drain and not eq.indirect:
+            from commkitchen import drainage as DR
+            p.append(("ODI Vent Size", "text", False, C.fmt_pipe(DR.vent_size(eq.drain)) +
+                      " min. (IPC 906.2: half the drain, not under 1-1/4\")", None))
     return p
 
 
@@ -157,7 +164,7 @@ def _sink(eq):
     """Sink on legs: bowls (lowered boxes), drainboards, 8\" backsplash; drain under the first bowl."""
     w, d = eq.w / 2.0, eq.d
     p = _legs(eq.w, d, 6.0)
-    bowl, n_b, db = eq.bowl, eq.bowls, eq.drainboard
+    bowl, n_b, db = C.bowl_width(eq, eq.w), eq.bowls, eq.drainboard
     span = n_b * bowl
     x0 = -span / 2.0 if eq.key != "prep_sink" else -w
     if eq.key == "three_comp":
@@ -209,6 +216,20 @@ def ggi_spec(gal):
         ("ODI Capacity Gal", "text", False, str(gal), None),
     ], connectors=[("Sanitary", 4.0, 3, (0, 1, 0)), ("Sanitary", 4.0, 4, (0, -1, 0))],
         desc=u"Gravity grease interceptor {0} gal, precast concrete (buried)".format(gal))
+
+
+def chamber_spec():
+    """Precast inspection / sampling chamber: top at grade (z = 0), toward -Y away from the building; inlet on the
+    face toward the interceptor (+Y), outlet on the far face at the same invert (a sample tee between), 24\" lid."""
+    eq = C.EQUIP["insp_chamber"]
+    w, L, H = eq.w / 2.0, eq.d, eq.h
+    zi = -GGI_INLET_BELOW_TOP
+    p = [("box", -w, w, -L, 0.0, -H, 0.0, "dark", None),
+         ("cylz", 0.0, -L / 2.0, 12.0, 0.0, 2.0, "steel", None),
+         ("box", -2.5, 2.5, 0.0, 2.0, zi - 2.5, zi + 2.5, "dark", None),          # inlet stub
+         ("box", -2.5, 2.5, -L - 2.0, -L, zi - 2.5, zi + 2.5, "dark", None)]      # outlet stub
+    return FamSpec(eq.family, "plumbing", p, params=_info(eq),
+                   connectors=[("Sanitary", 4.0, 2, (0, 1, 0)), ("Sanitary", 4.0, 3, (0, -1, 0))], desc=eq.Label)
 
 
 TRAP_FAMILY = "ODI - CK P-Trap 3in"
@@ -417,6 +438,8 @@ def build_specs():
     eq = E["grease_int"]
     for gal in sorted(C.GGI_DIMS):
         specs[C.ggi_family(gal)] = ggi_spec(gal)
+
+    specs[E["insp_chamber"].family] = chamber_spec()
 
     eq = E["floor_sink"]
     specs[eq.family] = _spec(eq, [("box", -6.0, 6.0, -6.0, 6.0, -0.25, 0.0, "steel", None),

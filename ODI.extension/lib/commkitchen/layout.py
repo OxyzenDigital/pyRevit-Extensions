@@ -25,6 +25,7 @@ import json
 import math
 
 from commkitchen import catalog as C
+from commkitchen import drainage as DR
 from commkitchen import sprites as S
 from odishared import flow as FL
 
@@ -79,6 +80,7 @@ class Config(object):
         self.mua_fraction = C.MUA_FRACTION
         self.water_heater = True
         self.grease_int = True
+        self.insp_chamber = True          # inspection / sampling chamber after the interceptor
         self.floor_sinks = True
         self.floor_drain = True
         self.auto_guard = True
@@ -417,6 +419,16 @@ class Packer(object):
 
     def solids(self):
         return [i.body for i in self.solid_insts()]
+
+    def walk(self):
+        """Walking distances around what stands on the floor now (walk.Walk), made again when that changes."""
+        sol = self.solid_insts()
+        key = tuple([id(i) for i in sol])
+        got = getattr(self, "_walk", None)
+        if got is None or got[0] != key:
+            got = (key, room_walk(self.cfg, self.W, self.D, sol))
+            self._walk = got
+        return got[1]
 
     def keeps(self):
         self._refresh()
@@ -900,6 +912,7 @@ def place_hand(P, cfg, walls_, label, strict):
     door = _door_pt(P)
     prep = [i.front_point(W, D) for i in P.insts if i.key in C.PREP_KEYS]
     sts = [i for i in P.insts if i.solid and i.eq.station]
+    hot = [i for i in sts if i.key in C.HOT_KEYS]
     have = [i for i in P.insts if i.key == "hand_sink"]
     lim = cfg.handsink_dist
     cand = [i for w in walls_ if cfg.stands(w) for i in P.spots("hand_sink", wall(cfg, w, W, D))]
@@ -915,7 +928,8 @@ def place_hand(P, cfg, walls_, label, strict):
             return out, sum(far)
         d = reach(i, door)
         p = min([reach(i, q) for q in prep] or [d])
-        return out, 0 if min(d, p) <= C.ENTRY_REACH else 1, d
+        cook = min([hand_reach(P, s, i) for s in hot] or [0.0])     # and the shortest walk from the cook line
+        return out, 0 if min(d, p) <= C.ENTRY_REACH else 1, d + cook
     if strict and not have and len(walls_) > 1:
         cand = [i for i in cand if cost(i)[1] == 0]
     return P.add(min(cand, key=cost), label) if cand else None
@@ -978,6 +992,7 @@ def pack(cfg, W, D, full=True):
 
 def _pack(cfg, W, D, full=True):
     P = Packer(cfg, W, D)
+    P.full = full                              # the size search measures hand sink reach along the aisles only
     W, D = float(W), float(D)
 
     # 1. door
@@ -1036,10 +1051,23 @@ def _pack(cfg, W, D, full=True):
     return sc
 
 
+def room_walk(cfg, W, D, solids):
+    """walk.Walk of the room: its floor (an L: the outline), what stands on it in the way."""
+    from commkitchen import walk as WK
+    poly = outline(cfg, W, D) if is_ell(cfg) else None
+    return WK.Walk(W, D, [i.body for i in solids], poly, reach=cfg.handsink_dist + 24.0)
+
+
 def hand_reach(P, st, h):
-    """Walking distance worker to hand sink, as the rule measures it."""
+    """Walking distance worker to hand sink, as the rule measures it: along the aisles, round the equipment."""
     p, q = st.front_point(P.W, P.D), h.front_point(P.W, P.D)
-    return abs(p[0] - q[0]) + abs(p[1] - q[1])
+    man = abs(p[0] - q[0]) + abs(p[1] - q[1])
+    if man > P.cfg.handsink_dist + TOL or not getattr(P, "full", True):   # too far already / sizing the room
+        return man
+    box = (min(p[0], q[0]), min(p[1], q[1]), max(p[0], q[0]), max(p[1], q[1]))
+    if not hits_any(box, P.solids(), -TOL):            # nothing between: straight along the aisles
+        return man
+    return P.walk().dist(p, q)
 
 
 def cover_stations(P, cfg, W, D, move=True):
@@ -1123,6 +1151,8 @@ def add_companions(P, cfg, W, D):
         add_floor_sinks(P, cfg, W, D)
     if cfg.grease_int and not has("grease_int"):
         place_ggi(P, cfg, W, D)
+    if cfg.grease_int and getattr(cfg, "insp_chamber", True) and not has("insp_chamber"):
+        place_chamber(P, cfg, W, D)
     if hood is not None and cfg.suppression and not has("ansul"):
         add_suppression(P, cfg, W, D)
     if hood is not None and cfg.pull_station and not has("pull_station"):
@@ -1192,20 +1222,13 @@ def add_floor_sinks(P, cfg, W, D, drain=True, relief=True):
     added = []
     hood = P.hood()
     sinks = [i for i in P.insts if i.key == "floor_sink" and (i.role or "indirect waste") == "indirect waste"]
+    for fs in sinks:                             # counted again: what each takes now
+        fs.outlets = []
     for it in [i for i in P.insts if i.eq.indirect]:
-        dp = S.wall_point(it.wall, it.along, it.d, W, D)
-        got = None
-        for fs in sinks:
-            if math.hypot(fs.centre()[0] - dp[0], fs.centre()[1] - dp[1]) <= C.INDIRECT_MAX:
-                got = fs
-                break
-        if got is None:
-            got = make("floor_sink", it.wall, it.along, W, D, cfg, y0=it.d - 6.0, role="indirect waste")
-            sinks.append(got)
-            P.insts.append(got)
-            added.append(got)
-        if it.key not in got.serves:
-            got.serves.append(it.key)
+        for f in place_receptors(it, sinks, W, D, cfg):
+            sinks.append(f)
+            P.insts.append(f)
+            added.append(f)
     if drain and cfg.floor_drain and not any(i.key == "floor_sink" and i.role == "floor drain" for i in P.insts):
         if hood is not None:
             hot = [i for i in P.insts if i.wall == hood.wall and i.eq.hood == "required"]
@@ -1226,6 +1249,43 @@ def add_floor_sinks(P, cfg, W, D, drain=True, relief=True):
             P.insts.append(fs)
             added.append(fs)
     return added
+
+
+def place_receptors(it, sinks, W, D, cfg):
+    """Floor sinks for the indirect outlets of `it` (drainage.groups: enough for its lines, its DFU and the reach of
+    its outlets), each under the bowls it takes, at the front edge; an existing sink is used where it is within
+    reach and has room for the lines and the DFU. Returns the new ones (the sinks' serves are updated)."""
+    new = []
+    dfu = DR.eq_dfu(it)
+    du, dv = S.wall_dir(it.wall)
+    reach = DR.FS_REACH if len(DR.outlet_offsets(it.eq, it.w)) > 1 else C.INDIRECT_MAX   # bowls: each over its own
+    for g in DR.groups(it.eq, it.w):
+        a = it.along + sum(g) / len(g)
+        dp = S.wall_point(it.wall, a, it.y0 + it.d, W, D)
+        got = None
+        for fs in sinks:
+            lines, load = _fs_load(fs)
+            far = max([math.hypot(fs.centre()[0] - (dp[0] + du * (o - sum(g) / len(g))),
+                                  fs.centre()[1] - (dp[1] + dv * (o - sum(g) / len(g)))) for o in g])
+            if far <= reach + 1e-6 and lines + len(g) <= DR.FS_LINES and                     load + dfu * len(g) <= DR.fs_dfu_max() + 1e-9:
+                got = fs
+                break
+        if got is None:
+            got = make("floor_sink", it.wall, a, W, D, cfg, y0=it.y0 + it.d - 6.0, role="indirect waste")
+            sinks = sinks + [got]
+            new.append(got)
+        if it.key not in got.serves:
+            got.serves.append(it.key)
+        got.outlets = getattr(got, "outlets", []) + [(it.key, len(g), dfu * len(g))]
+    return new
+
+
+def _fs_load(fs):
+    """(lines, dfu) a floor sink takes already."""
+    got = getattr(fs, "outlets", None)
+    if got is None:
+        return 0, 0.0
+    return sum(r[1] for r in got), sum(r[2] for r in got)
 
 
 def add_suppression(P, cfg, W, D):
@@ -1418,7 +1478,7 @@ def access_low(it):
 def place_ggi(P, cfg, W, D):
     """Gravity grease interceptor outside the sewer wall, opposite the grease receptors, sized by DFU."""
     from commkitchen import rules as R
-    g = R.gi_calc(cfg, P.insts)
+    g = R.gi_calc(cfg, P.insts, W, D)
     if not g["rows"]:
         return None
     wall = sewer(cfg, W, D, P.insts)
@@ -1437,6 +1497,33 @@ def place_ggi(P, cfg, W, D):
     it.gal, it.dfu = g["gal"], g["dfu"]
     P.insts.append(it)
     return it
+
+
+def place_chamber(P, cfg, W, D):
+    """Inspection / sampling chamber IC_GAP past the interceptor's outlet face, in line with it (turned with it when
+    the interceptor was turned in the model), so the sample is the interceptor's own discharge."""
+    gi = next((i for i in P.insts if i.key == "grease_int"), None)
+    if gi is None:
+        return None
+    it = make("insp_chamber", gi.wall, gi.along, W, D, cfg)
+    at, face = getattr(gi, "origin", None), getattr(gi, "face", None)
+    if at is not None and face is not None:
+        go = gi.d + C.IC_GAP
+        set_buried(it, (at[0] + face[0] * go, at[1] + face[1] * go), face)
+    else:
+        it.gap = S.buried_gap(gi) + gi.d + C.IC_GAP
+        it.relocate(gi.wall, gi.along, W, D, cfg.aisle)
+    it.label = u"Inspection / sampling chamber (outside)"
+    P.insts.append(it)
+    return it
+
+
+def set_buried(it, at, face):
+    """A buried item at `at` (its near face's middle), its local -Y toward `face`: as it stands in the model."""
+    it.origin, it.face = (float(at[0]), float(at[1])), (float(face[0]), float(face[1]))
+    base = (it.origin[0], it.origin[1], 0.0, it.face[0], it.face[1])
+    pts = [S.local_to_room(base, x, y, 0.0) for x in (-it.w / 2.0, it.w / 2.0) for y in (0.0, -it.d)]
+    it.body = (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
 
 
 def _free_spots(W, D, w, d, blocked, margin=12.0, step=6.0, gap=6.0):
@@ -2116,7 +2203,7 @@ PLANS_MAX = 96
 
 
 def _plan_key(cfg):
-    sizes = tuple(sorted((k, e.w, e.d, e.h) for k, e in C.EQUIP.items()))   # prepared families change the sizes
+    sizes = tuple(sorted((k, e.w, e.d, e.h, e.dfu) for k, e in C.EQUIP.items()))   # prepared families change the sizes
     return json.dumps(cfg.to_dict(), sort_keys=True, default=repr), sizes
 
 

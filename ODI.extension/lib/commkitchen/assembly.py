@@ -34,6 +34,7 @@ ORDER = [
     ("water_heater", u"Water heater above the mop sink"),
     ("floor_sink", u"Floor sinks under what drains indirectly, the floor drain, the relief receptor"),
     ("grease_int", u"Grease interceptor outside, on the sewer side"),
+    ("insp_chamber", u"Inspection / sampling chamber past the interceptor's outlet"),
     ("ansul", u"Suppression cabinet within 6 ft of the hood"),
     ("pull_station", u"Pull station in the egress path, 10-20 ft from the hood"),
     ("k_ext", u"Class K extinguisher on the way out, within 30 ft of the cooking"),
@@ -60,6 +61,7 @@ COMPANIONS = [
     ("ss_panel", "hood", "ss_finish", "FDA 6-201.11", u"stainless wall finish behind the hood, 18\" past each end"),
     ("dry_shelf", "three_comp", "dry_shelf", "FDA 4-901.11", u"wall shelf for utensil drying"),
     ("grease_int", "three_comp", "grease_int", "IPC 1003.3", u"grease interceptor"),
+    ("insp_chamber", "grease_int", "insp_chamber", "AHJ / IPC 708.1", u"sampling / inspection chamber after the interceptor"),
     ("floor_sink", "indirect", "floor_sinks", "IPC 802.1", u"indirect waste receptor (air gap)"),
 ]
 
@@ -75,7 +77,7 @@ ANY_OF = [
     (u"refrigerator", ("reachin_ref1", "reachin_ref2"), "reachin_ref1", "FDA 4-301.11", u"refrigerated storage (41 F)"),
     (u"freezer", ("reachin_frz1", "reachin_frz2"), "reachin_frz1", "FDA 4-301.11 / 3-501.11", u"frozen storage"),
 ]
-SOFT = ("hood_switch", "ss_panel", "heat_det", "horn_strobe", "dry_shelf", "mua_unit", "exh_fan", "grease_int", "light_switch", "reachin_frz1",
+SOFT = ("hood_switch", "ss_panel", "heat_det", "horn_strobe", "dry_shelf", "mua_unit", "exh_fan", "grease_int", "insp_chamber", "light_switch", "reachin_frz1",
         "recept", "disconnect", "light")     # reported as warnings: may be there under another name or outside the room
 
 # companion -> parent key, for the ODI Item Parent link the build writes
@@ -269,6 +271,8 @@ def suggest(sc, needs_):
                 L.add_ss_panels(P, cfg, W, D)
             elif k == "grease_int":
                 L.place_ggi(P, cfg, W, D)
+            elif k == "insp_chamber":
+                L.place_chamber(P, cfg, W, D)
             elif k in ("recept", "disconnect"):
                 a = nd.parent.along
                 P.insts.append(L.make(k, nd.parent.wall, a, W, D, cfg))

@@ -8,6 +8,8 @@ What the kitchen needs (loads, pipe sizes, clearances, hood rules) stays in the 
 from Autodesk.Revit.DB import FamilyPlacementType
 
 from commkitchen import catalog as C
+from commkitchen.drainage import dfu_of
+from odishared import params as PA
 from odishared import prepfamily as PF
 
 _state = {"data": {}, "orig": {}}
@@ -18,11 +20,12 @@ def apply(resources_dir):
     data = PF.load(resources_dir)
     o = _state["orig"]
     for k, eq in C.EQUIP.items():
-        o.setdefault(k, (eq.w, eq.d, eq.h))
-        eq.w, eq.d, eq.h = o[k]
+        o.setdefault(k, (eq.w, eq.d, eq.h, eq.dfu))
+        eq.w, eq.d, eq.h, eq.dfu = o[k]
         r = data.get(k)
         if r:
             eq.w, eq.d, eq.h = r["w"], r["d"], r["h"]
+            eq.dfu = dfu_of(r.get("params", {}).get(PA.DFU), eq.dfu)
     _state["data"] = data
     return data
 
@@ -44,7 +47,18 @@ def resolve(doc, resources_dir, fams, notes):
                          .format(eq.Label, r["family"]))
         else:
             fams[eq.family] = f
+            sym = symbol_of(doc, f)                 # the family's own DFU, edited in Revit after it was prepared
+            if sym is not None:
+                eq.dfu = dfu_of(PA.get_text(sym, PA.DFU), eq.dfu)
     return fams
+
+
+def dfu_values(key):
+    """What Prepare Family writes into a vendor family of the item: its DFU per drain outlet (IPC Table 709.1)."""
+    eq = C.EQUIP.get(key)
+    if eq is None or not (eq.drain or eq.dfu):
+        return {}
+    return {PA.DFU: u"{0:g}".format(eq.dfu or 0.0)}
 
 
 def _rec(fam_name):
@@ -71,4 +85,4 @@ def run(resources_dir):
     apply(resources_dir)
     PF.run(resources_dir, u"kitchen tool", [(k, e.Label) for k, e in C.EQUIP.items()], guess,
            (FamilyPlacementType.OneLevelBased, FamilyPlacementType.WorkPlaneBased), lambda k: False,
-           after=lambda: apply(resources_dir), fmt=C.fmt_ft_in)
+           after=lambda: apply(resources_dir), fmt=C.fmt_ft_in, values=dfu_values)

@@ -200,6 +200,11 @@ def _instances(doc, room, fr, W, D):
                 f.facing = (-by.DotProduct(fr.U), -by.DotProduct(fr.V))
             except Exception:
                 f.facing = None
+            f.dfu = P.get_text(e.Symbol, P.DFU) if hasattr(e, "Symbol") else None     # the family's own DFU
+            try:
+                f.origin = fr.to_uv(e.Location.Point)     # a buried tank's insertion point (moved / turned by hand)
+            except Exception:
+                f.origin = None
             (found if key else unknown).append(f)
     return _mine(found, W, D), unknown, doors_of(doc, room)
 
@@ -511,6 +516,8 @@ def read_room(doc, room, cfg):
             else:
                 it = S.Inst(eq, wall, along, W, D, w=w, d=min(d, 6.0), z0=f.z0,
                             z1=f.z1, aisle=cfg.aisle, source="exterior", elem_id=f.elem_id)
+            if eq.mount == C.BURIED and getattr(f, "origin", None) is not None and f.facing is not None:
+                L.set_buried(it, f.origin, f.facing)  # its own place and turn: the pipes go to it as it stands
             u0, v0, u1, v1 = f.rect
             it.body = (u0, v0, u1, v1)
             _own(it, f, fr)
@@ -546,6 +553,9 @@ def read_room(doc, room, cfg):
         if f.key == "floor_sink":
             it.role = "floor sink"
         _own(it, f, fr)
+        if getattr(f, "dfu", None):
+            from commkitchen import drainage as DR
+            it.dfu_own = DR.dfu_of(f.dfu, None)
         insts.append(it)
     door = None
     for e in doors:
