@@ -72,7 +72,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         self.placed, self.last = {}, []    # {rules.tag: [element ids]} and the summary of the station placed last
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
         self.cfg, self.opts = L.Config(), ModelOpts()
-        self.base, self.base_note = None, u""
+        self.base, self.base_note, self.ends = None, u"", None
         self.st, self.checks = None, []
         self._load()
         self._prepared()
@@ -746,6 +746,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             return u"Nothing drawn."
         self.base = b
         host = wall_at(uidoc.Document, level, b)
+        self.ends = line_ends(uidoc.Document, level, b, host, L.plan(self.cfg).L)
         cfg = self.cfg
         if host is None:
             cfg.host_h = None
@@ -761,16 +762,24 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
                    u": the finish goes on its face."
         if cfg.ell:                                       # and the wall the return stands against
             st = L.plan(cfg)
-            origin, U, V = b.frame(st.L * B.IN)
+            origin, U, V = self._frame(st)
             return_wall(uidoc.Document, level, cfg, st, origin, U, V)
             note += (u" The return has a wall behind it too." if cfg.ret_backing == "wall" else
                      u" No wall where the return stands: it gets a new one.")
+            note += u" The corner of the L is at the end of the line you picked, and stays there."
 
         def go():
             self.form.load()
             self.recompute()
         self.dispatch(go)
         return note + u" Check the drawing, then Place."
+
+    def _frame(self, st):
+        """(origin, U, V) of the station on the picked line: it starts at the line's first end; an L has its corner
+        at the end of the line on the corner's side, whatever length the design has by now."""
+        o, U, V = self.base.frame(st.L * B.IN)
+        ends = [None if p is None else (p.X, p.Y, p.Z) for p in (self.ends or (None, None))]
+        return B.XYZ(*REC.corner_origin((o.X, o.Y, o.Z), (U.X, U.Y, U.Z), st.L, st.cfg, ends)), U, V
 
     def _place(self, s, e):
         self._start(self._place_in_revit, u"Working in Revit...")
@@ -794,12 +803,12 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         if bad and not forms.alert(u"{0} to fix:\n\n{1}\n\nPlace it anyway?".format(
                 len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
             return u"Not placed."
-        origin, U, V = self.base.frame(st.L * B.IN)
+        origin, U, V = self._frame(st)
         if return_wall(doc, level, self.cfg, st, origin, U, V):       # the design changed since the line was picked
             st = self.st = L.plan(self.cfg)
             self.checks = R.check(st)
-            origin, U, V = self.base.frame(st.L * B.IN)
-        self.base = None                                  # used: the next station asks again
+            origin, U, V = self._frame(st)
+        self.base = self.ends = None                      # used: the next station asks again
         with forms.ProgressBar(title=u"Coffee station families ({value} of {max_value})") as pb:
             fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, st,
                                              lambda i, n, name: pb.update_progress(i + 1, n))
@@ -883,6 +892,47 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
 def wall_at(doc, level, base):
     """The straight wall whose face the base line is on, or None."""
     return wall_on(doc, level, base.origin, base.along)[0]
+
+
+def line_ends(doc, level, base, host, length):
+    """(the end of the picked line at the customer's right, the one at their left), for the corner of an L. The
+    first end is the base's origin. The other is the far end of the reference plane that was picked or kept, or of
+    the wall behind when the line starts at that wall's end, brought to the face of a wall that crosses there. When
+    that is not known, or the line is shorter than the station (`length` inches, as designed now), it is where the
+    station ends now."""
+    p, a, run = base.origin, base.along, length * B.IN
+    e = doc.GetElement(base.plane) if base.plane is not None else None
+    pq = placing.ends_of(e) if e is not None else None
+    along = lambda x: (x.X - p.X) * a.X + (x.Y - p.Y) * a.Y
+    if pq is None and host is not None:
+        pq = placing.ends_of(host)
+        if pq is not None and min(abs(along(x)) for x in pq) > 1.5:       # the wall goes on past where the line starts
+            pq = None
+    t = max(along(x) for x in pq) if pq is not None else None
+    if t is not None:
+        for w in FilteredElementCollector(doc).OfClass(Wall).WhereElementIsNotElementType():
+            c = getattr(w.Location, "Curve", None)
+            if not isinstance(c, Line):
+                continue
+            wa, e2 = c.GetEndPoint(0), (c.GetEndPoint(1) - c.GetEndPoint(0)).Normalize()
+            if abs(e2.X * a.X + e2.Y * a.Y) > 0.02:                       # not square to the line
+                continue
+            s = (p.X - wa.X) * e2.X + (p.Y - wa.Y) * e2.Y
+            try:
+                z = doc.GetElement(w.LevelId).Elevation
+            except Exception:
+                z = level.Elevation
+            if not -1.0 <= s <= c.Length + 1.0 or abs(z - level.Elevation) >= 4.0:
+                continue
+            at, half = along(wa), w.Width / 2.0
+            if at > 1.0 and abs(t - at) <= half + 1.0:
+                t = at - half
+                break
+    if t is None or t < run - 0.01:
+        t = run
+    far = p + a * t
+    U = base.frame(run)[1]
+    return (p, far) if U.X * a.X + U.Y * a.Y > 0.0 else (far, p)
 
 
 def wall_on(doc, level, o, d, skip=(), near=0.0):

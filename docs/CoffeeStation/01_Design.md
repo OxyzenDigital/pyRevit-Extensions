@@ -246,6 +246,12 @@ The window follows `docs/UI_STANDARD.md` and is built on `lib/odishared/ui`:
   shows no dialog: the status bar says it, and Numbers > Placed last has what was made and what was not. The one
   dialog left asks "Place it anyway?" when something is to fix.
 - **Reference plane** opens Revit's Reference Plane tool; **Pick line...** then takes that plane, a wall or a line.
+- **Where the station sits on the line.** A straight run starts at the line's first end. An L has its corner at the
+  end of the line on the corner's side (`app.line_ends`, `record.corner_origin`), and keeps it there whatever the
+  design's length is by the time of Place: the far end of a reference plane, or of the wall behind when the line
+  starts at that wall's end, brought to the face of a wall that crosses there. When the far end is not known (a
+  model line), or the line is shorter than the station, the corner is where the station ended when the line was
+  picked.
 
 No Fit button: the drawing always fits. No room to pick: a coffee station stands on a line, so the button says
 Pick line....

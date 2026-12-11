@@ -636,6 +636,22 @@ check(OWN.util({"util": {"kw": "x"}}) == {} and OWN.util({"util": {"cw": 40.0, "
       OWN.util(None) == {}, "values that make no sense are not taken")
 
 # ---------------------------------------------------------------------------------------------------------------------
+# At Place the corner of an L is at an end of the picked line, whatever the design's length
+# ---------------------------------------------------------------------------------------------------------------------
+o0, U0 = [10.0, 5.0, 0.0], [1.0, 0.0, 0.0]
+ends = ([10.0, 5.0, 0.0], [30.0, 5.0, 0.0])               # the customer's right end, their left end
+ce, cs0 = L.Config(ell="in", ell_at="end"), L.Config(ell="in", ell_at="start")
+check(REC.corner_origin(o0, U0, 144.0, L.Config(), ends) == o0 and REC.corner_origin(o0, U0, 144.0, ce, None) == o0,
+      "a straight run, and a line whose ends are not known, start where they did")
+check(REC.corner_origin(o0, U0, 144.0, ce, ends) == ends[0] and REC.corner_origin(o0, U0, 200.0, ce, ends) == ends[0],
+      "corner at the customer's right: it is the line's end there, at any length")
+a, b = REC.corner_origin(o0, U0, 144.0, cs0, ends), REC.corner_origin(o0, U0, 168.0, cs0, ends)
+check(a == [18.0, 5.0, 0.0] and b == [16.0, 5.0, 0.0] and
+      [a[0] + 12.0, b[0] + 14.0] == [30.0, 30.0],
+      "corner at the customer's left: the station ends at the line's left end, and a longer design grows away from it")
+check(REC.corner_origin(o0, U0, 144.0, cs0, (ends[0], None)) == o0, "an end that is not known moves nothing")
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII
 # ---------------------------------------------------------------------------------------------------------------------
 pkg = os.path.join(LIB_DIR, "coffeestation")

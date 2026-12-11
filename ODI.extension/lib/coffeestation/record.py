@@ -59,6 +59,21 @@ def origin_for(rec, cfg, length):
     return [o[k] + u[k] * d for k in range(3)]
 
 
+def corner_origin(origin, U, length, cfg, ends):
+    """The origin of the wall line for a station `length` inches long whose L has its corner at an end of the line
+    that was picked. origin, U: as odishared.placing's frame gives them for that length (feet); ends: (the line's end
+    at the customer's right, the one at their left), each a point or None. A straight run, or an end that is not
+    known, keeps the origin it has."""
+    if not cfg.ell or not ends:
+        return list(origin)
+    right, left = ends
+    if cfg.ell_at == "end":
+        return list(right) if right is not None else list(origin)
+    if left is None:
+        return list(origin)
+    return [left[k] - U[k] * float(length) / 12.0 for k in range(3)]
+
+
 def ids(rec):
     """{tag text: element id} of the items as placed."""
     return dict((t, v[0]) for t, v in (rec.get("items") or {}).items())
