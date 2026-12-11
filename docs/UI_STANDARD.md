@@ -56,10 +56,10 @@ Sentence case everywhere. The same thing has the same name in every tool:
 |---|---|
 | **Place...** (the Primary button, Create) | Build, Create, Apply |
 | **Update** (the Primary button when a placed one is open) | Update model, Sync, Apply changes |
-| **Pick room or line...** | Draw the wall line..., Pick room..., Pick room and wall, or a line... |
+| **Pick room or line...**; **Pick line...** in a tool that never fits to a room (Coffee Station) | Draw the wall line..., Pick room..., Pick room and wall, or a line... |
 | **Arrange for me** | Arrange automatically, Auto |
 | **Take out** | Remove, Delete |
-| **Undo**, **Fit** | |
+| **Undo**; **Fit** where the preview zooms (a preview that always fits has no Fit) | |
 | **To fix / To look at / Met / Note** (with ✗ ! ✓ i) | Fail / Warning / Pass / OK / Info |
 | headline: "2 to fix. 1 to look at." / "Every check is met." | "N checks fail", "✓ N checks pass" |
 
@@ -130,6 +130,15 @@ the run and an offset from the back wall, to the item's centre. The checks still
 Offline check: `dev_tools/verify_ui.py`. `commkitchen.form` stays until Commercial Kitchen moves to `ui.form`.
 
 ## 8. Adopting it, tool by tool
+
+**Layouts.** A tool with one design to set (Coffee Station, Counter Space) uses the three columns of section 1. A
+tool with a room to lay out and check (Commercial Kitchen, ADA Restroom, Walk-In Cooler) may keep two tabs, Create
+and Check, each with its own preview and Checks list; the look, words, checks, markers and feedback are the same.
+
+**Testing a window.** Offline checks, then in Revit only compile-and-import, kit controls built in memory, or a new
+blank project closed unsaved. Never build a whole tool window inside an agent run and Close() it: its Closed handler
+unregisters pyRevit handlers for a run that has ended, and that crashed Revit once. The window's first real opening
+is by a person, after the merge.
 
 One tool at a time, on its own branch (docs/DEVELOPMENT.md section 7). For each:
 
