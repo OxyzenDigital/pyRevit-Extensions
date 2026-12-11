@@ -52,6 +52,7 @@
     </Style>
     <Style x:Key="Cat" TargetType="Expander">
         <Setter Property="IsExpanded" Value="True"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
         <Setter Property="Template">
             <Setter.Value>
                 <ControlTemplate TargetType="Expander">
@@ -169,5 +170,47 @@
         <Setter Property="Background" Value="Transparent"/>
         <Setter Property="Padding" Value="4,2"/>
         <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    </Style>
+    <!-- Tabs (Create / Check, Checks / Numbers): flat, in the kit's colours, light or dark. -->
+    <Style TargetType="TabControl">
+        <Setter Property="Background" Value="{DynamicResource KitPanel}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="Padding" Value="0"/>
+    </Style>
+    <Style TargetType="TabItem">
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="TabItem">
+                    <Border x:Name="bd" Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitLine}"
+                            BorderThickness="1,1,1,0" Padding="12,4" Margin="0,0,2,0">
+                        <ContentPresenter ContentSource="Header" VerticalAlignment="Center"
+                                          TextBlock.Foreground="{TemplateBinding Foreground}"/>
+                    </Border>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsSelected" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource KitPanel}"/>
+                            <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource KitPrimary}"/>
+                            <Setter Property="FontWeight" Value="SemiBold"/>
+                        </Trigger>
+                        <Trigger Property="IsMouseOver" Value="True">
+                            <Setter TargetName="bd" Property="Background" Value="{DynamicResource KitButton}"/>
+                        </Trigger>
+                        <Trigger Property="IsEnabled" Value="False">
+                            <Setter Property="Foreground" Value="{DynamicResource KitTextLight}"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <!-- Expanders and group boxes do not take the window's Foreground: give it to them. -->
+    <Style TargetType="Expander">
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+    </Style>
+    <Style TargetType="GroupBox">
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
     </Style>
 </ResourceDictionary>
