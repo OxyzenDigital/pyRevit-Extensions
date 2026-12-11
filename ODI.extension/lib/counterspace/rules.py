@@ -148,7 +148,7 @@ def r_counter(sp):
     deep = cfg.counter_d > C.HANDOFF_MAX + 0.01
     out.append(Check(not deep, u"Practice", u"The counter is {0} deep: goods and change pass across it".format(
         C.fmt_ft_in(cfg.counter_d)) + (u" with a stretch. 30\" is the usual limit" if deep else u""), "warn",
-        group=u"Counter"))
+        keys=["landing"], group=u"Counter"))
     out.append(Check(cfg.counter_d >= 24.0 - 0.01, u"Practice", u"Room on the top for a register and the goods beside "
                      u"the showcase's glass", "warn", group=u"Counter"))
     return out
@@ -173,7 +173,7 @@ def r_customers(sp):
         sev, ok = "warn", True
         text += u": {0} customer(s) in line at each register, at 24\" each, with a 36\" way past them".format(
             queue_people(sp))
-    return [Check(ok, u"ADA 403.5.1, 304.3.1; Practice", text, sev, group=u"Customers"),
+    return [Check(ok, u"ADA 403.5.1, 304.3.1; Practice", text, sev, keys=["queue"], group=u"Customers"),
             Check(True, u"Practice", u"The door and the fuel pumps in the cashier's view; nothing on the counter or "
                   u"in the windows above eye level (CPTED; some cities require it of stores open at night)", "info",
                   group=u"Customers")]
@@ -195,7 +195,7 @@ def r_staff(sp):
     else:
         sev, ok = "warn", True
         text += u": one turns to the back bar in a step" + (u", and one passes behind another" if n > 1 else u"")
-    out = [Check(ok, u"Practice; ADA 403.5.1", text, sev, group=u"Staff")]
+    out = [Check(ok, u"Practice; ADA 403.5.1", text, sev, keys=["aisle"], group=u"Staff")]
     gates = sp.segs_of("gate")
     if gates:
         clear = gates[0].w - 3.0
@@ -204,7 +204,8 @@ def r_staff(sp):
                          keys=["gate"], group=u"Staff"))
     else:
         out.append(Check(False, C.REFS["gate"], u"No gate: the open end of the aisle is the way in. Keep it 36\" wide "
-                         u"and out of the customers' reach of the tobacco", "warn", group=u"Staff"))
+                         u"and out of the customers' reach of the tobacco", "warn", keys=["aisle"],
+                         group=u"Staff"))
     out.append(Check(sp.staff_sf < C.WORK_AREA_SMALL, C.REFS["work"], u"{0:.0f} sq ft behind the counter: {1}".format(
         sp.staff_sf, u"under 1,000 sq ft, so no accessible common-use route is asked for inside it"
         if sp.staff_sf < C.WORK_AREA_SMALL else u"1,000 sq ft or more, so the aisle is an accessible route: 36\" wide, "
@@ -216,7 +217,7 @@ def r_staff(sp):
         group=u"Staff"))
     if cfg.safe:
         out.append(Check(any(b.kind == "back_safe" for b in sp.bases), u"Practice", u"A drop safe in the back bar "
-                         u"behind the first register", "warn", group=u"Staff"))
+                         u"behind the first register", "warn", keys=["back_safe"], group=u"Staff"))
     return out
 
 
@@ -277,7 +278,7 @@ def r_drive(sp):
         ok = cfg.aisle >= C.AISLE_TWO - 0.01
         out.append(Check(ok, u"Practice", u"The window is at the end of the {0} aisle".format(C.fmt_ft_in(cfg.aisle)) + (
             u"" if ok else u": 48\" gives the window's cashier room to turn with a bag"), "warn",
-            group=u"Drive-through"))
+            keys=["dt_window", "aisle"], group=u"Drive-through"))
         if cfg.closed_end != "wall":
             out.append(Check(True, u"Layout", u"The closed end is the wall the window is in", "info",
                              group=u"Drive-through"))

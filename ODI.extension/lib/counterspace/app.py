@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
-"""Counter Space: one modeless window. Properties on the left (the store, the counter, the back bar, food and
-drive-through, the floor, the model), the elevation and plan in the middle, the checks, schedule and numbers on the
-right. Every change plans the space again; nothing is in the model until Place. Placing asks for the line of the wall
-behind (odishared.placing) unless one was drawn. (Revit / IronPython.)"""
+"""Counter Space: one modeless window, in the ODI look (odishared.ui: theme, form, checks, review markers, the bridge
+to Revit). Properties on the left (the store, the counter, the back bar, food and drive-through, the floor, the
+model), the elevation and plan in the middle, the checks, schedule and numbers on the right. Every change plans the
+space again; nothing is in the model until Place. A piece of the front counter is clicked and moved with the arrows
+(counterspace.arrange). Placing asks for the line of the wall behind (odishared.placing) unless one was picked.
+What happened is said in the status bar and the Numbers tab, not in a dialog. (Revit / IronPython.)"""
 
 import json
 import os
@@ -13,11 +15,9 @@ clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
 
-import System
 from System.Windows import FontWeights, TextWrapping
-from System.Windows.Controls import ListBoxItem, TextBlock
-from System.Windows.Media import SolidColorBrush
-from System.Windows.Media import Color as WColor
+from System.Windows.Controls import ComboBox, ComboBoxItem, ListBoxItem, TextBlock, TextBox
+from System.Windows.Input import Key, Keyboard
 
 from Autodesk.Revit.DB import FilteredElementCollector, Line, Wall
 from Autodesk.Revit.Exceptions import OperationCanceledException
@@ -29,22 +29,25 @@ try:
 except Exception:
     EXEC_PARAMS = None
 
+from counterspace import arrange as AR
 from counterspace import builder as B
 from counterspace import catalog as C
 from counterspace import layout as L
 from counterspace import preview as PV
 from counterspace import rules as R
-from commkitchen import form as FM
+from odishared.ui import checks as UC
+from odishared.ui import form as FM
+from odishared.ui import review as UR
+from odishared.ui import severity as S
+from odishared.ui import theme as UT
+from odishared.ui import window as UW
 from odishared import placing
 
 ENVVAR_KEY = "ODI_COUNTER_SPACE_WINDOW"
-SEV = {"fail": (185, 28, 28), "warn": (180, 83, 9), "ok": (21, 128, 61), "info": (55, 65, 81)}
-ORDER = {"fail": 0, "warn": 1, "ok": 2, "info": 3}
-MARK = {"fail": u"\u2717", "warn": u"!", "ok": u"\u2713", "info": u"i"}
-GREY = (107, 114, 128)
 SETTINGS = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "pyRevit", "ODI_counter_space.json")
-KEEP = ("length",)                        # of one wall, not of the next counter
+KEEP = ("length", "order", "removed")     # of one wall and one counter, not of the next
 SIZED = ("n_reg", "lottery_bins", "n_tobacco", "queue", "aisle")      # what the store's format sets
+NO_SEL = u"Click a piece of the front counter to move it"
 
 
 class ModelOpts(object):
@@ -52,26 +55,38 @@ class ModelOpts(object):
         self.clearances = True
 
 
-def _brush(rgb):
-    return SolidColorBrush(WColor.FromRgb(rgb[0], rgb[1], rgb[2]))
+def _grey(tb):
+    tb.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
 
 
-class CounterApp(forms.WPFWindow):
+class CounterApp(forms.WPFWindow, UW.Bridge):
     def __init__(self, resources_dir):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"), handle_esc=False,
                                  set_owner=True)
+        UT.apply(self)
         self.resources_dir = resources_dir
-        self._closing, self._busy = False, False
+        self._closing = False
+        self.bridge(status=self.statusLabel, busy_buttons=[self.btnPlace, self.btnPick, self.btnPlane])
+        self.placed, self.last = {}, []    # {key: [element ids]} and the summary of the counter space placed last
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
         self.cfg, self.opts = L.Config(), ModelOpts()
         self.base = None
         self.sp, self.checks = None, []
+        self.sel, self._undo = None, []    # the selected block (layout.Seg.blk); (cfg, sel) before each move
         self._load()
-        self.view = PV.Preview(self.cvPlan)
+        self.view = PV.Preview(self.cvPlan, self._picked, self)
         self._build_form()
+        self.btnLeft.Click += lambda s, e: self._move(-1)
+        self.btnRight.Click += lambda s, e: self._move(1)
+        self.btnRemove.Click += lambda s, e: self._apply(AR.remove(self.cfg, self.sel))
+        self.btnAuto.Click += lambda s, e: self._apply(AR.auto(self.cfg))
+        self.btnUndo.Click += self._undo_clicked
+        self.PreviewKeyDown += self._key
         self.btnPick.Click += self._pick
+        self.btnPlane.Click += self._plane
         self.btnPlace.Click += self._place
-        self.chkZones.Click += lambda s, e: self._draw()
+        for c in (self.chkZones, self.chkMarks):
+            c.Click += lambda s, e: self._draw()
         self.Closed += self._on_closed
         self._size()
         self.form.load()
@@ -117,30 +132,36 @@ class CounterApp(forms.WPFWindow):
         f.info("format")
 
         f.cat("counter", u"Front counter")
-        f.num(cfg, "n_reg", u"Registers", lo=1, hi=8, whole=True)
+        f.num(cfg, "n_reg", u"Registers", u"Each has a set-down counter beside it; the first one's is the accessible "
+                                          u"portion (ADA 904.4.1)", lo=1, hi=8, whole=True)
         f.num(cfg, "lottery_bins", u"Scratch ticket dispensers", u"0: no lottery at the counter. They stand 4 high",
               lo=0, hi=96, whole=True)
         f.combo(cfg, "base", u"Below the top", C.BASES, u"Registers and the food case always stand on closed cabinets")
-        f.num(cfg, "counter_h", u"Top height (in)", u"Over 36 in the accessible portions are lowered to 36 in "
-                                                    u"(ADA 904.4.1)", lo=30.0, hi=44.0)
+        f.num(cfg, "counter_h", u"Top height (in)", u"ADA 904.4.1: 36 in max at the accessible portions; over that "
+                                                    u"they are lowered to 36 in", lo=30.0, hi=44.0)
         f.num(cfg, "counter_d", u"Depth (in)", u"30 in passes goods across without a stretch", lo=20.0, hi=42.0)
-        f.combo(cfg, "top_mat", u"Top", C.TOPS)
-        f.check(cfg, "gate", u"A gate for the staff")
+        f.combo(cfg, "top_mat", u"Top", C.TOPS, u"The same top on the front counter and the back bar")
+        f.check(cfg, "gate", u"A gate for the staff", u"ADA 404.2.3: 32 in clear; without one the staff walk round "
+                                                      u"the open end")
         f.combo(cfg, "gate_end", u"Gate", C.GATE_ENDS, u"The other end is the closed end")
-        f.combo(cfg, "closed_end", u"Closed end", C.ENDS)
+        f.combo(cfg, "closed_end", u"Closed end", C.ENDS, u"What closes the end away from the gate")
         f.length(cfg, "length", u"Run there is", u"Blank: as long as it takes. Longer than needed: the rest is "
                                                  u"display space", blank=True)
         f.info("length")
 
         f.cat("back", u"Back bar")
-        f.num(cfg, "n_tobacco", u"Tobacco sections, 4 ft", lo=0, hi=12, whole=True)
+        f.num(cfg, "n_tobacco", u"Tobacco sections, 4 ft", u"Behind the counter, out of the customers' reach "
+                                                           u"(21 CFR 1140.16(c))", lo=0, hi=12, whole=True)
         f.num(cfg, "back_h", u"Shelving to (in)", u"72 in is reached without a step", lo=54.0, hi=108.0)
-        f.num(cfg, "back_d", u"Base depth (in)", lo=18.0, hi=30.0)
-        f.num(cfg, "upper_d", u"Shelving depth (in)", lo=10.0, hi=24.0)
-        f.check(cfg, "safe", u"A drop safe behind the first register")
+        f.num(cfg, "back_d", u"Base depth (in)", u"The cabinets below the shelving", lo=18.0, hi=30.0)
+        f.num(cfg, "upper_d", u"Shelving depth (in)", u"Tobacco and novelty shelving above the back bar's top",
+              lo=10.0, hi=24.0)
+        f.check(cfg, "safe", u"A drop safe behind the first register", u"In the back bar's base, within the "
+                                                                       u"cashier's reach")
 
         f.cat("food", u"Food and drive-through")
-        f.combo(cfg, "food", u"Food", C.FOODS, u"Food service adds a pickup counter and a hand sink")
+        f.combo(cfg, "food", u"Food", C.FOODS, u"Food service adds a pickup counter and a hand sink "
+                                               u"(FDA Food Code 5-204.11)")
         f.combo(cfg, "drive", u"Drive-through", C.DRIVES, u"At the closed end, or in the wall behind in place of 5 ft "
                                                            u"of back bar")
         f.num(cfg, "dt_sill", u"Window sill (in)", u"Above the store's floor; 36 to 42 in above the drive lane",
@@ -148,13 +169,16 @@ class CounterApp(forms.WPFWindow):
 
         f.cat("floor", u"Room to move")
         f.num(cfg, "aisle", u"Cashiers' aisle (in)", u"36 in for one, 48 in for two to pass", lo=24.0, hi=96.0)
-        f.num(cfg, "queue", u"Clear in front (in)", u"36 in passes, 60 in turns a wheelchair, each 24 in more holds "
-                                                    u"one more in line", lo=24.0, hi=192.0)
+        f.num(cfg, "queue", u"Clear in front (in)", u"ADA 403.5.1: 36 in to pass; 60 in turns a wheelchair "
+                                                    u"(304.3.1); each 24 in more holds one more in line",
+              lo=24.0, hi=192.0)
 
         f.cat("model", u"In the model")
-        f.combo(cfg, "backing", u"Wall behind", C.BACKINGS)
-        f.num(cfg, "ceiling_h", u"New wall height (in)", lo=90.0, hi=240.0)
-        f.check(opt, "clearances", u"Draw the clearance zones")
+        f.combo(cfg, "backing", u"Wall behind", C.BACKINGS, u"Picking the line on no wall chooses a new wall")
+        f.num(cfg, "ceiling_h", u"New wall height (in)", u"Of the wall drawn behind the back bar when there is none",
+              lo=90.0, hi=240.0)
+        f.check(opt, "clearances", u"Draw the clearance zones", u"As model elements, listed in the 'ODI Clearances' "
+                                                                u"schedule")
 
     def _size(self):
         """With 'size for this store' ticked, the store's format sets the counts and the clearances."""
@@ -173,6 +197,62 @@ class CounterApp(forms.WPFWindow):
         self.form.load()
         self.recompute()
 
+    # -- arranging by hand --------------------------------------------------------------------------------------------
+    def _apply(self, r):
+        """Takes the result of an arrange function: the new design, the selection, what to say."""
+        if r.text:
+            self.say(r.text, None if r.ok else S.WARN)
+        if not r.ok:
+            return
+        self._undo.append((self.cfg, self.sel))
+        del self._undo[:-40]
+        self.cfg, self.sel = r.cfg, r.sel
+        self._size()
+        self.form.load()
+        self.recompute()
+
+    def _undo_clicked(self, s, e):
+        if not self._undo:
+            return
+        self.cfg, self.sel = self._undo.pop()
+        self.say(u"Undone.")
+        self._size()
+        self.form.load()
+        self.recompute()
+
+    def _move(self, d):
+        if self.sel is not None:
+            self._apply(AR.move(self.cfg, self.sel, d))
+
+    def _picked(self, seg):
+        self.sel = seg.blk if seg is not None else None
+        self._show_sel(True)
+        self._draw()
+
+    def _show_sel(self, tell=False):
+        if self.sp is None or self.sel not in [g.blk for g in self.sp.segs]:
+            self.sel = None
+        on = self.sel is not None
+        for b in (self.btnLeft, self.btnRight, self.btnRemove):
+            b.IsEnabled = on
+        self.btnUndo.IsEnabled = bool(self._undo)
+        self.txtSel.Text = AR.name(self.sel) if on else NO_SEL
+        if on and tell:
+            self.say(AR.describe(self.sp, self.sel))
+
+    def _key(self, s, e):
+        if self.sel is None or isinstance(Keyboard.FocusedElement, (TextBox, ComboBox, ComboBoxItem)):
+            return
+        if e.Key in (Key.Left, Key.Right):
+            self._move(-1 if e.Key == Key.Left else 1)
+            e.Handled = True
+        elif e.Key == Key.Delete:
+            self._apply(AR.remove(self.cfg, self.sel))
+            e.Handled = True
+        elif e.Key == Key.Escape:
+            self._picked(None)
+            e.Handled = True
+
     # -- plan and show ------------------------------------------------------------------------------------------------
     def recompute(self):
         try:
@@ -190,16 +270,32 @@ class CounterApp(forms.WPFWindow):
     def _draw(self):
         bad = set()
         for c in self.checks:
-            if c.severity == "fail":
+            if S.of(c) == S.FAIL:
                 bad |= set(c.keys)
-        self.view.show(self.sp, bad, bool(self.chkZones.IsChecked))
+        self.view.show(self.sp, bad, bool(self.chkZones.IsChecked), self.sel,
+                       self.checks if self.chkMarks.IsChecked else ())
 
-    def _add(self, lb, text, rgb=None, bold=False, tip=None):
+    def _show_check(self, c):
+        """A click on a check's line: the piece it is about is selected in the drawing, and in Revit when placed."""
+        keys = [k for k in (c.keys or ())]
+        sp = self.sp
+        segs = [g for g in sp.segs if g.kind in keys and g.blk] if sp is not None else []
+        if not segs and sp is not None:
+            for p in sp.of(*keys):
+                segs += [g for g in sp.segs if g.blk and p.y0 >= sp.cfg.yc - 0.01 and g.x0 <= p.x <= g.x1]
+        if segs:
+            self._picked(segs[0])
+        self.say(c.text, S.of(c))
+        ids = [i for k in keys for i in self.placed.get(k, ())]
+        if ids and not self.busy:
+            self.run_in_revit(lambda: UR.show(HOST_APP.uidoc, ids), lambda r, err: None)
+
+    def _add(self, lb, text, grey=False, bold=False, tip=None):
         tb = TextBlock()
         tb.Text = text
         tb.TextWrapping = TextWrapping.Wrap
-        if rgb is not None:
-            tb.Foreground = _brush(rgb)
+        if grey:
+            _grey(tb)
         if bold:
             tb.FontWeight = FontWeights.SemiBold
         it = ListBoxItem()
@@ -211,13 +307,10 @@ class CounterApp(forms.WPFWindow):
     def _render(self):
         sp, cs = self.sp, self.checks
         f = sp.fmt
-        fails = [c for c in cs if c.severity == "fail"]
-        warns = [c for c in cs if c.severity == "warn"]
         self.txtHeadline.Text = u"Counter space {0} long, {1} deep, {2} register(s): {3} store".format(
             C.fmt_ft_in(sp.L), C.fmt_ft_in(sp.cfg.yf), len(sp.of("pos")), f.name.lower())
-        self.txtChecks.Text = (u"{0} to fix. ".format(len(fails)) if fails else u"Every check passes. ") + (
-            u"{0} to look at.".format(len(warns)) if warns else u"")
-        self.txtChecks.Foreground = _brush(SEV["fail"] if fails else SEV["warn"] if warns else SEV["ok"])
+        self.txtChecks.Text = UC.fill(self, self.pnlChecks, cs, on_pick=self._show_check)
+        self.txtChecks.Foreground = UT.sev_brush(S.worst([c for c in cs if S.of(c) != S.INFO]), UT.is_dark(self))
         self.form.say("format", u"{0} format, {1}: {2} register(s), {3} ticket dispensers, {4} tobacco section(s), "
                                 u"aisle {5}, {6} clear in front".format(
                                     f.name, f.range_text, f.registers, f.bins, f.tobacco, C.fmt_ft_in(f.aisle),
@@ -225,79 +318,51 @@ class CounterApp(forms.WPFWindow):
         self.form.say("length", u"The run is {0}: {1} of counter{2}".format(
             C.fmt_ft_in(sp.L), C.fmt_ft_in(sp.counter_len),
             u" and the gate" if sp.segs_of("gate") else u""))
-        self.lbChecks.Items.Clear()
-        group = None
-        for c in sorted(cs, key=lambda c: ORDER[c.severity]):
-            if c.severity in ("ok", "info") and group != "rest":
-                group = "rest"
-                self._add(self.lbChecks, u"Met, and for the drawings", GREY, True)
-            self._add(self.lbChecks, u"{0}  {1}".format(MARK[c.severity], c.text), SEV[c.severity], tip=c.ref)
-            self._add(self.lbChecks, u"      " + c.ref, GREY)
         self.lbItems.Items.Clear()
         for name, size, note in R.schedule(sp):
             self._add(self.lbItems, u"{0}   {1}".format(name, size), bold=bool(note))
             if note:
-                self._add(self.lbItems, u"      " + note, GREY)
-        self.txtCalcs.Text = R.report(sp) + (u"\n\n" + u"\n".join(sp.notes) if sp.notes else u"")
-        self.btnPlace.IsEnabled = not self._busy
+                self._add(self.lbItems, u"      " + note, True)
+        self.txtCalcs.Text = R.report(sp) + (u"\n\n" + u"\n".join(sp.notes) if sp.notes else u"") + (
+            u"\n\nPlaced last\n" + u"\n\n".join(self.last) if self.last else u"")
+        self.btnPlace.IsEnabled = not self.busy
+        self._show_sel()
         self._draw()
 
     # -- Revit --------------------------------------------------------------------------------------------------------
-    def run_in_revit(self, fn, done=None):
-        def safe():
-            r = None
-            try:
-                r = fn()
-            except Exception:
-                r = u"It failed: nothing was changed."
-                forms.alert(u"Counter Space:\n\n" + traceback.format_exc())
-            finally:
-                if done is not None:
-                    done(r)
-        return bool(events.execute_in_revit_context(safe))
-
-    def dispatch(self, fn):
-        if self._closing:
-            return
-        try:
-            if self.Dispatcher.CheckAccess():
-                fn()
-            else:
-                self.Dispatcher.BeginInvoke(System.Action(fn))
-        except Exception:
-            pass
-
-    def _done(self, status=u""):
-        def go():
-            self._busy = False
-            self.btnPlace.IsEnabled = self.sp is not None
-            self.btnPick.IsEnabled = True
-            if status:
-                self.statusLabel.Text = status
-        self.dispatch(go)
+    def _finished(self, res, err):
+        """A job in Revit ended: what it returned is said in the status bar; nothing is said in a dialog."""
+        self.btnPlace.IsEnabled = self.sp is not None
+        if err:
+            self.say(u"It failed, and nothing was changed: {0}".format(err), S.FAIL)
+        elif res:
+            self.say(res)
 
     def _start(self, fn, text):
-        if self._busy or self.sp is None:
-            return
-        self._busy = True
-        self.btnPlace.IsEnabled = self.btnPick.IsEnabled = False
-        self.statusLabel.Text = text
-        if not self.run_in_revit(fn, self._done):
-            self._done(u"Revit is busy: try again.")
+        if self.sp is not None:
+            self.run_in_revit(fn, self._finished, text)
+
+    def _plane(self, s, e):
+        self._start(self._plane_in_revit, u"Opening Revit's Reference Plane tool...")
+
+    def _plane_in_revit(self):
+        if placing.start_reference_plane(HOST_APP.uiapp):
+            return (u"Draw the reference plane along the wall behind the back bar (Revit's snaps and alignment work), "
+                    u"press Esc twice, then Pick line... and pick it.")
+        return u"Revit cannot open the Reference Plane tool now: open a floor plan and finish the command in progress."
 
     def _pick(self, s, e):
-        self._start(self._pick_in_revit, u"Draw the line of the wall behind in Revit...")
+        self._start(self._pick_in_revit, u"Pick the line of the wall behind in Revit...")
 
     def _pick_in_revit(self):
         uidoc = HOST_APP.uidoc
         level = getattr(uidoc.ActiveView, "GenLevel", None)
         if level is None:
-            forms.alert(u"Open a floor plan to draw the line of the wall behind the counter.")
-            return u"Open a floor plan first."
+            return u"Open a floor plan first: the line of the wall behind is picked in one."
         try:
             b = placing.pick_base(uidoc, u"counter space", u"wall behind the back bar")
         except OperationCanceledException:
-            return u"Nothing drawn."
+            return u"Nothing picked."
         self.base = b
         host = wall_at(uidoc.Document, level, b)
         self.cfg.backing = "wall" if host is not None else "new"
@@ -317,7 +382,6 @@ class CounterApp(forms.WPFWindow):
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         level = getattr(uidoc.ActiveView, "GenLevel", None)
         if level is None:
-            forms.alert(u"Open a floor plan to place the counter space.")
             return u"Not placed: open a floor plan."
         if self.base is None:
             r = self._pick_in_revit()
@@ -327,8 +391,8 @@ class CounterApp(forms.WPFWindow):
             self.checks = R.check(self.sp)
         sp, checks = self.sp, self.checks
         self._save()
-        bad = [c for c in checks if c.severity == "fail"]
-        if bad and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nPlace it anyway?".format(
+        bad = [c for c in checks if S.of(c) == S.FAIL]
+        if bad and not forms.alert(u"{0} to fix:\n\n{1}\n\nPlace it anyway?".format(
                 len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
             return u"Not placed."
         origin, U, V = self.base.frame(sp.L * B.IN)
@@ -337,8 +401,14 @@ class CounterApp(forms.WPFWindow):
             fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, sp,
                                              lambda i, n, name: pb.update_progress(i + 1, n))
         res = B.build(doc, sp, origin, U, V, level, B.Options(clearances=self.opts.clearances), fams)
-        forms.alert(u"\n\n".join(summary(sp, res, failed)), title=u"Counter Space")
-        return u"Placed as unit {0}. Select Unit and Remove Unit know it by that name.".format(res["unit"])
+        msg = summary(sp, res, failed)
+        self.placed, self.last = res.get("ids", {}), msg
+
+        def go():
+            self._render()
+        self.dispatch(go)
+        return msg[0] + u" Select Unit and Remove Unit know it by that name. The Numbers tab has what was made" + (
+            u", and what was not." if failed or res["missing"] or res["notes"] else u".")
 
     def _on_closed(self, s, e):
         self._closing = True
@@ -395,9 +465,4 @@ def summary(sp, res, failed):
 
 
 def launch(resources_dir):
-    if forms.activate_open_window(ENVVAR_KEY):
-        return script.get_envvar(ENVVAR_KEY)
-    win = CounterApp(resources_dir)
-    script.set_envvar(ENVVAR_KEY, win)
-    win.show(modal=False)
-    return win
+    return UW.launch(ENVVAR_KEY, lambda: CounterApp(resources_dir))

@@ -195,6 +195,7 @@ def _place_all(doc, sp, fr, fams, res):
             return None
         OP.stamp(inst, key, SOURCE)
         made.append(inst)
+        res["ids"].setdefault(key, []).append(inst.Id)
         res["placed"] += 1
         return inst
 
@@ -242,7 +243,7 @@ def build(doc, sp, origin, U, V, level, opts, fams):
     """Place the space. origin, U, V: odishared.placing's frame of the wall line, sp.L long. Returns a result dict."""
     cfg = sp.cfg
     notes = []
-    res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "zones": 0}
+    res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "zones": 0, "ids": {}}   # ids: {key: [ElementId]}
     fr = Frame(origin, U, V, level, sp.L)
     kit = CL.get_kit(doc, notes) if opts.clearances else None
     try:

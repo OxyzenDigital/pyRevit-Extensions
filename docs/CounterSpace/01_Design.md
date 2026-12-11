@@ -165,7 +165,34 @@ conduit in the slab before the floor is poured.
 
 Receptacles are placed with their volts and load set. Circuits are **not** made: assign them in Revit.
 
-## 9. What the tool does not decide
+## 9. Arranging by hand, and the window
+
+The window follows `docs/UI_STANDARD.md` and is built with `lib/odishared/ui`: properties on the left, the
+elevation and plan in the middle, Checks, Schedule and Numbers on the right. What happened is said in the status
+bar and under "Placed last" in the Numbers tab; the only dialog is "Place it anyway?" when a check is to fix.
+
+The front counter is made of **blocks**, and a block moves as one (`lib/counterspace/arrange.py`):
+
+| Block | Pieces |
+|---|---|
+| Food | the food case, and the pickup counter with food service |
+| Register *n* | the register and its set-down counter (register 1's is the accessible portion) |
+| Lottery | the terminal and the ticket dispensers |
+| Display | a space for impulse displays |
+
+- Click a piece in the elevation or the plan to select its block; the arrows (or the arrow keys) change its place
+  with the neighbour, as the drawing shows it. Esc clears the selection.
+- The gate keeps its end: a move past either end is refused, and the status bar says why.
+- **Take out** (or Delete) removes the block. Taking out a register or the lottery unticks "Size the counter for
+  this store", because the counts are then the designer's. The last register stays.
+- **Arrange for me** goes back to the automatic order with every display space; **Undo** goes back one step.
+- The order is part of the design, so every later change plans with it. It is not kept for the next counter.
+
+A check to fix or to look at puts a round marker on the drawing at what it is about (a piece, the cashiers' aisle,
+the customers' floor). A click on the marker or on the check's line selects the piece, and after Place selects and
+zooms to the placed elements in Revit.
+
+## 10. What the tool does not decide
 
 - Fixture sizes are typical. Edit `lib/counterspace/catalog.py` to match the fixture schedule.
 - The format table is a starting point, not a chain's prototype. Untick "Size the counter for this store" and set

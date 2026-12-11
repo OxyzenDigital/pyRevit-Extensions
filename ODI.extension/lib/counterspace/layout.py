@@ -48,6 +48,8 @@ class Config(object):
         self.length = None                 # the run there is; None: as long as it takes
         self.backing, self.ceiling_h = "wall", 120.0
         self.dt_sill = 36.0
+        self.order = None                  # the front counter's blocks arranged by hand (arrange.py); None: automatic
+        self.removed = []                  # display spaces taken out by hand
         for k, v in kw.items():
             if not hasattr(self, k):
                 raise AttributeError(k)
@@ -55,6 +57,8 @@ class Config(object):
 
     def copy(self, **kw):
         c = Config(**dict(self.__dict__))
+        c.order = list(self.order) if self.order else None
+        c.removed = list(self.removed or [])
         for k, v in kw.items():
             setattr(c, k, v)
         return c
@@ -90,6 +94,7 @@ class Seg(object):
 
     def __init__(self, kind, w, h, ada=False, n=0):
         self.kind, self.x0, self.w, self.h, self.ada, self.n = kind, 0.0, float(w), float(h), ada, n
+        self.blk = None                    # the block it moves with when the counter is arranged by hand
 
     @property
     def x1(self):
@@ -246,23 +251,45 @@ def greedy(n, widths):
 # ---------------------------------------------------------------------------------------------------------------------
 # 1-2. The front counter and the length
 # ---------------------------------------------------------------------------------------------------------------------
-def front_sequence(cfg):
-    """[Seg] from the closed end to the gate, not yet placed."""
+def front_blocks(cfg):
+    """[(block, [Seg])] from the closed end toward the gate, in the automatic order. A block is what moves as one
+    when the counter is arranged by hand: the food case with its pickup counter, a register with its landing, the
+    lottery, a display space."""
     h, low = cfg.counter_h, cfg.low_h
     n_reg = max(1, int(cfg.n_reg))
-    seq = []
+    out = []
     if cfg.food != "none":
-        seq.append(Seg("food", C.FOOD_W, h))
-    if cfg.food == "service":
-        seq.append(Seg("pickup", C.ADA_COUNTER_LEN, low, ada=True))
+        segs = [Seg("food", C.FOOD_W, h)]
+        if cfg.food == "service":
+            segs.append(Seg("pickup", C.ADA_COUNTER_LEN, low, ada=True))
+        out.append(("food", segs))
     for r in range(n_reg):
         num = r + 1 if n_reg > 1 else 0
-        seq.append(Seg("pos", C.POS_W, h, n=num))
-        seq.append(Seg("landing", C.ADA_COUNTER_LEN if r == 0 else C.LAND_W, low if r == 0 else h, ada=r == 0, n=num))
+        out.append(("reg{0}".format(r + 1), [
+            Seg("pos", C.POS_W, h, n=num),
+            Seg("landing", C.ADA_COUNTER_LEN if r == 0 else C.LAND_W, low if r == 0 else h, ada=r == 0, n=num)]))
         if r == 0 and cfg.lottery_bins > 0:
-            seq.append(Seg("lottery", C.lottery_w(cfg.lottery_bins), h))
-        elif n_reg > 1:
-            seq.append(Seg("display", C.DISPLAY_W, h))
+            out.append(("lottery", [Seg("lottery", C.lottery_w(cfg.lottery_bins), h)]))
+        elif n_reg > 1 and "disp{0}".format(r + 1) not in (cfg.removed or ()):
+            out.append(("disp{0}".format(r + 1), [Seg("display", C.DISPLAY_W, h)]))
+    for blk, segs in out:
+        for s in segs:
+            s.blk = blk
+    return out
+
+
+def block_order(cfg):
+    """The blocks' names in the order they stand: cfg.order where it was arranged by hand, what it does not name
+    after it in the automatic order."""
+    auto = [b for b, _s in front_blocks(cfg)]
+    got = [b for b in (cfg.order or ()) if b in auto]
+    return got + [b for b in auto if b not in got]
+
+
+def front_sequence(cfg):
+    """[Seg] from the closed end to the gate, not yet placed."""
+    blocks = dict(front_blocks(cfg))
+    seq = [s for b in block_order(cfg) for s in blocks[b]]
     if cfg.gate:
         seq.append(Seg("gate", _up(max(cfg.gate_w, 24.0), 6.0), 0.0))
     return seq

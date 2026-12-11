@@ -14,6 +14,7 @@ LIB_DIR = os.path.join(REPO_ROOT, "ODI.extension", "lib")
 if LIB_DIR not in sys.path:
     sys.path.insert(0, LIB_DIR)
 
+from counterspace import arrange as AR  # noqa: E402
 from counterspace import catalog as C  # noqa: E402
 from counterspace import famspecs as F  # noqa: E402
 from counterspace import layout as L  # noqa: E402
@@ -254,6 +255,71 @@ check(any(c.severity == "warn" and u"stool" in c.text for c in R.r_staff(L.plan(
 
 s2 = L.sized(L.Config(store_sf=3400.0, n_reg=1, food="service", drive="back"))
 check(s2.n_reg == 3 and s2.food == "service" and s2.drive == "back", "sizing sets the counts and keeps the choices")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Arranging the front counter by hand (arrange.py)
+# ---------------------------------------------------------------------------------------------------------------------
+base = L.sized(L.Config(store_sf=3400.0, food="service"))
+auto_order = L.block_order(base)
+check(auto_order == ["food", "reg1", "lottery", "reg2", "disp2", "reg3", "disp3"], "blocks: food, each register, the lottery, the displays")
+sp0 = L.plan(base)
+check(all(g.blk for g in sp0.segs if g.kind != "gate") and sp0.segs_of("gate")[0].blk is None, "every piece but the gate belongs to a block")
+r = AR.move(base, "lottery", 1)
+check(r.ok and L.block_order(r.cfg) == ["food", "reg1", "reg2", "lottery", "disp2", "reg3", "disp3"] and r.sel == "lottery", "a move changes places with the neighbour and keeps the selection")
+check(base.order is None, "a move leaves the design it started from alone (Undo)")
+spm = L.plan(r.cfg)
+kinds = [g.kind for g in spm.segs]
+check(kinds == ["food", "pickup", "pos", "landing", "pos", "landing", "lottery", "display", "pos", "landing", "display", "gate"], "tied pieces move as one: a register keeps its set-down counter, the food case its pickup")
+check(not geometry(spm) and not families(spm) and not fails(spm), "the moved counter plans without a fault or a failing check")
+check(abs(spm.L - sp0.L) < EPS, "a move does not change the length")
+r = AR.move(base, "food", -1)
+check(not r.ok and r.text, "a move past the closed end is refused, with the reason")
+r = AR.move(base, "disp3", 1)
+check(not r.ok and "gate" in r.text, "a move past the gate is refused: the gate keeps its end")
+left = base.copy(gate_end="left")
+r = AR.move(left, "lottery", -1)
+check(r.ok and L.block_order(r.cfg).index("lottery") == 3, "with the gate on the left the arrows follow the drawing")
+spl = L.plan(r.cfg)
+xs = dict((g.blk, g.x0) for g in spl.segs if g.kind in ("lottery", "food"))
+before = dict((g.blk, g.x0) for g in L.plan(left).segs if g.kind in ("lottery", "food"))
+check(xs["lottery"] < before["lottery"], "... and the piece moved to the left in the drawing")
+r = AR.remove(base, "disp2")
+check(r.ok and "disp2" not in L.block_order(r.cfg) and r.cfg.auto, "Take out removes a display space")
+spr = L.plan(r.cfg)
+check(spr.L <= sp0.L + EPS and not geometry(spr) and not families(spr) and not fails(spr), "... and the counter is no longer than before, without a fault")
+r = AR.remove(base, "lottery")
+check(r.ok and r.cfg.lottery_bins == 0 and not r.cfg.auto and not L.plan(r.cfg).segs_of("lottery"), "Take out the lottery: no dispensers, and the counts are the designer's")
+r = AR.remove(base, "food")
+check(r.ok and r.cfg.food == "none" and not L.plan(r.cfg).segs_of("food", "pickup"), "Take out the food case takes the pickup counter with it")
+r = AR.remove(base, "reg3")
+check(r.ok and r.cfg.n_reg == 2 and not r.cfg.auto, "Take out a register: one fewer")
+one = L.sized(L.Config(store_sf=600.0))
+r = AR.remove(one, "reg1")
+check(not r.ok and r.text, "the last register cannot be taken out, and it says why")
+moved = AR.move(base, "lottery", 1).cfg
+r = AR.auto(AR.remove(moved, "disp2").cfg)
+check(r.ok and L.block_order(r.cfg) == auto_order, "Arrange for me: the automatic order, every display space back")
+check(not AR.auto(base).ok, "Arrange for me on an automatic counter says it is already so")
+stale = base.copy(order=["ghost", "lottery", "reg1"])
+check(L.block_order(stale)[:2] == ["lottery", "reg1"] and len(L.block_order(stale)) == len(auto_order), "an order naming what is gone still plans: the rest follows in the automatic order")
+n = 0
+for area, food, gend in itertools.product((600.0, 2500.0, 3400.0, 6000.0), [k for k, _ in C.FOODS], [k for k, _ in C.GATE_ENDS]):
+    c0 = L.sized(L.Config(store_sf=area, food=food, gate_end=gend))
+    blocks = L.block_order(c0)
+    for blk in blocks:
+        for d in (-1, 1):
+            c, k = c0, 0
+            while k < len(blocks):                # walk it to the end, one step at a time
+                r = AR.move(c, blk, d)
+                if not r.ok:
+                    break
+                c, k = r.cfg, k + 1
+                sp = L.plan(c)
+                n += 1
+                for b in geometry(sp) + families(sp) + [f.text for f in fails(sp)]:
+                    check(False, "%s %s moved %d: %s" % ((area, food, gend), blk, d, b))
+check(n > 100, "%d hand-arranged counters planned, each without a geometry fault or a failing check" % n)
+check(AR.describe(sp0, "reg1") and AR.describe(sp0, "nothing") == u"", "the selected piece is described for the status bar")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Every combination of the main choices plans without a geometry fault
