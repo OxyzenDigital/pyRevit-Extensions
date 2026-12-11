@@ -1,0 +1,695 @@
+# -*- coding: utf-8 -*-
+"""Place a planned coffee station (layout.Station) in the Revit model. (Revit / IronPython.)
+
+Frame: the base line is the face of the wall the station stands against, drawn with odishared.placing. Station x runs
+from the customer's left to their right, y out from the finished wall face, z above the level.
+
+    backing wall (optional)  a new full-height wall, or a 5 ft half wall when the station stands in the sales floor
+    wall finish              a thin wall of FRP or ceramic tile on the wall's face, floor to ceiling (half wall: its
+                             height); the station starts at its face
+    casework                 base cabinets off the wall by the chase, one countertop and one backsplash set to length
+    machines, accessories    the ODI families on the top; floor sink, water filter, receptacles, lights
+    pipes (optional)         indirect waste lines to the floor sink and filtered cold water, as planned (layout.Net)
+    circuits (optional)      one power circuit per machine, one for the lights, on the panel picked
+    clearances (optional)    the customer aisle and the clear floor spaces (odishared.clearance)
+    unit                     ODI Unit ID 'CS-...' on all of it (the Select Unit and Remove Unit buttons)
+"""
+
+import math
+import uuid
+
+import clr
+clr.AddReference("System")
+from System.Collections.Generic import List
+
+from Autodesk.Revit.DB import (
+    BuiltInCategory,
+    BuiltInParameter,
+    Color,
+    CompoundStructure,
+    CompoundStructureLayer,
+    ElementId,
+    ElementTransformUtils,
+    FilteredElementCollector,
+    Line,
+    Material,
+    MaterialFunctionAssignment,
+    Transaction,
+    TransactionGroup,
+    UnitTypeId,
+    UnitUtils,
+    Wall,
+    WallKind,
+    WallType,
+    WallUtils,
+    XYZ,
+)
+from Autodesk.Revit.DB.Structure import StructuralType
+
+from coffeestation import catalog as C
+from coffeestation import famspecs as F
+from coffeestation import layout as L
+from coffeestation import own as OWN
+from coffeestation import rules as R
+from commkitchen import famspecs as KFS
+from odishared import clearance as CL
+from odishared import famkit as FK
+from odishared import mepkit as MK
+from odishared import params as OP
+from odishared import units as OU
+
+IN = 1.0 / 12.0
+UNIT = u"CS-"
+SOURCE = C.SOURCE
+WASTE_TYPE = u"ODI - CS Indirect Waste"
+WATER_TYPE = u"ODI - CS Filtered Water"
+COMMENT = u"ODI Coffee Station: "
+OWN_PREFIX = u"own:"                  # fams key of a family mapped to a catalog kind
+CAB_PREFIX = u"cab:"                  # fams key of a prepared vendor cabinet: (Family, record)
+
+
+def eid(v):
+    try:
+        import System
+        return ElementId(System.Int64(int(v)))
+    except Exception:
+        return ElementId(int(v))
+
+
+def eid_val(i):
+    try:
+        return i.Value
+    except AttributeError:
+        return i.IntegerValue
+
+
+class Options(object):
+    def __init__(self, **kw):
+        self.wall_type_id = None        # the new wall's type (None: an interior partition)
+        self.pipes = True
+        self.circuits = True
+        self.panel_id = None
+        self.clearances = True
+        for k, v in kw.items():
+            setattr(self, k, v)
+
+
+class Frame(object):
+    """Station (x, y, z inches) -> model XYZ (feet). origin, U, V as odishared.placing gives them for the wall line:
+    V out of the wall, U x V up, so U runs from the customer's right to their left."""
+
+    def __init__(self, origin, U, V, level, length):
+        self.U = XYZ(U.X, U.Y, 0.0).Normalize()
+        self.V = XYZ(V.X, V.Y, 0.0).Normalize()
+        self.o = XYZ(origin.X, origin.Y, 0.0) + self.U * (length * IN)      # the customer's left end
+        self.level = level
+        self.X = self.U.Negate()
+
+    def moved(self, dy):
+        f = Frame.__new__(Frame)
+        f.U, f.V, f.X, f.level = self.U, self.V, self.X, self.level
+        f.o = self.o + self.V * (dy * IN)
+        return f
+
+    def pt(self, x, y, z=0.0):
+        p = self.o + self.X * (x * IN) + self.V * (y * IN)
+        return XYZ(p.X, p.Y, self.level.Elevation + z * IN)
+
+
+def default_wall(doc):
+    types = [t for t in FilteredElementCollector(doc).OfClass(WallType) if t.Kind == WallKind.Basic]
+
+    def rank(t):
+        n = MK.name_of(t).lower()
+        return (0 if "interior" in n or "partition" in n else 1 if "generic" in n else 2, abs(t.Width / IN - 5.0), n)
+    return min(types, key=rank) if types else None
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Wall and finish
+# ---------------------------------------------------------------------------------------------------------------------
+def _material(doc, name, rgb, tile=False):
+    for m in FilteredElementCollector(doc).OfClass(Material):
+        if m.Name == name:
+            return m.Id
+    m = doc.GetElement(Material.Create(doc, name))
+    m.Color = Color(*rgb)
+    if tile:
+        try:
+            from commkitchen import finishes as KF
+            m.SurfaceForegroundPatternId = KF._pattern(doc)
+            m.SurfaceForegroundPatternColor = Color(170, 170, 165)
+        except Exception:
+            pass
+    return m.Id
+
+
+def finish_type(doc, kind):
+    name = C.FINISH_TYPE[kind]
+    base = None
+    for wt in FilteredElementCollector(doc).OfClass(WallType):
+        if MK.name_of(wt) == name:
+            return wt
+        if base is None and wt.Kind == WallKind.Basic:
+            base = wt
+    if base is None:
+        return None
+    wt = base.Duplicate(name)
+    mat = _material(doc, u"ODI - CS FRP White", (244, 244, 238)) if kind == "frp" else \
+        _material(doc, u"ODI - CS Ceramic Wall Tile White", (238, 236, 228), True)
+    layers = List[CompoundStructureLayer]()
+    layers.Add(CompoundStructureLayer(C.FINISH_T[kind] * IN, MaterialFunctionAssignment.Structure, mat))
+    wt.SetCompoundStructure(CompoundStructure.CreateSimpleCompoundStructure(layers))
+    return wt
+
+
+def _wall(doc, fr, x0, x1, y, wt, h, notes, what, bounding=True):
+    """A wall with its centre line on y, from x0 to x1."""
+    try:
+        w = Wall.Create(doc, Line.CreateBound(fr.pt(x0, y), fr.pt(x1, y)), wt.Id, fr.level.Id, h * IN, 0.0, False, False)
+        for k in (0, 1):
+            WallUtils.DisallowWallJoinAtEnd(w, k)
+        if not bounding:
+            p = w.get_Parameter(BuiltInParameter.WALL_ATTR_ROOM_BOUNDING)
+            if p is not None and not p.IsReadOnly:
+                p.Set(0)
+        p = w.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+        if p is not None:
+            p.Set(COMMENT + what)
+        return w
+    except Exception as ex:
+        notes.append(u"{0} not made: {1}".format(what.capitalize(), ex))
+        return None
+
+
+def _walls(doc, st, fr, opts, notes):
+    """The backing wall (when asked) and the finish on it. fr: its y = 0 is the finished face."""
+    cfg = st.cfg
+    made = []
+    tf = C.FINISH_T[cfg.finish]
+    if cfg.backing in ("new", "half"):
+        wt = doc.GetElement(opts.wall_type_id) if opts.wall_type_id is not None else default_wall(doc)
+        if wt is None:
+            notes.append(u"No basic wall type in the project: the wall behind the station is not drawn.")
+        else:
+            t = wt.Width / IN
+            h = cfg.half_h if cfg.backing == "half" else cfg.ceiling_h
+            w = _wall(doc, fr, 0.0, st.L, -tf - t / 2.0, wt, h, notes,
+                      u"half wall" if cfg.backing == "half" else u"wall", bounding=cfg.backing != "half")
+            made.append(w)
+    ft = finish_type(doc, cfg.finish)
+    if ft is None:
+        notes.append(u"No basic wall type in the project: the wall finish is not drawn.")
+    else:
+        made.append(_wall(doc, fr, 0.0, st.L, -tf / 2.0, ft, cfg.wall_h, notes,
+                          C.FINISH_NAMES[cfg.finish].split(u",")[0] + u" (FDA 6-101.11)", bounding=False))
+    return [w for w in made if w is not None]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Families
+# ---------------------------------------------------------------------------------------------------------------------
+def ensure_families(doc, app, resources_dir, st, progress=None):
+    """Every family the station places, generated when missing. Outside a transaction. ({name: Family}, [failures])."""
+    from commkitchen import famgen as FG
+    FG.BIC.setdefault("casework", BuiltInCategory.OST_Casework)
+    fams, failed = {}, []
+    for key in sorted(set(i.key for i in st.items)):          # your own families first: they need no generated one
+        o = OWN.of(st.cfg, key) if C.EQUIP[key].mount == C.COUNTER else None
+        if o:
+            try:
+                from coffeestation import ownrvt
+                fams[OWN_PREFIX + key] = ownrvt.load(doc, o, C.EQUIP[key], failed)
+            except Exception as ex:
+                failed.append(u"{0} (your family for {1}): {2}. The generated one is used".format(
+                    o.get("name", u"?"), C.EQUIP[key].short, ex))
+    cabs = {}
+    if resources_dir:
+        try:
+            from coffeestation import prepare as PR
+            from odishared import prepfamily as PF
+            for kind, rec in PR.cabinets(PF.load(resources_dir)).items():
+                if any(c.kind == kind for c in st.cabs):
+                    f = PF.load_family(doc, resources_dir, rec)
+                    if f is not None:
+                        cabs[kind] = (f, rec)
+                    else:
+                        failed.append(u"{0} (prepared {1}) is neither in the project nor in _Resources\\Standards. "
+                                      u"The generated one is used".format(rec["family"], C.CAB_KINDS[kind]))
+        except Exception as ex:
+            failed.append(u"Prepared cabinets not read: {0}".format(ex))
+    specs = F.specs_for(st, skip=set(k[len(OWN_PREFIX):] for k in fams), skip_cabs=set(cabs))
+    for kind, v in cabs.items():
+        fams[CAB_PREFIX + kind] = v
+    tpl = FK.find_template(app)
+    names = sorted(specs)
+    for k, n in enumerate(names):
+        if progress:
+            progress(k, len(names), n)
+        try:
+            fams[n], _how = FG.ensure_family(doc, app, resources_dir, specs[n], tpl)
+        except Exception as ex:
+            failed.append(u"{0}: {1}".format(n, ex))
+    bad = sorted(set(u"{0} ({1}: {2})".format(x[0], x[1], x[3]) for x in FG.CONN_ERRORS))
+    del FG.CONN_ERRORS[:]
+    return fams, failed + ([u"Connectors not made: " + u"; ".join(bad[:5])] if bad else [])
+
+
+def _place(doc, fam, fr, x, y, z, face, turn=0):
+    """An instance of the family's first type with its origin at (x, y, z), its local -Y turned to `face` (model),
+    then `turn` quarter turns counter-clockwise."""
+    sym = FK.first_symbol(doc, fam)
+    if not sym.IsActive:
+        sym.Activate()
+        doc.Regenerate()
+    p = fr.pt(x, y)
+    inst = doc.Create.NewFamilyInstance(p, sym, fr.level, StructuralType.NonStructural)
+    if abs(z) > 1e-6:
+        for bip in (BuiltInParameter.INSTANCE_ELEVATION_PARAM, BuiltInParameter.INSTANCE_FREE_HOST_OFFSET_PARAM,
+                    BuiltInParameter.FAMILY_BASE_LEVEL_OFFSET_PARAM):
+            q = inst.get_Parameter(bip)
+            if q is not None and not q.IsReadOnly:
+                q.Set(z * IN)
+                break
+    ang = math.atan2(face.X, -face.Y) + turn * math.pi / 2.0
+    if abs(ang) > 1e-9:
+        ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(p, XYZ(p.X, p.Y, p.Z + 1.0)), ang)
+    return inst
+
+
+def _symbol(doc, fam, type_name=None):
+    first = None
+    for sid in fam.GetFamilySymbolIds():
+        s = doc.GetElement(sid)
+        n = s.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM)
+        if type_name and n is not None and n.AsString() == type_name:
+            return s
+        first = first or s
+    return first
+
+
+def _place_fit(doc, fam, rec, fr, x, y, z, size=None):
+    """A prepared vendor family standing where a generated one would: the centre of its back at (x, y), its base at z,
+    its front to the customer, whatever its origin. size (w, d, h): set through its ODI Width / Depth / Height where
+    Prepare Family gave it those (a type of that size is made when they are type parameters).
+    Returns (instance, its real width in inches)."""
+    sym = _symbol(doc, fam, rec.get("type"))
+    turn = int(rec.get("turn", 0) or 0)
+    ctl = set(rec.get("controls") or ())
+    want = {}
+    if size is not None:
+        w, d, h = size
+        if turn in (90, 270):
+            w, d = d, w
+        want = dict((n, v) for n, v in ((u"ODI Width", w), (u"ODI Depth", d), (u"ODI Height", h)) if n in ctl)
+    typed = [(n, v) for n, v in sorted(want.items()) if sym.LookupParameter(n) is not None]
+    if typed and any(abs(sym.LookupParameter(n).AsDouble() - v * IN) > 1e-4 for n, v in typed):
+        base = sym.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString()
+        name = u"{0} {1}".format(base, u" ".join(u"{0}{1:g}".format(n[4], v) for n, v in typed))
+        sym = _symbol(doc, fam, name) if _symbol(doc, fam, name) is not None and _symbol(
+            doc, fam, name).get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString() == name else sym.Duplicate(name)
+        for n, v in typed:
+            p = sym.LookupParameter(n)
+            if p is not None and not p.IsReadOnly:
+                p.Set(v * IN)
+    if not sym.IsActive:
+        sym.Activate()
+        doc.Regenerate()
+    o = XYZ(0.0, 0.0, fr.level.Elevation)
+    inst = doc.Create.NewFamilyInstance(o, sym, fr.level, StructuralType.NonStructural)
+    for n, v in want.items():
+        p = inst.LookupParameter(n)
+        if p is not None and not p.IsReadOnly:
+            p.Set(v * IN)
+    axis = Line.CreateBound(o, XYZ(o.X, o.Y, o.Z + 1.0))
+    if turn:
+        ElementTransformUtils.RotateElement(doc, inst.Id, axis, math.radians(turn))
+    doc.Regenerate()
+    bb = inst.get_BoundingBox(None)
+    lp = getattr(inst.Location, "Point", None) or o
+    a, b = bb.Min - lp, bb.Max - lp                # its box about its own origin, front to -Y
+    ang = math.atan2(fr.V.X, -fr.V.Y)
+    if abs(ang) > 1e-9:
+        ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(lp, XYZ(lp.X, lp.Y, lp.Z + 1.0)), ang)
+    p = fr.pt(x - (a.X + b.X) / 2.0 / IN, y + b.Y / IN, z - a.Z / IN)
+    ElementTransformUtils.MoveElement(doc, inst.Id, p - lp)
+    return inst, (b.X - a.X) / IN
+
+
+def _length(inst, name, inches):
+    p = inst.LookupParameter(name)
+    if p is not None and not p.IsReadOnly:
+        p.Set(inches * IN)
+
+
+def base_of(st, i):
+    """(x, y, z, facing) of an item's family origin; facing: 0 toward the customer, +1 / -1 toward station +x / -x."""
+    m = i.eq.mount
+    if m in (C.FLOORSINK, C.ABOVE):
+        return i.x, i.y + i.d / 2.0, i.z, 0
+    if i.key == "filter":
+        return i.x - i.turn * i.w / 2.0, i.y + i.d / 2.0, i.z, i.turn
+    return i.x, i.y, i.z, 0
+
+
+def _place_all(doc, st, fr, fams, res):
+    cfg = st.cfg
+    notes = res["notes"]
+    made, by_item = [], {}
+
+    def put(name, x, y, z, key, facing=0):
+        fam = fams.get(name)
+        if fam is None:
+            res["missing"].append(name)
+            return None
+        face = fr.V if facing == 0 else (fr.X if facing > 0 else fr.U)
+        try:
+            inst = _place(doc, fam, fr, x, y, z, face)
+        except Exception as ex:
+            notes.append(u"{0} not placed: {1}".format(name, ex))
+            return None
+        OP.stamp(inst, key, SOURCE)
+        made.append(inst)
+        return inst
+
+    for c in st.cabs:
+        v = fams.get(CAB_PREFIX + c.kind)
+        if v is None:
+            put(F.cabinet_name(c.kind, c.w, cfg.cab_mat, cfg.cab_d, cfg.cab_h), c.x, cfg.chase, 0.0, "cabinet_" + c.kind)
+            continue
+        try:                                   # a prepared vendor cabinet, sized to the bay where it can be
+            inst, w = _place_fit(doc, v[0], v[1], fr, c.x, cfg.chase, 0.0, (c.w, cfg.cab_d, cfg.cab_h))
+            OP.stamp(inst, "cabinet_" + c.kind, SOURCE)
+            made.append(inst)
+            res["own"] = res.get("own", 0) + 1
+            if abs(w - c.w) > 0.5:
+                notes.append(u"{0} is {1:g}\" wide in a {2:g}\" bay: it has no width parameter the tool can set".format(
+                    v[1]["family"], round(w, 1), c.w))
+        except Exception as ex:
+            notes.append(u"{0} not placed: {1}".format(v[1]["family"], ex))
+    top = put(C.top_family(cfg.top_mat), st.L / 2.0, 0.0, 0.0, "countertop")
+    if top is not None:
+        _length(top, "Counter Length", st.L)
+        _length(top, "Counter Depth", cfg.counter_d)
+        _length(top, "Counter Thickness", cfg.top_t)
+        _length(top, "Counter Top", cfg.counter_h)
+    if cfg.splash_h > 0.0:
+        sp = put(C.splash_family(cfg.top_mat), st.L / 2.0, 0.0, 0.0, "backsplash")
+        if sp is not None:
+            _length(sp, "Splash Length", st.L)
+            _length(sp, "Splash Height", cfg.splash_h)
+            _length(sp, "Splash Bottom", cfg.counter_h)
+    for i in st.items:
+        if i.eq.family is None:                # a clear stretch of counter
+            continue
+        x, y, z, facing = base_of(st, i)
+        o = OWN.of(cfg, i.key) if OWN_PREFIX + i.key in fams else None
+        if o:                                  # your own family: its box where the generated one would stand
+            dx, dy, dz = OWN.offset(o)
+            inst = None
+            try:
+                if o.get("rec"):               # prepared with Prepare Family: placed by its real box
+                    inst = _place_fit(doc, fams[OWN_PREFIX + i.key], o["rec"], fr, x, y, z)[0]
+                else:
+                    inst = _place(doc, fams[OWN_PREFIX + i.key], fr, x + dx, y + dy, z + dz, fr.V, o.get("turn", 0))
+                OP.stamp(inst, i.key, SOURCE)
+                made.append(inst)
+                res["own"] = res.get("own", 0) + 1
+            except Exception as ex:
+                notes.append(u"{0} not placed: {1}".format(o["name"], ex))
+        else:
+            inst = put(i.eq.family, x, y, z, i.key, facing)
+        if inst is not None:
+            by_item[id(i)] = inst
+            res["placed"] += 1
+    doc.Regenerate()
+    return made, by_item
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Pipes
+# ---------------------------------------------------------------------------------------------------------------------
+def pipe_setup(doc):
+    """({system: PipeType}, {system: PipingSystemType}) for the indirect waste and the water."""
+    from Autodesk.Revit.DB.Plumbing import PipeType, PipingSystemType
+    pts = list(FilteredElementCollector(doc).OfClass(PipeType))
+    if not pts:
+        return {}, {}
+    src = MK.pick(pts, ("Copper", "Domestic", "Standard"), MK.has_fittings)
+    types = {"indirect": MK.copy_type(doc, src, WASTE_TYPE), "cw": MK.copy_type(doc, src, WATER_TYPE)}
+    sts = list(FilteredElementCollector(doc).OfClass(PipingSystemType))
+    syss = {}
+    for key, cls in (("indirect", "Sanitary"), ("cw", "DomesticColdWater")):
+        got = [s for s in sts if str(s.SystemClassification) == cls]
+        syss[key] = got[0] if got else None
+    return types, syss
+
+
+def _unit(a, b):
+    d = math.sqrt(sum((q - p) ** 2 for p, q in zip(a, b))) or 1.0
+    return tuple((q - p) / d for p, q in zip(a, b))
+
+
+def build_pipes(doc, st, fr, by_item, notes):
+    """The planned nets as pipes with elbows and tees, joined to the machines. Returns (elements, stats)."""
+    from Autodesk.Revit.DB.Plumbing import Pipe
+    stats = {"pipes": 0, "fittings": 0, "joined": 0, "failed": 0}
+    types, syss = pipe_setup(doc)
+    out = []
+    plan = []
+    for n in st.nets:
+        pt, sy = types.get(n.system), syss.get(n.system)
+        if pt is None or sy is None:
+            notes.append(u"No pipe type or piping system for {0}: not drawn.".format(n.label))
+            continue
+        at = {}
+        for a, b, dia in n.edges:
+            try:
+                p = Pipe.Create(doc, sy.Id, pt.Id, fr.level.Id, fr.pt(*a), fr.pt(*b))
+                p.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).Set(dia * IN)
+                c = p.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+                if c is not None:
+                    c.Set(COMMENT + n.label)
+                OP.stamp(p, n.system, SOURCE)
+                out.append(p)
+                stats["pipes"] += 1
+                at.setdefault(a, []).append((p, b))
+                at.setdefault(b, []).append((p, a))
+            except Exception as ex:
+                stats["failed"] += 1
+                if stats["failed"] <= 4:
+                    notes.append(u"{0}: pipe not drawn ({1})".format(n.label, ex))
+        plan.append((n, at))
+    doc.Regenerate()
+    for n, at in plan:
+        for node, ends in at.items():
+            p = fr.pt(*node)
+            cs = [MK.nearest(pipe, p, free=False)[0] for pipe, _o in ends]
+            if None in cs:
+                continue
+            try:
+                if len(cs) == 1:
+                    item = n.ends.get(node)
+                    elem = by_item.get(id(item)) if item is not None else None
+                    if elem is None:
+                        continue                          # an open end: the air gap over the floor sink
+                    c, d = MK.nearest(elem, p)
+                    if c is not None and d < 0.5 * IN:
+                        cs[0].ConnectTo(c)
+                        stats["joined"] += 1
+                    elif OWN.of(st.cfg, item.key):
+                        stats["loose"] = stats.get("loose", 0) + 1     # your own family: no connector where ours is
+                    else:
+                        notes.append(u"{0}: no connector on the {1} where the pipe ends".format(n.label, item.name))
+                    continue
+                dirs = [_model_dir(fr, node, o) for _pipe, o in ends]
+                f = MK.join(doc, cs, dirs)
+                if f is not None:
+                    OP.stamp(f, n.system, SOURCE)
+                    out.append(f)
+                    stats["fittings"] += 1
+            except Exception as ex:
+                stats["failed"] += 1
+                if stats["failed"] <= 6:
+                    notes.append(u"{0}: fitting not made at {1} ({2})".format(
+                        n.label, u", ".join(u"{0:.0f}".format(v) for v in node), str(ex).split(u"\n")[0][:90]))
+    return out, stats
+
+
+def _model_dir(fr, a, b):
+    p, q = fr.pt(*a), fr.pt(*b)
+    d = (q - p).Normalize()
+    return (d.X, d.Y, d.Z)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Circuits
+# ---------------------------------------------------------------------------------------------------------------------
+def _set(elem, name, value, unit=None):
+    p = elem.LookupParameter(name)
+    if p is None or p.IsReadOnly:
+        return
+    try:
+        p.Set(UnitUtils.ConvertToInternalUnits(float(value), unit) if unit is not None else value)
+    except Exception:
+        pass
+
+
+def build_circuits(doc, st, by_item, panel_id, notes):
+    from Autodesk.Revit.DB.Electrical import ElectricalSystem, ElectricalSystemType
+    from commkitchen import elecbuild as EB
+    cs = R.circuits(st)
+    panel = doc.GetElement(eid(panel_id)) if panel_id else None
+    stats = {"made": 0, "on_panel": 0, "failed": 0}
+    todo = []
+    for c in cs:
+        els = [by_item.get(id(m)) for m in c.members]
+        els = [e for e in els if e is not None and EB.has_power(e)]
+        for e in els:
+            _set(e, KFS.P_POLES, int(c.poles))
+            _set(e, KFS.P_VOLT, c.volts, UnitTypeId.Volts)
+            _set(e, KFS.P_VA, c.va / len(els), UnitTypeId.VoltAmperes)
+            _set(e, KFS.P_BREAKER, u"{0} A {1}P".format(c.breaker, c.poles))
+        if els:
+            todo.append((c, els))
+    doc.Regenerate()
+    refused = {}
+    for c, els in todo:
+        try:
+            s = ElectricalSystem.Create(doc, List[ElementId]([e.Id for e in els]), ElectricalSystemType.PowerCircuit)
+        except Exception as ex:
+            s = None
+            notes.append(u"{0}: circuit not made ({1})".format(c.label, str(ex).split(u"\n")[0][:90]))
+        if s is None:
+            stats["failed"] += 1
+            continue
+        stats["made"] += 1
+        p = s.get_Parameter(BuiltInParameter.RBS_ELEC_CIRCUIT_NAME)
+        if p is not None and not p.IsReadOnly:
+            p.Set(c.label)
+        if panel is not None:
+            try:
+                s.SelectPanel(panel)
+                stats["on_panel"] += 1
+            except Exception as ex:
+                refused.setdefault(str(ex).split("\n")[0][:110], []).append(c.volt_text)
+        p = s.get_Parameter(BuiltInParameter.RBS_ELEC_CIRCUIT_RATING_PARAM)
+        if p is not None and not p.IsReadOnly:
+            try:
+                p.Set(UnitUtils.ConvertToInternalUnits(float(c.breaker), UnitTypeId.Amperes))
+            except Exception:
+                pass
+        num = u""
+        try:
+            if s.BaseEquipment is not None:
+                num = u"{0}-{1}".format(s.PanelName, s.CircuitNumber)
+        except Exception:
+            pass
+        for e in els:
+            _set(e, KFS.P_CIRCUIT, num or u"(no panel)")
+    for why, vs in refused.items():
+        notes.append(u"{0} circuit(s) not taken by the panel ({1}): {2}".format(len(vs), u", ".join(sorted(set(vs))), why))
+    return stats
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Clearances
+# ---------------------------------------------------------------------------------------------------------------------
+def zone_list(st, fr, by_item):
+    ang = math.atan2(fr.X.Y, fr.X.X)
+    out = []
+    for z in st.zones:
+        c = fr.pt((z.x0 + z.x1) / 2.0, (z.y0 + z.y1) / 2.0)
+        owner = by_item.get(id(z.of)) if z.of is not None else None
+        out.append(CL.Zone(z.name, z.kind, (c.X, c.Y), z.x1 - z.x0, z.y1 - z.y0, angle=ang,
+                           owner=z.of.name if z.of is not None else u"Coffee station",
+                           owner_key=z.of.key if z.of is not None else u"",
+                           owner_id=eid_val(owner.Id) if owner is not None else None, code=z.code, source=SOURCE))
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Build
+# ---------------------------------------------------------------------------------------------------------------------
+def build(doc, st, origin, U, V, level, opts, fams):
+    """Place the station. origin, U, V: odishared.placing's frame of the wall line, st.L long. Returns a result dict."""
+    cfg = st.cfg
+    notes = []
+    res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "pipes": None, "circuits": None, "zones": 0}
+    # with a wall that is there the line is its face and the finish goes on it; a new wall stands behind the line
+    fr = Frame(origin, U, V, level, st.L)
+    if cfg.backing == "wall":
+        fr = fr.moved(C.FINISH_T[cfg.finish])
+    kit = CL.get_kit(doc, notes) if opts.clearances else None
+    try:
+        OP.ensure_item_params(doc, doc.Application)
+        OP.ensure_unit_params(doc, doc.Application)
+    except Exception as ex:
+        notes.append(u"ODI Item and Unit parameters not bound: {0}".format(ex))
+    uid = UNIT + uuid.uuid4().hex[:6].upper()
+    res["unit"] = uid
+    t = None
+    tg = TransactionGroup(doc, "ODI Coffee Station")
+    tg.Start()
+    try:
+        t = Transaction(doc, "Coffee station wall and finish")
+        t.Start()
+        made = _walls(doc, st, fr, opts, notes)
+        t.Commit()
+
+        t = Transaction(doc, "Coffee station casework and equipment")
+        t.Start()
+        insts, by_item = _place_all(doc, st, fr, fams, res)
+        made += insts
+        t.Commit()
+
+        if opts.pipes and st.nets:
+            t = Transaction(doc, "Coffee station pipes")
+            t.Start()
+            MK.quiet(t)
+            del MK.DROPPED[:]
+            try:
+                pipes, res["pipes"] = build_pipes(doc, st, fr, by_item, notes)
+                made += pipes
+            except Exception as ex:
+                notes.append(u"Pipes not drawn: {0}".format(ex))
+            t.Commit()
+            if MK.DROPPED:
+                notes.append(u"{0} pipe piece(s) too short for their fittings were removed.".format(len(MK.DROPPED)))
+                del MK.DROPPED[:]
+
+        if opts.circuits:
+            t = Transaction(doc, "Coffee station circuits")
+            t.Start()
+            MK.quiet(t)
+            try:
+                res["circuits"] = build_circuits(doc, st, by_item, opts.panel_id, notes)
+                t.Commit()
+            except Exception as ex:
+                t.RollBack()
+                notes.append(u"Circuits not made: {0}".format(ex))
+
+        t = Transaction(doc, "Coffee station unit")
+        t.Start()
+        name = OU.default_name(uid)
+        zones = []
+        if kit is not None:
+            res["zones"] = CL.place_all(doc, kit, level, zone_list(st, fr, by_item), notes, zones)
+        bad = 0
+        for e in made + zones:
+            try:
+                if e is not None and e.IsValidObject:
+                    OU.mark(e, uid, name)
+            except Exception:
+                bad += 1
+        if bad:
+            notes.append(u"{0} element(s) could not be marked as part of the station.".format(bad))
+        t.Commit()
+        tg.Assimilate()
+    except Exception:
+        if t is not None and t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        if tg.HasStarted() and not tg.HasEnded():
+            tg.RollBack()
+        raise
+    return res

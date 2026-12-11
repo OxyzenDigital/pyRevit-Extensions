@@ -37,7 +37,7 @@ SCHEMA = "b1c0a7d2-5e3f-4c88-9a41-6d27e0f35b90"        # the ID stored in what c
 # the records the tools store in their elements (a JSON text in a "Data" field), read here without the tools
 RESTROOM_RECORD = "3d6c1f0e-8a52-4b7e-9e43-0b6d2a51c7a4"   # a restroom's planes and frame: {"id", "role", ...}
 COOLER_DESIGN = "6f0c3e2a-8b1d-4c57-9a4e-2d7b5c1e9f31"      # a cooler's design; its calculation view: {"calc", "drawn"}
-NAMES = {u"WIC": u"Walk-In Cooler", u"RR": u"ADA Restroom", u"CK": u"Commercial Kitchen"}
+NAMES = {u"WIC": u"Walk-In Cooler", u"RR": u"ADA Restroom", u"CK": u"Commercial Kitchen", u"CS": u"Coffee Station"}
 PLANES = ((re.compile(r"^ODI Cooler Roof Reference - (\w+)"), u"WIC-"), (re.compile(r"^ODI Cooler (\w+) - "), u"WIC-"),
           (re.compile(r"^RR (?!host)(\w+) - "), u"RR-"))
 

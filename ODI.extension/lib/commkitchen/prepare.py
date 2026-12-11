@@ -83,6 +83,13 @@ def guess(sym):
 
 def run(resources_dir):
     apply(resources_dir)
-    PF.run(resources_dir, u"kitchen tool", [(k, e.Label) for k, e in C.EQUIP.items()], guess,
+    items = [(k, e.Label) for k, e in C.EQUIP.items()]
+    try:                                        # the coffee station shares the button and the standards
+        from coffeestation import prepare as CS
+        items += CS.items()
+    except Exception:
+        CS = None
+    PF.run(resources_dir, u"kitchen and coffee station tools", items,
+           lambda sym: (CS.guess(sym) if CS is not None else None) or guess(sym),
            (FamilyPlacementType.OneLevelBased, FamilyPlacementType.WorkPlaneBased), lambda k: False,
            after=lambda: apply(resources_dir), fmt=C.fmt_ft_in, values=dfu_values)

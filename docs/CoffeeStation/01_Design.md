@@ -1,0 +1,150 @@
+# Coffee Station: design basis
+
+What the Coffee Station tool (Kitchens > Coffee Station) builds, and why. Each rule is marked:
+
+- **Code**: a section of a model code. Check the edition and amendments your jurisdiction adopted.
+- **Mfr**: from a manufacturer's published sheet for a typical machine. Replace with the owner's equipment schedule.
+- **Practice**: what convenience stores commonly do. Not verified against a QuikTrip or 7-Eleven prototype
+  drawing; those are not public. Treat as a starting point.
+
+## 1. What a station is
+
+A self-service counter against a wall or a 5 ft half wall: machines on top, storage below, one floor sink
+taking every drain, filtered water and power coming up behind. A typical store's hot and cold beverage run
+is about 13 ft; the tool's default (2 bean-to-cup, 1 cappuccino, 1 iced, creamer, microwave) comes to 18 ft.
+
+Order along the counter, in the direction customers walk (Practice):
+
+    cups -> hot coffee -> cappuccino / hot water -> cold beverage -> creamer, condiments -> lids -> trash -> microwave
+
+Cups first and lids last keep people moving one way and keep a full open cup off the floor route. The
+microwave sits at the far end, by the food, so someone heating a sandwich does not block the brewers.
+QuikTrip and 7-Eleven both moved to bean-to-cup machines (ground and brewed per cup), which is the tool's
+default; thermal-server brewers and airpots are the other option.
+
+## 2. Counter and cabinets
+
+| Item | Value | Basis |
+|---|---|---|
+| Top height | 34 in max | Code: ADA 904.5.1 sends self-service shelves and dispensers to 308; 308.3.2 allows a side reach over an obstruction only if it is 34 in high or less |
+| Reach depth | 24 in max to anything a customer uses | Code: ADA 308.3.2 |
+| Reach height | 48 in max (obstruction 10 in deep or less), 46 in (10 to 24 in) | Code: ADA 308.3.2 |
+| Clear floor space | 30 x 48 in, parallel to the counter, at each group of machines | Code: ADA 305.3 |
+| Aisle in front | 36 in min; 48 in lets two pass; 60 in lets a queue form | Code: ADA 403.5.1 (36 in); the rest Practice |
+| Top depth | 30 in; 36 in under a fountain or frozen dispenser | Practice, from machine depths of 22 to 32 in (Mfr) |
+| Clear counter | 24 in or more to set a cup down and lid it | Practice |
+
+A 30 in top with the machine pushed back leaves its controls more than 24 in from the edge, so the tool
+measures reach to each machine's dispensing point, not to its back, and fails the ones out of reach.
+
+Cabinets: drawers under the cup, lid and condiment zones (supplies where they are used), doors elsewhere,
+a trash cabinet under the chute, and one **open utility bay** per floor sink. Tops: solid surface, quartz or
+stainless; plastic laminate tops fail at the seams around wet machines (Practice). Surfaces must be smooth,
+durable, nonabsorbent and easily cleanable (Code: FDA Food Code 6-101.11, 6-201.11).
+
+## 3. Wall behind
+
+- **Full wall**: FRP panel or glazed ceramic tile from the floor to the ceiling or at least above the
+  machines. FDA 6-101.11 asks for a smooth, nonabsorbent, cleanable surface; FRP and tile are the two
+  ordinary ways to meet it. Only carpet is restricted by name (6-201.14).
+- **Free on both ends**: a 5 ft (60 in) half wall, finished both sides (Practice). It holds the receptacles
+  and hides the pipes, and staff can see over it. The tool picks this when the line you draw is not on a wall.
+- Coved base at the floor (Code: FDA 6-201.13).
+
+## 4. Plumbing
+
+**Drains.** Drip trays, brewers, ice bins and the creamer drain *indirectly*: each line ends above the
+floor sink with an air gap, not a connection.
+
+| Rule | Value | Basis |
+|---|---|---|
+| Air gap | twice the pipe's diameter, 1 in min, above the sink's flood rim | Code: IPC 802.3.1 |
+| Slope | 1/4 in per ft | Code: IPC 704.1 |
+| Trap on the indirect pipe | when over 30 in horizontal or 54 in developed length | Code: IPC 802.3 (2021 numbering: 802.2) |
+| Receptor access | readily accessible, not in a closed cabinet | Code: IPC 802.4 |
+| Lines per 12 x 12 sink | 6 | Practice (what fits over the open half-grate) |
+
+**Where the floor sink goes.** Best: under the counter in an open bay, between the hot and cold groups so
+the runs are short. It is reachable from the front, out of the aisle, and nobody steps on it. Left or right
+end works when a cabinet end is open. In front, in the aisle, is the last choice: a trip and wet-floor
+point in the accessible route. The tool's "auto" picks the open bay; "front" is there for retrofits.
+
+**Water.** One filtered cold-water header under the top, a shutoff and filter in the utility bay, a
+shutoff at each machine. Backflow protection at each connection (Code: IPC 608.17.1.2 for coffee machines,
+ASSE 1022 or 1024; 608.17.1.1 for carbonated dispensers, ASSE 1022, and no copper downstream of the
+carbonator). Hot water is not piped: the machines heat their own.
+
+## 5. Electrical
+
+- A dedicated circuit per machine (Mfr installation sheets; Practice). Typical loads the tool starts with:
+  twin thermal brewer 6 kW at 208 V, hard-wired; bean-to-cup about 3.5 kW; cappuccino 1.8 kW at 120 V;
+  frozen dispenser 30 A; microwave 1 kW class at 120 V, 20 A.
+- GFCI protection for receptacles in serving areas (Code: NEC 210.8(B)).
+- Receptacles on the wall behind each machine, above the top and out of the splash, about 42 in (Practice).
+- On a half wall, power and water come up from below the slab into the wall.
+
+The Circuits tab totals connected kVA and panel spaces. The default station is the size of load that
+needs its own space on the panel schedule early, not at punch list.
+
+## 6. Lighting
+
+20 fc minimum at self-service areas, 50 fc where staff work with food (Code: FDA 6-303.11); shielded or
+shatter-resistant lamps over exposed food (6-202.11). The tool hangs linear pendants at 7 ft over the
+counter's front edge, or recessed downlights, and estimates footcandles by the lumen method. Stores light
+this area well above the minimum to draw people to it (Practice).
+
+## 7. What the tool does not decide
+
+- Equipment sizes and loads are typical. Edit `lib/coffeestation/catalog.py` to match the schedule.
+- Grease, hood and fire suppression: none needed for these machines; a roller grill or fryer is another matter.
+- Health department plan review often adds a hand sink nearby and may set its own finish list.
+- Slab coring, the floor sink's trap and vent, and the panel connection are for the engineers of record.
+
+## 8. Arranging by hand
+
+The counter is one row of items in the order a customer walks it. The left panel lists everything that can
+stand on it (coffee and hot drinks, cold and frozen drinks, food, cups and condiments) with - and + for how
+many. Click an item in the elevation or the plan, then:
+
+- the arrows (or the Left / Right keys) change places with its neighbour;
+- the list beside them puts another kind in the same place;
+- Take out (or Delete) removes it; "Clear counter, 12 in" adds space between two items;
+- Arrange for me restores the usual order; Undo steps back.
+
+Cabinets, the floor sink, pipes, outlets, circuits and checks follow every move.
+
+## 9. Manufacturer families (KCL and others)
+
+The generated families are the default. Any machine on the counter can be replaced by a family you downloaded:
+
+1. Click the item, then **Find on KCL**. KCL opens in your browser and the search words for that item are on
+   the clipboard. Pick the model there and download its Revit family (your KCL subscription; the tool downloads
+   nothing itself, and no family is shipped with the extension).
+2. **Your family...** and pick the .rfa. The tool opens it, measures the box of its solids, counts its
+   connectors and closes it unchanged. Every item of that kind is then laid out to that size.
+3. **Turn** if its front does not face the customer: downloaded families have their origin and front anywhere.
+4. On Place the family is loaded, gets the ODI parameters of the catalog item it stands for (code reference,
+   kW, water and drain sizes; in the project, not in your file), and stands with its box where the generated
+   one would. "Use the generated one" goes back.
+
+Limits: only free-standing families placed on a level (not wall- or face-hosted). Power, water and drain
+sizes stay the catalog's: the family's own utility parameters are not read. Pipes end at the tool's
+connection points behind the machine and are not joined to the family's own connectors. Coverage on KCL
+(December 2026): BUNN, Franke, Taylor, Merrychef and Nemco are indicated; Cornelius, Lancer and FBD could not
+be confirmed, nor Revit 2027 support of the KCL plugin. A family saved in an older Revit upgrades when loaded.
+
+## 10. Prepare Family (shared with the kitchen)
+
+Kitchens > Prepare Family also lists the coffee station's items: every counter machine, and the base cabinets
+(doors, drawers, trash). Select a vendor family placed in the model, say which item it is and which way its
+front faces; it gets ODI Family Item and, where a parameter drives its size, ODI Width / Depth / Height, and is
+saved to `_Resources/Standards`. From then on the Coffee Station uses it for that item without asking:
+
+- a machine is laid out to the family's size and placed by its real box, front to the customer;
+- a cabinet is placed in every bay of its kind, sized to the bay through ODI Width / Depth / Height when the
+  family has them (a type per size is made when they are type parameters); when it has none, it is centred in
+  the bay and a note says so.
+
+The Numbers tab lists the families standing in for generated ones. "Your family..." in the window (section 9)
+is the quick way for one file; Prepare Family is the lasting standard. To go back, take the entry (its key
+starts with `cs.`) out of `_Resources/Standards/standards.json`.

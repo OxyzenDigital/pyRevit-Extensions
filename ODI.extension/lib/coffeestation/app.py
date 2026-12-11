@@ -1,0 +1,662 @@
+# -*- coding: utf-8 -*-
+"""Coffee Station: one modeless window. Properties on the left (machines, counter, wall, plumbing, power and light,
+floor), the elevation and plan in the middle, the checks, schedule, circuits and numbers on the right. Every change
+plans the station again; nothing is in the model until Place. Placing asks for the wall line (odishared.placing)
+unless one was drawn. (Revit / IronPython.)"""
+
+import json
+import os
+import traceback
+
+import clr
+clr.AddReference("PresentationCore")
+clr.AddReference("PresentationFramework")
+clr.AddReference("WindowsBase")
+
+import System
+from System.Windows import FontWeights, TextWrapping, Thickness, VerticalAlignment
+from System.Windows.Controls import Button, ComboBox, ComboBoxItem, Dock, DockPanel, ListBoxItem, TextBlock, TextBox
+from System.Windows.Input import Key, Keyboard
+from System.Windows.Media import SolidColorBrush
+from System.Windows.Media import Color as WColor
+
+from Autodesk.Revit.DB import BuiltInParameter, FilteredElementCollector, Line, Wall
+from Autodesk.Revit.Exceptions import OperationCanceledException
+
+from pyrevit import forms, script, HOST_APP
+from pyrevit.revit import events
+try:
+    from pyrevit import EXEC_PARAMS
+except Exception:
+    EXEC_PARAMS = None
+
+from coffeestation import arrange as AR
+from coffeestation import builder as B
+from coffeestation import catalog as C
+from coffeestation import layout as L
+from coffeestation import own as OWN
+from coffeestation import preview as PV
+from coffeestation import rules as R
+from commkitchen import form as FM
+from odishared import placing
+
+ENVVAR_KEY = "ODI_COFFEE_STATION_WINDOW"
+SEV = {"fail": (185, 28, 28), "warn": (180, 83, 9), "ok": (21, 128, 61), "info": (55, 65, 81)}
+ORDER = {"fail": 0, "warn": 1, "ok": 2, "info": 3}
+MARK = {"fail": u"\u2717", "warn": u"!", "ok": u"\u2713", "info": u"i"}
+GREY = (107, 114, 128)
+SETTINGS = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "pyRevit", "ODI_coffee_station.json")
+KEEP = ("host_h", "max_len")              # of one wall, not of the next station
+KCL_URL = "https://app.kclcad.com/"
+
+
+class ModelOpts(object):
+    def __init__(self):
+        self.panel, self.pipes, self.circuits, self.clearances = 0, True, True, True
+        self.fam_dir = u""                 # where the last downloaded family was picked from
+
+
+def _brush(rgb):
+    return SolidColorBrush(WColor.FromRgb(rgb[0], rgb[1], rgb[2]))
+
+
+class CoffeeApp(forms.WPFWindow):
+    def __init__(self, resources_dir):
+        forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"), handle_esc=False,
+                                 set_owner=True)
+        self.resources_dir = resources_dir
+        self._closing, self._busy = False, False
+        self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
+        self.cfg, self.opts = L.Config(), ModelOpts()
+        self.base, self.base_note = None, u""
+        self.st, self.checks = None, []
+        self._load()
+        self._prepared()
+        self.sel, self._undo, self._filling = None, [], False
+        self.view = PV.Preview(self.cvPlan, self._picked)
+        self._build_form()
+        self.btnLeft.Click += lambda s, e: self._move(-1)
+        self.btnRight.Click += lambda s, e: self._move(1)
+        self.btnRemove.Click += lambda s, e: self._apply(AR.remove(self.cfg, self.sel))
+        self.btnAuto.Click += lambda s, e: self._apply(AR.auto(self.cfg))
+        self.btnUndo.Click += self._undo_clicked
+        self.cbKind.SelectionChanged += self._kind_changed
+        self.PreviewKeyDown += self._key
+        self.btnKcl.Click += self._kcl
+        self.btnOwn.Click += self._own_clicked
+        self.btnTurn.Click += self._turn
+        self.btnPick.Click += self._pick
+        self.btnPlace.Click += self._place
+        self.chkPipes.Click += lambda s, e: self._draw()
+        self.Closed += self._on_closed
+        self.form.load()
+        self.recompute()
+
+    # -- settings -----------------------------------------------------------------------------------------------------
+    def _load(self):
+        try:
+            with open(SETTINGS) as f:
+                d = json.load(f)
+            for k, v in d.get("cfg", {}).items():
+                if hasattr(self.cfg, k) and k not in KEEP:
+                    setattr(self.cfg, k, v)
+            self.cfg.own = dict((k, o) for k, o in (self.cfg.own or {}).items()
+                                if k in C.EQUIP and OWN.of(self.cfg, k) and os.path.isfile(o.get("path", u""))
+                                and not o.get("rec"))
+            for k, v in d.get("opts", {}).items():
+                if hasattr(self.opts, k) and k != "panel":
+                    setattr(self.opts, k, v)
+        except Exception:
+            pass
+
+    def _prepared(self):
+        """Families prepared with Prepare Family stand for their items, unless one was picked here."""
+        self.prepared_cabs = {}
+        if not self.resources_dir:
+            return
+        try:
+            from coffeestation import prepare as PR
+            from odishared import prepfamily as PF
+            data = PF.load(self.resources_dir)
+            own = dict(PR.own_entries(data, PF.folder(self.resources_dir)))
+            own.update(self.cfg.own or {})
+            self.cfg.own = own
+            self.prepared_cabs = PR.cabinets(data)
+        except Exception:
+            pass
+
+    def _save(self):
+        try:
+            with open(SETTINGS, "w") as f:
+                json.dump({"cfg": dict((k, v) for k, v in self.cfg.__dict__.items() if k not in KEEP),
+                           "opts": self.opts.__dict__}, f, indent=1)
+        except Exception:
+            pass
+
+    # -- form ---------------------------------------------------------------------------------------------------------
+    def _panels(self):
+        try:
+            from commkitchen import elecbuild as EB
+            return [(0, u"None: assign them in Revit")] + [(i, n) for n, i in EB.panels(HOST_APP.doc)]
+        except Exception:
+            return [(0, u"None: assign them in Revit")]
+
+    def _build_form(self):
+        f = self.form = FM.Form(self, self.pnlForm, self._changed)
+
+        def cfg():
+            return self.cfg
+
+        def opt():
+            return self.opts
+        self.pnlEquip = f.cat("equip", u"On the counter  (+ adds one, - takes one out)")
+        self._fill_equip()
+
+        f.cat("counter", u"Counter")
+        f.combo(cfg, "flow", u"Customers walk", C.FLOWS, u"Cups first, then coffee, cold drinks, condiments, lids, "
+                                                         u"trash, microwave")
+        f.num(cfg, "prep_len", u"Condiment space (in)", u"Clear counter to set a cup down, pour and lid it", lo=18.0,
+              hi=96.0)
+        f.num(cfg, "counter_h", u"Top height (in)", u"34 in is the highest a customer in a wheelchair reaches over "
+                                                    u"(ADA 308.3.2)", lo=28.0, hi=42.0)
+        f.num(cfg, "counter_d", u"Depth (in)", lo=24.0, hi=42.0)
+        f.combo(cfg, "top_mat", u"Top", C.TOPS)
+        f.combo(cfg, "cab_mat", u"Cabinets", C.CABINETS)
+        f.length(cfg, "max_len", u"Wall length there is", u"Blank: as long as it takes", blank=True)
+        f.info("length")
+
+        f.cat("wall", u"Wall behind")
+        f.combo(cfg, "backing", u"Stands against", C.BACKINGS, u"Drawing the line on no wall chooses the half wall")
+        f.num(cfg, "half_h", u"Half wall height (in)", lo=42.0, hi=84.0)
+        f.combo(cfg, "finish", u"Finish", C.FINISHES, u"Smooth, durable, nonabsorbent, cleanable (FDA 6-101.11)")
+        f.num(cfg, "ceiling_h", u"Ceiling height (in)", lo=90.0, hi=240.0)
+
+        f.cat("plumbing", u"Plumbing")
+        f.combo(cfg, "floor_sink", u"Floor sink", C.FLOOR_SINKS, u"Automatic: under the counter in an open bay below "
+                                                                 u"the wettest machines, the lines shortest")
+        f.check(opt, "pipes", u"Draw the indirect waste and cold water pipes")
+
+        f.cat("power", u"Power and light")
+        f.combo(cfg, "service", u"Service", C.SERVICES)
+        f.combo(opt, "panel", u"Panel", self._panels(), u"The circuits go on this panel")
+        f.check(opt, "circuits", u"Make the circuits")
+        f.combo(cfg, "lights", u"Lights", C.LIGHTS)
+        f.num(cfg, "light_h", u"Pendant height (in)", u"Underside above the floor; they hang in the open, no ceiling "
+                                                      u"needed", lo=72.0, hi=144.0)
+
+        f.cat("floor", u"Floor in front")
+        f.num(cfg, "aisle", u"Clear in front (in)", u"36 in passes, 48 in lets two pass, 60 in lets a queue form",
+              lo=24.0, hi=144.0)
+        f.check(opt, "clearances", u"Draw the clearance zones")
+
+    # -- what is on the counter ---------------------------------------------------------------------------------------
+    def _fill_equip(self):
+        """A row for every kind there is: how many, - and +."""
+        p = self.pnlEquip
+        p.Children.Clear()
+        order = L.order_of(self.cfg)
+        for title, keys in C.GROUPS:
+            h = TextBlock()
+            h.Text = title
+            h.FontWeight = FontWeights.SemiBold
+            h.Foreground = _brush(GREY)
+            h.Margin = Thickness(8, 6, 8, 2)
+            p.Children.Add(h)
+            for k in keys:
+                eq, n = C.EQUIP[k], order.count(k)
+                d = DockPanel()
+                d.Margin = Thickness(8, 1, 8, 1)
+                d.ToolTip = u"{0}\n{1:g} x {2:g} x {3:g} in\n{4}".format(eq.label, eq.w, eq.d, eq.h, eq.ref)
+                for text, step in ((u"-", -1), (None, 0), (u"+", 1)):
+                    if step:
+                        c = Button()
+                        c.Content, c.Tag = text, (k, step)
+                        c.Width, c.Height, c.MinWidth = 22.0, 20.0, 0.0
+                        c.Padding = Thickness(0)
+                        c.IsEnabled = n > 0 if step < 0 else n < C.MAX_OF_A_KIND
+                        c.Click += self._equip_step
+                    else:
+                        c = TextBlock()
+                        c.Text = u"{0}".format(n) if n else u""
+                        c.Width = 20.0
+                        c.TextAlignment = System.Windows.TextAlignment.Center
+                        c.VerticalAlignment = VerticalAlignment.Center
+                        c.FontWeight = FontWeights.SemiBold
+                    DockPanel.SetDock(c, Dock.Left)
+                    d.Children.Add(c)
+                t = TextBlock()
+                t.Text = eq.label
+                t.Margin = Thickness(6, 0, 0, 0)
+                t.VerticalAlignment = VerticalAlignment.Center
+                t.TextTrimming = System.Windows.TextTrimming.CharacterEllipsis
+                if n:
+                    t.FontWeight = FontWeights.SemiBold
+                d.Children.Add(t)
+                p.Children.Add(d)
+
+    def _equip_step(self, s, e):
+        k, step = s.Tag
+        self._apply(AR.add(self.cfg, k) if step > 0 else AR.remove(self.cfg, key=k))
+
+    def _apply(self, r):
+        """Takes the result of an arrange function: the new order, the selection, what to say."""
+        if r.text:
+            self.statusLabel.Text = r.text
+        if not r.ok:
+            return
+        self._undo.append((self.cfg.order, self.sel))
+        del self._undo[:-40]
+        self.cfg, self.sel = r.cfg, r.sel
+        self._fill_equip()
+        self.recompute()
+
+    def _undo_clicked(self, s, e):
+        if not self._undo:
+            return
+        order, self.sel = self._undo.pop()
+        self.cfg.order = order
+        self.statusLabel.Text = u"Undone."
+        self._fill_equip()
+        self.recompute()
+
+    def _move(self, d):
+        if self.sel is not None:
+            self._apply(AR.move(self.cfg, self.sel, d))
+
+    def _picked(self, inst):
+        self.sel = inst.slot if inst is not None else None
+        self._show_sel()
+        self._draw()
+
+    def _sel_inst(self):
+        if self.st is None or self.sel is None:
+            return None
+        got = [i for i in self.st.items if i.slot == self.sel]
+        return got[0] if got else None
+
+    def _show_sel(self):
+        it = self._sel_inst()
+        if it is None:
+            self.sel = None
+        on = it is not None
+        for b in (self.btnLeft, self.btnRight, self.btnRemove, self.cbKind):
+            b.IsEnabled = on
+        self.btnUndo.IsEnabled = bool(self._undo)
+        self.txtSel.Text = it.name if on else u"Click an item to move it"
+        self._filling = True
+        try:
+            FM.fill(self.cbKind, [(k, C.EQUIP[k].label) for k in C.GROUP_OF[it.key]] if on else [], it.key if on else None)
+        finally:
+            self._filling = False
+        can = on and it.eq.mount == C.COUNTER
+        o = OWN.of(self.cfg, it.key) if can else None
+        self.btnKcl.IsEnabled = self.btnOwn.IsEnabled = can
+        self.btnTurn.IsEnabled = o is not None
+        self.btnOwn.Content = u"Use the generated one" if o else u"Your family..."
+        self.btnTurn.IsEnabled = o is not None and not o.get("rec")
+        self.txtOwn.Text = (u"{0}: {1}{2}".format(it.eq.short, o["name"], u" (prepared with Prepare Family)"
+                                                  if o.get("rec") else u"" if o.get("conns") else u" (no connectors)")
+                            if o else u"" if not can else u"A generated family. Find the real one on KCL, then pick it")
+        if on:
+            self.statusLabel.Text = AR.describe(self.st, it)
+
+    # -- your own families --------------------------------------------------------------------------------------------
+    def _kcl(self, s, e):
+        it = self._sel_inst()
+        if it is None:
+            return
+        words = it.eq.label.split(u",")[0].split(u"(")[0].strip()
+        try:
+            System.Windows.Clipboard.SetText(words)
+        except Exception:
+            pass
+        try:
+            System.Diagnostics.Process.Start(KCL_URL)
+        except Exception:
+            self.statusLabel.Text = u"The browser did not open: go to {0}".format(KCL_URL)
+            return
+        self.statusLabel.Text = (u"KCL is open in your browser and \"{0}\" is on the clipboard: paste it into KCL's "
+                                 u"search, pick the model, download its Revit family, then click Your family..."
+                                 ).format(words)
+
+    def _own_clicked(self, s, e):
+        it = self._sel_inst()
+        if it is None:
+            return
+        if OWN.of(self.cfg, it.key):
+            self.cfg.own = dict((k, o) for k, o in self.cfg.own.items() if k != it.key)
+            self.statusLabel.Text = u"{0}: the generated family again.".format(it.eq.short)
+            self.recompute()
+            return
+        start = self.opts.fam_dir if os.path.isdir(self.opts.fam_dir or u"") else os.path.join(
+            os.path.expanduser(u"~"), u"Downloads")
+        path = forms.pick_file(file_ext="rfa", init_dir=start,
+                               title=u"The Revit family for: {0}".format(it.eq.label))
+        if not path:
+            return
+        self._own_req = (it.key, path)
+        self._start(self._own_in_revit, u"Measuring the family...")
+
+    def _own_in_revit(self):
+        from coffeestation import ownrvt
+        key, path = self._own_req
+        try:
+            o = ownrvt.measure(HOST_APP.app, path)
+        except ownrvt.NotUsable as ex:
+            return u"{0} cannot be used: {1}".format(os.path.basename(path), ex)
+
+        def go():
+            own = dict(self.cfg.own or {})
+            own[key] = o
+            self.cfg.own = own
+            self.opts.fam_dir = os.path.dirname(path)
+            self.recompute()
+        self.dispatch(go)
+        w, d, h = OWN.size(o)
+        return (u"{0} stands for every {1}: {2:g} x {3:g} x {4:g} in, {5}. Turn it if its front does not face the "
+                u"customer. Water, drain and power stay as the catalog has them.").format(
+                    o["name"], C.EQUIP[key].short, round(w, 1), round(d, 1), round(h, 1),
+                    u"{0} connectors".format(o["conns"]) if o["conns"] else u"no connectors: pipes end behind it")
+
+    def _turn(self, s, e):
+        it = self._sel_inst()
+        o = OWN.of(self.cfg, it.key) if it is not None else None
+        if o:
+            own = dict(self.cfg.own)
+            own[it.key] = OWN.turn(o)
+            self.cfg.own = own
+            self.statusLabel.Text = u"{0} turned a quarter turn.".format(o["name"])
+            self.recompute()
+
+    def _kind_changed(self, s, e):
+        o = self.cbKind.SelectedItem
+        if self._filling or o is None or self.sel is None:
+            return
+        self._apply(AR.swap(self.cfg, self.sel, o.Key))
+
+    def _key(self, s, e):
+        if self.sel is None or isinstance(Keyboard.FocusedElement, (TextBox, ComboBox, ComboBoxItem)):
+            return
+        if e.Key in (Key.Left, Key.Right):
+            self._move(-1 if e.Key == Key.Left else 1)
+            e.Handled = True
+        elif e.Key == Key.Delete:
+            self._apply(AR.remove(self.cfg, self.sel))
+            e.Handled = True
+        elif e.Key == Key.Escape:
+            self._picked(None)
+            e.Handled = True
+
+    # -- plan and show ------------------------------------------------------------------------------------------------
+    def _changed(self):
+        self.form.store()
+        self.recompute()
+
+    def recompute(self):
+        try:
+            self.st = L.plan(self.cfg)
+            self.checks = R.check(self.st)
+        except Exception:
+            self.st, self.checks = None, []
+            self.txtHeadline.Text = u"This cannot be laid out"
+            self.txtChecks.Text = traceback.format_exc().splitlines()[-1]
+            self.btnPlace.IsEnabled = False
+            self.view.show(None)
+            return
+        self._render()
+
+    def _draw(self):
+        bad = set()
+        for c in self.checks:
+            if c.severity == "fail":
+                bad |= set(c.keys)
+        self.view.show(self.st, bad, bool(self.chkPipes.IsChecked), self.sel)
+
+    def _add(self, lb, text, rgb=None, bold=False, tip=None):
+        tb = TextBlock()
+        tb.Text = text
+        tb.TextWrapping = TextWrapping.Wrap
+        if rgb is not None:
+            tb.Foreground = _brush(rgb)
+        if bold:
+            tb.FontWeight = FontWeights.SemiBold
+        it = ListBoxItem()
+        it.Content = tb
+        if tip:
+            it.ToolTip = tip
+        lb.Items.Add(it)
+
+    def _render(self):
+        st, cs = self.st, self.checks
+        fails = [c for c in cs if c.severity == "fail"]
+        warns = [c for c in cs if c.severity == "warn"]
+        self.txtHeadline.Text = u"Coffee station {0} long, {1} deep, {2} machines".format(
+            C.fmt_ft_in(st.L), C.fmt_ft_in(st.cfg.counter_d), len(st.machines))
+        self.txtChecks.Text = (u"{0} to fix. ".format(len(fails)) if fails else u"Every check passes. ") + (
+            u"{0} to look at.".format(len(warns)) if warns else u"")
+        self.txtChecks.Foreground = _brush(SEV["fail"] if fails else SEV["warn"] if warns else SEV["ok"])
+        self.form.say("length", u"The counter is {0} long".format(C.fmt_ft_in(st.L)) + (
+            u"; the wall behind is finished to {0}".format(C.fmt_ft_in(st.cfg.wall_h))))
+        self.lbChecks.Items.Clear()
+        group = None
+        for c in sorted(cs, key=lambda c: ORDER[c.severity]):
+            if c.severity in ("ok", "info") and group != "rest":
+                group = "rest"
+                self._add(self.lbChecks, u"Met, and for the drawings", GREY, True)
+            self._add(self.lbChecks, u"{0}  {1}".format(MARK[c.severity], c.text), SEV[c.severity], tip=c.ref)
+            self._add(self.lbChecks, u"      " + c.ref, GREY)
+        self.lbItems.Items.Clear()
+        for name, size, util in R.schedule(st):
+            self._add(self.lbItems, u"{0}   {1}".format(name, size), bold=bool(util))
+            if util:
+                self._add(self.lbItems, u"      " + util, GREY)
+        self.lbCircuits.Items.Clear()
+        for c in R.circuits(st):
+            num, label, volt, va, amps, br, note = c.row()
+            self._add(self.lbCircuits, u"{0}   {1}".format(num, label), bold=True)
+            self._add(self.lbCircuits, u"      {0}, {1}, {2}, breaker {3}. {4}".format(volt, va, amps, br, note), GREY)
+        prep = [u"{0}: {1}".format(C.CAB_KINDS[k], r["family"]) for k, r in sorted(self.prepared_cabs.items())]
+        prep += [u"{0}: {1}".format(C.EQUIP[k].short, o["name"]) for k, o in sorted((st.cfg.own or {}).items())
+                 if st.of(k)]
+        self.txtCalcs.Text = R.report(st) + (u"\n\n" + u"\n".join(st.notes) if st.notes else u"") + (
+            u"\n\nYour families in place of the generated ones\n  " + u"\n  ".join(prep) if prep else u"")
+        self.btnPlace.IsEnabled = not self._busy
+        said = self.statusLabel.Text
+        self._show_sel()
+        if said:                                          # what was just said stays; a click describes the item
+            self.statusLabel.Text = said
+        self._draw()
+
+    # -- Revit --------------------------------------------------------------------------------------------------------
+    def run_in_revit(self, fn, done=None):
+        def safe():
+            r = None
+            try:
+                r = fn()
+            except Exception:
+                r = u"It failed: nothing was changed."
+                forms.alert(u"Coffee Station:\n\n" + traceback.format_exc())
+            finally:
+                if done is not None:
+                    done(r)
+        return bool(events.execute_in_revit_context(safe))
+
+    def dispatch(self, fn):
+        if self._closing:
+            return
+        try:
+            if self.Dispatcher.CheckAccess():
+                fn()
+            else:
+                self.Dispatcher.BeginInvoke(System.Action(fn))
+        except Exception:
+            pass
+
+    def _done(self, status=u""):
+        def go():
+            self._busy = False
+            self.btnPlace.IsEnabled = self.st is not None
+            self.btnPick.IsEnabled = True
+            if status:
+                self.statusLabel.Text = status
+        self.dispatch(go)
+
+    def _start(self, fn, text):
+        if self._busy or self.st is None:
+            return
+        self._busy = True
+        self.btnPlace.IsEnabled = self.btnPick.IsEnabled = False
+        self.statusLabel.Text = text
+        if not self.run_in_revit(fn, self._done):
+            self._done(u"Revit is busy: try again.")
+
+    def _pick(self, s, e):
+        self._start(self._pick_in_revit, u"Draw the wall line in Revit...")
+
+    def _pick_in_revit(self):
+        uidoc = HOST_APP.uidoc
+        level = getattr(uidoc.ActiveView, "GenLevel", None)
+        if level is None:
+            forms.alert(u"Open a floor plan to draw the station's wall line.")
+            return u"Open a floor plan first."
+        try:
+            b = placing.pick_base(uidoc, u"coffee station", u"wall behind it")
+        except OperationCanceledException:
+            return u"Nothing drawn."
+        self.base = b
+        host = wall_at(uidoc.Document, level, b)
+        cfg = self.cfg
+        if host is None:
+            cfg.host_h = None
+            if cfg.backing == "wall":
+                cfg.backing = "half"
+            note = u"No wall on that line: the station gets a {0} half wall. Choose a full wall under Wall behind " \
+                   u"if you want one.".format(C.fmt_ft_in(cfg.half_h))
+        else:
+            cfg.backing = "wall"
+            h = host_height(host)
+            cfg.host_h = h if h and h < cfg.ceiling_h - 6.0 else None
+            note = u"Against the wall there" + (u", {0} high".format(C.fmt_ft_in(h)) if cfg.host_h else u"") + \
+                   u": the finish goes on its face."
+
+        def go():
+            self.form.load()
+            self.recompute()
+        self.dispatch(go)
+        return note + u" Check the drawing, then Place."
+
+    def _place(self, s, e):
+        self._start(self._place_in_revit, u"Working in Revit...")
+
+    def _place_in_revit(self):
+        doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+        level = getattr(uidoc.ActiveView, "GenLevel", None)
+        if level is None:
+            forms.alert(u"Open a floor plan to place the station.")
+            return u"Not placed: open a floor plan."
+        if self.base is None:
+            r = self._pick_in_revit()
+            if self.base is None:
+                return r
+            self.st = L.plan(self.cfg)
+            self.checks = R.check(self.st)
+        st, checks = self.st, self.checks
+        self._save()
+        bad = [c for c in checks if c.severity == "fail"]
+        if bad and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nPlace it anyway?".format(
+                len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
+            return u"Not placed."
+        origin, U, V = self.base.frame(st.L * B.IN)
+        self.base = None                                  # used: the next station asks again
+        with forms.ProgressBar(title=u"Coffee station families ({value} of {max_value})") as pb:
+            fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, st,
+                                             lambda i, n, name: pb.update_progress(i + 1, n))
+        o = self.opts
+        res = B.build(doc, st, origin, U, V, level,
+                      B.Options(pipes=o.pipes, circuits=o.circuits, clearances=o.clearances, panel_id=o.panel or None),
+                      fams)
+        forms.alert(u"\n\n".join(summary(st, res, failed)), title=u"Coffee Station")
+        return u"Placed as unit {0}. Select Unit and Remove Unit know it by that name.".format(res["unit"])
+
+    def _on_closed(self, s, e):
+        self._closing = True
+        self._save()
+        try:
+            if self._exec_id is not None and hasattr(events, "delayed_unregister_exec_handlers"):
+                events.delayed_unregister_exec_handlers(self._exec_id)
+            else:
+                events.stop_events()
+        except Exception:
+            pass
+        try:
+            script.set_envvar(ENVVAR_KEY, None)
+        except Exception:
+            pass
+
+
+def wall_at(doc, level, base):
+    """The straight wall whose face the base line is on, or None."""
+    o, d = base.origin, base.along
+    best = None
+    for w in FilteredElementCollector(doc).OfClass(Wall).WhereElementIsNotElementType():
+        c = getattr(w.Location, "Curve", None)
+        if not isinstance(c, Line):
+            continue
+        a, b = c.GetEndPoint(0), c.GetEndPoint(1)
+        e = (b - a).Normalize()
+        if abs(e.X * d.Y - e.Y * d.X) > 0.02:
+            continue
+        r = o - a
+        off = abs(r.X * e.Y - r.Y * e.X)
+        t = r.X * e.X + r.Y * e.Y
+        if off <= w.Width / 2.0 + 2.0 * B.IN and -1.0 <= t <= c.Length + 1.0:
+            try:
+                base_z = doc.GetElement(w.LevelId).Elevation
+            except Exception:
+                base_z = level.Elevation
+            if abs(base_z - level.Elevation) < 4.0 and (best is None or off < best[0]):
+                best = (off, w)
+    return best[1] if best else None
+
+
+def host_height(w):
+    p = w.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM)
+    try:
+        return p.AsDouble() / B.IN if p is not None else None
+    except Exception:
+        return None
+
+
+def summary(st, res, failed):
+    msg = [u"Coffee station {0} placed: {1} items, unit {2}.".format(C.fmt_ft_in(st.L), res["placed"], res["unit"])]
+    p = res.get("pipes")
+    if p:
+        msg.append(u"Pipes: {0} pieces, {1} fittings, {2} joined to machines{3}.".format(
+            p["pipes"], p["fittings"], p["joined"],
+            u", {0} could not be made (see notes)".format(p["failed"]) if p["failed"] else u"") + (
+                u" {0} end behind your own families: join them to the family's connections by hand.".format(p["loose"])
+                if p.get("loose") else u""))
+    if res.get("own"):
+        msg.append(u"{0} of your own families placed, with the ODI parameters added.".format(res["own"]))
+    c = res.get("circuits")
+    if c:
+        msg.append(u"Circuits: {0} made, {1} on a panel{2}.".format(
+            c["made"], c["on_panel"], u"" if c["on_panel"] else u" (pick a panel, or assign them in Revit)"))
+    if res.get("zones"):
+        msg.append(u"{0} clearance zones (in the 'ODI Clearances' schedule).".format(res["zones"]))
+    if failed:
+        msg.append(u"Families not built:\n  " + u"\n  ".join(failed))
+    if res["missing"]:
+        msg.append(u"Not placed (family missing): " + u", ".join(sorted(set(res["missing"]))))
+    if res["notes"]:
+        msg.append(u"Notes:\n  " + u"\n  ".join(res["notes"][:20]))
+    return msg
+
+
+def launch(resources_dir):
+    if forms.activate_open_window(ENVVAR_KEY):
+        return script.get_envvar(ENVVAR_KEY)
+    win = CoffeeApp(resources_dir)
+    script.set_envvar(ENVVAR_KEY, win)
+    win.show(modal=False)
+    return win
