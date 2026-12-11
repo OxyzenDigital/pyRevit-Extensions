@@ -23,7 +23,6 @@ clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
 
 from System.Collections.Generic import List
-from System.Windows.Media import SolidColorBrush, Color as WpfColor
 from System.Windows import Window, Visibility
 
 from Autodesk.Revit.DB import (
@@ -50,14 +49,8 @@ from Autodesk.Revit.DB.PointClouds import PointCloudFilterFactory, PointCloudFil
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType, PickBoxStyle
 from Autodesk.Revit.Exceptions import OperationCanceledException
 
-# Try to import UIThemeManager (Revit 2024+)
-try:
-    from Autodesk.Revit.UI import UIThemeManager, UITheme
-    HAS_THEME = True
-except ImportError:
-    HAS_THEME = False
-
 from pyrevit import revit, forms
+from odishared.ui import theme
 from data_model import (
     PCToToposolidViewModel,
     LevelItem,
@@ -67,6 +60,23 @@ from data_model import (
 
 doc = revit.doc
 uidoc = revit.uidoc
+
+
+_RESULT = []
+
+
+def _report(msg, title=None, **_kw):
+    """What a run found or did, for the window's status line (in place of an alert or a toast)."""
+    text = u" ".join(u"{0}".format(msg).replace(u"\u2022", u"").split())
+    low = text.lower()
+    sev = "info" if "cancelled" in low else "fail"
+    del _RESULT[:]
+    _RESULT.append((text, sev))
+
+
+def _report_ok(msg, title=None, **_kw):
+    _report(msg)
+    _RESULT[0] = (_RESULT[0][0], "ok")
 
 
 def get_id_val(elem_id):
@@ -889,86 +899,20 @@ class PCToToposolidWindow(forms.WPFWindow):
             self.rbUpdateExisting.IsEnabled = True
             self.txtNoToposolidNote.Visibility = Visibility.Collapsed
 
-        self.apply_theme()
-        if hasattr(self, "Btn_WinClose") and self.Btn_WinClose is not None:
-            self.Btn_WinClose.Click += self.Close_Click
-        if hasattr(self, "HeaderDrag") and self.HeaderDrag is not None:
-            self.HeaderDrag.MouseLeftButtonDown += self.Header_MouseDown
+        theme.apply(self)
         self.set_status(self.view_model.StatusMessage, "info")
 
-    _STATUS_COLORS = {
-        "idle":      ((100, 100, 100), (120, 120, 120)),
-        "info":      ((100, 100, 100), (120, 120, 120)),
-        "success":   (( 16, 124,  16), ( 16, 124,  16)),
-        "error":     ((197,  15,  31), (197,  15,  31)),
-        "busy":      ((  0, 120, 215), (  0, 100, 200)),
-    }
+    # the tool's own levels, as odishared.ui.severity (None: plain text)
+    _LEVEL_SEV = {"success": "ok", "error": "fail", "ok": "ok", "fail": "fail", "warn": "warn"}
 
     def set_status(self, msg, level="info"):
         try:
-            dot_rgb, txt_rgb = self._STATUS_COLORS.get(level, self._STATUS_COLORS["info"])
-            dot_brush = SolidColorBrush(WpfColor.FromRgb(*dot_rgb))
-            txt_brush = SolidColorBrush(WpfColor.FromRgb(*txt_rgb))
-            if hasattr(self, "Lb_Status") and self.Lb_Status is not None:
-                self.Lb_Status.Text = msg
-                self.Lb_Status.Foreground = txt_brush
-            if hasattr(self, "Dot_Status") and self.Dot_Status is not None:
-                self.Dot_Status.Fill = dot_brush
-            if hasattr(self, "Tb_StatusHeader") and self.Tb_StatusHeader is not None:
-                self.Tb_StatusHeader.Text = msg if len(msg) <= 46 else msg[:43] + "..."
             self.view_model.StatusMessage = msg
-        except Exception:
-            pass
-
-    def apply_theme(self):
-        self._is_dark = False
-        if HAS_THEME:
-            try:
-                self._is_dark = (UIThemeManager.CurrentTheme == UITheme.Dark)
-            except Exception:
-                pass
-
-        from System.Windows import SystemColors
-        res = self.Resources
-        if self._is_dark:
-            res["WindowBrush"]        = SolidColorBrush(WpfColor.FromRgb( 45,  52,  64))
-            res["ControlBrush"]       = SolidColorBrush(WpfColor.FromRgb( 35,  41,  51))
-            res["TextBrush"]          = SolidColorBrush(WpfColor.FromRgb(240, 240, 240))
-            res["TextLightBrush"]     = SolidColorBrush(WpfColor.FromRgb(160, 165, 175))
-            res["AccentBrush"]        = SolidColorBrush(WpfColor.FromRgb(  0, 120, 215))
-            res["HeaderTextBrush"]    = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-            res["HeaderSubTextBrush"] = SolidColorBrush(WpfColor.FromRgb(180, 210, 240))
-            res["BorderBrush"]        = SolidColorBrush(WpfColor.FromRgb( 75,  85, 100))
-            res["StatusReadyBrush"]   = SolidColorBrush(WpfColor.FromRgb( 90, 210,  90))
-            res["StatusErrorBrush"]   = SolidColorBrush(WpfColor.FromRgb(240, 100, 100))
-            res["ButtonBrush"]        = SolidColorBrush(WpfColor.FromRgb( 60,  68,  82))
-            res["HoverBrush"]         = SolidColorBrush(WpfColor.FromRgb( 70,  85, 105))
-            res["PressedBrush"]       = SolidColorBrush(WpfColor.FromRgb(  0,  80, 160))
-            res["SelectionBrush"]     = SolidColorBrush(WpfColor.FromRgb( 30,  58, 138))
-            res["SelectionTextBrush"] = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-            try:
-                res[SystemColors.HighlightBrushKey] = SolidColorBrush(WpfColor.FromRgb(0, 120, 215))
-                res[SystemColors.HighlightTextBrushKey] = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-                res[SystemColors.WindowBrushKey] = SolidColorBrush(WpfColor.FromRgb(35, 41, 51))
-                res[SystemColors.WindowTextBrushKey] = SolidColorBrush(WpfColor.FromRgb(240, 240, 240))
-                res[SystemColors.ControlBrushKey] = SolidColorBrush(WpfColor.FromRgb(35, 41, 51))
-                res[SystemColors.ControlTextBrushKey] = SolidColorBrush(WpfColor.FromRgb(240, 240, 240))
-            except Exception:
-                pass
-        else:
-            try:
-                res[SystemColors.HighlightBrushKey] = SolidColorBrush(WpfColor.FromRgb(0, 120, 212))
-                res[SystemColors.HighlightTextBrushKey] = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-                res[SystemColors.WindowBrushKey] = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-                res[SystemColors.WindowTextBrushKey] = SolidColorBrush(WpfColor.FromRgb(30, 30, 30))
-                res[SystemColors.ControlBrushKey] = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-                res[SystemColors.ControlTextBrushKey] = SolidColorBrush(WpfColor.FromRgb(30, 30, 30))
-            except Exception:
-                pass
-
-    def Header_MouseDown(self, sender, args):
-        try:
-            self.DragMove()
+            sev = self._LEVEL_SEV.get(level)
+            if sev is None:
+                self.Lb_Status.ClearValue(self.Lb_Status.ForegroundProperty)
+            else:
+                self.Lb_Status.Foreground = theme.sev_brush(sev, theme.is_dark(self))
         except Exception:
             pass
 
@@ -982,11 +926,11 @@ class PCToToposolidWindow(forms.WPFWindow):
         if is_create:
             self.pnlCreateNew.Visibility = Visibility.Visible
             self.pnlUpdateExisting.Visibility = Visibility.Collapsed
-            self.btnAction.Content = "Generate New Toposolid"
+            pass
         else:
             self.pnlCreateNew.Visibility = Visibility.Collapsed
             self.pnlUpdateExisting.Visibility = Visibility.Visible
-            self.btnAction.Content = "Update Existing Toposolid"
+            pass
 
     def PickToposolid_Click(self, sender, args):
         self.Hide()
@@ -1037,7 +981,7 @@ class PCToToposolidWindow(forms.WPFWindow):
 
         if picked:
             vm.EnableDetailAreas = True
-            self.set_status("Added {} detail area(s). {}".format(picked, vm.DetailAreasSummary), "success")
+            self.set_status("Added {} detail area(s): {}.".format(picked, vm.DetailAreasSummary), "info")
         else:
             self.set_status("No detail areas added.", "info")
 
@@ -1054,27 +998,27 @@ class PCToToposolidWindow(forms.WPFWindow):
             max_z = float(vm.MaxZOffset)
             resolution = float(vm.GridResolution)
         except ValueError:
-            forms.alert("Please enter valid numeric values for Z Offsets and Grid Resolution.", title="Input Error")
+            self.set_status("The elevation range and the grid spacing must be numbers.", "error")
             return
 
         if resolution < 0.5:
-            forms.alert("Grid resolution must be at least 0.5 ft.", title="Resolution Error")
+            self.set_status("The grid spacing must be 0.5 ft at least.", "error")
             return
 
         if min_z >= max_z:
-            forms.alert("Min Z Offset must be strictly less than Max Z Offset.", title="Elevation Band Error")
+            self.set_status("The lowest elevation must be below the highest.", "error")
             return
 
         if not vm.SelectedLevel:
-            forms.alert("Please select a valid Reference Level.", title="Selection Required")
+            self.set_status("Choose the reference level.", "error")
             return
 
         if is_create and not vm.SelectedToposolidType:
-            forms.alert("No Toposolid Type selected.", title="Type Required")
+            self.set_status("Choose the toposolid type.", "error")
             return
 
         if not is_create and not vm.SelectedExistingToposolid:
-            forms.alert("Please select or pick an existing Toposolid to update.", title="Toposolid Required")
+            self.set_status("Choose or pick the toposolid to update.", "error")
             return
 
         filter_noise = vm.FilterNoise
@@ -1084,12 +1028,12 @@ class PCToToposolidWindow(forms.WPFWindow):
             try:
                 max_slope = max(0.05, float(vm.MaxGroundSlope))
             except ValueError:
-                forms.alert("Please enter a valid numeric value for Max Natural Terrain Slope.", title="Input Error")
+                self.set_status("The steepest natural slope must be a number.", "error")
                 return
             try:
                 elevation_tolerance = max(0.5, float(vm.GroundElevationTolerance))
             except ValueError:
-                forms.alert("Please enter a valid numeric value for Elevation Step Tolerance.", title="Input Error")
+                self.set_status("The elevation step tolerance must be a number.", "error")
                 return
 
         obstacle_mode = vm.SelectedObstacleModeIndex
@@ -1099,23 +1043,16 @@ class PCToToposolidWindow(forms.WPFWindow):
         detail_resolution = None
         if vm.EnableDetailAreas:
             if not vm.HasDetailAreas:
-                forms.alert(
-                    "Detail Areas are enabled but none are selected.\n\n"
-                    "Click 'Pick Detail Areas in View...' or uncheck the option.",
-                    title="Detail Areas Required"
-                )
+                self.set_status("Use detail areas is ticked, but none are picked: Pick areas..., or untick it.", "error")
                 return
             try:
                 detail_resolution = float(vm.DetailResolution)
             except ValueError:
-                forms.alert("Please enter a valid numeric Detail Sampling Spacing.", title="Input Error")
+                self.set_status("The detail spacing must be a number.", "error")
                 return
             if detail_resolution < 0.5 or detail_resolution >= resolution:
-                forms.alert(
-                    "Detail Sampling Spacing must be at least 0.5 ft and finer than the "
-                    "base Grid Sampling Spacing ({:.2f} ft).".format(resolution),
-                    title="Detail Resolution Error"
-                )
+                self.set_status("The detail spacing must be 0.5 ft at least, and finer than the grid spacing "
+                                "({:.2f} ft).".format(resolution), "error")
                 return
             detail_areas = list(vm.DetailAreas)
             est_pts = sum((b[2] - b[0]) * (b[3] - b[1]) for b in detail_areas) / (detail_resolution ** 2)
@@ -1127,6 +1064,7 @@ class PCToToposolidWindow(forms.WPFWindow):
                 ):
                     return
 
+        del _RESULT[:]
         self.Hide()
         try:
             success = run_extraction_and_creation(
@@ -1149,13 +1087,15 @@ class PCToToposolidWindow(forms.WPFWindow):
                 detail_areas=detail_areas,
                 detail_resolution=detail_resolution
             )
-            if success:
-                self.Close()
-            else:
-                self.Show()
-        except Exception as ex:
-            forms.alert("Error generating Toposolid:\n{}".format(str(ex)), title="Operation Failed")
             self.Show()
+            if _RESULT:
+                text, sev = _RESULT[0]
+                self.set_status(text, sev)
+            elif not success:
+                self.set_status("Nothing was changed.", "info")
+        except Exception as ex:
+            self.Show()
+            self.set_status("The toposolid was not made: {}".format(ex), "error")
 
 
 class SamplingCancelled(Exception):
@@ -1341,7 +1281,7 @@ def refine_existing_toposolid(pc, transform, existing_toposolid_item, boxes, det
     """
     target_ts = doc.GetElement(existing_toposolid_item.Id)
     if not target_ts:
-        forms.alert("The selected Toposolid is no longer valid in the document.", title="Update Failed")
+        _report("The selected Toposolid is no longer valid in the document.", title="Update Failed")
         return False
 
     detail_sets = []
@@ -1352,7 +1292,7 @@ def refine_existing_toposolid(pc, transform, existing_toposolid_item, boxes, det
         )
     fine_points, _, added = merge_detail_points([], detail_sets, boxes, detail_res)
     if fine_points.Count == 0:
-        forms.alert("No ground points were found inside the selected detail areas.", title="No Points Found")
+        _report("No ground points were found inside the selected detail areas.", title="No Points Found")
         return False
 
     all_z = [p.Z for p in fine_points]
@@ -1438,10 +1378,10 @@ def refine_existing_toposolid(pc, transform, existing_toposolid_item, boxes, det
         status = t.Commit()
 
     if status != TransactionStatus.Committed:
-        forms.alert("Refining the Toposolid could not be committed by Revit.", title="Update Failed")
+        _report("Refining the Toposolid could not be committed by Revit.", title="Update Failed")
         return False
 
-    forms.toast(
+    _report_ok(
         "Refined {} detail area(s) @ {:.2f} ft\n"
         "• Fine points added: {}\n"
         "• Old points removed: {}{}".format(
@@ -1498,7 +1438,7 @@ def run_extraction_and_creation(
                 world_min_z, world_max_z, terrain_kwargs
             )
         except SamplingCancelled:
-            forms.alert("Operation cancelled by user.", title="Cancelled")
+            _report("Operation cancelled by user.", title="Cancelled")
             return False
 
     if boundary_mode == 1:
@@ -1516,7 +1456,7 @@ def run_extraction_and_creation(
     else:
         bbox = pc.get_BoundingBox(None)
         if not bbox:
-            forms.alert("Unable to read Point Cloud bounding box.", title="Geometry Error")
+            _report("Unable to read Point Cloud bounding box.", title="Geometry Error")
             return False
         min_x = bbox.Min.X
         max_x = bbox.Max.X
@@ -1524,7 +1464,7 @@ def run_extraction_and_creation(
         max_y = bbox.Max.Y
 
     if abs(max_x - min_x) < resolution or abs(max_y - min_y) < resolution:
-        forms.alert(
+        _report(
             "Target extraction area is too small for the selected grid resolution ({:.1f} ft).".format(resolution),
             title="Area Too Small"
         )
@@ -1535,11 +1475,11 @@ def run_extraction_and_creation(
             pc, transform, min_x, max_x, min_y, max_y, resolution, world_min_z, world_max_z
         )
     except SamplingCancelled:
-        forms.alert("Operation cancelled by user.", title="Cancelled")
+        _report("Operation cancelled by user.", title="Cancelled")
         return False
 
     if not grid_clusters or total_raw_points == 0:
-        forms.alert(
+        _report(
             "No points were found within the specified boundary and Z-elevation band.\n\n"
             "• Level: {} (Elev: {:.2f} ft)\n"
             "• Elevation Band: {:.2f} ft to {:.2f} ft\n\n"
@@ -1568,7 +1508,7 @@ def run_extraction_and_creation(
     )
 
     if not sampled_points or sampled_points.Count < 3:
-        forms.alert("At least 3 valid ground points are required.", title="Insufficient Points")
+        _report("At least 3 valid ground points are required.", title="Insufficient Points")
         return False
 
     # Create mode + detail areas: swap coarse points inside each box for fine-resolution points
@@ -1583,7 +1523,7 @@ def run_extraction_and_creation(
                                                world_min_z, world_max_z, terrain_kwargs)
                 )
         except SamplingCancelled:
-            forms.alert("Operation cancelled by user.", title="Cancelled")
+            _report("Operation cancelled by user.", title="Cancelled")
             return False
         sampled_points, detail_removed, detail_added = merge_detail_points(
             sampled_points, detail_sets, detail_areas, detail_resolution
@@ -1719,10 +1659,10 @@ def run_extraction_and_creation(
             status = t.Commit()
 
         if status != TransactionStatus.Committed:
-            forms.alert("Toposolid creation could not be committed by Revit.", title="Creation Failed")
+            _report("Toposolid creation could not be committed by Revit.", title="Creation Failed")
             return False
 
-        forms.toast(
+        _report_ok(
             "New Toposolid created successfully!\n"
             "• Ground Points: {}\n"
             "• Footprint: {:.1f} x {:.1f} ft\n"
@@ -1740,7 +1680,7 @@ def run_extraction_and_creation(
     else:
         target_ts = doc.GetElement(existing_toposolid_item.Id)
         if not target_ts:
-            forms.alert("The selected Toposolid is no longer valid in the document.", title="Update Failed")
+            _report("The selected Toposolid is no longer valid in the document.", title="Update Failed")
             return False
 
         ts_type = doc.GetElement(target_ts.GetTypeId())
@@ -1774,10 +1714,10 @@ def run_extraction_and_creation(
             status = t.Commit()
 
         if status != TransactionStatus.Committed:
-            forms.alert("Updating Toposolid could not be committed by Revit.", title="Update Failed")
+            _report("Updating Toposolid could not be committed by Revit.", title="Update Failed")
             return False
 
-        forms.toast(
+        _report_ok(
             "Existing Toposolid updated successfully!\n• Points Added: {}".format(sampled_points.Count),
             title="Toposolid Updated"
         )

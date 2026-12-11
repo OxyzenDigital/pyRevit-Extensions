@@ -153,30 +153,30 @@ class PCToToposolidViewModel(ViewModelBase):
 
         # Strategy options
         self._strategies = ObservableCollection[StrategyItem]([
-            StrategyItem(0, "Lowest Percentile (5th) - Bare-Earth", "Filters out vegetation, vehicles & debris"),
-            StrategyItem(1, "Minimum Z (Absolute Lowest)", "Uses lowest recorded point in cell"),
-            StrategyItem(2, "Average Z (Mean)", "Averages all point elevations in cell")
+            StrategyItem(0, "Lowest 5% (bare earth)", "Filters out vegetation, vehicles & debris"),
+            StrategyItem(1, "Lowest point", "Uses lowest recorded point in cell"),
+            StrategyItem(2, "Average", "Averages all point elevations in cell")
         ])
 
         # Boundary options
         self._boundary_modes = ObservableCollection[BoundaryModeItem]([
-            BoundaryModeItem(0, "Full Point Cloud Bounding Box"),
-            BoundaryModeItem(1, "Interactive PickBox (Drag crop area in view)")
+            BoundaryModeItem(0, "The whole point cloud"),
+            BoundaryModeItem(1, "A box I drag in the view")
         ])
 
         # Obstacle handling options
         self._obstacle_modes = ObservableCollection[str]([
-            "Predict Continuous Ground Under Obstacles (Recommended)",
-            "Trim / Exclude Outlier Points"
+            "Carry the ground on under them (recommended)",
+            "Leave those points out"
         ])
         self._selected_obstacle_mode_index = 0
 
         # Surface smoothing options (Civil 3D DEM denoising)
         self._smoothing_modes = ObservableCollection[str]([
-            "Moderate (Civil Grade - Recommended)",
-            "Light (Subtle Denoising)",
-            "Strong (Smooth Parkland Contours)",
-            "None (Raw Surface Points)"
+            "Moderate (recommended)",
+            "Light",
+            "Strong (smooth parkland contours)",
+            "None (the points as found)"
         ])
         self._selected_smoothing_mode_index = 0
 
@@ -214,9 +214,9 @@ class PCToToposolidViewModel(ViewModelBase):
 
         # Status and state
         if self._has_existing_toposolids:
-            self._status_message = "Ready. Found {} existing Toposolid(s).".format(len(self._existing_toposolids))
+            self._status_message = "Ready. {} toposolid(s) in the model.".format(len(self._existing_toposolids))
         else:
-            self._status_message = "Ready. No existing Toposolid found - will generate a new one."
+            self._status_message = "Ready. There is no toposolid in the model yet: a new one is made."
         self._is_busy = False
 
     def _calculate_default_z_offsets(self):
@@ -236,10 +236,10 @@ class PCToToposolidViewModel(ViewModelBase):
     def PointCloudExtentsText(self):
         if self._pc_min_z is not None and self._pc_max_z is not None:
             relief = self._pc_max_z - self._pc_min_z
-            return "Point Cloud Z Range: {:.1f} ft to {:.1f} ft (Total Relief: {:.1f} ft)".format(
+            return "The point cloud runs from {:.1f} ft to {:.1f} ft ({:.1f} ft of relief).".format(
                 self._pc_min_z, self._pc_max_z, relief
             )
-        return "Point Cloud Z Range: Auto-detecting..."
+        return "The point cloud's height range is not known yet."
 
     @property
     def FilterNoise(self):
@@ -357,7 +357,7 @@ class PCToToposolidViewModel(ViewModelBase):
 
     @property
     def ActionButtonText(self):
-        return "Generate New Toposolid" if self._target_mode_index == 0 else "Update Existing Toposolid"
+        return "Create toposolid" if self._target_mode_index == 0 else "Update toposolid"
 
     @property
     def ExistingToposolids(self):
@@ -487,9 +487,9 @@ class PCToToposolidViewModel(ViewModelBase):
     @property
     def DetailAreasSummary(self):
         if not self._detail_areas:
-            return "No detail areas selected"
+            return "No detail areas yet"
         total_area = sum((b[2] - b[0]) * (b[3] - b[1]) for b in self._detail_areas)
-        return "{} area(s) selected - {:,.0f} sq ft".format(len(self._detail_areas), total_area)
+        return "{} area(s), {:,.0f} sq ft".format(len(self._detail_areas), total_area)
 
     def _notify_detail_areas(self):
         self.OnPropertyChanged("DetailAreas")
