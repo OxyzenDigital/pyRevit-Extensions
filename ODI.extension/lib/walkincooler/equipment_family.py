@@ -20,12 +20,10 @@ from Autodesk.Revit.DB import (
     BuiltInCategory,
     BuiltInParameter,
     Category,
-    Color,
     ConnectorElement,
     FilteredElementCollector,
     GroupTypeId,
     Level,
-    Material,
     Options,
     PlanarFace,
     SketchPlane,
@@ -42,6 +40,7 @@ from Autodesk.Revit.DB.Plumbing import PipeSystemType
 
 from walkincooler import camshelving_family as _cf
 from walkincooler.catalog import condensing_unit_type_name, unit_cooler_type_name
+from odishared import famkit as FK  # noqa: F401  (shared family helpers)
 
 UNIT_COOLER_FAMILY = "ODI - Unit Cooler"
 CONDENSING_UNIT_FAMILY = "ODI - Air-Cooled Condensing Unit"
@@ -112,12 +111,8 @@ def _new_doc(app, category):
 
 
 def _material(fdoc, name, rgb):
-    for m in FilteredElementCollector(fdoc).OfClass(Material):
-        if m.Name == name:
-            return m
-    m = fdoc.GetElement(Material.Create(fdoc, name))
-    m.Color = Color(*rgb)
-    return m
+    return FK.material(fdoc, name, rgb)
+
 
 
 def _set_text(fm, bip, value):

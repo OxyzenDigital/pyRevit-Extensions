@@ -27,7 +27,6 @@ from Autodesk.Revit.DB import (
     Family,
     FilteredElementCollector,
     GroupTypeId,
-    IFamilyLoadOptions,
     Level,
     Line,
     Material,
@@ -44,6 +43,9 @@ from Autodesk.Revit.DB import (
     ViewPlan,
     ViewType,
     XYZ,
+)
+from odishared.famkit import (  # noqa: F401  (shared: odishared/famkit.py)
+    OverwriteLoadOptions as _OverwriteLoadOptions, find_template,
 )
 
 FAMILY_NAME = "ODI - Camshelving Premium Stationary"
@@ -90,31 +92,6 @@ def shelf_label_for(code):
         if c == code:
             return label
     return code
-
-
-_templates = {}          # template folder -> path: the folder tree is searched once
-
-
-def find_template(app):
-    root = app.FamilyTemplatePath
-    if not _templates.get(root):
-        _templates[root] = _search_template(root)
-    return _templates[root]
-
-
-def _search_template(root):
-    wanted = ("generic model.rft", "metric generic model.rft")
-    found = {}
-    if root and os.path.isdir(root):
-        for r, _d, files in os.walk(root):
-            for n in files:
-                low = n.lower()
-                if low in wanted and low not in found:
-                    found[low] = os.path.join(r, n)
-    for w in wanted:
-        if w in found:
-            return found[w]
-    return None
 
 
 # -------------------------------------------------------------------------
@@ -378,16 +355,6 @@ def build_family_document(app, template_path=None):
         fdoc.Close(False)
         raise
     return fdoc
-
-
-class _OverwriteLoadOptions(IFamilyLoadOptions):
-    def OnFamilyFound(self, familyInUse, overwriteParameterValues):
-        overwriteParameterValues.Value = True
-        return True
-
-    def OnSharedFamilyFound(self, sharedFamily, familyInUse, source, overwriteParameterValues):
-        overwriteParameterValues.Value = True
-        return True
 
 
 def find_loaded_family(doc):

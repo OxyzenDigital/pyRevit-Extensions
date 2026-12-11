@@ -23,13 +23,9 @@ from Autodesk.Revit.DB import (
     Color,
     CurveArray,
     CurveArrArray,
-    Family,
     FilteredElementCollector,
-    GroupTypeId,
-    IFamilyLoadOptions,
     Level,
     Line,
-    Material,
     Options,
     PlanarFace,
     Plane,
@@ -38,7 +34,6 @@ from Autodesk.Revit.DB import (
     SaveAsOptions,
     SketchPlane,
     Solid,
-    SpecTypeId,
     Transaction,
     TransactionStatus,
     ViewPlan,
@@ -47,6 +42,10 @@ from Autodesk.Revit.DB import (
 )
 
 from adarestroom import catalog as C
+from odishared import famkit as FK  # noqa: F401  (shared family helpers)
+from odishared.famkit import (  # noqa: F401  (shared: odishared/famkit.py)
+    OverwriteLoadOptions as _OverwriteLoadOptions, add_param as _add_param, load_rfa as _load_rfa, remove_backups as _remove_backups, set_extrusion_range as _set_extrusion_range, set_param_value as _set_param_value, find_family, find_template, first_symbol,
+)
 
 IN = 1.0 / 12.0
 
@@ -308,22 +307,6 @@ SPECS = build_specs()               # made before your standards change the cata
 # ---------------------------------------------------------------------------
 # Family document construction
 # ---------------------------------------------------------------------------
-def find_template(app):
-    root = app.FamilyTemplatePath
-    wanted = ("generic model.rft", "metric generic model.rft")
-    found = {}
-    if root and os.path.isdir(root):
-        for r, _d, files in os.walk(root):
-            for n in files:
-                low = n.lower()
-                if low in wanted and low not in found:
-                    found[low] = os.path.join(r, n)
-    for w in wanted:
-        if w in found:
-            return found[w]
-    return None
-
-
 def _plan_view(fdoc):
     views = [v for v in FilteredElementCollector(fdoc).OfClass(ViewPlan) if not v.IsTemplate]
     for v in views:
@@ -355,45 +338,8 @@ def _profile(loop):
 
 def _material(fdoc, key):
     name, rgb, transp = MATS[key]
-    for m in FilteredElementCollector(fdoc).OfClass(Material):
-        if m.Name == name:
-            return m
-    m = fdoc.GetElement(Material.Create(fdoc, name))
-    m.Color = Color(rgb[0], rgb[1], rgb[2])
-    if transp:
-        m.Transparency = transp
-    return m
+    return FK.material(fdoc, name, rgb, transp)
 
-
-def _add_param(fm, name, kind, instance):
-    spec = {
-        "length": SpecTypeId.Length,
-        "number": SpecTypeId.Number,
-        "text": SpecTypeId.String.Text,
-        "yesno": SpecTypeId.Boolean.YesNo,
-    }[kind]
-    group = GroupTypeId.Geometry if kind == "length" else (
-        GroupTypeId.Visibility if kind == "yesno" else GroupTypeId.Data)
-    return fm.AddParameter(name, group, spec, instance)
-
-
-def _set_param_value(fm, p, kind, value):
-    if kind == "length":
-        fm.Set(p, float(value) * IN)
-    elif kind == "number":
-        fm.Set(p, float(value))
-    elif kind == "yesno":
-        fm.Set(p, int(value))
-    else:
-        fm.Set(p, value if value is not None else "")
-
-
-def _set_extrusion_range(ext, z0, z1):
-    pe = ext.get_Parameter(BuiltInParameter.EXTRUSION_END_PARAM)
-    ps = ext.get_Parameter(BuiltInParameter.EXTRUSION_START_PARAM)
-    pe.Set(max(z1, pe.AsDouble(), z0 + 1e-3) + 1.0)
-    ps.Set(z0)
-    pe.Set(z1)
 
 
 def _face_ref(fdoc, elem, normal):
@@ -671,31 +617,6 @@ def build_family_document(app, spec, template_path=None):
 # ---------------------------------------------------------------------------
 # Load / ensure
 # ---------------------------------------------------------------------------
-class _OverwriteLoadOptions(IFamilyLoadOptions):
-    def OnFamilyFound(self, familyInUse, overwriteParameterValues):
-        overwriteParameterValues.Value = True
-        return True
-
-    def OnSharedFamilyFound(self, sharedFamily, familyInUse, source, overwriteParameterValues):
-        overwriteParameterValues.Value = True
-        return True
-
-
-def find_family(doc, name):
-    for f in FilteredElementCollector(doc).OfClass(Family):
-        if f.Name == name:
-            return f
-    return None
-
-
-def first_symbol(doc, family):
-    if family is None:
-        return None
-    for sid in family.GetFamilySymbolIds():
-        return doc.GetElement(sid)
-    return None
-
-
 def family_version(doc, family):
     sym = first_symbol(doc, family)
     p = sym.LookupParameter(VERSION_PARAM) if sym is not None else None
@@ -718,32 +639,6 @@ def _status(doc, family):
     if not is_generated(doc, family):
         return "user"
     return "current" if family_version(doc, family) == FAMILY_VERSION else "stale"
-
-
-def _remove_backups(folder, name):
-    """Delete Revit's 'name.0001.rfa' backup copies left by overwriting a generated family."""
-    import re
-    pat = re.compile(re.escape(name) + r"\.\d{4}\.rfa$", re.I)
-    try:
-        for n in os.listdir(folder):
-            if pat.match(n):
-                try:
-                    os.remove(os.path.join(folder, n))
-                except Exception:
-                    pass
-    except Exception:
-        pass
-
-
-def _load_rfa(doc, rfa):
-    t = Transaction(doc, "Load " + os.path.basename(rfa))
-    t.Start()
-    try:
-        doc.LoadFamily(rfa, _OverwriteLoadOptions())
-        t.Commit()
-    except Exception:
-        if t.GetStatus() == TransactionStatus.Started:
-            t.RollBack()
 
 
 def ensure_family(doc, app, resources_dir, spec, template_path=None):
