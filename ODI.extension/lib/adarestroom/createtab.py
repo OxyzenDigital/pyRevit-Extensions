@@ -16,7 +16,8 @@ from System import Action, TimeSpan
 from System.Threading import Thread, ThreadStart
 from System.Windows import Thickness
 from System.Windows import FontWeights, GridLength, TextWrapping, VerticalAlignment, Visibility
-from System.Windows.Controls import Button, CheckBox, ColumnDefinition, ComboBox, Grid, TextBlock
+from System.Windows.Controls import Button, CheckBox, ColumnDefinition, ComboBox, Grid, RadioButton, StackPanel, \
+    TextBlock, TextBox, WrapPanel
 from System.Windows.Threading import DispatcherTimer
 
 from Autodesk.Revit.DB import (
@@ -48,11 +49,13 @@ from adarestroom import roomscene as RS
 from adarestroom import rules as R
 from adarestroom import prepare as PF
 from adarestroom import sprites as SP
+from adarestroom import settings as SET
 from adarestroom import standards as ST
 from odishared import placing
 from odishared import compass as CP
 from odishared import flow as FL
 from odishared.ui import checks as UC
+from odishared.ui import form as UF
 from odishared.ui import severity as SV
 from odishared.ui import theme as UT
 
@@ -162,6 +165,88 @@ STEP_COMBOS = (("cbStepDoor", STEP_DOOR, "door"), ("cbStepWc", STEP_WC, "wc"), (
 BASIC_ACC = ("mirror", "soap", "towel", "switch", "sign", "gfci", "hook")
 
 
+def build_settings(win, panel):
+    """The settings column from settings.SPEC with odishared.ui.form: category bars and label | value rows. Returns
+    {control name: control}; createtab reads and writes them by these names, as it did the XAML's."""
+    form = UF.Form(win, panel, lambda: None)            # the tab wires every control itself (_wire)
+    ctl = {}
+
+    def text(t, hint=True):
+        tb = TextBlock()
+        tb.Text = t
+        tb.TextWrapping = TextWrapping.Wrap
+        if hint:
+            tb.Style = win.FindResource("Hint")
+        return tb
+
+    def check(name, label, default, tip):
+        cb = CheckBox()
+        cb.Content = text(label, False)
+        cb.IsChecked = bool(default)
+        if tip:
+            cb.ToolTip = tip
+        ctl[name] = cb
+        return cb
+
+    def add(r):
+        k = r[0]
+        if k == "combo":
+            cb = ComboBox()
+            cb.DisplayMemberPath = "Label"
+            ctl[r[1]] = form.row(r[2], cb, r[3])
+        elif k == "text":
+            tb = TextBox()
+            tb.Text = r[3]
+            ctl[r[1]] = form.row(r[2], tb, r[4])
+        elif k == "check":
+            form._border(check(r[1], r[2], r[3], r[4]))
+        elif k == "radio":
+            wp = WrapPanel()
+            for n, t, d, tip in r[2]:
+                rb = RadioButton()
+                rb.GroupName = r[2][0][0]
+                rb.Content = t
+                rb.IsChecked = bool(d)
+                if tip:
+                    rb.ToolTip = tip
+                ctl[n] = rb
+                wp.Children.Add(rb)
+            if r[3]:
+                sp = StackPanel()
+                sp.Children.Add(wp)
+                note = text(u"")
+                ctl[r[3]] = note
+                sp.Children.Add(note)
+                form.row(r[1], sp)
+            else:
+                form.row(r[1], wp)
+        elif k == "info":
+            ctl[r[1]] = form.info(r[1], r[2])
+        elif k == "hint":
+            form._border(text(r[1]))
+        elif k == "panel":
+            sp = StackPanel()
+            sp.Margin = Thickness(8, 2, 6, 2)
+            ctl[r[1]] = sp
+            form.body.Children.Add(sp)
+        elif k == "group":
+            sp = StackPanel()
+            ctl[r[1]] = sp
+            outer, form.body = form.body, sp
+            try:
+                for x in r[2]:
+                    add(x)
+            finally:
+                form.body = outer
+            outer.Children.Add(sp)
+
+    for key, title, open_, rows in SET.SPEC:
+        form.cat(key, title, open_)
+        for r in rows:
+            add(r)
+    return ctl
+
+
 class CreateTab(object):
     """Drives the Create tab of the ADA Restroom window (`app`, a RestroomApp). The controls live in the
     app's XAML; this class fills them, recomputes the layout off the UI thread, draws it and places it."""
@@ -202,12 +287,13 @@ class CreateTab(object):
         except Exception:
             self.units = None
 
-        f = app.FindName
-        self.c = dict((n, f(n)) for n in (
+        built = build_settings(app, app.pnlForm)     # the settings column (settings.py, odishared.ui.form)
+        f = lambda n: built[n] if n in built else app.FindName(n)
+        self.c = dict((n, f(n)) for n in tuple(built) + (
             "rbUnisex", "rbMen", "rbWomen", "tbCorridorW", "tbHingeOff", "txtHingeNote", "cbDoorLeaf", "tbCount", "chkMirror",
             "rbSwingAuto", "rbSwingIn", "rbSwingOut", "txtSwingNote", "rbWcLeft", "rbWcRight",
             "rbLavBeside", "rbLavAuto", "chkUrinal", "txtUrinalHint", "accPanel",
-            "chkTarget", "tbTarget", "chkFitSpace", "tbAlong", "tbDeep", "expModel",
+            "chkTarget", "tbTarget", "chkFitSpace", "tbAlong", "tbDeep",
             "cbWC", "cbWcCl", "cbLav", "cbUrinal", "chkFloorDrain", "chkMirrorPrivacy",
             "cbWallFinish", "cbFloorFinish", "cbCeiling", "cbCeilingH", "cbLight",
             "chkBaseWalls", "cbBaseWall", "cbDoorFamily", "tbPartition", "chkClearances", "chkRefPlanes", "chkRoom",
@@ -224,7 +310,7 @@ class CreateTab(object):
             "btnFit", "btnZoomIn", "btnZoomOut", "txtWallDim", "tbWallDim",
             "btnWallFree", "lbWallItems", "rbPlaceWall", "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom",
             "txtPickRoom", "gridPlaceWall", "tbOffAlong", "tbOffDepth",
-            "expItems", "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtStepDoor", "txtStepWc",
+            "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtStepDoor", "txtStepWc",
             "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest", "btnPlane", "expPlaced", "txtPlaced"))
         c = self.c
         c["cbWC"].ItemsSource = C.WATER_CLOSETS
@@ -591,7 +677,6 @@ class CreateTab(object):
         c, inf = self.c, self.edit
         c["editPanel"].Visibility = Visibility.Visible
         c["btnPlace"].Content = u"Update"
-        self.app.tabCreate.Header = u"  Edit restroom  "
         n = self.edit_alike
         c["chkAllCopies"].Content = u"Update all {0} restrooms built alike".format(n) if n > 1 else \
             u"Update the restrooms built alike (this is the only one)"

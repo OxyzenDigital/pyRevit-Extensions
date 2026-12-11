@@ -536,6 +536,9 @@ def test_button_files():
         n = el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name")
         if n:
             names.add(n)
+    from adarestroom import settings as SET
+    xaml_names = set(names)
+    names |= set(SET.names())                       # the settings column is built in code (ui.form)
     tab = open(os.path.join(LIB_DIR, "adarestroom", "createtab.py"), encoding="utf-8").read()
     used = set(re.findall(r'"((?:rb|cb|tb|chk|txt|lb|cv|btn|exp|pnl|grid|edit|acc|fam)[A-Z][A-Za-z]*)"', tab))
     missing = sorted(n for n in used if n not in names)
@@ -550,9 +553,11 @@ def test_button_files():
               "chkSizeLock", "chkKeepMine", "cvPlan", "btnPlace", "tbCorridorW", "tabs", "tabCheck", "tabCreate",
               "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom", "btnPlane", "pnlChecks", "pnlCkChecks", "txtPickRoom", "btnSelectWhole", "btnReconnect", "lbChanged", "expChanged", "cvCheck", "cbCkSwap", "cbSelFam"):
         check(n in names, "xaml has " + n)
-    check(len(names) == len([1 for el in ET.parse(xaml).iter()
-                             if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name")]),
+    check(len(xaml_names) == len([1 for el in ET.parse(xaml).iter()
+                                  if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name")]),
           "control names are unique")
+    both = sorted(xaml_names & set(SET.names()))
+    check(not both, "no control is both in app.xaml and in the settings list {0}".format(both))
     for btn in ("ADA Restroom.pushbutton", "Restroom Check.pushbutton"):
         src = open(os.path.join(os.path.dirname(BTN_DIR), btn, "script.py"), encoding="utf-8").read()
         ast.parse(src)
@@ -600,6 +605,51 @@ def test_window():
     check("expPlaced" in xaml and "_show_placed(" in src, "the result of Place / Update shows under Placed last")
 
 
+
+def test_settings():
+    """The settings column (settings.SPEC, built with odishared.ui.form) keeps the saved settings' contract: every key
+    createtab saves and loads (COMBO_KEYS, TEXT_KEYS, CHECK_KEYS, the radio groups load_store sets) is one control of
+    the right kind, so a restroom placed before reads back the same."""
+    from adarestroom import settings as SET
+    src = io.open(os.path.join(LIB_DIR, "adarestroom", "createtab.py"), encoding="utf-8").read()
+    tree = ast.parse(src)
+    consts = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
+            try:
+                consts[node.targets[0].id] = ast.literal_eval(node.value)
+            except Exception:
+                pass
+    kinds = SET.names()
+    xaml = io.open(os.path.join(LIB_DIR, "adarestroom", "app.xaml"), encoding="utf-8").read()
+    hidden = set(re.findall(r'x:Name="(\w+)"', xaml))
+    for key in consts["STORE_KEYS"]:
+        check(kinds.get(key) == "combo", "saved setting {0} ({1}) is a combo row".format(key, consts["STORE_KEYS"][key]))
+    for key in consts["TEXT_KEYS"]:
+        check(kinds.get(key) == "text", "saved setting {0} is a text row".format(key))
+    for key in consts["CHECK_KEYS"]:
+        check(kinds.get(key) == "check" or key in hidden, "saved setting {0} is a check row (or kept in app.xaml)".format(key))
+    for key in consts["LENGTH_KEYS"]:
+        check(kinds.get(key) == "text", "length {0} is a text row".format(key))
+    for group in (("rbUnisex", "rbMen", "rbWomen"), ("rbSwingAuto", "rbSwingIn", "rbSwingOut"),
+                  ("rbPlaceRoom", "rbPlaceWall")):
+        check(all(kinds.get(n) == "radio" for n in group), "radio group " + u", ".join(group))
+    defaults = [r for r in SET.rows() if r[0] == "radio"]
+    check(all(sum(1 for x in r[2] if x[2]) == 1 for r in defaults), "each radio group starts with one choice")
+    rows = SET.rows()
+    seen = [r[1] for r in rows if r[0] in ("combo", "text", "check", "info", "panel", "group")]
+    check(len(seen) == len(set(seen)), "every row of the settings list has its own name")
+    for r in rows:
+        if r[0] == "text" and r[1] in consts["LENGTH_KEYS"] and r[3]:
+            from adarestroom import catalog as C
+            check(C.parse_ft_in(r[3]) is not None, "default {0} of {1} reads as a length".format(r[3], r[1]))
+    for key in ("cbWC", "cbWcCl", "cbLav", "cbUrinal", "cbDoorLeaf"):
+        r = [x for x in rows if x[0] == "combo" and x[1] == key][0]
+        check(bool(r[3]) and "ADA" in r[3], "{0} names its ADA section in the tooltip".format(key))
+    check("build_settings(app, app.pnlForm)" in src and "UF.Form(" in src, "createtab builds the column with ui.form")
+    check(u"Edit restroom" not in src, "the tab stays Create while editing")
+
+
 if __name__ == "__main__":
     test_formatting()
     test_geometry()
@@ -622,6 +672,7 @@ if __name__ == "__main__":
     test_standards()
     test_button_files()
     test_window()
+    test_settings()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

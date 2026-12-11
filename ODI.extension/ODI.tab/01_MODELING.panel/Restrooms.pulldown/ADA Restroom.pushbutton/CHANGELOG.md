@@ -30,6 +30,11 @@
   **Placed last** instead of a dialog, and the status bar says how it went; so do Reconnect pipes, Select whole
   restroom, a family swap, and a place that cannot go ahead (no floor plan, no level, a room that cannot be used).
   Dialogs are left only for "Place anyway?" and "Rebuild the drains?".
+- **Settings in the order you decide them**, in label | value rows as in the other tools: Restroom, Size, Door and
+  corridor, Fixtures, Accessories, Walls and finishes, Plumbing, Power and light, Placement in the model, In the
+  model. Every fixture row names its ADA section in its tooltip. The settings are the same and saved the same way:
+  restrooms placed before read back as they were.
+- The tab stays **Create** while a placed restroom is being edited; the headline says "Edit:" and the button Update.
 
 ## 1.4.0 — 2026-12-07
 
