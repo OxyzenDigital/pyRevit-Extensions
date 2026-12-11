@@ -115,12 +115,12 @@ def dimension_missing(doc, view, disc, data):
     z = IO.view_z(view)
     items = {}
     for x in data["results"]:
-        e = doc.GetElement(IO.to_id(x.item.id))
+        e = IO.element(doc, x.item.id)
         if e is not None:
             items[x.item.id] = e
     edge_insts = [items[x.item.id] for x in data["results"]
                   if x.missing and x.item.measure == "edge" and x.item.id in items and
-                  isinstance(items[x.item.id], IO.FamilyInstance)]
+                  isinstance(IO.real(items[x.item.id]), IO.FamilyInstance)]
     eitems, erefs, _notes = IO.read_edge_items(doc, view, edge_insts, fams, grid_by_id, z) if edge_insts         else ({}, {}, [])
     dims, none = CV.suggest(data["results"], fams, rule, view.Scale, R.paper_to_model, rs.min_gap_in, eitems)
     dims = PL.drop_existing(dims, IO.existing_dims(doc, view), R.paper_to_model(0.25, view.Scale))
@@ -148,14 +148,14 @@ def _dimension_missing_frame(doc, view, rs, data):
     dims = PL.drop_existing(dims, IO.existing_dims(doc, view), R.paper_to_model(0.25, view.Scale))
     datum_el = {}
     for g in datums:
-        e = doc.GetElement(IO.to_id(g.id))
+        e = IO.element(doc, g.id)
         if e is not None:
             datum_el[g.id] = e
     items = {}
     for d in dims:
         for r in d.refs:
             if r[0] == "item" and r[1] not in items:
-                items[r[1]] = doc.GetElement(IO.to_id(r[1]))
+                items[r[1]] = IO.element(doc, r[1])
     dim_type = IO.find_dim_type(doc, rs.dim_type)
     made, failed, created = 0, [], []
     for d in dims:
@@ -281,7 +281,7 @@ def elevation_strings(doc, view, disc, data=None, write=False, skip=()):
     for x in data["results"]:
         if x.status == "covered":
             continue
-        e = doc.GetElement(IO.to_id(x.item.id))
+        e = IO.element(doc, x.item.id)
         if e is None:
             continue
         ed = IO.bbox_edges(e, frame, [(1.0, 0.0), (0.0, 1.0)])
@@ -309,7 +309,7 @@ def elevation_strings(doc, view, disc, data=None, write=False, skip=()):
         return dims, lines
     datum_el = {}
     for g in data["datums"]:
-        e = doc.GetElement(IO.to_id(g.id))
+        e = IO.element(doc, g.id)
         if e is not None:
             datum_el[g.id] = e
     dim_type = IO.find_dim_type(doc, rs.dim_type)
@@ -400,7 +400,7 @@ def elevation_snapshot(doc, view, disc, data, planned):
                       "exterior": False, "structural": False, "type": IO._type_name(w.WallType)})
     marks, cov = [], []
     for x in data["results"]:
-        e = doc.GetElement(IO.to_id(x.item.id))
+        e = IO.element(doc, x.item.id)
         b = IO.box2d(fr, e.get_BoundingBox(view)) if e is not None else None
         if b is None:
             continue

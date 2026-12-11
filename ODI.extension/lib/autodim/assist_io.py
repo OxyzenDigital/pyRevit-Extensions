@@ -72,7 +72,7 @@ def _wall_records(doc, pwalls):
         ph = getattr(w, "phase", "new")
         if ph == "demolished":
             continue                            # gone in this phase
-        e = doc.GetElement(IO.to_id(w.id))
+        e = IO.element(doc, w.id)
         tname = e.WallType.get_Parameter(BuiltInParameter.ALL_MODEL_TYPE_NAME).AsString() if e else u""
         out.append({"id": w.id, "poly": S.wall_poly(w), "exterior": w.exterior, "structural": w.structural,
                     "datum": w.datum, "type": tname or u"Wall", "phase": ph})
@@ -168,12 +168,13 @@ def _existing(doc, view):
 
 
 def _point_of(doc, i):
-    e = doc.GetElement(IO.to_id(i))
+    e = IO.element(doc, i)
     if e is None:
         return None
     loc = e.Location
     if isinstance(loc, LocationPoint):
-        return (loc.Point.X, loc.Point.Y)
+        p = e.point(loc.Point) if IO.is_linked(e) else loc.Point
+        return (p.X, p.Y)
     bb = e.get_BoundingBox(None)
     if bb is None:
         return None

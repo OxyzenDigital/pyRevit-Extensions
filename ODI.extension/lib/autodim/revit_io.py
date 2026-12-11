@@ -164,6 +164,19 @@ def element(doc, i):
     return _LINKED.get(i) or doc.GetElement(to_id(i))
 
 
+def ref_id(r):
+    """The id a dimension's reference measures: the host element's, or for a link reference the linked
+    element's synthetic id (the same id read_* gives it), so coverage matches both."""
+    try:
+        le = r.LinkedElementId
+        if le is not None and eid(le) > 0:
+            k = _LINK_K.setdefault(eid(r.ElementId), len(_LINK_K))
+            return (k + 1) * LINK_BASE + eid(le)
+    except Exception:
+        pass
+    return eid(r.ElementId)
+
+
 def view_links(doc, view):
     """The loaded Revit links the view shows: [RevitLinkInstance]."""
     from Autodesk.Revit.DB import RevitLinkInstance
@@ -405,7 +418,7 @@ def existing_dims(doc, view):
             continue
         if crv is None or refs is None or not isinstance(crv, Line):
             continue
-        ids = frozenset(eid(r.ElementId) for r in refs)
+        ids = frozenset(ref_id(r) for r in refs)
         o, v = crv.Origin, crv.Direction
         out.append((ids, to2d(frame, o), to2d(frame, o.Add(v))))
     return out
@@ -430,7 +443,7 @@ def given_dims(doc, view):
             continue
         v = crv.Direction
         vv = (v.X, v.Y)
-        ids = [eid(r.ElementId) for r in refs]
+        ids = [ref_id(r) for r in refs]
         for k in ids:
             out.append((k, vv))
         segs = list(d.Segments) if d.NumberOfSegments > 1 else [d]
@@ -440,12 +453,16 @@ def given_dims(doc, view):
         if not typ and not reps:
             continue
         if insts is None:
-            insts = [e for e in FilteredElementCollector(doc, view.Id).OfClass(FamilyInstance)]
-        els = [doc.GetElement(r.ElementId) for r in refs]
+            insts = ([e for e in FilteredElementCollector(doc, view.Id).OfClass(FamilyInstance)] +
+                     linked_in_view(doc, view, FamilyInstance))
+        els = [e for e in (element(doc, i) for i in ids) if e is not None]
+
+        def sym(e):                                 # a type id, kept apart per model (ids repeat across links)
+            return (getattr(e, "k", None), eid(e.Symbol.Id))
         if typ:
-            syms = set(eid(e.Symbol.Id) for e in els if isinstance(e, FamilyInstance))
+            syms = set(sym(e) for e in els if isinstance(real(e), FamilyInstance))
             for e in insts:
-                if eid(e.Symbol.Id) in syms:
+                if sym(e) in syms:
                     out.append((eid(e.Id), vv))
         if reps:
             o = crv.Origin
@@ -463,6 +480,8 @@ def given_dims(doc, view):
                 lp = getattr(e.Location, "Point", None)
                 if lp is None:
                     continue
+                if is_linked(e):
+                    lp = e.point(lp)
                 q = lp - o
                 t = q.DotProduct(v)
                 perp = (q - v.Multiply(t))
@@ -2050,7 +2069,32 @@ def read_datums(doc, view, frame):
             if abs(a[0] - b[0]) + abs(a[1] - b[1]) < 1e-6:
                 continue
             out.append(PL.GridLine(eid(g.Id), a, b, name=g.Name))
+    for g in linked_grids(doc, view):
+        ln = _linked_datum(g, view, frame)
+        if ln is None or any(_same_line(ln[0], ln[1], h.p0, h.p1) for h in out):
+            continue
+        out.append(PL.GridLine(eid(g.Id), ln[0], ln[1], name=g.Name))
     return out
+
+
+def _linked_datum(g, view, frame):
+    """A linked grid as a line in the view's frame: its plan line in plans; in an elevation or section the vertical
+    line where its plane cuts the view's plane (None when it runs along the view)."""
+    c = g.curve()
+    if not isinstance(c, Line):
+        return None
+    p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
+    if frame is None:
+        return (p0.X, p0.Y), (p1.X, p1.Y)
+    o, rt = view.Origin, view.RightDirection
+    d = (p1.X - p0.X, p1.Y - p0.Y)
+    den = rt.X * d[1] - rt.Y * d[0]
+    if abs(den) < 1e-6 * (abs(d[0]) + abs(d[1]) or 1.0):
+        return None
+    t = ((p0.X - o.X) * d[1] - (p0.Y - o.Y) * d[0]) / den      # along the view's right direction
+    x, y = o.X + rt.X * t, o.Y + rt.Y * t
+    a, b = to2d(frame, XYZ(x, y, o.Z - 100.0)), to2d(frame, XYZ(x, y, o.Z + 100.0))
+    return a, b
 
 
 def _names(inst):
@@ -2100,13 +2144,13 @@ def read_required(doc, view, reqs, R, key_param=None, family_key_param=None):
         if r.kind == "wall":
             if frame is not None:
                 continue
-            for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+            for w in list(FilteredElementCollector(doc, view.Id).OfClass(Wall)) + linked_in_view(doc, view, Wall):
                 i = eid(w.Id)
                 if i in taken or w.WallType.Kind != WallKind.Basic or w.WallType.Function == WallFunction.Exterior:
                     continue
                 if not is_new(w, view):
                     continue
-                c = getattr(w.Location, "Curve", None)
+                c = w.curve() if is_linked(w) else getattr(w.Location, "Curve", None)
                 if not isinstance(c, Line):
                     continue
                 m = c.Evaluate(0.5, True)
@@ -2118,8 +2162,9 @@ def read_required(doc, view, reqs, R, key_param=None, family_key_param=None):
             bic = getattr(BuiltInCategory, cat, None)
             if bic is None:
                 continue
-            col = (FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()
-                   .OfClass(FamilyInstance))
+            col = (list(FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()
+                        .OfClass(FamilyInstance)) + (linked_in_view(doc, view, FamilyInstance, bic)
+                                                     if frame is None else []))
             for inst in col:
                 i = eid(inst.Id)
                 if i in taken or not is_new(inst, view):
@@ -2130,10 +2175,10 @@ def read_required(doc, view, reqs, R, key_param=None, family_key_param=None):
                     host = inst.Host
                     if not isinstance(host, Wall) or host.WallType.Function != WallFunction.Exterior:
                         continue
-                    hc = getattr(host.Location, "Curve", None)
+                    hc = host.curve() if is_linked(host) else getattr(host.Location, "Curve", None)
                     if not isinstance(hc, Line) or not isinstance(inst.Location, LocationPoint):
                         continue
-                    p = inst.Location.Point
+                    p = inst.point(inst.Location.Point) if is_linked(inst) else inst.Location.Point
                     taken.add(i)
                     out.append(CV.CItem(i, r.key, (p.X, p.Y), [(hc.Direction.X, hc.Direction.Y)],
                                         _label(inst, r.label), "edge"))
@@ -2144,6 +2189,8 @@ def read_required(doc, view, reqs, R, key_param=None, family_key_param=None):
                 name = _names(inst)
                 if disc is None and cat in R.SHARED_CATEGORIES:
                     taken.add(i)
+                    if is_linked(inst):
+                        continue                # its discipline is set in its own model, not from here
                     fam = inst.Symbol.Family
                     unsure.append(Unsure(i, _label(inst, r.label), cat, fam.Id, fam.Name,
                                          R.guess_discipline(cat, name)[0], fam.IsInPlace))
@@ -2178,7 +2225,7 @@ def dim_records(doc, view, name=None, rect=None, purpose=None):
         u = dir2d(frame, crv.Direction)
         if abs(u[0]) + abs(u[1]) < 1e-6:
             continue
-        out.append(CV.DimRec([eid(r.ElementId) for r in refs], u, name, rect, eid(view.Id), eid(d.Id), purpose))
+        out.append(CV.DimRec([ref_id(r) for r in refs], u, name, rect, eid(view.Id), eid(d.Id), purpose))
     return out
 
 

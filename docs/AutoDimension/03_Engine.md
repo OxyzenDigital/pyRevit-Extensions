@@ -721,6 +721,12 @@ link the view shows are dimensioned like the host's own. A hidden or unloaded li
   dimension. Wall core faces are `{UniqueId}:-9999:{idx}` read in the link, then made a link reference.
 - **Phases.** A linked element is judged in the link's phase with the view's phase name (Revit's default phase
   mapping). With no such phase, it counts as new.
+- **Coverage and Dimension Check.** Linked items a requirement row asks for (partitions, exterior openings,
+  columns, footings, fixtures...) are required like the host's own, in plans. A dimension's link reference counts
+  for the linked element it measures (`revit_io.ref_id`: the same synthetic id), in this view, in other views
+  and for "already dimensioned" (TYP. and n @ spacing notes included). Linked grids are datums, in plans and, as
+  the vertical line where their plane cuts the view, in elevations and sections. A linked element of a shared
+  category with no discipline is left out, not listed as unsure: its discipline is set in its own model.
 - **Not from links:** curtain walls (their mullions and grids), casework, tile floors, panels and hand-picked
   strings. Linked grid ends are not moved to make room for strings; they belong to the link.
 
@@ -732,3 +738,7 @@ Blank project with Snowdon Towers Structural linked (Structural rules): 15 linke
 overalls, 2 off-grid column strings, all on linked references. With Snowdon Towers Architectural (Architectural
 rules): 191 linked walls, 28 openings, 88 strings, none failed. Core faces found for every wall type except the
 soffit beam wraps.
+
+Coverage, the same projects: Structural, 15 linked datums; the linked column not located before, located both
+ways after. Architectural, 133 linked partitions and exterior openings: none located before, 110 after the 88
+strings. A new elevation reads the linked grids as datums (9 of 11, 18 of 18).
