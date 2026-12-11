@@ -1313,5 +1313,36 @@ rd_ = PLW.casework_dims(row_ + [top_], [cwl, cwa, cwb], "k")
 check(len(rd_) == 2 and all(r[1] == "top" for d in rd_ for r in d.refs if r[0] == "cedge"),
       "a free-standing row of cabinets under one countertop: one unit, two strings, measured to its outer edges")
 
+# Finish plans: tile set-out and floor finish edges (planner.tile_dims)
+tw_s = _pw("tw_s", (0.0, 0.0), (20.0, 0.0), 0.5)            # +y face at 0.25
+tw_w = _pw("tw_w", (0.0, 0.0), (0.0, 12.0), 0.5)            # +x face at 0.25
+tw_e = _pw("tw_e", (20.0, 0.0), (20.0, 12.0), 0.5)          # -x face at 19.75
+X_, Y_ = (1.0, 0.0), (0.0, 1.0)
+fl_ = PLW.TileFloor("f1", [(X_, 10.0, 0.5, 1, 1), (Y_, 6.1, 0.5, -1, 0)],
+                    [(X_, 0.25, "e0", 0.25, 12.0), (X_, 19.75, "e1", 0.25, 12.0),
+                     (Y_, 0.25, "e2", 0.25, 19.75), (Y_, 12.0, "e3", 0.25, 19.75)])
+td_ = PLW.tile_dims([fl_], [tw_s, tw_w, tw_e], "k")
+tx = [d for d in td_ if any(r[0] == "tile" and r[4] == X_ for r in d.refs)]
+ty = [d for d in td_ if any(r[0] == "tile" and r[4] == Y_ for r in d.refs)]
+check(len(tx) == 1 and tx[0].refs[0][:2] == ("wall", "tw_w") and abs(tx[0].refs[1][3] - 0.5) < 1e-9
+      and tx[0].refs[1][2] == fl_.line_index(fl_.grids[0], -19),
+      "tile grid across x: from the wall face to the first full joint off it (0.25 -> 0.5)")
+check(len(ty) == 1 and ty[0].refs[0][:2] == ("wall", "tw_s") and abs(ty[0].refs[1][3] - 0.6) < 1e-9,
+      "tile grid across y: from the wall face to the first joint (0.25 -> 0.6)")
+check(fl_.line_index(fl_.grids[0], 0) == 1 and fl_.line_index(fl_.grids[0], 1) == 5
+      and fl_.line_index(fl_.grids[0], -1) == 7 and fl_.line_index(fl_.grids[1], 1) == 6,
+      "pattern reference index: origin line, then 2|i| or 2|i|+1 by the step's sign")
+fe_ = [d for d in td_ if any(r[0] == "fedge" for r in d.refs)]
+check(len(fe_) == 1 and fe_[0].refs[0][1] == "tw_s" and fe_[0].refs[1] == ("fedge", "f1", "e3"),
+      "a floor edge not under a wall (a transition): located from the nearest wall face")
+
+fl2_ = PLW.TileFloor("f2", [], [(Y_, 12.0, "g0", 0.25, 19.75), (Y_, 19.0, "g1", 0.25, 19.75),
+                                (X_, 19.65, "g2", 12.0, 19.0)])          # meets f1 at y = 12; 1" short of tw_e
+td2_ = PLW.tile_dims([fl_, fl2_], [tw_s, tw_w, tw_e], "k")
+check(sum(1 for d in td2_ for r in d.refs if r[0] == "fedge" and abs(d.a[1] - d.b[1]) > 1e-9 and
+          abs(max(d.a[1], d.b[1]) - 12.0) < 1e-6) == 1
+      and not any(r == ("fedge", "f2", "g2") for d in td2_ for r in d.refs),
+      "two floors meeting: one string; an edge an inch short of a wall is at the wall")
+
 print("{0} failure(s)".format(len(FAILS)))
 sys.exit(1 if FAILS else 0)

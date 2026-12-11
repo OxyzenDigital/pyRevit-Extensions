@@ -1128,6 +1128,115 @@ def casework_dims(items, walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1
     return dims
 
 
+class TileFloor(object):
+    """A floor finish with a model (tile) pattern, for tile_dims. grids: [(u, p0, s, a, g)] - pattern lines across
+    u (unit vector): the origin line at p0 along u, spacing s; line i steps from it (i * s along u) is pattern
+    reference index k = 2 * j + g, j = 0 for i = 0, else 2|i| when the step's sign is a, 2|i| + 1 when not.
+    edges: [(u, pos, key, lo, hi)] its edge faces across u (normal along u) at pos, spanning lo..hi along
+    canon(normal(u)); key names the face's reference. span: {u: (lo, hi)} per grid / edge axis."""
+
+    def __init__(self, fid, grids, edges, name=u""):
+        self.id = fid
+        self.grids = grids
+        self.edges = edges
+        self.name = name
+
+    def extent(self, u):
+        vals = [e[1] for e in self.edges if parallel(e[0], u, 1e-3)]
+        return (min(vals), max(vals)) if vals else None
+
+    def line_index(self, grid, i):
+        _u, _p0, _s, a, g = grid
+        if i == 0:
+            return g
+        j = 2 * abs(i) if (1 if i > 0 else -1) == a else 2 * abs(i) + 1
+        return 2 * j + g
+
+
+def _wall_faces_across(walls, u, n_lo, n_hi, tol):
+    """Faces of walls running along normal(u) overlapping n_lo..n_hi: [(pos along u, ref, +1 / -1 = facing)] and
+    the walls' bodies [(lo, hi) along u]."""
+    faces, bodies = [], []
+    n = canon(normal(u))
+    for o in walls:
+        if o.phase == "demolished" or getattr(o, "curtain", False) or not parallel(o.dir, n, 1e-3):
+            continue
+        lo, hi = o.span(n)
+        if hi < n_lo + tol or lo > n_hi - tol:
+            continue
+        lo_name, lo_pos = o.facing(u, -1, "finish")
+        hi_name, hi_pos = o.facing(u, 1, "finish")
+        faces.append((lo_pos, ("wall", o.id, lo_name), -1))
+        faces.append((hi_pos, ("wall", o.id, hi_name), 1))
+        bodies.append((min(lo_pos, hi_pos), max(lo_pos, hi_pos)))
+    return faces, bodies
+
+
+def tile_dims(floors, walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0, min_seg_ft=1.0 / 24.0,
+              at_wall_ft=0.25):
+    """Finish plans: tile floors set out from the walls (lean). Per floor and pattern direction, one string from
+    the wall face at the floor's edge to the first full joint off it (where the tile grid falls: the cut at the
+    wall); per floor edge that is not under a wall (a transition to another finish), one string from the nearest
+    wall face across to it (an edge within at_wall_ft of a wall is at the wall). Returns dims; refs ("tile", floor id, pattern index) and ("fedge", floor id, key)."""
+    dims, seen = [], []
+
+    def inside(line, n):
+        if bounds is None:
+            return True
+        lo_n, hi_n = _t_range(bounds, n)
+        return lo_n < line < hi_n
+
+    for f in floors:
+        for grid in f.grids:
+            u, p0, s, a, g = grid
+            n = canon(normal(u))
+            ext, ext_n = f.extent(u), f.extent(n)
+            if ext is None or ext_n is None or s <= 1.0 / 96.0:
+                continue
+            faces, _bodies = _wall_faces_across(walls, u, ext_n[0], ext_n[1], tol)
+            best = None             # the wall face at the floor's edge, looking into the floor
+            for pos, ref, facing in faces:
+                if facing > 0 and abs(pos - ext[0]) <= 0.75 and (best is None or abs(pos - ext[0]) < best[0]):
+                    best = (abs(pos - ext[0]), pos, ref, 1)
+                if facing < 0 and abs(pos - ext[1]) <= 0.75 and (best is None or abs(pos - ext[1]) < best[0]):
+                    best = (abs(pos - ext[1]), pos, ref, -1)
+            if best is None:
+                continue
+            _d, w, wref, into = best
+            if into > 0:
+                i = int(math.ceil((w + min_seg_ft - p0) / s))
+            else:
+                i = int(math.floor((w - min_seg_ft - p0) / s))
+            p = p0 + i * s
+            if not (ext[0] - tol <= p <= ext[1] + tol):
+                continue
+            line = ext_n[0] + min(2.0 * off_ft, (ext_n[1] - ext_n[0]) / 2.0)
+            if not inside(line, n):
+                continue
+            row = sorted([(w, wref), (p, ("tile", f.id, f.line_index(grid, i), p, (u[0], u[1])))], key=lambda r: r[0])
+            dims.append(Dim(rule_key, [r[1] for r in row], at(row[0][0], u, line, n), at(row[1][0], u, line, n)))
+        # edges not under a wall: transitions (one string where two floors meet)
+        for u, pos, key, lo, hi in f.edges:
+            n = canon(normal(u))
+            faces, bodies = _wall_faces_across(walls, u, lo, hi, tol)
+            if any(b0 - at_wall_ft <= pos <= b1 + at_wall_ft for b0, b1 in bodies):
+                continue                    # under a wall or at its face
+            if any(parallel(su, u, 1e-3) and abs(sp - pos) < min_seg_ft and slo < hi - tol and lo < shi - tol
+                   for su, sp, slo, shi in seen):
+                continue
+            seen.append((u, pos, lo, hi))
+            near = None
+            for fpos, ref, _facing in faces:
+                if near is None or abs(fpos - pos) < abs(near[0] - pos):
+                    near = (fpos, ref)
+            if near is None or abs(near[0] - pos) < min_seg_ft:
+                continue
+            line = (lo + hi) / 2.0
+            row = sorted([near, (pos, ("fedge", f.id, key))], key=lambda r: r[0])
+            dims.append(Dim(rule_key, [r[1] for r in row], at(row[0][0], u, line, n), at(row[1][0], u, line, n)))
+    return dims
+
+
 class RoomInfo(object):
     """A room for CLEAR dimensions: id, a point inside it, its boundary segments [(wall id, p0, p1)]."""
 

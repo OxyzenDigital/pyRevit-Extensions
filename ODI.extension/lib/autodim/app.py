@@ -199,6 +199,14 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
             item_by_id.update(case_by_id)
             inner_dims += PL.casework_dims(cases, pwalls, in_rules[0].key, bounds, rs.tol_ft,
                                            p2m(rs.first_string_in, scale))
+    if vp == R.FINISH and picked:
+        # finish plans: tile floors set out from the walls, and floor finish edges that are not under a wall
+        if not pwalls:
+            pwalls, wall_refs, notes = IO.read_walls(doc, view, z, R.WALL_DATUM_PARAM)
+            rep["notes"] += notes
+        tfloors = IO.read_tile_floors(doc, view, wall_refs)
+        inner_dims += PL.tile_dims(tfloors, pwalls, (in_rules or picked)[0].key, bounds, rs.tol_ft,
+                                   p2m(rs.first_string_in, scale))
     items_by_rule = {}
     for r in picked:
         if theme and r.kind == "to_grid":

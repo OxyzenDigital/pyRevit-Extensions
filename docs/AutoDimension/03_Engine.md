@@ -683,3 +683,24 @@ With a partition or callout rule on (and the locate-everything engine off), case
 
 Blank project: cabinet 2'-6" with 1'-6 1/2" to each wall across, depth 2'-0". Level 01 preview: 25 pieces in 4
 units, 8 strings.
+
+## 20. Finish plans: tile set-out and floor finish edges (`planner.tile_dims`)
+
+On a finish plan (view name with FINISH), floors whose top layer material has a model (tile) pattern are set out:
+
+- **Tile grid.** Per floor and pattern direction, one string from the wall face at the floor's edge to the first
+  full joint off it: where the grid falls, i.e. the cut at the wall. The tile size is in the pattern; lean, so no
+  more joints are dimensioned.
+- **Floor finish edges.** An edge that is not under a wall (more than 3" off any wall face across it) is a
+  transition to another finish: one string from the nearest wall face across to it. Where two floors meet,
+  one string.
+- **References.** A pattern line is the floor's top face reference + `"/k"` (stable representation). Line k of
+  grid g: k = 2j + g, j = 0 the pattern's origin line, j = 2m and 2m + 1 the lines m steps either side (which
+  side is which depends on the grid). `revit_io.read_tile_floors` finds where the origin line falls and the
+  step by measuring k = g and k = 4 + g from a floor edge with throw-away dimensions (rolled back); a grid
+  parallel to the measuring line reads -1 and is skipped. Floor edges are the slab's vertical faces.
+
+Blank project (12" x 24" pattern, room 20' x 12', floor ending mid-room): wall to first 12" joint 9 1/2", wall to
+first 24" joint 1'-10 3/4", floor edge 7'-9 1/2" from the far wall - all real dimensions. Level 01 finish plan
+preview (edges only - measuring the pattern needs throw-away dimensions, not made in the project): 6 tile
+floors, 6 edge strings.

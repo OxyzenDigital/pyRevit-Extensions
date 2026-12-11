@@ -684,6 +684,11 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
             # an opening edge: the family plane at the opening's edge (a door's Left / Right planes are often
             # the outside of its frame), else its Left / Right plane
             ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame) or _reference(r[:3], grids, items, walls)
+        elif r[0] == "tile":
+            # a tile pattern line: the floor's top face + "/k"
+            ref = Reference.ParseFromStableRepresentation(doc, (walls or {})[(r[1], "top")] + "/" + str(r[2]))
+        elif r[0] == "fedge":
+            ref = (walls or {}).get((r[1], r[2]))
         elif r[0] == "cedge":
             # a casework edge: the family plane there (Left / Right / Front / Back), else the face there, else
             # the family's own Left / Right plane
@@ -1314,6 +1319,116 @@ def read_casework(doc, view):
             continue
         out.append(PL.CaseItem(it.id, it.bx, it.by, {"x": sx, "y": sy}))
     return out, by_id
+
+
+def _tile_pattern(doc, floor):
+    """The model (tile) pattern on a floor's top layer, or None."""
+    from Autodesk.Revit.DB import FillPatternTarget
+    try:
+        cs = floor.FloorType.GetCompoundStructure()
+        lay = cs.GetLayers()
+        mat = doc.GetElement(lay[0].MaterialId) if lay.Count else None
+    except Exception:
+        return None
+    if mat is None:
+        return None
+    for pid in (mat.SurfaceForegroundPatternId, getattr(mat, "SurfaceBackgroundPatternId", None)):
+        fpe = doc.GetElement(pid) if pid is not None else None
+        if fpe is not None and fpe.GetFillPattern().Target == FillPatternTarget.Model and                 not fpe.GetFillPattern().IsSolidFill:
+            return fpe.GetFillPattern()
+    return None
+
+
+def read_tile_floors(doc, view, refs):
+    """Floors in the view with a model (tile) pattern -> [planner.TileFloor]. Its pattern lines are referenced as
+    the top face's stable representation + "/k"; where line k falls is measured with throw-away dimensions from
+    a floor edge (inside a sub-transaction: call it in a transaction). refs gets (floor id, "top") -> the top face's
+    stable representation and (floor id, "eN") -> its edge faces' References."""
+    from Autodesk.Revit.DB import Floor, Options, Solid
+    out = []
+    z = view_z(view)
+    for fl in FilteredElementCollector(doc, view.Id).OfClass(Floor):
+        if not is_new(fl, view) or _tile_pattern(doc, fl) is None:
+            continue
+        opt = Options()
+        opt.ComputeReferences = True
+        opt.View = view
+        top, sides = None, []
+        try:
+            geo = fl.get_Geometry(opt)
+        except Exception:
+            continue
+        for o in geo or []:
+            if not isinstance(o, Solid):
+                continue
+            for f in o.Faces:
+                if not isinstance(f, PlanarFace) or f.Reference is None:
+                    continue
+                nz = f.FaceNormal.Z
+                if nz > 0.999 and (top is None or f.Origin.Z > top.Origin.Z):
+                    top = f
+                elif abs(nz) < 1e-3:
+                    sides.append(f)
+        if top is None or not sides:
+            continue
+        fid = eid(fl.Id)
+        stable = top.Reference.ConvertToStableRepresentation(doc)
+        refs[(fid, "top")] = stable
+        edges, axes = [], []
+        for i, f in enumerate(sides):
+            u = PL.canon((f.FaceNormal.X, f.FaceNormal.Y))
+            n = PL.canon(PL.normal(u))
+            pts = []
+            for loop in f.EdgeLoops:
+                for e in loop:
+                    for q in e.Tessellate():
+                        pts.append(q)
+            if not pts:
+                continue
+            ns = [q.X * n[0] + q.Y * n[1] for q in pts]
+            key = "e{0}".format(i)
+            refs[(fid, key)] = f.Reference
+            edges.append((u, f.Origin.X * u[0] + f.Origin.Y * u[1], key, min(ns), max(ns), f.Reference))
+            if not any(PL.parallel(u, a, 1e-3) for a in axes):
+                axes.append(u)
+        cx = sum((e[3] + e[4]) / 2.0 for e in edges) / len(edges)
+        grids = []
+        st = SubTransaction(doc)
+        st.Start()
+        try:
+            for u in axes:
+                n = PL.canon(PL.normal(u))
+                lo_edges = [e for e in edges if PL.parallel(e[0], u, 1e-3)]
+                lo = min(lo_edges, key=lambda e: e[1])
+                hi = max(lo_edges, key=lambda e: e[1])
+                mid_n = [e for e in edges if PL.parallel(e[0], n, 1e-3)]
+                cn = (min(e[1] for e in mid_n) + max(e[1] for e in mid_n)) / 2.0 if mid_n else cx
+                c = (u[0] * (lo[1] + hi[1]) / 2.0 + n[0] * cn, u[1] * (lo[1] + hi[1]) / 2.0 + n[1] * cn)
+                reach = (hi[1] - lo[1]) / 2.0 + 2.0
+
+                def where(k):
+                    try:
+                        r = Reference.ParseFromStableRepresentation(doc, stable + "/" + str(k))
+                        v = _measure(doc, view, lo[5], r, u, c, z, reach)
+                    except Exception:
+                        return None
+                    if v is None or v <= 1e-6:
+                        return None
+                    return lo[1] + v
+                for g in (0, 1):
+                    p0 = where(g)
+                    if p0 is None:
+                        continue
+                    p2 = where(4 + g)
+                    if p2 is None or abs(p2 - p0) < 1.0 / 96.0:
+                        continue
+                    grids.append((u, p0, abs(p2 - p0), 1 if p2 > p0 else -1, g))
+                    break
+        finally:
+            st.RollBack()
+        out.append(PL.TileFloor(fid, grids, [e[:5] for e in edges],
+                                fl.FloorType.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString() or u""))
+    return out
 
 
 def read_curtain_walls(doc, view, refs=None):
