@@ -243,8 +243,8 @@ station is also opened by starting the tool with any part of it selected, or wit
 takes the station's elements out and builds it again as it is in the window: on the same line and level, with the
 same unit ID and name, as one undo step (`builder.update`). When the length changes, the corner of an L stays where
 it is; a straight run keeps the customer's left end. What was changed by hand on the station's parts in Revit (a
-machine moved, a type swapped, a tag, a circuit put on another panel) is not kept; Numbers > Placed last lists what
-had been moved or taken out. **New station** leaves the placed one alone and keeps the design for another line.
+machine moved, a type swapped, a tag, a circuit put on another panel) is not kept: before anything changes, Update lists what was moved or taken out by hand and asks; Numbers >
+Placed last keeps the list. **New station** leaves the placed one alone and keeps the design for another line.
 
 **Check.** The Check tab lists the coffee stations placed in the model. The one picked is shown as it was placed,
 with every rule run on it, and two checks more (group Model): everything placed is still there, and everything

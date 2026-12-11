@@ -815,10 +815,16 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         st, checks = self.st, self.checks
         self._save()
         bad = [c for c in checks if S.of(c) == S.FAIL]
-        if bad and not forms.alert(u"{0} to fix:\n\n{1}\n\nUpdate it anyway?".format(
-                len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
-            return u"Not updated."
         hand = [c for c in REC.compare(old["rec"], L.plan(REC.config(old["rec"])), old["now"]) if not c.ok]
+        ask = []
+        if hand:                                          # what Update will not keep, before anything changes
+            ask.append(u"Changed by hand in Revit since it was placed. Update builds the station again as it is "
+                       u"in the window, so this is not kept:\n\n" + u"\n".join(
+                           c.text.split(u". Update")[0] for c in hand))
+        if bad:
+            ask.append(u"{0} to fix:\n\n{1}".format(len(bad), u"\n".join(c.text for c in bad[:6])))
+        if ask and not forms.alert(u"\n\n".join(ask) + u"\n\nUpdate it?", yes=True, no=True):
+            return u"Not updated."
         with forms.ProgressBar(title=u"Coffee station families ({value} of {max_value})") as pb:
             fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, st,
                                              lambda i, n, name: pb.update_progress(i + 1, n))
