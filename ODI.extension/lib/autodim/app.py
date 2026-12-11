@@ -186,13 +186,19 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
     if in_rules and not any(r.structural_only for r in in_rules):
         # wall end conditions: where a wall stops short (a stub, a finish wall at an opening) and the edges of the
         # openings in it (doors, windows, curtain wall doors and panels), located along its run
-        cws = IO.read_curtain_walls(doc, view)
+        cws = IO.read_curtain_walls(doc, view, wall_refs)
         wops, wop_by_id = IO.read_wall_openings(doc, view)
+        wops = [op for op in wops if not op.curtain]     # curtain wall doors: the total opening, grid to grid
         if theme:
-            wops = [op for op in wops if op.curtain]     # the engine locates the doors and windows in walls
+            wops = []                                    # the engine locates the doors and windows in walls
         item_by_id.update(dict((op.id, wop_by_id[op.id]) for op in wops))
         inner_dims += PL.wall_ends(pwalls + cws, in_rules[0].key, bounds, rs.tol_ft, p2m(rs.first_string_in, scale),
                                    ops=wops)
+        if not theme:       # casework to the nearest wall faces (the engine locates items itself)
+            cases, case_by_id = IO.read_casework(doc, view)
+            item_by_id.update(case_by_id)
+            inner_dims += PL.casework_dims(cases, pwalls, in_rules[0].key, bounds, rs.tol_ft,
+                                           p2m(rs.first_string_in, scale))
     items_by_rule = {}
     for r in picked:
         if theme and r.kind == "to_grid":

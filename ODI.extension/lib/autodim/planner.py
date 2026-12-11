@@ -565,7 +565,10 @@ class PWall(object):
                  ends=None):
         self.id = wid
         self.ends = dict(ends or {})    # {"end0" / "end1": position of that end face along dir} where Revit has one
-        self.curtain = False            # a curtain wall: stops other walls' ends and carries openings; no face refs
+        self.curtain = False            # a curtain wall: stops other walls' ends; no side faces measured to
+        self.cw_ends = {}               # curtain wall: {"end0" / "end1": outer face of its border mullion, along dir}
+        self.cw_grids = []              # curtain wall: [(position along dir, grid line id)] of its vertical grids
+        self.cw_border = 0.0            # curtain wall: half its border mullions' width (end face to their centre)
         self.phase = phase          # in the view's phase: "new", "existing" (to remain) or "demolished"
         self.p0 = p0
         self.p1 = p1
@@ -818,10 +821,19 @@ def wall_ends(walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0, min_seg
                 if k in w.ends and free_end(w, k, walls):
                     ends.append((w.ends[k] * sgn, ("wall", w.id, k)))
         hosts = set(w.id for w in g["walls"])
+        cws = []                                    # this line's curtain walls: (lo, hi, wall) along u
         if not any(w.exterior for w in g["walls"]):
+            for w in g["walls"]:
+                if w.curtain and "end0" in w.cw_ends and "end1" in w.cw_ends:
+                    sgn = 1.0 if dot(w.dir, u) > 0 else -1.0
+                    a0, a1 = w.cw_ends["end0"] * sgn, w.cw_ends["end1"] * sgn
+                    k0, k1 = ("end0", "end1") if a0 <= a1 else ("end1", "end0")
+                    ends.append((min(a0, a1), ("cw", w.id, k0)))      # the total opening, not its doors
+                    ends.append((max(a0, a1), ("cw", w.id, k1)))
+                    cws.append((min(a0, a1), max(a0, a1), w, sgn))
             nv = (u[0], u[1])
             for op in ops:
-                if op.host not in hosts or op.width <= 0:
+                if op.host not in hosts or op.width <= 0 or op.curtain:
                     continue
                 c = dot(op.pt, u)
                 lo, hi = ("L", "R") if dot(op.bx, u) >= 0 else ("R", "L")
@@ -875,8 +887,244 @@ def wall_ends(walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0, min_seg
                 clean.append(r)
             if len(clean) < 2:
                 continue
-            dims.append(Dim(rule_key, [r[1] for r in clean], at(clean[0][0], u, line, n),
-                            at(clean[-1][0], u, line, n)))
+            # curtain walls in this bay: their bays grid to grid (border mullion centres and the grids). Equal
+            # bays read as a count under the total opening; unequal ones get a grid string nearer the wall
+            each, inner = {}, []
+            for lo, hi, w, sgn in cws:
+                if not any(r[1][:2] == ("cw", w.id) for r in clean):
+                    continue
+                gs = sorted(p * sgn for p, _gid in w.cw_grids if lo + min_seg_ft < p * sgn < hi - min_seg_ft)
+                stops = [lo + w.cw_border] + gs + [hi - w.cw_border]
+                sp = [b - a for a, b in zip(stops, stops[1:])]
+                if len(sp) < 2:
+                    continue
+                if max(sp) - min(sp) <= 1.0 / 192.0:
+                    i = [r[1] for r in clean].index(("cw", w.id, "end0" if (sgn > 0) else "end1"))
+                    each[i] = (len(sp), sp[0])
+                else:
+                    gr = sorted([(p * sgn, ("cw", gid, "grid")) for p, gid in w.cw_grids
+                                 if lo + min_seg_ft < p * sgn < hi - min_seg_ft], key=lambda e: e[0])
+                    inner.append([(lo, ("cw", w.id, "end0" if sgn > 0 else "end1"))] + gr +
+                                 [(hi, ("cw", w.id, "end1" if sgn > 0 else "end0"))])
+            out_line = line + (1.0 if line > m else -1.0) * off_ft if inner else line    # one string further out
+            for row_g in inner:
+                dims.append(Dim(rule_key, [r[1] for r in row_g], at(row_g[0][0], u, line, n),
+                                at(row_g[-1][0], u, line, n)))
+            d = Dim(rule_key, [r[1] for r in clean], at(clean[0][0], u, out_line, n), at(clean[-1][0], u, out_line, n))
+            if each:
+                d.each = each               # {segment index: (bays, bay width)}: "4 @ 2'-6\"" below it
+            dims.append(d)
+    return dims
+
+
+class CaseItem(object):
+    """A casework piece for casework_dims: id, family X axis bx (its run; Left / Right planes across it), family
+    Y axis by, and its extent along each: span = {"x": (lo, hi) along canon(bx), "y": (lo, hi) along canon(by)}."""
+
+    def __init__(self, cid, bx, by, span):
+        self.id = cid
+        self.bx = unit(bx)
+        self.by = unit(by)
+        self.span = span
+
+
+def _across_faces(walls, u, n_lo, n_hi, tol):
+    """Faces of the walls across a line along u (walls running along n = normal(u)) that cover n_lo..n_hi:
+    [(face position along u looking toward -u, ref), (... toward +u, ref)] per wall."""
+    out = []
+    for o in walls:
+        if o.phase == "demolished" or getattr(o, "curtain", False) or not parallel(o.dir, normal(u), 1e-3):
+            continue
+        lo, hi = o.span(canon(normal(u)))
+        if lo - tol > n_lo or hi + tol < n_hi:
+            continue
+        lo_name, lo_pos = o.facing(u, -1, "finish")
+        hi_name, hi_pos = o.facing(u, 1, "finish")
+        out.append((lo_pos, ("wall", o.id, lo_name), hi_pos, ("wall", o.id, hi_name)))
+    return out
+
+
+def _case_clusters(items, touch=1.0 / 48.0):
+    """Casework pieces that touch or overlap (base cabinets in a row, the countertop on them) as one unit:
+    [{"u", "n", "span": {"x": (lo, hi), "y": (lo, hi)}, "ref": {("x" / "y", 0 / 1): ref}}], u = canon(bx) of its
+    pieces (pieces turned 90 degrees to it start their own unit)."""
+    def ekey(it, axis, at_hi):
+        if axis == "x":
+            lo_k, hi_k = ("L", "R") if dot(it.bx, canon(it.bx)) >= 0 else ("R", "L")
+        else:
+            lo_k, hi_k = ("B", "F") if dot(it.by, canon(it.by)) >= 0 else ("F", "B")
+        return hi_k if at_hi else lo_k
+
+    units = []
+    for it in items:
+        u, n = canon(it.bx), canon(it.by)
+        units.append({"u": u, "n": n, "span": dict(it.span), "ref": dict(
+            ((ax, k), ("cedge", it.id, ekey(it, ax, k == 1), it.span[ax][k], (u if ax == "x" else n)))
+            for ax in ("x", "y") for k in (0, 1))})
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(units)):
+            for j in range(i + 1, len(units)):
+                a, b = units[i], units[j]
+                if not (parallel(a["u"], b["u"], 1e-3) and dot(a["u"], b["u"]) > 0):
+                    continue
+                if any(a["span"][ax][0] > b["span"][ax][1] + touch or b["span"][ax][0] > a["span"][ax][1] + touch
+                       for ax in ("x", "y")):
+                    continue
+                for ax in ("x", "y"):
+                    if b["span"][ax][0] < a["span"][ax][0]:
+                        a["ref"][(ax, 0)] = b["ref"][(ax, 0)]
+                    if b["span"][ax][1] > a["span"][ax][1]:
+                        a["ref"][(ax, 1)] = b["ref"][(ax, 1)]
+                    a["span"][ax] = (min(a["span"][ax][0], b["span"][ax][0]), max(a["span"][ax][1], b["span"][ax][1]))
+                units.pop(j)
+                merged = True
+                break
+            if merged:
+                break
+    return units
+
+
+def casework_dims(items, walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0, back_ft=1.0,
+                  min_seg_ft=1.0 / 24.0, far_ft=6.0):
+    """Casework to the nearest wall faces (lean). Touching pieces count as one unit (_case_clusters). Units backed
+    by the same wall (within back_ft) share one string along their fronts - the face of the wall across behind
+    the first, each unit's two ends, the wall across beyond (where they stop short of walls, and how long they
+    are; a wall across more than far_ft beyond the far end is left off when the near one locates the run) - and
+    one string from the wall face to the front edge (once per depth). A free-standing unit gets, along
+    each axis, a string from the nearest wall face across that axis to its near and far edges. Joints between
+    pieces are not dimensioned. Returns dims; refs ("cedge", id, "L" / "R" / "F" / "B", position, axis)."""
+    dims = []
+    backed, free = {}, []
+    def swapped(c):         # the same unit with its axes swapped (backed along its family's X axis)
+        return {"u": c["n"], "n": c["u"], "span": {"x": c["span"]["y"], "y": c["span"]["x"]},
+                "ref": dict(((("y" if ax == "x" else "x"), k), r) for (ax, k), r in c["ref"].items())}
+
+    def find_back(c):
+        u, n = c["u"], c["n"]
+        ulo, uhi = c["span"]["x"]
+        nlo, nhi = c["span"]["y"]
+        back = None
+        for o in walls:
+            if o.phase == "demolished" or getattr(o, "curtain", False) or not parallel(o.dir, u, 1e-3):
+                continue
+            lo, hi = o.span(u)
+            if hi < ulo + tol or lo > uhi - tol:
+                continue                                    # not behind this unit
+            name, pos = o.facing(n, 1, "finish")            # a wall below (-n), its face looking toward +n
+            if nlo - back_ft <= pos <= nlo + tol and (back is None or abs(pos - nlo) < back[4]):
+                back = (1.0, pos, ("wall", o.id, name), o.id, abs(pos - nlo))
+            name, pos = o.facing(n, -1, "finish")
+            if nhi - tol <= pos <= nhi + back_ft and (back is None or abs(pos - nhi) < back[4]):
+                back = (-1.0, pos, ("wall", o.id, name), o.id, abs(pos - nhi))
+        return back
+
+    for c in _case_clusters(items):
+        back = find_back(c)
+        c2 = swapped(c)
+        back2 = find_back(c2)
+        if back2 is not None and (back is None or (c2["span"]["x"][1] - c2["span"]["x"][0]) >
+                                  (c["span"]["x"][1] - c["span"]["x"][0])):
+            c, back = c2, back2         # in a corner: along its longer side
+        if back is None:
+            free.append(c)
+            continue
+        u = c["u"]
+        key = (round(u[0], 3), round(u[1], 3), back[3], back[0])
+        backed.setdefault(key, []).append((c, back))
+
+    def inside(line, n):
+        if bounds is None:
+            return True
+        lo_n, hi_n = _t_range(bounds, n)
+        return lo_n < line < hi_n
+
+    def add(row, u, n, line):
+        clean = []
+        for r in sorted(row, key=lambda r: r[0]):
+            if clean and r[0] - clean[-1][0] < min_seg_ft:
+                continue
+            clean.append(r)
+        if len(clean) >= 2:
+            dims.append(Dim(rule_key, [r[1] for r in clean], at(clean[0][0], u, line, n), at(clean[-1][0], u, line, n)))
+
+    for key, units in backed.items():
+        units.sort(key=lambda p: p[0]["span"]["x"][0])
+        u, n = units[0][0]["u"], units[0][0]["n"]
+        sgn, wall_pos, wall_ref = units[0][1][0], units[0][1][1], units[0][1][2]
+        ulo = min(c["span"]["x"][0] for c, _b in units)
+        uhi = max(c["span"]["x"][1] for c, _b in units)
+        fronts = [(c["span"]["y"][1] if sgn > 0 else c["span"]["y"][0], c) for c, _b in units]
+        front = max(f for f, _c in fronts) if sgn > 0 else min(f for f, _c in fronts)
+        row = []
+        for c, _b in units:
+            row += [(c["span"]["x"][0], c["ref"][("x", 0)]), (c["span"]["x"][1], c["ref"][("x", 1)])]
+        n_lo, n_hi = sorted((wall_pos, front))
+        before = after = None
+        for lo_pos, lo_ref, hi_pos, hi_ref in _across_faces(walls, u, n_lo, n_hi, back_ft):
+            if hi_pos <= ulo + tol and (before is None or hi_pos > before[0]):
+                before = (hi_pos, hi_ref)
+            if lo_pos >= uhi - tol and (after is None or lo_pos < after[0]):
+                after = (lo_pos, lo_ref)
+        if before is not None and after is not None:
+            # lean: the nearer wall across locates the run; the farther one only when it is close too
+            far = max((ulo - before[0], "b"), (after[0] - uhi, "a"))
+            if far[0] > far_ft:
+                if far[1] == "b":
+                    before = None
+                else:
+                    after = None
+        line = front + sgn * off_ft
+        wall_to_wall = (len(units) == 1 and before is not None and ulo - before[0] < min_seg_ft and
+                        after is not None and after[0] - uhi < min_seg_ft)
+        if inside(line, n) and not wall_to_wall:
+            add(row + [r for r in (before, after) if r is not None], u, n, line)
+        # depth: the wall face behind to the front edge, once per depth, near the unit's first end
+        seen = set()
+        for f, c in fronts:
+            if round(f, 3) in seen:
+                continue
+            seen.add(round(f, 3))
+            t = c["span"]["x"][0] + min(1.5, (c["span"]["x"][1] - c["span"]["x"][0]) / 2.0)
+            add([(wall_pos, wall_ref), (f, c["ref"][("y", 1 if sgn > 0 else 0)])], n, u, t)
+    for c in free:
+        for axis, other in (("x", "y"), ("y", "x")):
+            u = c["u"] if axis == "x" else c["n"]
+            n = c["n"] if axis == "x" else c["u"]
+            lo, hi = c["span"][axis]
+            olo, ohi = c["span"][other]
+            best = None
+            for lo_pos, lo_ref, hi_pos, hi_ref in _across_faces(walls, u, olo, ohi, 0.0):
+                if hi_pos <= lo + tol and (best is None or lo - hi_pos < best[0]):
+                    best = (lo - hi_pos, (hi_pos, hi_ref))
+                if lo_pos >= hi - tol and (best is None or lo_pos - hi < best[0]):
+                    best = (lo_pos - hi, (lo_pos, lo_ref))
+            if best is None:
+                continue
+            row = [best[1], (lo, c["ref"][(axis, 0)]), (hi, c["ref"][(axis, 1)])]
+            # the string beside the unit, on the side with more room before a wall
+            room = {1: None, -1: None}
+            for o in walls:
+                if o.phase == "demolished" or not parallel(o.dir, u, 1e-3):
+                    continue
+                a0, a1 = o.span(u)
+                if a1 < lo or a0 > hi:
+                    continue
+                _nm, fpos = o.facing(n, -1, "finish")
+                if fpos >= ohi - tol and (room[1] is None or fpos - ohi < room[1]):
+                    room[1] = fpos - ohi
+                _nm, fpos = o.facing(n, 1, "finish")
+                if fpos <= olo + tol and (room[-1] is None or olo - fpos < room[-1]):
+                    room[-1] = olo - fpos
+            sides = sorted((1, -1), key=lambda k: -(room[k] if room[k] is not None else 1e9))
+            for k in sides:
+                line = ohi + off_ft if k > 0 else olo - off_ft
+                if inside(line, n) and (room[k] is None or room[k] > off_ft):
+                    break
+            else:
+                line = ohi + off_ft if sides[0] > 0 else olo - off_ft
+            add(row, u, n, line)
     return dims
 
 

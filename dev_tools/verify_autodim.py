@@ -795,7 +795,19 @@ check("a" in mv and not st and not TF.overlap(nb, (8.0, 0.5, 12.0, 1.5), 0.1) an
 # A 2 ft segment (too short to slide) whose text sits on a parallel string's line: it moves to the other side.
 t2 = TF.Text("b", (1.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.0, 1.0), 0)
 mv2, st2 = TF.arrange([t2], [TF.line_box((-5.0, 1.2), (20.0, 1.2), 0.05)])
-check(mv2.get("b") == (1.0, -1.0) and not st2, "text on another string's line goes to the other side of its own")
+check(mv2.get("b") == (1.0, 2.0) and not st2, "text on another string's line: offset first, one text height off")
+# Crowded near the segment (offset and aside blocked): the nearest clear spot, never far along the string
+t3 = TF.Text("c", (1.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.0, 1.0), 0)
+blk = [(-0.5, 1.6, 2.5, 2.6), (2.1, 0.4, 5.0, 1.6), (-3.0, 0.4, -0.1, 1.6)]
+mv3, st3 = TF.arrange([t3], blk, soft=[(-20.0, -3.0, 20.0, -0.2)])
+c3 = mv3.get("c")
+check(c3 is not None and abs(c3[0] - 1.0) <= 3.0 + 1e-9 and not st3,
+      "offset and aside blocked: the other side of the line, even on a wall, rather than far along the string")
+# a soft obstacle (wall) on the spot only: pulled aside by its own width, not further
+t4 = TF.Text("d", (1.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.0, 1.0), 0)
+mv4, _s4 = TF.arrange([t4], [], gap=0.0, soft=[(-0.4, 0.4, 2.4, 3.0)])
+check(mv4.get("d") is not None and abs(mv4["d"][0] - 1.0) <= 3.0 + 1e-9,
+      "text on a wall: moved within one label width")
 # Two texts at the same spot: the first keeps it, the second moves clear.
 t3 = TF.Text("c", (5.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.5, 1.5), 1)
 t4 = TF.Text("d", (5.0, 1.0), (1.0, 0.0), (0.0, 1.0), 3.0, 1.0, 1.0, (-1.5, 1.5), 1)
@@ -1247,12 +1259,23 @@ check(PLW.wall_ends([extw], "k", ops=[PLW.Opening("d2", "extw", (0.0, 40.0), 3.0
 cw = _pw("cw", (56.29, -1.64), (56.29, 26.07), 0.08); cw.curtain = True
 pan = _pw("pan", (56.29, -2.85), (56.29, -1.64), 0.42, ends={"end1": -1.64})
 check(not PLW.free_end(pan, "end1", [pan, cw]), "a wall ending on a curtain wall is not a free end")
+cw.cw_ends = {"end0": -1.64, "end1": 26.07}
+cw.cw_border = 0.104
+cw.cw_grids = [(-1.536 + 2.5 * k, "g%d" % k) for k in range(1, 11)]          # 11 equal bays of 2'-6"
+cw.cw_ends["end1"] = -1.536 + 2.5 * 11 + 0.104
 cd = [PLW.Opening("c%d" % k, "cw", (56.29, 1.0 + 2.5 * k), 2.4, (0.0, 1.0), curtain=True) for k in range(3)]
 low = _pw("low", (50.0, -3.0), (60.0, -3.0), 0.4)
 hi_ = _pw("hi_", (50.0, 27.0), (60.0, 27.0), 0.4)
 cs = PLW.wall_ends([pan, cw, low, hi_], "k", ops=cd)
-check(len(cs) == 1 and len(cs[0].refs) == 8 and cs[0].refs[0][1] == "low" and cs[0].refs[-1][1] == "hi_",
-      "curtain wall doors: every panel edge on one string, from the wall across to the wall across")
+check(len(cs) == 1 and [r[1] for r in cs[0].refs] == ["low", "cw", "cw", "hi_"]
+      and getattr(cs[0], "each", None) == {1: (11, cs[0].each[1][1])} and abs(cs[0].each[1][1] - 2.5) < 1e-6,
+      "curtain wall doors: the total opening between the walls across, equal bays as a count (no mullion slivers)")
+cw.cw_grids = [(1.0, "ga"), (5.0, "gb")]                                     # unequal bays: a grid string
+cs = PLW.wall_ends([pan, cw, low, hi_], "k")
+gs = [d for d in cs if any(r[2] == "grid" for r in d.refs)]
+check(len(cs) == 2 and len(gs) == 1 and [r[1] for r in gs[0].refs] == ["cw", "ga", "gb", "cw"]
+      and abs(gs[0].a[0] - 56.29) < abs([d for d in cs if d not in gs][0].a[0] - 56.29),
+      "unequal curtain wall bays: a grid-to-grid string nearer the wall, the total opening outside it")
 
 mid_ = _pw("mid_", (0.0, 10.0), (20.0, 10.0), 0.4)                    # a wall across the partition's line
 d_lo = PLW.Opening("dlo", "pa", (10.0, 4.0), 3.0, (0.0, 1.0))
@@ -1260,6 +1283,35 @@ d_hi = PLW.Opening("dhi", "pa", (10.0, 15.0), 3.0, (0.0, 1.0))
 bd = PLW.wall_ends([pa, bot, topw, mid_], "k", ops=[d_lo, d_hi])
 check(sorted([[r[1] for r in d.refs] for d in bd]) == [["bot", "dlo", "dlo", "mid_"], ["mid_", "dhi", "dhi", "topw"]],
       "a wall across the line splits it into bays: a string per bay, none through a wall")
+
+# Casework to the nearest wall faces (planner.casework_dims)
+cwl = _pw("cwl", (0.0, 0.0), (20.0, 0.0), 0.5)              # back wall, its +y face at y = 0.25
+cwa = _pw("cwa", (0.0, 0.0), (0.0, 12.0), 0.5)              # wall across at the left, +x face at x = 0.25
+cwb = _pw("cwb", (14.0, 0.0), (14.0, 12.0), 0.5)            # wall across at the right, -x face at x = 13.75
+k1 = PLW.CaseItem("k1", (1.0, 0.0), (0.0, 1.0), {"x": (3.0, 6.0), "y": (0.25, 2.25)})
+k2 = PLW.CaseItem("k2", (1.0, 0.0), (0.0, 1.0), {"x": (6.0, 9.0), "y": (0.25, 2.25)})
+cd_ = PLW.casework_dims([k1, k2], [cwl, cwa, cwb], "k")
+runs_ = [d for d in cd_ if abs(d.a[1] - d.b[1]) < 1e-9]
+deps_ = [d for d in cd_ if abs(d.a[0] - d.b[0]) < 1e-9]
+check(len(runs_) == 1 and [(r[0], r[1]) for r in runs_[0].refs] == [("wall", "cwa"), ("cedge", "k1"), ("cedge", "k2"), ("wall", "cwb")]
+      and runs_[0].refs[1][2] == "L" and runs_[0].refs[2][2] == "R" and runs_[0].a[1] > 2.25,
+      "casework run: wall across, the run's two ends (no joint), wall across; in front of the run")
+check(len(deps_) == 1 and [r[1] for r in deps_[0].refs] == ["cwl", "k1"] and deps_[0].refs[1][2] == "F",
+      "casework run: back wall face to its front edge")
+k3 = PLW.CaseItem("k3", (1.0, 0.0), (0.0, 1.0), {"x": (5.0, 8.0), "y": (5.0, 7.0)})     # an island
+fd_ = PLW.casework_dims([k3], [cwl, cwa, cwb], "k")
+check(len(fd_) == 2 and sorted([r[1] for r in fd_[0].refs][0:1] + [r[1] for r in fd_[1].refs][0:1]) == ["cwa", "cwl"],
+      "free-standing casework: nearest wall face to its near and far edge, along each axis")
+k4 = PLW.CaseItem("k4", (1.0, 0.0), (0.0, 1.0), {"x": (0.25, 13.75), "y": (0.25, 2.25)})  # wall to wall
+w2w = [d for d in PLW.casework_dims([k4], [cwl, cwa, cwb], "k") if abs(d.a[1] - d.b[1]) < 1e-9]
+check(w2w == [], "casework wall to wall: no run string (nothing to locate along it)")
+
+row_ = [PLW.CaseItem("r%d" % k, (1.0, 0.0), (0.0, 1.0), {"x": (4.0 + 2.0 * k, 6.0 + 2.0 * k), "y": (5.0, 7.0)})
+        for k in range(4)]
+top_ = PLW.CaseItem("top", (1.0, 0.0), (0.0, 1.0), {"x": (3.9, 12.1), "y": (4.9, 7.1)})   # countertop over them
+rd_ = PLW.casework_dims(row_ + [top_], [cwl, cwa, cwb], "k")
+check(len(rd_) == 2 and all(r[1] == "top" for d in rd_ for r in d.refs if r[0] == "cedge"),
+      "a free-standing row of cabinets under one countertop: one unit, two strings, measured to its outer edges")
 
 print("{0} failure(s)".format(len(FAILS)))
 sys.exit(1 if FAILS else 0)

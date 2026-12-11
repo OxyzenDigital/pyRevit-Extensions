@@ -639,7 +639,7 @@ def _reference(ref, grids, items, walls=None):
         if hasattr(g, "GetPlaneReference"):     # a level (elevations and sections)
             return g.GetPlaneReference()
         return Reference(g)
-    if ref[0] in ("wall", "edge", "panel"):
+    if ref[0] in ("wall", "edge", "panel", "cw"):
         return (walls or {}).get((ref[1], ref[2]))
     inst = items[ref[1]]
     if len(ref) < 3 or ref[2] not in _INST_REF:
@@ -684,6 +684,16 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
             # an opening edge: the family plane at the opening's edge (a door's Left / Right planes are often
             # the outside of its frame), else its Left / Right plane
             ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame) or _reference(r[:3], grids, items, walls)
+        elif r[0] == "cedge":
+            # a casework edge: the family plane there (Left / Right / Front / Back), else the face there, else
+            # the family's own Left / Right plane
+            ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame) or                 face_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame)
+            if ref is None:     # doors and pulls stand proud of the box: its own plane within 3"
+                ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, tol=0.25, frame=frame)
+            if ref is None and r[2] in ("L", "R"):
+                ref = _reference(("item", r[1], r[2]), grids, items, walls)
+            if ref is None:
+                raise ValueError(u"casework {0}: no reference at its edge".format(r[1]))
         elif r[0] == "face":
             ref = face_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame)
             if ref is None:
@@ -707,6 +717,14 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
         try:        # a row's spacing as a note below the segment that locates its end member
             from Autodesk.Revit.DB import SpecTypeId, UnitFormatUtils
             text = u"@ {0} O.C.".format(UnitFormatUtils.Format(doc.GetUnits(), SpecTypeId.Length, s, False))
+            seg = d.Segments.get_Item(i) if d.NumberOfSegments > 1 else d
+            seg.Below = text
+        except Exception:
+            pass
+    for i, (cnt, s) in sorted((getattr(dim, "each", None) or {}).items()):
+        try:        # equal curtain wall bays: their count and width below the total opening
+            from Autodesk.Revit.DB import SpecTypeId, UnitFormatUtils
+            text = u"{0} @ {1}".format(cnt, UnitFormatUtils.Format(doc.GetUnits(), SpecTypeId.Length, s, False))
             seg = d.Segments.get_Item(i) if d.NumberOfSegments > 1 else d
             seg.Below = text
         except Exception:
@@ -889,7 +907,7 @@ def arrange_text(doc, view, new_dims, gap_in=1.0 / 32, write=True):
     spot allows it off walls, fixtures and door swings too (textfit). Existing dimensions and annotations stay put
     and are obstacles. Returns (moved, stuck); LAST_TEXT["on_model"] counts texts left on model geometry."""
     from autodim import textfit as TF
-    from Autodesk.Revit.DB import IndependentTag, TextNote
+    from Autodesk.Revit.DB import TextNote
     scale = view.Scale
     fr = view_frame(view)
     new_ids = set(eid(d.Id) for d in new_dims if d is not None and d.IsValidObject)
@@ -898,11 +916,8 @@ def arrange_text(doc, view, new_dims, gap_in=1.0 / 32, write=True):
         b = _note_box(e, scale)        # a note's bounding box runs far past its text: measure the text
         if b is not None:
             obstacles.append(b)
-    for e in FilteredElementCollector(doc, view.Id).OfClass(IndependentTag):
-        bb = e.get_BoundingBox(view)
-        if bb is not None:
-            obstacles.append(box2d(fr, bb))
-    for bic in (BuiltInCategory.OST_RoomTags, BuiltInCategory.OST_DoorTags, BuiltInCategory.OST_GenericAnnotation):
+    # tags are not obstacles: dimension text comes first, and Manage Annotations moves the tags off it
+    for bic in (BuiltInCategory.OST_GenericAnnotation,):
         for e in FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType():
             bb = e.get_BoundingBox(view)
             if bb is not None:
@@ -1200,9 +1215,111 @@ def read_openings(doc, view, wall_ids):
     return out, by_id
 
 
-def read_curtain_walls(doc, view):
-    """Straight curtain walls in the view as planner PWalls (curtain = True): they stop other walls' ends and
-    carry the doors and panels set in them; their faces are not measured to."""
+def _cw_refs(doc, w, u):
+    """A curtain wall's references along its run u: ({"end0" / "end1": (pos, Reference)} - the outer faces of
+    its border mullions, half the border mullion width, [(pos, grid line id, Reference)] - its vertical grids).
+    Grid lines give a reference only with non-visible geometry included."""
+    from Autodesk.Revit.DB import Options, GeometryInstance, Solid
+    g = w.CurtainGrid
+    ends, grids, half = {}, [], 0.0
+    if g is None:
+        return ends, grids, half
+    opt = Options()
+    opt.ComputeReferences = True
+    faces = []          # (pos, mullion centre, Reference) of faces across u
+    for mid in g.GetMullionIds():
+        m = doc.GetElement(mid)
+        if m is None:
+            continue
+        for o in m.get_Geometry(opt) or []:
+            if not isinstance(o, GeometryInstance):
+                continue
+            tr = o.Transform
+            for sol in o.GetSymbolGeometry():
+                if not isinstance(sol, Solid):
+                    continue
+                for f in sol.Faces:
+                    if not isinstance(f, PlanarFace) or f.Reference is None:
+                        continue
+                    nn = tr.OfVector(f.FaceNormal)
+                    if abs(nn.X * u[0] + nn.Y * u[1]) < 0.999:
+                        continue
+                    q = tr.OfPoint(f.Origin)
+                    faces.append((q.X * u[0] + q.Y * u[1], f.Reference))
+    c = w.Location.Curve
+    t0 = c.GetEndPoint(0).X * u[0] + c.GetEndPoint(0).Y * u[1]
+    t1 = c.GetEndPoint(1).X * u[0] + c.GetEndPoint(1).Y * u[1]
+    for k, t in (("end0", t0), ("end1", t1)):
+        near = [f for f in faces if abs(f[0] - t) <= 0.05]
+        if near:
+            ends[k] = min(near, key=lambda f: abs(f[0] - t))
+            inner = [f for f in faces if 0.01 < abs(f[0] - t) <= 1.0]
+            if inner:
+                half = max(half, min(abs(f[0] - t) for f in inner) / 2.0)
+    opt2 = Options()
+    opt2.ComputeReferences = True
+    opt2.IncludeNonVisibleObjects = True
+    for gid in g.GetVGridLineIds():
+        gl = doc.GetElement(gid)
+        if gl is None:
+            continue
+        for o in gl.get_Geometry(opt2) or []:
+            if isinstance(o, Line) and o.Reference is not None:
+                p = o.GetEndPoint(0)
+                grids.append((p.X * u[0] + p.Y * u[1], eid(gid), o.Reference))
+                break
+    return ends, grids, half
+
+
+def _solid_points(inst):
+    """Vertices (x, y) of an instance's solids, in model coordinates."""
+    from Autodesk.Revit.DB import Options, GeometryInstance, Solid
+    pts = []
+
+    def walk(geo):
+        for o in geo or []:
+            if isinstance(o, GeometryInstance):
+                walk(o.GetInstanceGeometry())
+            elif isinstance(o, Solid) and o.Volume > 1e-6:
+                for e in o.Edges:
+                    for q in e.Tessellate():
+                        pts.append((q.X, q.Y))
+    try:
+        walk(inst.get_Geometry(Options()))
+    except Exception:
+        return []
+    return pts
+
+
+def _pts_span(pts, axis):
+    vals = [x * axis[0] + y * axis[1] for x, y in pts]
+    return min(vals), max(vals)
+
+
+def read_casework(doc, view):
+    """Casework in the view (new in its phase) -> ([planner.CaseItem], {id: instance}): its family axes and its
+    extent along each (bounding box)."""
+    items, by_id = read_items(doc, view, ("OST_Casework",))
+    out = []
+    for it in items:
+        inst = by_id[it.id]
+        pts = _solid_points(inst)       # its solids: the box also takes in symbolic lines (door swings)
+        if pts:
+            sx = _pts_span(pts, PL.canon(it.bx))
+            sy = _pts_span(pts, PL.canon(it.by))
+        else:
+            sx = _bbox_span(inst, PL.canon(it.bx))
+            sy = _bbox_span(inst, PL.canon(it.by))
+        if sx is None or sy is None:
+            continue
+        out.append(PL.CaseItem(it.id, it.bx, it.by, {"x": sx, "y": sy}))
+    return out, by_id
+
+
+def read_curtain_walls(doc, view, refs=None):
+    """Straight curtain walls in the view as planner PWalls (curtain = True): they stop other walls' ends; their
+    border mullions' outer faces (the total opening) and vertical grids are located. refs: a dict to add their
+    References to, keyed (wall id, "end0" / "end1") and (grid line id, "grid")."""
     out = []
     for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
         try:
@@ -1220,6 +1337,19 @@ def read_curtain_walls(doc, view):
         faces = {"ext": mid + half, "int": mid - half, "core_ext": mid + half, "core_int": mid - half}
         pw = PL.PWall(eid(w.Id), (p0.X, p0.Y), (p1.X, p1.Y), o, faces, w.Width, phase=wall_phase(w, view))
         pw.curtain = True
+        try:
+            ends, grids, half = _cw_refs(doc, w, pw.dir)
+        except Exception:
+            ends, grids, half = {}, [], 0.0
+        if "end0" in ends and "end1" in ends:
+            pw.cw_ends = dict((k, v[0]) for k, v in ends.items())
+            pw.cw_grids = [(p, gid) for p, gid, _r in grids]
+            pw.cw_border = half
+            if refs is not None:
+                for k, v in ends.items():
+                    refs[(pw.id, k)] = v[1]
+                for _p, gid, r in grids:
+                    refs[(gid, "grid")] = r
         out.append(pw)
     return out
 

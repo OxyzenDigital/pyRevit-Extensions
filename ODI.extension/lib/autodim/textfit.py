@@ -5,15 +5,17 @@ not on walls, fixtures or door swings either (03_Engine.md section 11).
 Pure Python (no Revit), so it is tested offline. revit_io.arrange_text reads the view into Texts and obstacle
 boxes, calls arrange, and writes the moves back to the segments' TextPosition.
 
-A drafter's moves, in the order tried for each text:
+A drafter's moves, in the order tried for each text - nearest first, so a text never lands far from its segment:
   1. leave it where Revit put it;
   2. slide it along its segment, staying between the witness lines;
-  3. put it on the other side of the dimension line;
-  4. lift it further off the line;
-  5. for the first or last segment, put it past the end of the string.
+  3. offset it: lift it one text height off the line;
+  4. pull it aside by its own width, just past a witness line (the outer one first for an end segment);
+  5. put it on the other side of the dimension line;
+  then, only to get clear of other text and lines: lifted and aside, further left or right a width at a time.
 The first position clear of every obstacle and every text already placed wins. Model geometry (walls, fixtures,
-door swings) is a soft obstacle: when no position clears it as well, the first position clear of the text and
-lines is taken (text over a wall line still reads; text on text does not). A text with no clear position at all
+door swings) is a soft obstacle, kept clear of only by the near moves (1-5): when none of them clears it, the
+nearest position clear of the text and lines is taken (text over a wall line still reads; text on text does not).
+Tags are not obstacles here: dimension text comes first, and tags move off it. A text with no clear position at all
 stays where it was and is reported."""
 
 
@@ -53,6 +55,7 @@ class Text(object):
         return b
 
     def candidates(self, gap):
+        """Positions to try, nearest first; self.near is how many of them are near moves (see the module doc)."""
         c, u, s = self.c, self.u, self.side
 
         def at(t, k):
@@ -66,39 +69,30 @@ class Text(object):
             while t <= room + 1e-9:
                 out += [at(mid + t, 0.0), at(mid - t, 0.0)]
                 t += step
+        lift = self.h + gap
+        out.append(at(0.0, lift))                                 # offset: one text height off the line
+        hi_t = self.seg[1] + self.w / 2.0 + gap                   # aside by its own width, past a witness line
+        lo_t = self.seg[0] - self.w / 2.0 - gap
+        aside = [lo_t, hi_t] if self.end == -1 else [hi_t, lo_t]
+        for t in aside:
+            out.append(at(t, 0.0))
         out.append(at(0.0, -2.0 * self.off))                      # other side of the line
-        for k in (1, 2):
-            out.append(at(0.0, k * (self.h + gap)))               # further off the line
-        for k in (1, 2):
-            out.append(at(0.0, -2.0 * self.off - k * (self.h + gap)))   # further off, on the other side
-        if room > 0:                                              # slid along, on the other side
+        if room > 0:
             out += [at(mid + room, -2.0 * self.off), at(mid - room, -2.0 * self.off)]
-        ends = []
-        if self.end in (-1, 2):
-            ends.append(self.seg[0] - self.w / 2.0 - gap)          # past the first witness line
-        if self.end in (1, 2):
-            ends.append(self.seg[1] + self.w / 2.0 + gap)          # past the last one
-        for t in ends:
-            out.append(at(t, 0.0))
-        for t in ends:                                             # ... and on the other side of the line
+        self.near = len(out)
+        for t in aside:                                           # aside and lifted
+            out.append(at(t, lift))
+        for t in aside:
             out.append(at(t, -2.0 * self.off))
-        # past the segment's witness lines, stepping out along the string (a tiny segment, or a crossing line
-        # at its middle): next to the segment first, then further, on its side and then the other
         step = self.w + gap
-        past = []
-        for k in range(PAST_STEPS):
-            for t in (self.seg[1] + self.w / 2.0 + gap + k * step, self.seg[0] - self.w / 2.0 - gap - k * step):
-                if t not in ends:
-                    past.append(t)
-        for t in past:
-            out.append(at(t, 0.0))
-        for t in past:
-            out.append(at(t, -2.0 * self.off))
-        out.append(at(0.0, 3 * (self.h + gap)))                    # last: well off the line
-        for t in ends:
-            out.append(at(t, self.h + gap))
-        for t in past:
-            out.append(at(t, self.h + gap))
+        for k in range(1, PAST_STEPS):                            # further left / right, a width at a time
+            for t in aside:
+                out.append(at(t + (k * step if t > 0 else -k * step), 0.0))
+        out.append(at(0.0, 2 * lift))
+        out.append(at(0.0, -2.0 * self.off - lift))
+        for k in range(1, PAST_STEPS):
+            for t in aside:
+                out.append(at(t + (k * step if t > 0 else -k * step), lift))
         return out
 
 
@@ -123,15 +117,19 @@ def arrange(texts, obstacles, gap=0.0, soft=(), report=None):
     moved, stuck, on_model = {}, [], []
     for t in texts:
         best = fallback = None
-        for c in t.candidates(gap):
+        cands = t.candidates(gap)
+        near = getattr(t, "near", len(cands))
+        for i, c in enumerate(cands):
             b = t.box(c)
             if any(overlap(b, o, gap) for o, ow in taken if ow is None or ow != t.owner):
                 continue
-            if not any(overlap(b, o) for o in soft):
+            if i < near and not any(overlap(b, o) for o in soft):
                 best = c
                 break
             if fallback is None:
                 fallback = c
+                if i >= near:
+                    break           # past the near moves: the nearest clear spot, wall or not
         if best is None and fallback is not None:
             best = fallback
             on_model.append(t.key)

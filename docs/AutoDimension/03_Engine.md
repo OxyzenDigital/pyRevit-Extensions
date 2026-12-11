@@ -330,6 +330,16 @@ segment's Above / Below note (TYP., O.C.) stacks under its value, so both count 
 W/C plan: no text on text; 6 of the 14 strings' texts still sit on a wall line or fixture where no spot is free
 (the shaft at the Women's lavatories, the exterior wall line above them, the Men's lavatory end wall).
 
+### Near first; dimension text before tags (2026-12-10)
+
+A crowded text moves the least it can, as a drafter would: slid within its segment; offset one text height off
+the line; pulled aside by its own width, just past a witness line (the outer one first for an end segment); the
+other side of the line. Only these near moves are used to get off a wall or fixture; past them a text moves only
+to clear other text and lines - aside and lifted, then further left or right a width at a time - and takes the
+nearest such spot, wall or not, so it never ends far down the string with a long leader. Tags are not obstacles
+for dimension text: dimensions come first, and Manage Annotations moves tags off them (tags are rare on
+dimension plans anyway).
+
 ## 12. Restroom plans (2026-12-10)
 
 A plan named W/C, RESTROOM, TOILET, WASHROOM or LAVATORY (after the furniture and finish words, before
@@ -646,3 +656,30 @@ With a partition or callout rule on, every wall line is also located along its r
 Free ends come from the wall's own geometry: Revit removes the end face where walls join, so a joined end
 has none.
 
+### Curtain walls: the total opening, grid to grid (2026-12-10)
+
+A door or panel in a curtain wall is not located by its own edges (that measures the mullions: 2 1/2" slivers).
+The curtain wall's ends - the outer faces of its border mullions, which hold a dimension - give the total
+opening on the line's string. Its bays, grid to grid (border mullion centres and the vertical grid lines, which
+give a reference only with non-visible geometry included), read as a count under that segment when they are
+equal ("4 @ 2'-6\""), or as a grid string nearer the wall when not, with the total opening one string further
+out. Checked in a blank project (storefront 8'-0", 2 @ 3'-10 3/4") and previewed on the cooler doors.
+
+## 19. Casework to the nearest wall faces (`planner.casework_dims`)
+
+With a partition or callout rule on (and the locate-everything engine off), casework is located:
+
+- **Units.** Pieces that touch or overlap (base cabinets in a row, the countertop on them) are one unit,
+  measured to its outer edges; joints between pieces are not dimensioned.
+- **Backed units** (a wall within 1' behind; in a corner, along the longer side): units on the same wall share
+  one string along their fronts - the wall across behind the first, each unit's ends, the wall across beyond.
+  A wall across more than 6' beyond the far end is left off when the near one locates the run; a single unit
+  wall to wall gets no run string. One depth string, wall face to front edge, per depth.
+- **Free-standing units:** along each axis, the nearest wall face across that axis to the near and far edges,
+  on the side with more room.
+- **References** (`"cedge"`): the family plane at the edge, else the face there, else the family's own plane
+  within 3" (doors and pulls stand proud of the box), else its Left / Right plane. Extents come from the
+  solids: a cabinet's box also takes in its door swing lines.
+
+Blank project: cabinet 2'-6" with 1'-6 1/2" to each wall across, depth 2'-0". Level 01 preview: 25 pieces in 4
+units, 8 strings.
