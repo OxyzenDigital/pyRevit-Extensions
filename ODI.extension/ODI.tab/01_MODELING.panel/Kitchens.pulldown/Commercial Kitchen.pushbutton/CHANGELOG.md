@@ -63,6 +63,21 @@
 - **Results stay in the window.** What Place and Update made, and what they could not, is in the status bar at the
   bottom and in **Numbers** ("Placed last", "Updated last"), not in a message box. The only question left is
   **Place it anyway?** when checks still fail.
+- **Delete** on the plan takes the selected item out, as **Take out** does; **Esc** lets it go.
+
+### Fixed
+- **The largest cook line as a galley.** "Grill, larger" with both ends open found no room and fell back to
+  40'-0" x 35'-0", with cook items out of a hand sink's reach. A deeper room is not always easier (across a wide
+  aisle the hand sinks are too far), so when nothing fits the search also tries the shallower rooms. It is now
+  26'-8" x 11'-0" with nothing to fix. Kitchens that fitted before keep their room.
+- With every wall full and the way in an open side, the **Class K extinguisher** goes on the outside of the built
+  wall at that end, with a note, as it already does beside a closed door.
+
+### Known
+- Two variants keep an MEP warning to look at in Revit: "Grill, larger" as an L (the cooling supply's branch to
+  one diffuser crosses the flex of another in the same column) and an L with its left side open (the sanitary
+  drain meets the interceptor outlet line 5" beside it, leaving a 7" piece between its fittings).
+- The pull station is shown at the door, with a note, where the door is closer than 10 ft to the hood.
 
 ## 1.5.0 — 2026-12-07
 
