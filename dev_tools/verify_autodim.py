@@ -758,6 +758,14 @@ check(LN.importance(li(476, (0, 0), u"Water Closet - Flush Valve - Floor Mounted
       LN.importance(li(478, (0, 0), u"Gas Shutoff Valve"), "furniture") == 0,
       "a flush-valve water closet or urinal is a fixture; a valve on its own is still an MEP point")
 
+# --- existing dimensions that are not this plan's (lesson 8; decided 2026-12-11: flag, remove on the user's click) --
+op = LN.off_purpose([(1, ["wall"], u""), (2, ["door", "wall"], u""), (3, ["grid"], u""), (4, ["item", "wall"], u""),
+                     (5, ["wall"], u"CLEAR"), (6, [], u""), (7, ["other", "wall"], u"")], "furniture")
+check([i for i, _w in op] == [1, 2, 3] and all(w == LN.OFF_SHELL for _i, w in op),
+      "furniture plan: shell, opening and grid dimensions are flagged; one to an item, a CLEAR width or an unread one stays")
+check(LN.off_purpose([(1, ["wall"], u"")], "construction") == [] and LN.off_purpose([(1, ["wall"], u"")], "restroom") == [],
+      "other plans: nothing flagged (walls and openings are theirs)")
+
 # --- loose furniture: rows / arrays and large pieces only (decided 2026-12-11) -----------------------------------
 def loose(i, label, cat="OST_Furniture", size=None, row=False):
     x = li(i, (5, 5), label)

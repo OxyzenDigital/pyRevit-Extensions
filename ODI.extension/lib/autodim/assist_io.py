@@ -240,6 +240,7 @@ def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):
         snap["marks"] = [{"id": i, "pt": pt, "kind": k, "label": lab, "r": p2m(0.06, scale)}
                          for i, pt, k, lab in plan["marks"]]
         snap["already"] = rep["already"]
+        snap["off_purpose"] = off_purpose(doc, view, p2m(0.09, scale))
         snap["limit"] = plan["limit"]
         snap["crop"] = IO.crop_box_rect(view)
         snap["spacing"] = rep["spacing"]
@@ -251,6 +252,40 @@ def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):
     finally:
         t.RollBack()
     return snap
+
+
+def off_purpose(doc, view, r_ft=0.5):
+    """Dimensions already in the view that are not this plan's (lean.off_purpose), for the window to flag:
+    [{"id", "label", "detail", "pt", "r"}]. Plans only; nothing is changed."""
+    from autodim import lean as LN
+    if not IO.is_plan(view):
+        return []
+    try:
+        recs = IO.dim_kinds(doc, view)
+    except Exception:
+        return []
+    by = dict((r["id"], r) for r in recs)
+    purpose = R.view_purpose(IO.is_ceiling(view), view.Name)
+    return [{"id": did, "label": u"Dimension {0}".format(by[did]["text"]), "detail": why, "pt": by[did]["pt"],
+             "r": r_ft} for did, why in LN.off_purpose([(r["id"], r["kinds"], r["note"]) for r in recs], purpose)]
+
+
+def remove_dimension(doc, view, dim_id):
+    """Delete one dimension of this view the user clicked Remove on (one undo). Returns report lines. Refuses
+    anything that is not a dimension owned by the view."""
+    d = doc.GetElement(IO.to_id(dim_id))
+    if not isinstance(d, Dimension) or IO.eid(d.OwnerViewId) != IO.eid(view.Id):
+        return [u"That dimension is no longer in this view."]
+    t = Transaction(doc, u"ODI Remove dimension")
+    t.Start()
+    try:
+        doc.Delete(d.Id)
+        t.Commit()
+    except Exception:
+        if t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        raise
+    return [u"Removed 1 dimension (one undo)."]
 
 
 def apply(doc, view, disc, picked_keys, pending, skip, theme=None, add=()):

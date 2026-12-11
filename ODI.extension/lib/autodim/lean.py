@@ -1025,6 +1025,29 @@ def why_not(it, purpose):
     return u""
 
 
+OFF_SHELL = u"Not this plan's: it measures the building shell (walls, grids, openings), not the furniture"
+
+
+def off_purpose(recs, purpose):
+    """Dimensions already in the view that do not belong to a plan of this purpose (03_Engine.md section 10,
+    lesson 8). recs: [(dimension id, kinds of what it references, its note text)], kinds from "wall", "grid",
+    "door", "item", "other". Returns [(dimension id, reason)]; the window flags them, and only the user removes
+    one. A furniture plan sets out furniture and equipment from the walls: a dimension that touches no item is
+    the shell's (overall lengths, door locations, wall jogs) and belongs on the dimension plan. A CLEAR
+    dimension (an egress width) stays, and so does one whose references could not be read."""
+    if purpose != "furniture":
+        return []
+    out = []
+    for did, kinds, note in recs:
+        kinds = set(kinds)
+        if not kinds or "item" in kinds or "other" in kinds:
+            continue
+        if u"CLEAR" in (note or u"").upper():
+            continue
+        out.append((did, OFF_SHELL))
+    return out
+
+
 def left_out(rows):
     """Group (reason, label, element id) rows for the report: [(reason, total, [(label, count)], [ids])], the
     reasons in the order they first appear, the labels of each by count. An element counts once per reason."""

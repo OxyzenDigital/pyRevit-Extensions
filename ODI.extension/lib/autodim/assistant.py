@@ -265,6 +265,7 @@ class AssistantWindow(forms.WPFWindow):
         self.apply_btn.Click += self._on_apply
         self.discard_btn.Click += self._on_discard
         self.missing_btn.Click += self._on_missing
+        self.remove_dim_btn.Click += self._on_remove_dim
         self.dimtype_combo.SelectionChanged += self._on_dimtype
         self.others_chk.Checked += self._on_others
         self.others_chk.Unchecked += self._on_others
@@ -493,6 +494,13 @@ class AssistantWindow(forms.WPFWindow):
             li = self._row(sev, c["label"], c["text"])
             li.Tag = c["id"]
             self.cover_list.Items.Add(li)
+        # dimensions already in the view that are not this plan's: flagged, removed only on the user's click
+        self.off_rows = dict((o["id"], o) for o in snap.get("off_purpose") or [])
+        for o in snap.get("off_purpose") or []:
+            li = self._row(SV.WARN, o["label"], o["detail"] + u" Pick it, then Remove this dimension.")
+            li.Tag = o["id"]
+            self.cover_list.Items.Add(li)
+        self.remove_dim_btn.Visibility = Visibility.Collapsed
         if cov:
             now = self.n_now
             rest = (u"After Apply: {0} {1}, {2} {3}, {4} {5}.\n"
@@ -575,6 +583,10 @@ class AssistantWindow(forms.WPFWindow):
                 self._add(p)
         if self.mode == "tags":
             self._draw_tags()
+        elif LAYER_BOX.get("purpose") and getattr(self, LAYER_BOX["purpose"]).IsChecked:
+            for o in self.snap.get("off_purpose") or []:        # review markers on dimensions that are not this plan's
+                self._marker(o["pt"], o["r"], "warn", ("offdim", o["id"]), square=False,
+                             tip=u"{0}\n{1}\nClick, then Remove this dimension.".format(o["label"], o["detail"]))
         if self.hand_pick:
             on = set(self.hand_pick)
             for layer in ("base", "emphasis"):
@@ -775,6 +787,11 @@ class AssistantWindow(forms.WPFWindow):
             self._summary()
         elif kind == "room":
             self._toggle_room(key[1])
+        elif kind == "offdim":
+            for it in self.cover_list.Items:        # its line in the list: selecting it zooms Revit to it
+                if it.Tag == key[1]:
+                    self.cover_list.SelectedItem = it
+                    it.BringIntoView()
         elif kind == "item":
             self._select([key[1]])
 
@@ -1119,12 +1136,32 @@ class AssistantWindow(forms.WPFWindow):
             self.refresh()
         self._in_revit(u"Dimensioning the missing...", work, done)
 
+    def _on_remove_dim(self, sender, e):
+        """Remove the picked flagged dimension from the view: the user's click, one undo."""
+        it = self.cover_list.SelectedItem
+        if it is None or it.Tag not in getattr(self, "off_rows", {}):
+            return
+        did = it.Tag
+        from autodim import assist_io as AIO
+
+        def work(uidoc):
+            return AIO.remove_dimension(uidoc.Document, uidoc.ActiveView, did)
+
+        def done(lines):
+            self.notes_text.Text = u"\n".join(lines)
+            self.refresh()
+        self._in_revit(u"Removing the dimension...", work, done)
+
     def _on_cover_pick(self, sender, e):
         it = self.cover_list.SelectedItem
         if it is None:
             return
         c = [x for x in self.cover_rows if x["id"] == it.Tag] if self.mode != "tags" else \
             ([{"pt": self.tag_rows[it.Tag]}] if it.Tag in self.tag_rows else [])
+        off = getattr(self, "off_rows", {}).get(it.Tag) if self.mode != "tags" else None
+        self.remove_dim_btn.Visibility = Visibility.Visible if off else Visibility.Collapsed
+        if off:
+            c = [off]
         self._show_far(c[0] if c and c[0].get("where") else None)
         self._select([it.Tag], c[0]["pt"] if c else None)     # Revit zooms to it; the preview stays
 

@@ -443,6 +443,52 @@ def existing_dims(doc, view):
     return out
 
 
+def dim_kinds(doc, view):
+    """Every linear dimension in the view for lean.off_purpose: [{"id", "kinds" (what it references: "wall",
+    "grid", "door", "item", "other"), "note" (its Above / Below / Prefix / Suffix text), "text" (its values as
+    shown), "pt" (the middle of its line, in plan)}]. A reference into a linked model is read in the link."""
+    from Autodesk.Revit.DB import FamilyInstance, Grid, Level, RevitLinkInstance, Wall
+    shell_cats = set(int(c) for c in (BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows,
+                                      BuiltInCategory.OST_CurtainWallPanels, BuiltInCategory.OST_CurtainWallMullions))
+
+    def kind(e):
+        if e is None:
+            return "other"
+        if isinstance(e, Wall):
+            return "wall"
+        if isinstance(e, (Grid, Level)):
+            return "grid"
+        try:
+            cat = e.Category.Id.Value if e.Category is not None else None
+        except Exception:
+            cat = None
+        if cat in shell_cats:
+            return "door" if isinstance(e, FamilyInstance) else "wall"
+        return "item" if isinstance(e, FamilyInstance) else "other"
+    out = []
+    for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
+        try:
+            crv, refs = d.Curve, d.References
+            if refs is None or not isinstance(crv, Line):
+                continue
+            kinds = set()
+            for r in refs:
+                e = doc.GetElement(r.ElementId)
+                if isinstance(e, RevitLinkInstance) and r.LinkedElementId != ElementId.InvalidElementId:
+                    ld = e.GetLinkDocument()
+                    e = ld.GetElement(r.LinkedElementId) if ld is not None else None
+                kinds.add(kind(e))
+            segs = list(d.Segments) if d.NumberOfSegments > 1 else [d]
+            note = u" ".join((s_.Below or u"") + u" " + (s_.Above or u"") + u" " + (s_.Prefix or u"") + u" " +
+                             (s_.Suffix or u"") for s_ in segs)
+            text = u", ".join(s_.ValueString or u"" for s_ in segs[:3]) + (u", ..." if len(segs) > 3 else u"")
+            o = d.Origin if d.NumberOfSegments <= 1 else segs[len(segs) // 2].Origin
+            out.append({"id": eid(d.Id), "kinds": sorted(kinds), "note": note, "text": text, "pt": (o.X, o.Y)})
+        except Exception:
+            continue
+    return out
+
+
 def given_dims(doc, view):
     """[(element id, (dx, dy))] for each element a linear dimension in the view already measures, and its
     direction: the engine counts those as located (lean.build given). What the dimension's notes locate counts

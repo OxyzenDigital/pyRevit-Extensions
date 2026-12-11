@@ -131,6 +131,8 @@
                             ToolTip="Open the view whose dimension locates the picked item, zoom to it and select the dimension"/>
                     <Button x:Name="copy_here_btn" Content="Copy into this view" Margin="0,6,0,0" Visibility="Collapsed"
                             ToolTip="For a drawing that must stand on its own: copy the dimensions other views locate these items with, and those views' tags of what this view shows, into this view (one undo). Clean Up can then space them."/>
+                    <Button x:Name="remove_dim_btn" Content="Remove this dimension" Margin="0,8,0,0" Visibility="Collapsed"
+                            ToolTip="Delete the picked dimension from this view (one undo). It is flagged because it measures the building shell, not what this plan sets out; nothing is removed until you click"/>
                     <Button x:Name="missing_btn" Content="Dimension the missing" Margin="0,8,0,0"
                             ToolTip="The missing directions to the nearest grid (one undo)"/>
                     <Button x:Name="unsure_btn" Content="Set discipline of unsure elements" Margin="0,6,0,0"
