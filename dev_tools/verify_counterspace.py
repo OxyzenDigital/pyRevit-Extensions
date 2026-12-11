@@ -1,0 +1,286 @@
+# -*- coding: utf-8 -*-
+"""CPython verification suite for the counter space engine (lib/counterspace).
+
+Run:  python dev_tools/verify_counterspace.py
+"""
+
+import io
+import itertools
+import os
+import sys
+
+REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+LIB_DIR = os.path.join(REPO_ROOT, "ODI.extension", "lib")
+if LIB_DIR not in sys.path:
+    sys.path.insert(0, LIB_DIR)
+
+from counterspace import catalog as C  # noqa: E402
+from counterspace import famspecs as F  # noqa: E402
+from counterspace import layout as L  # noqa: E402
+from counterspace import rules as R  # noqa: E402
+
+FAILS = []
+EPS = 0.02
+
+
+def check(cond, msg):
+    if not cond:
+        FAILS.append(msg)
+        print("FAIL  " + msg)
+    else:
+        print("ok    " + msg)
+
+
+def fails(sp):
+    return [c for c in R.check(sp) if c.severity == "fail"]
+
+
+def warns(sp):
+    return [c for c in R.check(sp) if c.severity == "warn"]
+
+
+def overlap(a, b):
+    return (a.x0 < b.x1 - EPS and b.x0 < a.x1 - EPS and a.y0 < b.y1 - EPS and b.y0 < a.y1 - EPS and
+            a.z0 < b.z1 - EPS and b.z0 < a.z1 - EPS)
+
+
+def geometry(sp):
+    """What must hold for any space, whatever the options. Returns the faults."""
+    cfg = sp.cfg
+    bad = []
+    if abs(sp.L / 6.0 - round(sp.L / 6.0)) > 1e-6:
+        bad.append("length %g is not in whole 6 in" % sp.L)
+    for row, name in ((sp.segs, "front counter"), (sp.bays, "back bar")):
+        row = sorted(row, key=lambda s: s.x0)
+        if abs(row[0].x0) > EPS or abs(row[-1].x1 - sp.L) > EPS:
+            bad.append("%s does not run the length" % name)
+        for a, b in zip(row, row[1:]):
+            if abs(a.x1 - b.x0) > EPS:
+                bad.append("gap or overlap in the %s at %.2f" % (name, a.x1))
+    for row in ("front", "back"):
+        bs = sorted([b for b in sp.bases if b.row == row], key=lambda b: b.x0)
+        for a, b in zip(bs, bs[1:]):
+            if a.x1 > b.x0 + EPS:
+                bad.append("%s bases overlap at %.2f" % (row, b.x0))
+    covered = sum(b.w for b in sp.bases if b.row == "front")
+    if abs(covered - sp.counter_len) > EPS:
+        bad.append("front bases cover %.1f of %.1f of counter" % (covered, sp.counter_len))
+    if abs(sum(b.w for b in sp.bases if b.row == "back") - sp.L) > EPS:
+        bad.append("back bases do not run the length")
+    if abs(sum(t.x1 - t.x0 for t in sp.tops if t.row == "front") - sp.counter_len) > EPS:
+        bad.append("front tops do not cover the counter")
+    gates = sp.segs_of("gate")
+    for g in gates:
+        if any(b.row == "front" and b.x0 < g.x1 - EPS and g.x0 < b.x1 - EPS for b in sp.bases):
+            bad.append("a base stands in the gate")
+        if abs(g.x0) > EPS and abs(g.x1 - sp.L) > EPS:
+            bad.append("the gate is not at an end")
+    solid = [p for p in sp.parts if p.key not in ("recept", "dt_window")]
+    for a, b in itertools.combinations(solid, 2):
+        if overlap(a, b):
+            bad.append("%s overlaps %s" % (a.key, b.key))
+    for p in solid:
+        if p.x0 < -EPS or p.x1 > sp.L + EPS:
+            bad.append("%s is off the end" % p.key)
+        if cfg.ya + EPS < p.y1 and p.y0 < cfg.yc - EPS and p.key not in ("dt_shelf", "dt_pos", "end_panel"):
+            bad.append("%s stands in the cashiers' aisle" % p.key)
+        if p.y1 > cfg.yf + EPS:
+            bad.append("%s stands on the customers' floor" % p.key)
+    for p in sp.parts:                        # what stands on a top stands on one of that height
+        if p.key in ("pos", "lotto_term", "lotto_bins", "impulse", "food_case"):
+            if not any(t.row == "front" and t.x0 - EPS <= p.x0 and p.x1 <= t.x1 + EPS and abs(t.h - p.z0) < EPS
+                       for t in sp.tops):
+                bad.append("%s is not on a top" % p.key)
+    for p in sp.powered:
+        if len([r for r in sp.of("recept") if r.of is p]) != 1:
+            bad.append("%s has no receptacle of its own" % p.key)
+    for z in sp.zones:
+        if z.x0 < -EPS or z.x1 > sp.L + EPS or z.x1 <= z.x0 or z.y1 <= z.y0:
+            bad.append("zone %s is out of the run" % z.name)
+    return bad
+
+
+def families(sp):
+    """Every base and part has a spec under the name the builder asks for; every box in it has a size."""
+    bad = []
+    specs = F.specs_for(sp)
+    for n in [F.base_name(b) for b in sp.bases] + [F.part_name(p) for p in sp.parts] + [C.top_family(sp.cfg.top_mat)]:
+        if n not in specs:
+            bad.append("no spec for %s" % n)
+    for n, s in specs.items():
+        for prim in s.prims:
+            if prim[0] == "box" and not (prim[1] < prim[2] and prim[3] < prim[4] and prim[5] < prim[6]):
+                bad.append("%s: empty box %r" % (n, prim[1:7]))
+            if prim[0] == "cylz" and not (prim[3] > 0 and prim[4] < prim[5]):
+                bad.append("%s: empty cylinder" % n)
+            if prim[0] in ("box", "cylz") and prim[-2] not in F.FS.MATS:
+                bad.append("%s: no material %s" % (n, prim[-2]))
+        for c in s.connectors:
+            if not 0 <= c[2] < len(s.prims):
+                bad.append("%s: connector on no primitive" % n)
+    return bad
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The format table
+# ---------------------------------------------------------------------------------------------------------------------
+check(all(a.hi == b.lo for a, b in zip(C.FORMATS, C.FORMATS[1:])) and C.FORMATS[0].lo == 0,
+      "the formats cover every sales area without a gap")
+check([C.format_for(a).key for a in (0, 799, 800, 1499, 1500, 2399, 2400, 2500, 2800, 3999, 4000, 5000, 20000)] ==
+      ["kiosk", "kiosk", "mini", "mini", "limited", "limited", "traditional", "traditional", "expanded", "expanded",
+       "hyper", "travel", "travel"], "a sales area finds its format, the lower bound inside")
+for key in ("registers", "bins", "tobacco", "queue", "aisle"):
+    vals = [getattr(f, key) for f in C.FORMATS]
+    check(vals == sorted(vals), "a bigger format never has less: %s" % key)
+
+print("")
+print("%-18s %-22s %4s %5s %5s %8s %8s %7s %7s" % ("format", "sales area", "reg", "bins", "tob", "run", "counter", "aisle",
+                                                   "front"))
+lengths = []
+for f in C.FORMATS:
+    area = 600.0 if f.lo == 0 else 6000.0 if f.hi > 1e8 else (f.lo + f.hi) / 2.0
+    cfg = L.sized(L.Config(store_sf=area))
+    sp = L.plan(cfg)
+    lengths.append(sp.L)
+    print("%-18s %-22s %4d %5d %5d %8s %8s %7s %7s" % (
+        f.name, f.range_text, f.registers, f.bins, f.tobacco, C.fmt_ft_in(sp.L), C.fmt_ft_in(sp.counter_len),
+        C.fmt_ft_in(cfg.aisle), C.fmt_ft_in(cfg.queue)))
+    bad0 = len(FAILS)
+    for b in geometry(sp) + families(sp):
+        check(False, "%s: %s" % (f.key, b))
+    if len(FAILS) == bad0:
+        check(not fails(sp) and not warns(sp), "%s: the suggested counter passes every check, none to look at" % f.key)
+    check(len(sp.of("pos")) == f.registers and len(sp.bays_of("tobacco")) == f.tobacco,
+          "%s: the suggested registers and tobacco sections are placed" % f.key)
+print("")
+check(lengths == sorted(lengths), "a bigger format never gets a shorter run")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The default counter (a 2,500 sq ft store)
+# ---------------------------------------------------------------------------------------------------------------------
+sp = L.plan(L.sized(L.Config()))
+cfg = sp.cfg
+check(sp.fmt.key == "traditional", "default: 2,500 sq ft is a traditional store")
+ada = [s for s in sp.segs if s.ada]
+check(len(ada) == 1 and ada[0].kind == "landing" and ada[0].w >= 36.0 and ada[0].h <= 36.0,
+      "default: one accessible portion, 36 in long, 36 in high at most")
+check([s.kind for s in sp.segs][-1] == "gate" and sp.segs[0].x0 == 0.0, "default: the gate is at the customers' right")
+check(sp.segs_of("lottery") and sp.segs_of("lottery")[0].x0 == ada[0].x1, "default: the lottery is beside the first register")
+bins = sp.of("lotto_bins")[0]
+check(bins.face == "+y" and abs(bins.y1 - (cfg.yf - 2.0)) < EPS and bins.w >= C.bin_columns(24) * C.BIN_W,
+      "default: the ticket dispensers face the customers at the counter's edge")
+check(all(p.face == "-y" and p.y0 >= cfg.yc for p in sp.of("pos")), "default: the registers face the cashiers")
+check(all(b.kind == "cabinet" for b in sp.bases if b.row == "front" and any(
+    s.kind == "pos" and s.x0 <= b.x0 and b.x1 <= s.x1 for s in sp.segs)), "default: a closed cabinet under each register")
+check(sum(b.w for b in sp.bases if b.kind == "showcase") >= sp.counter_len - len(sp.of("pos")) * C.POS_W - EPS,
+      "default: glass showcase under the rest of the counter")
+safe = [b for b in sp.bases if b.kind == "back_safe"]
+check(len(safe) == 1 and safe[0].x0 <= sp.segs_of("pos")[0].x <= safe[0].x1, "default: the drop safe is behind the first register")
+check(all(p.z1 <= cfg.back_h + EPS and p.z0 >= cfg.back_base_h for p in sp.of("tobacco", "novelty")),
+      "default: the shelving stands on the back bar, up to the height asked")
+check(R.tobacco_facings(sp) == 3 * 20 * 6, "default: 3 sections, 20 facings wide, 6 shelves under the header")
+check(R.queue_people(sp) == 2, "default: 72 in in front holds 2 in line with a 36 in way past")
+check(len(R.circuits(sp)) == 3 and len(sp.of("recept")) == 3, "default: a circuit for each register and the lottery terminal")
+check(R.report(sp) and R.schedule(sp), "default: report and schedule are produced")
+zs = [z for z in sp.zones if z.kind == "ada"]
+check(len(zs) == 1 and abs((zs[0].x1 - zs[0].x0) - 48.0) < EPS and abs((zs[0].y1 - zs[0].y0) - 30.0) < EPS and
+      zs[0].x0 <= ada[0].x <= zs[0].x1 and abs(zs[0].y0 - cfg.yf) < EPS,
+      "default: a 30 x 48 clear floor space alongside the accessible portion")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Choices
+# ---------------------------------------------------------------------------------------------------------------------
+a = L.plan(L.Config(auto=False))
+b = L.plan(L.Config(auto=False, gate_end="left"))
+check(a.L == b.L and [s.kind for s in a.segs] == [s.kind for s in sorted(b.segs, key=lambda s: -s.x0)] and
+      all(abs(p.x - (a.L - q.x)) < EPS for p, q in zip(a.parts, b.parts)), "gate at the left: the mirror image")
+
+hi = L.plan(L.Config(auto=False, counter_h=42.0, food="service"))
+check(sorted(set(s.h for s in hi.segs if s.ada)) == [36.0] and len([s for s in hi.segs if s.ada]) == 2,
+      "a 42 in counter: the sales and the pickup portions are lowered to 36 in")
+check(len([t for t in hi.tops if t.row == "front"]) >= 3 and all(
+    abs(b.h - (36.0 - 1.5)) < EPS for b in hi.bases if b.row == "front" and any(
+        s.ada and s.x0 <= b.x0 and b.x1 <= s.x1 for s in hi.segs)), "a 42 in counter: lower tops on lower bases")
+check(hi.bays_of("sink") and not [c for c in fails(hi)], "food service: a hand sink in the back bar, nothing fails")
+case = L.plan(L.Config(auto=False, food="case"))
+check(not case.bays_of("sink") and any(u"hand sink" in c.text for c in warns(case)),
+      "a heated case alone: no hand sink, and a warning says so")
+check(len(case.of("food_case")) == 1 and case.of("food_case")[0].x < case.of("pos")[0].x,
+      "the food is at the closed end, before the registers")
+
+dtb = L.plan(L.Config(auto=False, drive="back"))
+bay = dtb.bays_of("dt")[0]
+check(bay.x0 == 0.0 and not [p for p in dtb.of("tobacco", "novelty") if p.x0 < bay.x1 - EPS and bay.x0 < p.x1 - EPS],
+      "drive-through behind: its bay is at the closed end, no shelving over it")
+w = dtb.of("dt_window")[0]
+check(bay.x0 <= w.x0 and w.x1 <= bay.x1 and w.y1 <= 0.0 and w.z0 == dtb.cfg.dt_sill, "drive-through behind: the window is in the wall, in its bay")
+dte = L.plan(L.Config(auto=False, drive="end", closed_end="panel"))
+w = dte.of("dt_window")[0]
+check(w.face == "+x" and w.x1 <= 0.0 and dte.cfg.ya < w.y < dte.cfg.yc and not dte.of("end_panel"),
+      "drive-through at the end: the window is in the end wall, at the aisle; no end panel")
+check(len(dte.of("dt_pos")) == 1 and len(R.circuits(dte)) == len(R.circuits(a)) + 1, "drive-through: its own register and circuit")
+dtl = L.plan(L.Config(auto=False, drive="end", gate_end="left"))
+check(dtl.of("dt_window")[0].face == "-x" and dtl.of("dt_window")[0].x0 >= dtl.L - EPS, "drive-through at the end, mirrored: at the right end")
+
+panel = L.plan(L.Config(auto=False, closed_end="panel"))
+check(len(panel.of("end_panel")) == 1 and panel.of("end_panel")[0].w == panel.cfg.aisle, "closed end: a panel across the aisle")
+nogate = L.plan(L.Config(auto=False, gate=False))
+check(not nogate.segs_of("gate") and nogate.counter_len == nogate.L and any(u"No gate" in c.text for c in warns(nogate)),
+      "no gate: the counter runs the length, and a warning says how the staff get in")
+nolot = L.plan(L.Config(auto=False, lottery_bins=0))
+check(not nolot.of("lotto_term", "lotto_bins") and not R.r_lottery(nolot), "no lottery: no terminal, no check about it")
+cab = L.plan(L.Config(auto=False, base="cabinet"))
+check(not [b for b in cab.bases if b.kind == "showcase"], "closed cabinets: no showcase")
+
+long_ = L.plan(L.Config(auto=False, length=30 * 12.0))
+check(long_.L == 360.0 and max(s.w for s in long_.segs_of("display")) > C.DISPLAY_W and not fails(long_),
+      "a longer run: the counter fills it, the rest is display space")
+check(len(long_.of("impulse")) > len(a.of("impulse")), "a longer run: more display racks on it")
+short = L.plan(L.Config(auto=False, length=10 * 12.0))
+check(short.L == short.need and any(u"takes" in c.text for c in fails(short)), "a run too short: a check fails and says what it takes")
+many = L.plan(L.Config(auto=False, n_reg=1, lottery_bins=0, n_tobacco=6))
+check(many.L >= 6 * 48.0 and any(u"back bar sets the length" in c.text for c in R.check(many)),
+      "more tobacco than counter: the back bar sets the length")
+
+check(any(c.severity == "fail" for c in R.r_staff(L.plan(L.Config(auto=False, aisle=30.0)))), "a 30 in aisle fails")
+check(any(c.severity == "warn" for c in R.r_staff(L.plan(L.Config(auto=False, aisle=42.0)))), "two registers on a 42 in aisle: a warning")
+check(not [c for c in R.r_staff(L.plan(L.Config(auto=False, aisle=48.0))) if c.severity in ("fail", "warn")], "two registers on a 48 in aisle pass")
+check(any(c.severity == "fail" for c in R.r_customers(L.plan(L.Config(auto=False, queue=30.0)))), "30 in in front fails")
+check(any(c.severity == "warn" for c in R.r_customers(L.plan(L.Config(auto=False, queue=48.0)))), "48 in in front: a warning")
+check(any(c.severity == "fail" for c in R.r_staff(L.plan(L.Config(auto=False, gate_w=30.0)))), "a 30 in gate leaves under 32 in clear: fails")
+check(any(c.severity == "warn" for c in R.r_size(L.plan(L.Config(auto=False, store_sf=4500.0)))), "2 registers in a 4,500 sq ft store: a warning")
+check(any(c.severity == "warn" and u"stool" in c.text for c in R.r_staff(L.plan(L.Config(auto=False, back_h=96.0)))),
+      "shelving to 96 in: a warning about reach")
+
+s2 = L.sized(L.Config(store_sf=3400.0, n_reg=1, food="service", drive="back"))
+check(s2.n_reg == 3 and s2.food == "service" and s2.drive == "back", "sizing sets the counts and keeps the choices")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Every combination of the main choices plans without a geometry fault
+# ---------------------------------------------------------------------------------------------------------------------
+n = 0
+for area, food, drive, end, gate, gend, base, h in itertools.product(
+        (600.0, 1200.0, 2000.0, 2500.0, 3400.0, 4500.0, 6000.0), [k for k, _ in C.FOODS], [k for k, _ in C.DRIVES],
+        [k for k, _ in C.ENDS], (True, False), [k for k, _ in C.GATE_ENDS], [k for k, _ in C.BASES], (34.0, 36.0, 42.0)):
+    cfg = L.sized(L.Config(store_sf=area, food=food, drive=drive, closed_end=end, gate=gate, gate_end=gend, base=base,
+                           counter_h=h))
+    sp = L.plan(cfg)
+    n += 1
+    for b in geometry(sp) + families(sp):
+        check(False, "%s: %s" % ((area, food, drive, end, gate, gend, base, h), b))
+    if fails(sp):
+        check(False, "%s: %s" % ((area, food, drive, end, gate, gend, base, h), fails(sp)[0].text))
+check(n == 7 * 3 * 3 * 2 * 2 * 2 * 2 * 3, "%d combinations planned, each without a geometry fault or a failing check" % n)
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Source hygiene: IronPython 2.7 reads these files, keep them ASCII
+# ---------------------------------------------------------------------------------------------------------------------
+pkg = os.path.join(LIB_DIR, "counterspace")
+for name in sorted(os.listdir(pkg)):
+    if name.endswith(".py"):
+        data = io.open(os.path.join(pkg, name), "rb").read()
+        check(all(b < 128 for b in bytearray(data)), "%s is ASCII" % name)
+
+print("")
+print("%d failure(s)" % len(FAILS))
+sys.exit(1 if FAILS else 0)

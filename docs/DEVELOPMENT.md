@@ -25,6 +25,7 @@ ribbon always runs finished work.
 | `ada-restroom` | Modeling > Restrooms | `lib/adarestroom` | - | `verify_adarestroom.py`, `restroom_gallery.py` |
 | `commercial-kitchen` | Modeling > Kitchens (Commercial Kitchen, Kitchen Check, Prepare Family) | `lib/commkitchen` | - | `verify_commkitchen.py` |
 | `coffee-station` | Modeling > Kitchens > Coffee Station | `lib/coffeestation` | `docs/CoffeeStation` | `verify_coffeestation.py` |
+| `counter-space` | Modeling > Kitchens > Counter Space | `lib/counterspace` | `docs/CounterSpace` | `verify_counterspace.py` |
 | `walk-in-cooler` | Modeling > Coolers | `lib/walkincooler` | `docs/WalkInCooler` | `verify_walkincooler.py` |
 | `pipe-systems` | Modeling > MEP > Manage Pipe Systems | `lib/pipesystems` | - | `verify_pipesystems.py` |
 | `manage-sheets` | Documentation > Sheets > Manage Sheets | `lib/managesheets` | `docs/ManageSheets` | `verify_managesheets.py` |

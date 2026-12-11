@@ -1,0 +1,479 @@
+# -*- coding: utf-8 -*-
+"""Counter space layout engine: one straight sales counter, the cashiers' aisle and the back bar behind it.
+
+Frame (inches): x along the counter from its left end as a customer facing it sees it, y out from the face of the
+wall behind toward the customer, z above the floor. So the bands, from y = 0:
+
+    0 .. back_d                 the back bar: base cabinets and a top, shelving above
+    back_d .. + aisle           the cashiers' aisle
+    .. + counter_d              the front counter
+    .. + queue                  the customers' floor
+
+Order (each step sees what came before):
+  1. the front counter in pieces, from the closed end to the staff gate: the hot food case and its pickup, then each
+     register with the counter a customer sets goods on beside it (the first one is the accessible one: 36" long,
+     36" high at most), the lottery after the first register, impulse displays between the others, the gate
+  2. the length: what those pieces take, or what the back bar needs if that is more, in whole feet; what is left
+     over goes to the displays
+  3. the tops (the accessible pieces lower when the counter is higher than 36") and the bases under them: glass
+     showcases to the customers, closed cabinets under the registers and the food
+  4. the back bar from the closed end: the drive-through bay, the hand sink, the tobacco sections, novelty shelving
+     in what is left; base cabinets below, a drop safe in the one nearest the first register
+  5. what stands on the tops, a receptacle for everything with a plug, the gate, the closed end
+  6. the clear floor: the aisle, the queue, the clear floor space at each accessible piece
+
+Pure Python (CPython-testable). Inches.
+"""
+
+import math
+
+from counterspace import catalog as C
+
+
+class Config(object):
+    def __init__(self, **kw):
+        self.store_sf = 2500.0             # sales area
+        self.auto = True                   # counts and clearances from the store's format (sized())
+        self.n_reg, self.lottery_bins, self.n_tobacco = 2, 24, 3
+        self.food, self.drive = "none", "none"
+        self.gate, self.gate_end, self.gate_w = True, "right", C.GATE_W
+        self.closed_end = "wall"
+        self.counter_h, self.counter_d = 36.0, 30.0
+        self.top_t, self.overhang = 1.5, 1.0
+        self.base, self.top_mat = "showcase", "solid"
+        self.aisle = 42.0
+        self.back_d, self.back_base_h, self.upper_d, self.back_h = 24.0, 36.0, 16.0, 84.0
+        self.safe = True
+        self.queue = 60.0
+        self.length = None                 # the run there is; None: as long as it takes
+        self.backing, self.ceiling_h = "wall", 120.0
+        self.dt_sill = 36.0
+        for k, v in kw.items():
+            if not hasattr(self, k):
+                raise AttributeError(k)
+            setattr(self, k, v)
+
+    def copy(self, **kw):
+        c = Config(**dict(self.__dict__))
+        for k, v in kw.items():
+            setattr(c, k, v)
+        return c
+
+    @property
+    def ya(self):
+        return self.back_d
+
+    @property
+    def yc(self):
+        """The cashiers' edge of the front counter."""
+        return self.back_d + self.aisle
+
+    @property
+    def yf(self):
+        """The customers' edge of the front counter."""
+        return self.yc + self.counter_d
+
+    @property
+    def low_h(self):
+        """The height of the accessible pieces."""
+        return min(self.counter_h, C.ADA_COUNTER_H)
+
+
+def sized(cfg):
+    """A copy with the counts and clearances the store's format suggests."""
+    f = C.format_for(cfg.store_sf)
+    return cfg.copy(n_reg=f.registers, lottery_bins=f.bins, n_tobacco=f.tobacco, queue=f.queue, aisle=f.aisle)
+
+
+class Seg(object):
+    """A piece of the front counter. ada: the accessible portion of its kind."""
+
+    def __init__(self, kind, w, h, ada=False, n=0):
+        self.kind, self.x0, self.w, self.h, self.ada, self.n = kind, 0.0, float(w), float(h), ada, n
+
+    @property
+    def x1(self):
+        return self.x0 + self.w
+
+    @property
+    def x(self):
+        return self.x0 + self.w / 2.0
+
+    @property
+    def name(self):
+        return C.SEG_NAMES[self.kind] + (u" {0}".format(self.n) if self.n else u"")
+
+    def __repr__(self):
+        return "<{0} {1:g} at {2:g}>".format(self.kind, self.w, self.x0)
+
+
+class Bay(Seg):
+    """A piece of the back bar."""
+
+    @property
+    def name(self):
+        return C.BAY_NAMES[self.kind]
+
+
+class Base(object):
+    """A cabinet. row: front | back. y0: its back (the cashiers' side of the front counter, the wall for the back
+    bar); it faces +y either way."""
+
+    def __init__(self, kind, row, x0, w, y0, d, h):
+        self.kind, self.row = kind, row
+        self.x0, self.w, self.y0, self.d, self.h = float(x0), float(w), float(y0), float(d), float(h)
+
+    @property
+    def x1(self):
+        return self.x0 + self.w
+
+    @property
+    def x(self):
+        return self.x0 + self.w / 2.0
+
+    def __repr__(self):
+        return "<{0} {1:g} at {2:g}>".format(self.kind, self.w, self.x0)
+
+
+class Top(object):
+    def __init__(self, row, x0, x1, y0, d, h):
+        self.row, self.x0, self.x1, self.y0, self.d, self.h = row, float(x0), float(x1), float(y0), float(d), float(h)
+
+
+class Part(object):
+    """Anything else placed: a box, and the way its front faces (+y the customers, -y the cashiers, +x / -x)."""
+
+    def __init__(self, key, x0, x1, y0, y1, z0, z1, face="+y", of=None, label=None, n=0):
+        self.key, self.item = key, C.ITEMS.get(key)
+        self.x0, self.x1, self.y0, self.y1, self.z0, self.z1 = [float(v) for v in (x0, x1, y0, y1, z0, z1)]
+        self.face, self.of, self.n = face, of, n
+        self.label = label or (self.item.short if self.item else key)
+
+    @property
+    def x(self):
+        return (self.x0 + self.x1) / 2.0
+
+    @property
+    def y(self):
+        return (self.y0 + self.y1) / 2.0
+
+    @property
+    def w(self):
+        """Across its front."""
+        return (self.x1 - self.x0) if self.face in ("+y", "-y") else (self.y1 - self.y0)
+
+    @property
+    def d(self):
+        return (self.y1 - self.y0) if self.face in ("+y", "-y") else (self.x1 - self.x0)
+
+    @property
+    def h(self):
+        return self.z1 - self.z0
+
+    @property
+    def origin(self):
+        """(x, y) of the middle of its back."""
+        return {"+y": (self.x, self.y0), "-y": (self.x, self.y1), "+x": (self.x0, self.y), "-x": (self.x1, self.y)}[self.face]
+
+    @property
+    def name(self):
+        return u"{0} {1}".format(self.label, self.n) if self.n else self.label
+
+    @property
+    def powered(self):
+        return self.item is not None and self.item.powered
+
+    def __repr__(self):
+        return "<{0} x={1:g} y={2:g}>".format(self.key, self.x, self.y)
+
+
+class Zone(object):
+    def __init__(self, name, kind, x0, x1, y0, y1, code=u""):
+        self.name, self.kind, self.x0, self.x1, self.y0, self.y1, self.code = name, kind, x0, x1, y0, y1, code
+        self.of = None
+
+
+class Space(object):
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.fmt = C.format_for(cfg.store_sf)
+        self.L, self.need = 0.0, 0.0
+        self.segs, self.bays, self.bases, self.tops, self.parts, self.zones, self.notes = [], [], [], [], [], [], []
+
+    def of(self, *keys):
+        return [p for p in self.parts if p.key in keys]
+
+    def segs_of(self, *kinds):
+        return [s for s in self.segs if s.kind in kinds]
+
+    def bays_of(self, *kinds):
+        return [b for b in self.bays if b.kind in kinds]
+
+    @property
+    def powered(self):
+        return [p for p in self.parts if p.powered]
+
+    @property
+    def counter_len(self):
+        """The front counter without the gate."""
+        return sum(s.w for s in self.segs if s.kind != "gate")
+
+    @property
+    def staff_sf(self):
+        return self.L * self.cfg.yc / 144.0
+
+    @property
+    def footprint_sf(self):
+        return self.L * (self.cfg.yf + self.cfg.queue) / 144.0
+
+
+def _up(v, m):
+    return math.ceil(v / m - 1e-9) * m
+
+
+def greedy(n, widths):
+    """Widths from the list, the widest first, that make up n inches."""
+    out, n = [], round(n, 3)
+    for w in widths:
+        while n >= w - 1e-6:
+            out.append(w)
+            n -= w
+    if n > 0.01:
+        out.append(n)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 1-2. The front counter and the length
+# ---------------------------------------------------------------------------------------------------------------------
+def front_sequence(cfg):
+    """[Seg] from the closed end to the gate, not yet placed."""
+    h, low = cfg.counter_h, cfg.low_h
+    n_reg = max(1, int(cfg.n_reg))
+    seq = []
+    if cfg.food != "none":
+        seq.append(Seg("food", C.FOOD_W, h))
+    if cfg.food == "service":
+        seq.append(Seg("pickup", C.ADA_COUNTER_LEN, low, ada=True))
+    for r in range(n_reg):
+        num = r + 1 if n_reg > 1 else 0
+        seq.append(Seg("pos", C.POS_W, h, n=num))
+        seq.append(Seg("landing", C.ADA_COUNTER_LEN if r == 0 else C.LAND_W, low if r == 0 else h, ada=r == 0, n=num))
+        if r == 0 and cfg.lottery_bins > 0:
+            seq.append(Seg("lottery", C.lottery_w(cfg.lottery_bins), h))
+        elif n_reg > 1:
+            seq.append(Seg("display", C.DISPLAY_W, h))
+    if cfg.gate:
+        seq.append(Seg("gate", _up(max(cfg.gate_w, 24.0), 6.0), 0.0))
+    return seq
+
+
+def back_need(cfg):
+    return (max(0, int(cfg.n_tobacco)) * C.TOBACCO_W + (C.DT_BAY_W if cfg.drive == "back" else 0.0) +
+            (C.SINK_BAY_W if cfg.food == "service" else 0.0))
+
+
+def needed_length(cfg):
+    """(what the front counter's pieces take, what the back bar takes, the run in whole feet)."""
+    front = sum(s.w for s in front_sequence(cfg))
+    back = back_need(cfg)
+    return front, back, _up(max(front, back, 48.0), 12.0)
+
+
+def _place_front(sp):
+    cfg = sp.cfg
+    seq = front_sequence(cfg)
+    front, _back, L = needed_length(cfg)
+    sp.need = L
+    if cfg.length and cfg.length > L:
+        L = math.floor(cfg.length / 6.0 + 1e-9) * 6.0
+    sp.L = L
+    extra = L - front
+    grow = ([s for s in seq if s.kind == "display"][-1:] or [s for s in seq if s.kind == "lottery"] or
+            [s for s in seq if s.kind == "landing"])[0]
+    grow.w += extra
+    x = 0.0
+    for s in seq:
+        s.x0 = x
+        x += s.w
+    sp.segs = seq
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 3. Tops and bases
+# ---------------------------------------------------------------------------------------------------------------------
+def _under(cfg, seg):
+    if seg.kind in ("pos", "food"):
+        return "cabinet"                   # the cash drawer and bags; the case's supplies
+    return cfg.base
+
+
+def _place_tops_and_bases(sp):
+    cfg = sp.cfg
+    run = None
+    for s in sp.segs:
+        if s.kind == "gate":
+            run = None
+            continue
+        if run is not None and abs(run.h - s.h) < 0.01 and abs(run.x1 - s.x0) < 0.01:
+            run.x1 = s.x1
+        else:
+            run = Top("front", s.x0, s.x1, cfg.yc, cfg.counter_d, s.h)
+            sp.tops.append(run)
+    sp.tops.append(Top("back", 0.0, sp.L, 0.0, cfg.back_d, cfg.back_base_h))
+    runs = []                              # [kind, h, x0, x1]
+    for s in sp.segs:
+        if s.kind == "gate":
+            continue
+        k = _under(cfg, s)
+        if runs and runs[-1][0] == k and abs(runs[-1][1] - s.h) < 0.01 and abs(runs[-1][3] - s.x0) < 0.01:
+            runs[-1][3] = s.x1
+        else:
+            runs.append([k, s.h, s.x0, s.x1])
+    d = cfg.counter_d - cfg.overhang
+    for k, h, x0, x1 in runs:
+        x = x0
+        for w in greedy(x1 - x0, C.CASE_WIDTHS):
+            sp.bases.append(Base("filler" if w < 12.0 else k, "front", x, w, cfg.yc, d, h - cfg.top_t))
+            x += w
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 4. The back bar
+# ---------------------------------------------------------------------------------------------------------------------
+def _place_back(sp):
+    cfg = sp.cfg
+    bays = []
+    if cfg.drive == "back":
+        bays.append(Bay("dt", C.DT_BAY_W, 0.0))
+    if cfg.food == "service":
+        bays.append(Bay("sink", C.SINK_BAY_W, 0.0))
+    bays += [Bay("tobacco", C.TOBACCO_W, 0.0) for _k in range(max(0, int(cfg.n_tobacco)))]
+    rest = sp.L - sum(b.w for b in bays)
+    for w in greedy(rest, C.BACK_WIDTHS):
+        bays.append(Bay("novelty" if w >= 24.0 else "filler", w, 0.0))
+    x = 0.0
+    for b in bays:
+        b.x0 = x
+        x += b.w
+    sp.bays = bays
+    d, h = cfg.back_d - cfg.overhang, cfg.back_base_h - cfg.top_t
+    safe = None
+    if cfg.safe:
+        pos = sp.segs_of("pos")
+        cands = sp.bays_of("tobacco") or sp.bays_of("novelty")
+        if cands and pos:
+            safe = min(cands, key=lambda b: abs(b.x - pos[0].x))
+    for b in bays:
+        kind = {"sink": "back_sink", "filler": "back_filler"}.get(b.kind, "back_safe" if b is safe else "back_base")
+        sp.bases.append(Base(kind, "back", b.x0, b.w, 0.0, d, h))
+    z0 = cfg.back_base_h + C.BACK_SPLASH
+    for b in bays:
+        if b.kind in ("tobacco", "novelty") and cfg.back_h > z0 + 12.0:
+            sp.parts.append(Part(b.kind, b.x0, b.x1, 0.0, cfg.upper_d, z0, cfg.back_h, label=b.name))
+    for b in sp.bays_of("dt"):
+        ww, wh = C.DT_WINDOW
+        sp.parts.append(Part("dt_window", b.x - ww / 2.0, b.x + ww / 2.0, -4.0, 0.0, cfg.dt_sill, cfg.dt_sill + wh,
+                             label=u"Drive-through window"))
+        it = C.ITEMS["dt_pos"]
+        sp.parts.append(Part("dt_pos", b.x0 + 3.0, b.x0 + 3.0 + it.w, 4.0, 4.0 + it.d, cfg.back_base_h,
+                             cfg.back_base_h + it.h))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 5. On the counter
+# ---------------------------------------------------------------------------------------------------------------------
+def _place_parts(sp):
+    cfg = sp.cfg
+    yc, yf = cfg.yc, cfg.yf
+    I = C.ITEMS
+    for s in sp.segs:
+        if s.kind == "pos":
+            it = I["pos"]
+            sp.parts.append(Part("pos", s.x - it.w / 2.0, s.x + it.w / 2.0, yc + 2.0, yc + 2.0 + it.d, s.h, s.h + it.h,
+                                 "-y", n=s.n))
+        elif s.kind == "lottery":
+            it = I["lotto_term"]
+            sp.parts.append(Part("lotto_term", s.x0 + 1.0, s.x0 + 1.0 + it.w, yc + 2.0, yc + 2.0 + it.d, s.h,
+                                 s.h + it.h, "-y"))
+            it = I["lotto_bins"]
+            bw = C.bins_w(cfg.lottery_bins)
+            x0 = s.x0 + C.TERMINAL_W + (s.w - C.TERMINAL_W - bw) / 2.0
+            sp.parts.append(Part("lotto_bins", x0, x0 + bw, yf - 2.0 - it.d, yf - 2.0, s.h, s.h + it.h,
+                                 label=u"{0} ticket dispensers".format(C.bin_columns(cfg.lottery_bins) * C.BIN_TIERS)))
+        elif s.kind == "display":
+            it = I["impulse"]
+            n = max(1, int(s.w // C.DISPLAY_W))
+            for k in range(n):
+                cx = s.x0 + s.w * (k + 0.5) / n
+                sp.parts.append(Part("impulse", cx - it.w / 2.0, cx + it.w / 2.0, yf - 2.0 - it.d, yf - 2.0, s.h,
+                                     s.h + it.h))
+        elif s.kind == "food":
+            it = I["food_case"]
+            sp.parts.append(Part("food_case", s.x - it.w / 2.0, s.x + it.w / 2.0, yc + 3.0, yc + 3.0 + it.d, s.h,
+                                 s.h + it.h))
+        elif s.kind == "gate":
+            sp.parts.append(Part("gate", s.x0, s.x1, yf - 3.0, yf - 1.0, 0.0, cfg.counter_h - 2.0, label=u"Staff gate"))
+    if cfg.drive == "end":                 # the wall at the closed end has the window; a shelf under it, a register
+        ww, wh = C.DT_WINDOW
+        ym = (cfg.ya + yc) / 2.0
+        sp.parts.append(Part("dt_window", -4.0, 0.0, ym - ww / 2.0, ym + ww / 2.0, cfg.dt_sill, cfg.dt_sill + wh, "+x",
+                             label=u"Drive-through window"))
+        sp.parts.append(Part("dt_shelf", 0.0, C.DT_SHELF_D, cfg.ya, yc, cfg.counter_h - cfg.top_t, cfg.counter_h, "+x",
+                             label=u"Pass shelf"))
+        it = I["dt_pos"]
+        sp.parts.append(Part("dt_pos", 2.0, 2.0 + it.d, yc - 2.0 - it.w, yc - 2.0, cfg.counter_h, cfg.counter_h + it.h,
+                             "+x"))
+    elif cfg.closed_end == "panel":
+        sp.parts.append(Part("end_panel", 0.0, 2.0, cfg.ya, yc, 0.0, cfg.counter_h, "+x", label=u"End panel"))
+    r = I["recept"]
+    for p in list(sp.powered):
+        if p.key == "dt_pos" and cfg.drive == "back":
+            q = Part("recept", p.x - r.w / 2.0, p.x + r.w / 2.0, 0.0, r.d, cfg.back_base_h + 6.0,
+                     cfg.back_base_h + 6.0 + r.h, "+y", of=p)
+        elif p.key == "dt_pos":
+            q = Part("recept", 0.0, r.d, cfg.ya + 6.0 - r.w / 2.0, cfg.ya + 6.0 + r.w / 2.0, C.OUTLET_Z,
+                     C.OUTLET_Z + r.h, "+x", of=p)
+        else:                              # in the counter's back, under the top
+            q = Part("recept", p.x - r.w / 2.0, p.x + r.w / 2.0, yc - r.d, yc, C.OUTLET_Z, C.OUTLET_Z + r.h, "-y", of=p)
+        sp.parts.append(q)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# 6. The clear floor
+# ---------------------------------------------------------------------------------------------------------------------
+def _place_zones(sp):
+    cfg = sp.cfg
+    sp.zones.append(Zone(u"Cashiers' aisle", "info", 0.0, sp.L, cfg.ya, cfg.yc, C.REFS["work"]))
+    sp.zones.append(Zone(u"Customers' floor", "info", 0.0, sp.L, cfg.yf, cfg.yf + cfg.queue, C.REFS["route"]))
+    w, d = C.ADA_CFS
+    for s in sp.segs:
+        if s.ada:
+            c = min(max(s.x, w / 2.0), sp.L - w / 2.0)
+            sp.zones.append(Zone(u"Clear floor space: {0}".format(s.name.lower()), "ada", c - w / 2.0, c + w / 2.0,
+                                 cfg.yf, cfg.yf + d, C.REFS["cfs"]))
+
+
+def _mirror(sp):
+    L = sp.L
+    for o in sp.segs + sp.bays + sp.bases:
+        o.x0 = L - o.x0 - o.w
+    for o in sp.tops + sp.parts + sp.zones:
+        o.x0, o.x1 = L - o.x1, L - o.x0
+    for p in sp.parts:
+        p.face = {"+x": "-x", "-x": "+x"}.get(p.face, p.face)
+
+
+def plan(cfg):
+    sp = Space(cfg)
+    _place_front(sp)
+    _place_tops_and_bases(sp)
+    _place_back(sp)
+    _place_parts(sp)
+    _place_zones(sp)
+    if cfg.gate_end == "left":
+        _mirror(sp)
+    if cfg.length and cfg.length < sp.need - 0.01:
+        sp.notes.append(u"What is asked for takes {0}; the run given is {1}.".format(
+            C.fmt_ft_in(sp.need), C.fmt_ft_in(cfg.length)))
+    return sp

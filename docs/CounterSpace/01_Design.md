@@ -1,0 +1,177 @@
+# Counter Space: design basis
+
+What the Counter Space tool (Kitchens > Counter Space) builds, and why. Each rule is marked:
+
+- **Code**: a section of a model code or federal rule. Check the edition and amendments your jurisdiction adopted.
+- **Mfr**: from manufacturers' published sizes for a typical fixture. Replace with the owner's fixture schedule.
+- **Practice**: what convenience stores commonly do. Not verified against a chain's prototype drawings; those
+  are not public. Treat as a starting point.
+
+## 1. What a counter space is
+
+The sales counter of a convenience store and everything the cashier needs within a step of it. One straight run,
+in four bands from the wall behind to the sales floor:
+
+    wall behind
+    back bar            base cabinets and a top, tobacco and novelty shelving above, a drop safe below
+    cashiers' aisle     where the staff stand, turn and pass
+    front counter       registers, lottery, impulse displays, hot food; a glass showcase below the top
+    customers' floor    the queue, and the way past it
+
+The store's sales area sets how much of each there is (section 2). The length is not chosen: it is what the pieces
+on the counter take (section 3), or what the back bar takes if that is more.
+
+## 2. Sizing by store size
+
+The area ranges are the NACS store formats (kiosk, mini, limited selection, traditional, expanded, hyper), joined
+so that no area falls between two of them, with a travel center format above 5,000 sq ft. The counts are
+**Practice**: a starting point the tool suggests, which you can untick and set yourself.
+
+| Format | Sales area (sq ft) | Registers | Scratch ticket dispensers | Tobacco sections (4 ft) | Cashiers' aisle | Clear in front |
+|---|---|---|---|---|---|---|
+| Kiosk | under 800 | 1 | 8 | 1 | 3'-0" | 5'-0" |
+| Mini | 800 to 1,500 | 1 | 12 | 2 | 3'-6" | 5'-0" |
+| Limited selection | 1,500 to 2,400 | 2 | 16 | 2 | 4'-0" | 5'-0" |
+| Traditional | 2,400 to 2,800 | 2 | 24 | 3 | 4'-0" | 6'-0" |
+| Expanded | 2,800 to 4,000 | 3 | 32 | 4 | 4'-0" | 6'-0" |
+| Hyper | 4,000 to 5,000 | 3 | 40 | 4 | 4'-0" | 7'-0" |
+| Travel center | over 5,000 | 4 | 48 | 5 | 4'-0" | 8'-0" |
+
+What that comes to, with no food and no drive-through (`python dev_tools/verify_counterspace.py` prints this table):
+
+| Format | Run (with the gate) | Counter | Depth, wall to customers' edge | With the customers' floor |
+|---|---|---|---|---|
+| Kiosk | 11'-0" | 8'-0" | 7'-6" | 12'-6" |
+| Mini | 11'-0" | 8'-0" | 8'-0" | 13'-0" |
+| Limited selection | 18'-0" | 15'-0" | 8'-6" | 13'-6" |
+| Traditional | 18'-0" | 15'-0" | 8'-6" | 14'-6" |
+| Expanded | 25'-0" | 22'-0" | 8'-6" | 14'-6" |
+| Hyper | 26'-0" | 23'-0" | 8'-6" | 15'-6" |
+| Travel center | 33'-0" | 30'-0" | 8'-6" | 16'-6" |
+
+A heated food case adds 3'-6"; food service (case and pickup counter) adds 6'-6". A drive-through window in the
+wall behind takes 5 ft of back bar and adds no counter; one at the closed end adds nothing to the length.
+
+The Checks tab warns when the counter, the staff area and the customers' floor together pass about 15 % of the
+sales area (25 % under 1,500 sq ft, where the store is mostly counter).
+
+## 3. The front counter
+
+From the closed end to the staff gate (**Practice** unless marked):
+
+    hot food case -> food pickup -> register 1 -> accessible set-down -> lottery -> register 2 -> set-down -> displays -> ... -> gate
+
+| Piece | Length | Why |
+|---|---|---|
+| Register | 24 in | Screen, scanner, the cash drawer below; the card reader on the customers' side |
+| Set-down counter, first register | 36 in | **Code**: the accessible portion (below) |
+| Set-down counter, other registers | 24 in | A basket's width |
+| Lottery | 18 in for the terminal, then 4-1/2 in for each column of 4 dispensers | The terminal by the first register, the tickets facing the customers |
+| Impulse displays | 24 in between registers | Everything left over in the run goes here |
+| Hot food case | 42 in | A 36 in case and air at its sides (Mfr) |
+| Food pickup | 36 in | **Code**: a second type of counter needs its own accessible portion (ADA 227.3) |
+| Staff gate | 36 in | **Code**: 32 in clear at least (ADA 404.2.3) |
+
+**Accessible portion** (Code: ADA 227.3, 904.4.1). At least one of each type of sales or service counter has a
+portion 36 in long at least and 36 in high at most, the full depth of the top, with a 30 x 48 in clear floor space
+alongside it (ADA 305.3). The tool makes the set-down counter of the first register that portion, and the pickup
+counter when there is food service. Set the top higher than 36 in and those two pieces are lowered to 36 in, on
+their own tops and bases.
+
+**Top height** 36 in; **depth** 30 in, which passes goods and change across without a stretch. The card reader
+sits about 8 in above the top, within the 48 in reach of ADA 308.
+
+**Below the top**: a glass showcase to the customers (tempered glass front, two shelves, sliding doors and a lock
+on the cashiers' side), in 72, 60, 48, 36, 30, 24, 18 and 12 in pieces. Under each register and under the food
+case there is a closed cabinet instead: the cash drawer, bags, supplies.
+
+## 4. The back bar
+
+Against the wall behind, from the closed end: the drive-through bay, the hand sink, the tobacco sections, then
+novelty shelving in what is left.
+
+| Item | Value | Basis |
+|---|---|---|
+| Tobacco section | 48 in wide | Mfr: back bar fixtures come 2, 3 and 4 ft wide, 14 to 18 in deep, to about 80 in high |
+| Shelving depth | 16 in | Mfr |
+| Base cabinet | 24 in deep, top at 36 in | Practice: carton stock below, a work top for the cashier |
+| Shelving height | from 40 in to 84 in | Practice: 72 in is the highest shelf most staff reach without a step |
+| Pack facings | 20 wide x 6 shelves per section | From a 2-1/4 in facing and 6 in shelf pitch, a 6 in header at the top |
+| Drop safe | in the base nearest the first register | Practice |
+
+Cigarettes and smokeless tobacco are behind the counter because they are sold face to face: a customer may not
+serve himself (Code: 21 CFR 1140.16(c)).
+
+## 5. Room to move
+
+**Cashiers' aisle** (Practice; ADA 403.5.1 is the 36 in):
+
+| Width | What it allows |
+|---|---|
+| under 36 in | Fails: a cashier cannot turn with a carton |
+| 36 in | One cashier works; nobody passes |
+| 42 in | A second person edges past |
+| 48 in | Two work back to back, one passes behind another |
+| over 60 in | Warned: every sale from the back bar is two steps each way |
+
+An employee work area needs only to be approached, entered and left (Code: ADA 203.9), which is the gate. Under
+1,000 sq ft it needs no accessible common-use route inside it (ADA 206.2.8 exception 1); the Checks tab says which
+side of that the space is on.
+
+**Customers' floor**:
+
+| Clear in front | What it allows |
+|---|---|
+| under 36 in | Fails: no accessible route (Code: ADA 403.5.1) |
+| 36 to 60 in | Warned: a customer at the counter closes the way past |
+| 60 in | A wheelchair turns (Code: ADA 304.3.1); one waits with the route behind open |
+| each 24 in more | One more in line at each register (Practice) |
+
+The tool counts the line as one customer at the counter plus one for each 24 in beyond a 36 in way past.
+
+**Sight lines** (Practice, CPTED; some cities require it of stores open at night): the cashier sees the door and
+the pumps. Nothing on the counter stands higher than the ticket dispensers, 56 in above the floor.
+
+## 6. Food
+
+- **A heated case**: wrapped food held at 135 F or above (Code: FDA 3-501.16), served by the staff from behind. No
+  hand sink is placed; the Checks tab says that a health department asks for one where food is unwrapped or
+  portioned.
+- **Food service**: the case, a 36 in pickup counter, and a hand sink in the back bar (Code: FDA 5-203.11,
+  5-204.11). The sink is modeled; its water, waste and vent are not.
+
+Self-service food and drinks (roller grill, coffee, fountain) belong to the Coffee Station tool.
+
+## 7. Drive-through
+
+- **In the wall behind**: 5 ft of back bar becomes a counter under the window, with its own register. The cashier
+  turns around to serve it.
+- **In the wall at the closed end**: a pass shelf across the end of the aisle, a register on it. The aisle should
+  be 48 in for the cashier to turn with a bag.
+
+The sill is set above the store's floor (default 36 in, the counter's height). **Practice**: 36 to 42 in above the
+drive lane suits a car; pass-through units are 36 to 54 in wide (Mfr). Where food is served the window closes
+itself or has an air curtain (Code: FDA 6-202.15).
+
+The tool places a **marker** for the window, 48 x 42 in. It does not cut the wall or place a window: do that with
+the maker's family.
+
+## 8. Power
+
+A dedicated 120 V 20 A circuit for each register, the lottery terminal, the food case and the drive-through
+register (Code: NEC 210.23; Practice for the registers, isolated ground where the POS maker asks). The receptacle
+is in the counter's back, 18 in above the floor. Two data drops at each register, one at the lottery terminal:
+conduit in the slab before the floor is poured.
+
+Receptacles are placed with their volts and load set. Circuits are **not** made: assign them in Revit.
+
+## 9. What the tool does not decide
+
+- Fixture sizes are typical. Edit `lib/counterspace/catalog.py` to match the fixture schedule.
+- The format table is a starting point, not a chain's prototype. Untick "Size the counter for this store" and set
+  the counts yourself.
+- One straight run only: no L or U counter, no island.
+- Where the lottery terminal and dispensers go is set by the state lottery's retailer agreement.
+- Security glazing at the counter (ADA 904.6 then asks for a way to talk through it), cameras, height strips and
+  the alarm are the owner's and the insurer's.
+- Circuits, data, the hand sink's piping and the drive-through opening are not modeled.

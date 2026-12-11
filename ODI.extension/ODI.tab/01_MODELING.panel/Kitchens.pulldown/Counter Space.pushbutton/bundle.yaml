@@ -1,0 +1,6 @@
+title: "Counter\nSpace"
+tooltip: "Lay out a convenience store's sales counter. Give the store's sales area; the number of registers, the lottery terminal and ticket dispensers, the tobacco and novelty shelving on the wall behind, the cashiers' aisle and the customers' floor in front follow from the store's format. A glass showcase below the top, a hot food case and pickup counter, a drive-through window and a staff gate are options. Draw the line of the wall behind the counter. Checks the accessible counter and its clear floor, the aisle, the queue, reach, tobacco, food and power."
+author: Oxyzen Digital Inc
+highlight: new
+engine:
+  clean: false

@@ -1,0 +1,306 @@
+# -*- coding: utf-8 -*-
+"""Counter space rules and numbers, run on a layout.Space. Pure Python.
+
+Each rule returns Check objects (the kitchen's class); RULES is the rule set in the order the window lists them.
+References are to the 2010 ADA Standards, the FDA Food Code 2022, 21 CFR 1140 and the 2023 NEC: confirm the editions
+your AHJ and health department adopted. A reference of 'Practice' is what stores commonly do, not a code.
+"""
+
+from commkitchen.rules import Check
+from counterspace import catalog as C
+from counterspace import layout as L
+
+VOLTS = 120.0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Numbers
+# ---------------------------------------------------------------------------------------------------------------------
+def queue_people(sp):
+    """Customers that wait in line in front of one register without standing in the route past it."""
+    return max(0, int((sp.cfg.queue - C.ADA_ROUTE) // C.QUEUE_PERSON)) + 1 if sp.cfg.queue >= C.ADA_ROUTE else 0
+
+
+def shelf_h(cfg):
+    return cfg.back_h - cfg.back_base_h - C.BACK_SPLASH
+
+
+def tobacco_facings(sp):
+    return C.facings(len(sp.bays_of("tobacco")), shelf_h(sp.cfg))
+
+
+def circuits(sp):
+    """[(label, VA, amps)]: one dedicated 120 V 20 A circuit per register and machine."""
+    return [(p.name, p.item.kw * 1000.0, p.item.kw * 1000.0 / VOLTS) for p in sorted(sp.powered, key=lambda p: p.x)]
+
+
+def calcs(sp):
+    cfg = sp.cfg
+    cs = circuits(sp)
+    return {"length": sp.L, "counter": sp.counter_len, "depth": cfg.yf, "staff_sf": sp.staff_sf,
+            "footprint_sf": sp.footprint_sf, "registers": len(sp.of("pos")), "queue_people": queue_people(sp),
+            "facings": tobacco_facings(sp), "tobacco": len(sp.bays_of("tobacco")),
+            "novelty_len": sum(b.w for b in sp.bays_of("novelty")),
+            "bins": C.bin_columns(cfg.lottery_bins) * C.BIN_TIERS if cfg.lottery_bins > 0 else 0,
+            "showcase_len": sum(b.w for b in sp.bases if b.kind == "showcase"),
+            "va": sum(c[1] for c in cs), "circuits": len(cs)}
+
+
+def report(sp):
+    c, cfg, f = calcs(sp), sp.cfg, sp.fmt
+    out = [u"Store  {0:,.0f} sq ft of sales area: {1} format ({2})".format(cfg.store_sf, f.name, f.range_text),
+           u"Run  {0} long, {1} from the wall behind to the customers' edge; with the customers' floor {2:.0f} sq ft, "
+           u"{3:.1f} % of the sales area".format(C.fmt_ft_in(sp.L), C.fmt_ft_in(cfg.yf), c["footprint_sf"],
+                                                100.0 * c["footprint_sf"] / max(cfg.store_sf, 1.0)),
+           u"Counter  {0} of top at {1}, {2} register(s); {3} of glass showcase below".format(
+               C.fmt_ft_in(c["counter"]), C.fmt_ft_in(cfg.counter_h), c["registers"], C.fmt_ft_in(c["showcase_len"])),
+           u"Staff  {0:.0f} sq ft behind the counter, the aisle {1} wide".format(c["staff_sf"], C.fmt_ft_in(cfg.aisle)),
+           u"Customers  {0} clear in front: {1} in line at each register with the way past them open".format(
+               C.fmt_ft_in(cfg.queue), c["queue_people"])]
+    if c["tobacco"]:
+        out.append(u"Tobacco  {0} sections of 4 ft, about {1} pack facings".format(c["tobacco"], c["facings"]))
+    if c["novelty_len"]:
+        out.append(u"Novelties  {0} of shelving".format(C.fmt_ft_in(c["novelty_len"])))
+    if c["bins"]:
+        out.append(u"Lottery  a terminal and {0} scratch ticket dispensers".format(c["bins"]))
+    out.append(u"Power  {0} dedicated 120 V 20 A circuits, {1:.1f} kVA connected; two data drops at each register".format(
+        c["circuits"], c["va"] / 1000.0))
+    return u"\n".join(out)
+
+
+def schedule(sp):
+    """[(name, size, note)] of what is placed."""
+    rows = []
+    for s in sp.segs:
+        rows.append((s.name, u"{0:g} long".format(s.w) + (u", top at {0:g}".format(s.h) if s.kind != "gate" else u""),
+                     u"accessible portion" if s.ada else u""))
+    for b in sp.bays:
+        rows.append((b.name, u"{0:g} wide".format(b.w), u""))
+    for p in sp.parts:
+        if p.item is not None and p.key != "recept":
+            rows.append((p.name, u"{0:g} x {1:g} x {2:g}".format(p.w, p.d, p.h),
+                         u"{0:g} kW 120 V".format(p.item.kw) if p.powered else u""))
+    count = {}
+    for b in sp.bases:
+        k = (C.BASE_NAMES[b.kind], b.w)
+        count[k] = count.get(k, 0) + 1
+    for (name, w), n in sorted(count.items()):
+        rows.append((u"{0} x {1}".format(n, name), u"{0:g} wide".format(w), u""))
+    return rows
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Rules
+# ---------------------------------------------------------------------------------------------------------------------
+def r_size(sp):
+    cfg, f = sp.cfg, sp.fmt
+    out = [Check(True, u"Practice", u"{0:,.0f} sq ft is a {1} store ({2}): {3} register(s), {4} ticket dispensers, "
+                 u"{5} tobacco section(s), {6} clear in front".format(
+                     cfg.store_sf, f.name.lower(), f.range_text, f.registers, f.bins, f.tobacco, C.fmt_ft_in(f.queue)),
+                 "info", group=u"Size")]
+    n = len(sp.of("pos"))
+    out.append(Check(n >= f.registers, u"Practice", u"{0} register(s)".format(n) + (
+        u"" if n >= f.registers else u": a store this size usually has {0}, or a line forms at the busy hours".format(
+            f.registers)), "warn", keys=["pos"], group=u"Size"))
+    if cfg.length:
+        ok = cfg.length >= sp.need - 0.01
+        out.append(Check(ok, u"Layout", u"The run is {0}; what is asked for takes {1}".format(
+            C.fmt_ft_in(cfg.length), C.fmt_ft_in(sp.need)) + (u"" if ok else u". Take out a register, the food, some "
+                                                              u"ticket dispensers or a tobacco section"),
+            group=u"Size"))
+    front, back, _n = L.needed_length(cfg)
+    if back > front + 0.01:
+        out.append(Check(True, u"Layout", u"The back bar sets the length: {0} of sections against {1} of counter. The "
+                         u"rest of the counter is display space".format(C.fmt_ft_in(back), C.fmt_ft_in(front)), "info",
+                         group=u"Size"))
+    share = 100.0 * sp.footprint_sf / max(cfg.store_sf, 1.0)
+    limit = 15.0 if cfg.store_sf >= 1500.0 else 25.0          # a kiosk is mostly counter
+    out.append(Check(share <= limit, u"Practice", u"The counter, the staff area and the customers' floor in front take "
+                     u"{0:.0f} sq ft, {1:.0f} % of the sales area".format(sp.footprint_sf, share) + (
+                         u"" if share <= limit else u": more than about {0:.0f} % leaves little for merchandise".format(
+                             limit)), "warn", group=u"Size"))
+    return out
+
+
+def r_counter(sp):
+    cfg = sp.cfg
+    out = []
+    for kind, what in (("landing", u"sales counter"), ("pickup", u"food pickup counter")):
+        segs = sp.segs_of(kind)
+        if not segs:
+            continue
+        good = [s for s in segs if s.w >= C.ADA_COUNTER_LEN - 0.01 and s.h <= C.ADA_COUNTER_H + 0.01]
+        out.append(Check(bool(good), C.REFS["counter"], (
+            u"The {0} has a portion {1:g}\" long at {2:g}\" high, the full depth of the top".format(
+                what, good[0].w, good[0].h) if good else
+            u"The {0} needs a portion 36\" long at least and 36\" high at most".format(what)),
+            keys=[kind], group=u"Accessibility"))
+    ok = cfg.queue >= C.ADA_CFS[1] - 0.01
+    out.append(Check(ok, C.REFS["cfs"], u"A 30\" x 48\" clear floor space alongside each accessible portion" + (
+        u"" if ok else u": the floor in front is not 30\" deep"), group=u"Accessibility"))
+    if cfg.counter_h > C.ADA_COUNTER_H + 0.01:
+        out.append(Check(True, C.REFS["counter"], u"The counter is {0} high: the accessible portions are lowered to "
+                         u"36\"".format(C.fmt_ft_in(cfg.counter_h)), "info", group=u"Accessibility"))
+    reader = cfg.counter_h + 8.0
+    out.append(Check(reader <= C.ADA_REACH_HIGH + 0.01, C.REFS["reader"], u"The card reader, on the customers' side of "
+                     u"each register, about {0:g}\" above the floor (48\" at most)".format(reader), "warn",
+                     keys=["pos"], group=u"Accessibility"))
+    deep = cfg.counter_d > C.HANDOFF_MAX + 0.01
+    out.append(Check(not deep, u"Practice", u"The counter is {0} deep: goods and change pass across it".format(
+        C.fmt_ft_in(cfg.counter_d)) + (u" with a stretch. 30\" is the usual limit" if deep else u""), "warn",
+        group=u"Counter"))
+    out.append(Check(cfg.counter_d >= 24.0 - 0.01, u"Practice", u"Room on the top for a register and the goods beside "
+                     u"the showcase's glass", "warn", group=u"Counter"))
+    return out
+
+
+def r_customers(sp):
+    cfg, f = sp.cfg, sp.fmt
+    q = cfg.queue
+    text = u"{0} clear in front of the counter".format(C.fmt_ft_in(q))
+    if q < C.ADA_ROUTE - 0.01:
+        sev, ok = "fail", False
+        text += u": an accessible route is 36\" wide at least"
+    elif q < C.ADA_TURN - 0.01:
+        sev, ok = "warn", False
+        text += u": a customer at the counter closes the way past. 60\" lets a wheelchair turn and one person wait " \
+                u"with the route behind them open"
+    elif q < f.queue - 0.01:
+        sev, ok = "warn", False
+        text += u": {0} customer(s) in line at each register. A {1} store usually keeps {2}".format(
+            queue_people(sp), f.name.lower(), C.fmt_ft_in(f.queue))
+    else:
+        sev, ok = "warn", True
+        text += u": {0} customer(s) in line at each register, at 24\" each, with a 36\" way past them".format(
+            queue_people(sp))
+    return [Check(ok, u"ADA 403.5.1, 304.3.1; Practice", text, sev, group=u"Customers"),
+            Check(True, u"Practice", u"The door and the fuel pumps in the cashier's view; nothing on the counter or "
+                  u"in the windows above eye level (CPTED; some cities require it of stores open at night)", "info",
+                  group=u"Customers")]
+
+
+def r_staff(sp):
+    cfg = sp.cfg
+    a, n = cfg.aisle, len(sp.of("pos")) + len(sp.of("dt_pos"))
+    text = u"The cashiers' aisle is {0} wide".format(C.fmt_ft_in(a))
+    if a < C.AISLE_ONE - 0.01:
+        sev, ok = "fail", False
+        text += u": under 36\" a cashier cannot turn with a carton, and nobody in a wheelchair can work there"
+    elif n > 1 and a < C.AISLE_TWO - 0.01:
+        sev, ok = "warn", False
+        text += u": with {0} people working, 48\" lets one pass behind another".format(n)
+    elif a > C.AISLE_MAX + 0.01:
+        sev, ok = "warn", False
+        text += u": over 60\" every sale from the back bar is two steps each way"
+    else:
+        sev, ok = "warn", True
+        text += u": one turns to the back bar in a step" + (u", and one passes behind another" if n > 1 else u"")
+    out = [Check(ok, u"Practice; ADA 403.5.1", text, sev, group=u"Staff")]
+    gates = sp.segs_of("gate")
+    if gates:
+        clear = gates[0].w - 3.0
+        out.append(Check(clear >= C.ADA_DOOR - 0.01, C.REFS["gate"], u"The staff gate leaves {0:g}\" clear: an "
+                         u"employee work area is approached, entered and left through 32\" at least".format(clear),
+                         keys=["gate"], group=u"Staff"))
+    else:
+        out.append(Check(False, C.REFS["gate"], u"No gate: the open end of the aisle is the way in. Keep it 36\" wide "
+                         u"and out of the customers' reach of the tobacco", "warn", group=u"Staff"))
+    out.append(Check(sp.staff_sf < C.WORK_AREA_SMALL, C.REFS["work"], u"{0:.0f} sq ft behind the counter: {1}".format(
+        sp.staff_sf, u"under 1,000 sq ft, so no accessible common-use route is asked for inside it"
+        if sp.staff_sf < C.WORK_AREA_SMALL else u"1,000 sq ft or more, so the aisle is an accessible route: 36\" wide, "
+        u"with a turning space"), "info", group=u"Staff"))
+    top = cfg.back_h
+    out.append(Check(top <= C.SHELF_REACH + 12.0 + 0.01, u"Practice", u"Back bar shelving to {0}: {1}".format(
+        C.fmt_ft_in(top), u"the stock above 72\" is reached from a step stool; keep the fast sellers between 40\" and "
+        u"66\"" if top > C.SHELF_REACH + 0.01 else u"all of it within reach"), "warn", keys=["tobacco", "novelty"],
+        group=u"Staff"))
+    if cfg.safe:
+        out.append(Check(any(b.kind == "back_safe" for b in sp.bases), u"Practice", u"A drop safe in the back bar "
+                         u"behind the first register", "warn", group=u"Staff"))
+    return out
+
+
+def r_tobacco(sp):
+    n = len(sp.bays_of("tobacco"))
+    if not n:
+        return []
+    f = sp.fmt
+    out = [Check(True, C.REFS["tobacco"], u"Cigarettes and smokeless tobacco behind the counter, sold face to face: "
+                 u"no customer reaches them", "info", keys=["tobacco"], group=u"Tobacco and lottery"),
+           Check(n >= f.tobacco, u"Practice", u"{0} tobacco section(s), about {1} pack facings".format(
+               n, tobacco_facings(sp)) + (u"" if n >= f.tobacco else u": a {0} store usually has {1}".format(
+                   f.name.lower(), f.tobacco)), "warn", keys=["tobacco"], group=u"Tobacco and lottery")]
+    return out
+
+
+def r_lottery(sp):
+    cfg = sp.cfg
+    if cfg.lottery_bins <= 0:
+        return []
+    bins = sp.of("lotto_bins")
+    top = (bins[0].z1 if bins else 0.0)
+    return [Check(True, u"Practice", u"The lottery terminal beside the first register, {0} scratch ticket dispensers "
+                  u"facing the customers. The state lottery's retailer agreement sets where they go and what power "
+                  u"and data they need".format(C.bin_columns(cfg.lottery_bins) * C.BIN_TIERS), "info",
+                  keys=["lotto_term", "lotto_bins"], group=u"Tobacco and lottery"),
+            Check(top <= 60.0 + 0.01, u"Practice", u"The dispensers stand {0:g}\" above the floor: {1}".format(
+                top, u"the cashier sees over them" if top <= 60.0 + 0.01 else u"they block the cashier's view"),
+                "warn", keys=["lotto_bins"], group=u"Tobacco and lottery")]
+
+
+def r_food(sp):
+    cfg = sp.cfg
+    if cfg.food == "none":
+        return []
+    out = [Check(True, C.REFS["hot"], u"The heated case holds wrapped food at 135 F or above, served by the staff "
+                 u"from behind", "info", keys=["food_case"], group=u"Food")]
+    if cfg.food == "service":
+        out.append(Check(bool(sp.bays_of("sink")), C.REFS["handsink"], u"A hand sink in the back bar, within reach of "
+                         u"where food is handed over. Its water, waste and vent are not drawn", keys=["back_sink"],
+                         group=u"Food"))
+    else:
+        out.append(Check(False, C.REFS["handsink"], u"No hand sink behind the counter: fine for wrapped food taken "
+                         u"from a kitchen; a health department asks for one where food is unwrapped or portioned",
+                         "warn", group=u"Food"))
+    return out
+
+
+def r_drive(sp):
+    cfg = sp.cfg
+    if cfg.drive == "none":
+        return []
+    out = [Check(True, u"Practice", u"The drive-through window {0}, its sill {1} above the floor: 36\" to 42\" above "
+                 u"the drive lane suits a car. The tool marks the window; cut the wall and place the window unit "
+                 u"yourself".format(u"in the wall behind" if cfg.drive == "back" else u"in the wall at the closed end",
+                                    C.fmt_ft_in(cfg.dt_sill)), "info", keys=["dt_window"], group=u"Drive-through")]
+    if cfg.drive == "end":
+        ok = cfg.aisle >= C.AISLE_TWO - 0.01
+        out.append(Check(ok, u"Practice", u"The window is at the end of the {0} aisle".format(C.fmt_ft_in(cfg.aisle)) + (
+            u"" if ok else u": 48\" gives the window's cashier room to turn with a bag"), "warn",
+            group=u"Drive-through"))
+        if cfg.closed_end != "wall":
+            out.append(Check(True, u"Layout", u"The closed end is the wall the window is in", "info",
+                             group=u"Drive-through"))
+    if cfg.food != "none":
+        out.append(Check(True, C.REFS["opening"], u"A self-closing window, or an air curtain over it, keeps insects "
+                         u"out where food is served", "info", group=u"Drive-through"))
+    return out
+
+
+def r_power(sp):
+    cs = circuits(sp)
+    return [Check(True, C.REFS["circuit"], u"{0} dedicated 120 V 20 A circuits, {1:.1f} kVA connected: every register "
+                  u"and machine on its own, the receptacle in the counter's back under the top".format(
+                      len(cs), sum(c[1] for c in cs) / 1000.0), "info", group=u"Power"),
+            Check(True, u"Practice", u"Two data drops at each register and one at the lottery terminal; conduit in "
+                  u"the slab to the counter before the floor is poured", "info", group=u"Power")]
+
+
+RULES = [r_size, r_counter, r_customers, r_staff, r_tobacco, r_lottery, r_food, r_drive, r_power]
+
+
+def check(sp):
+    out = []
+    for r in RULES:
+        out += r(sp)
+    return out
