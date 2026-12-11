@@ -519,6 +519,7 @@ def _place_counter(st):
         elif eq.powered or eq.cw or eq.drain:
             sw, sd, sh = size_of(cfg, key)
             it = Inst(key, cx, cfg.back_gap, cfg.counter_h, eq.zone, w=sw, d=sd, h=sh)
+            it.eq = OWN.equip(cfg, key, eq)            # your family's own kW, water and drain, where it has them
         else:
             sw, sd, sh = size_of(cfg, key)
             it = Inst(key, cx, max(2.0, cfg.counter_d - 20.0 - sd), cfg.counter_h, eq.zone, w=sw, d=sd, h=sh)   # within reach

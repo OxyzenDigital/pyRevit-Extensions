@@ -608,6 +608,34 @@ check(len(rc) >= 3 and [c for c in rc if not c.ok and "the return" in c.text and
       "on an L each run is measured on its own, and what is in the way of the return is marked on the return")
 
 # ---------------------------------------------------------------------------------------------------------------------
+# A downloaded family's own power, water and drain values stand in for the catalog's
+# ---------------------------------------------------------------------------------------------------------------------
+from coffeestation import own as OWN  # noqa: E402
+
+box = [-10.0, -24.0, 0.0, 10.0, 0.0, 30.0]
+says = OWN.entry("C:/x/Vendor.rfa", box, 3, util={"kw": 5.2, "volts": 208.0, "cw": 0.5, "drain": 1.0})
+quiet = OWN.entry("C:/x/Quiet.rfa", box, 0, util={"kw": 0.0, "volts": 0.0, "cw": 0.0, "drain": 0.0})
+part = OWN.entry("C:/x/Part.rfa", box, 1, util={"kw": 0.0, "volts": 0.0, "cw": 0.5, "drain": 0.0})
+cat = C.EQUIP["capp"]
+st = L.plan(L.Config(order=["cup_tubes", "capp", "capp", "btc", "condiment"], own={"capp": says}))
+cp = st.of("capp")
+check(all((i.eq.kw, i.eq.volts, i.eq.cw, i.eq.drain) == (5.2, 208, 0.5, 1.0) for i in cp) and cat.kw == 1.8 and
+      cat.volts == 120 and st.of("btc")[0].eq is C.EQUIP["btc"],
+      "a family that says its kW, volts, water and drain sizes is laid out with them; the catalog is not changed")
+cs = [c for c in R.circuits(st) if "Cappuccino" in c.label]
+net = [n for n in st.drains() if n.of in cp]
+check(len(cs) == 2 and all(c.va == 5200.0 and c.poles == 2 for c in cs) and all(n.dia == 1.0 for n in net) and
+      "5.2 kW" in AR.describe(st, cp[0]) and not geometry(st, "own utilities"),
+      "its circuits, its drain lines and its description follow the family's values")
+check("util" not in quiet and L.plan(L.Config(own={"capp": quiet})).of("capp")[0].eq is cat,
+      "a family that says nothing keeps the catalog's values")
+pe = L.plan(L.Config(own={"capp": part})).of("capp")[0].eq
+check((pe.kw, pe.volts, pe.cw, pe.drain) == (cat.kw, cat.volts, 0.5, cat.drain) and pe.from_family == ["cw"] and
+      OWN.util_text(part, C.fmt_pipe) == u"water 1/2\"", "one that says only its water size changes only that")
+check(OWN.util({"util": {"kw": "x"}}) == {} and OWN.util({"util": {"cw": 40.0, "kw": -1}}) == {} and
+      OWN.util(None) == {}, "values that make no sense are not taken")
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII
 # ---------------------------------------------------------------------------------------------------------------------
 pkg = os.path.join(LIB_DIR, "coffeestation")

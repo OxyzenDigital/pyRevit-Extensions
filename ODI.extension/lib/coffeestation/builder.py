@@ -341,7 +341,7 @@ def ensure_families(doc, app, resources_dir, st, progress=None):
         if o:
             try:
                 from coffeestation import ownrvt
-                fams[OWN_PREFIX + key] = ownrvt.load(doc, o, C.EQUIP[key], failed)
+                fams[OWN_PREFIX + key] = ownrvt.load(doc, o, OWN.equip(st.cfg, key, C.EQUIP[key]), failed)
             except Exception as ex:
                 failed.append(u"{0} (your family for {1}): {2}. The generated one is used".format(
                     o.get("name", u"?"), C.EQUIP[key].short, ex))
@@ -620,8 +620,18 @@ def build_pipes(doc, st, fr, by_item, notes):
                     if c is not None and d < 0.5 * IN:
                         cs[0].ConnectTo(c)
                         stats["joined"] += 1
-                    elif OWN.of(st.cfg, item.key):
-                        stats["loose"] = stats.get("loose", 0) + 1     # your own family: no connector where ours is
+                    elif OWN.of(st.cfg, item.key):                # your own family: its connector is elsewhere
+                        h = hose(doc, cs[0], elem, n.system, sy, fr.level, notes)
+                        if h is not None:
+                            c2 = h.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+                            if c2 is not None:
+                                c2.Set(COMMENT + n.label + u" (hose)")
+                            OP.stamp(h, n.system, SOURCE)
+                            out.append(h)
+                            stats["hoses"] = stats.get("hoses", 0) + 1
+                            stats["joined"] += 1
+                        else:
+                            stats["loose"] = stats.get("loose", 0) + 1
                     else:
                         notes.append(u"{0}: no connector on the {1} where the pipe ends".format(n.label, item.name))
                     continue
@@ -637,6 +647,72 @@ def build_pipes(doc, st, fr, by_item, notes):
                     notes.append(u"{0}: fitting not made at {1} ({2})".format(
                         n.label, u", ".join(u"{0:.0f}".format(v) for v in node), str(ex).split(u"\n")[0][:90]))
     return out, stats
+
+
+HOSE_MAX = 60.0                       # inches: a connector farther from the pipe's end than this is not this pipe's
+
+
+def hose(doc, end, elem, system, sys_type, level, notes):
+    """A flexible pipe from the open end of a planned pipe (its connector `end`) to the connector of a downloaded
+    family that takes it: cold water to a domestic cold water connector, indirect waste to a sanitary one, or to a
+    piping connector that says neither. Returns the flex pipe, or None when the family has no such connector free,
+    the project has no flexible pipe type, or Revit refuses."""
+    from Autodesk.Revit.DB import Domain
+    from Autodesk.Revit.DB.Plumbing import FlexPipe, FlexPipeType, PipeSystemType
+    want, other = ((PipeSystemType.DomesticColdWater, PipeSystemType.Sanitary) if system == "cw" else
+                   (PipeSystemType.Sanitary, PipeSystemType.DomesticColdWater))
+    exact, loose = [], []
+    for c in MK.connectors(elem):
+        try:
+            if c.Domain != Domain.DomainPiping or c.IsConnected:
+                continue
+            kind = c.PipeSystemType
+        except Exception:
+            continue
+        if kind == want:
+            exact.append(c)
+        elif kind not in (other, PipeSystemType.DomesticHotWater, PipeSystemType.Vent):
+            loose.append(c)
+    a = end.Origin
+    got = sorted(exact or loose, key=lambda c: c.Origin.DistanceTo(a))
+    if not got or got[0].Origin.DistanceTo(a) > HOSE_MAX * IN:
+        return None
+    to = got[0]
+    b = to.Origin
+    if a.DistanceTo(b) < 0.5 * IN:
+        end.ConnectTo(to)
+        return None
+    ft = FilteredElementCollector(doc).OfClass(FlexPipeType).FirstElement()
+    if ft is None:
+        if not [t for t in notes if u"flexible pipe type" in t]:
+            notes.append(u"No flexible pipe type in the project: the hoses to your own families are not drawn. "
+                         u"Load one (Systems > Flex Pipe) and Update.")
+        return None
+    lead = min(3.0 * IN, a.DistanceTo(b) / 4.0)
+    pts = List[XYZ]()
+    for p in (a, a + end.CoordinateSystem.BasisZ * lead, b + to.CoordinateSystem.BasisZ * lead, b):
+        if pts.Count == 0 or pts[pts.Count - 1].DistanceTo(p) > 0.25 * IN:
+            pts.Add(p)
+    fp = None
+    try:
+        fp = FlexPipe.Create(doc, sys_type.Id, ft.Id, level.Id, pts)
+        try:
+            fp.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM).Set(end.Radius * 2.0)
+        except Exception:
+            pass
+        doc.Regenerate()
+        ends = MK.connectors(fp)
+        min(ends, key=lambda c: c.Origin.DistanceTo(a)).ConnectTo(end)
+        min(ends, key=lambda c: c.Origin.DistanceTo(b)).ConnectTo(to)
+        return fp
+    except Exception as ex:
+        if fp is not None:
+            try:
+                doc.Delete(fp.Id)
+            except Exception:
+                pass
+        notes.append(u"A hose to {0} was not made ({1})".format(MK.name_of(elem), str(ex).split(u"\n")[0][:90]))
+        return None
 
 
 def _model_dir(fr, a, b):

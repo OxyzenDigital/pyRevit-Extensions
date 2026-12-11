@@ -133,15 +133,29 @@ The generated families are the default. Any machine on the counter can be replac
 2. **Your family...** and pick the .rfa. The tool opens it, measures the box of its solids, counts its
    connectors and closes it unchanged. Every item of that kind is then laid out to that size.
 3. **Turn** if its front does not face the customer: downloaded families have their origin and front anywhere.
-4. On Place the family is loaded, gets the ODI parameters of the catalog item it stands for (code reference,
-   kW, water and drain sizes; in the project, not in your file), and stands with its box where the generated
+4. On Place the family is loaded, gets the ODI parameters of the item it stands for (code reference, kW, water
+   and drain sizes, its own where it says them; in the project, not in your file), and stands with its box where the generated
    one would. "Use the generated one" goes back.
 
-Limits: only free-standing families placed on a level (not wall- or face-hosted). Power, water and drain
-sizes stay the catalog's: the family's own utility parameters are not read. Pipes end at the tool's
-connection points behind the machine and are not joined to the family's own connectors. Coverage on KCL
-(December 2026): BUNN, Franke, Taylor, Merrychef and Nemco are indicated; Cornelius, Lancer and FBD could not
-be confirmed, nor Revit 2027 support of the KCL plugin. A family saved in an older Revit upgrades when loaded.
+**Its own power, water and drain.** When the family is measured its connectors are read too (`ownrvt.utilities`):
+the load and voltage of its electrical connectors, and the diameter of its domestic cold water and sanitary
+connectors. What the family says replaces the catalog's value for that kind (`own.equip`): the circuit, the water
+riser, the drain line and its checks, the schedule and the ODI parameters follow. What it does not say (a connector
+with no load set, no drain connector) stays the catalog's, and the status bar and the Numbers tab say which values
+came from the family. A family mapped before this was added is read when it is picked again.
+
+**Pipes joined to its connectors.** The planned pipes end where a generated family has its connections. Behind a
+downloaded family each open end is joined to the family's own connector by a flexible pipe, as a machine is hooked
+up with a hose (`builder.hose`): cold water to its domestic cold water connector, indirect waste to its sanitary
+one, or to a piping connector that says neither; the nearest free one within 5 ft. Numbers > Placed last counts the
+hoses. A pipe stays loose, and is counted, when the family has no free connector for it; a note says so when the
+project has no flexible pipe type to draw hoses with.
+
+Limits: only free-standing families placed on a level (not wall- or face-hosted). Families prepared with Prepare
+Family (section 10) are not read for their utilities: the catalog's stand. The electrical connector of a
+downloaded family is not put on a circuit by the tool. Coverage on KCL (December 2026): BUNN, Franke, Taylor,
+Merrychef and Nemco are indicated; Cornelius, Lancer and FBD could not be confirmed, nor Revit 2027 support of the
+KCL plugin. A family saved in an older Revit upgrades when loaded.
 
 ## 10. Prepare Family (shared with the kitchen)
 

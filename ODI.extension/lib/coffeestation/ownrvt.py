@@ -51,12 +51,46 @@ def measure(app, path):
         if max(hi[k] - lo[k] for k in range(3)) > 20.0:
             raise NotUsable(u"It measures over 20 ft: not a counter machine.")
         conns = FilteredElementCollector(fd).OfClass(ConnectorElement).GetElementCount()
-        return OWN.entry(path, [v * FT_IN for v in lo + hi], conns)
+        return OWN.entry(path, [v * FT_IN for v in lo + hi], conns, util=utilities(fd))
     finally:
         try:
             fd.Close(False)
         except Exception:
             pass
+
+
+def utilities(fd):
+    """{"kw", "volts", "cw", "drain"} as the family's connectors give them: the load and voltage of its electrical
+    connectors, the diameter of its cold water and sanitary connectors (inches). What it does not say is left out."""
+    from Autodesk.Revit.DB import BuiltInParameter, Domain, MEPSystemClassification, UnitTypeId, UnitUtils
+    va, volts, cw, drain = 0.0, 0.0, 0.0, 0.0
+    for ce in FilteredElementCollector(fd).OfClass(ConnectorElement):
+        try:
+            dom = ce.Domain
+        except Exception:
+            continue
+        if dom == Domain.DomainElectrical:
+            for bip, unit in ((BuiltInParameter.RBS_ELEC_APPARENT_LOAD, UnitTypeId.VoltAmperes),
+                              (BuiltInParameter.RBS_ELEC_VOLTAGE, UnitTypeId.Volts)):
+                try:
+                    p = ce.get_Parameter(bip)
+                    v = UnitUtils.ConvertFromInternalUnits(p.AsDouble(), unit) if p is not None and p.HasValue else 0.0
+                except Exception:
+                    v = 0.0
+                if unit == UnitTypeId.Volts:
+                    volts = max(volts, v)
+                else:
+                    va += v
+        elif dom == Domain.DomainPiping:
+            try:
+                kind, dia = ce.SystemClassification, ce.Radius * 2.0 * FT_IN
+            except Exception:
+                continue
+            if kind == MEPSystemClassification.DomesticColdWater:
+                cw = max(cw, dia)
+            elif kind == MEPSystemClassification.Sanitary:
+                drain = max(drain, dia)
+    return {"kw": va / 1000.0, "volts": volts if va > 0.0 else 0.0, "cw": cw, "drain": drain}
 
 
 def find(doc, name):

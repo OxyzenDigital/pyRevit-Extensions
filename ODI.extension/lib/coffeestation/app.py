@@ -572,10 +572,14 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             self.recompute()
         self.dispatch(go)
         w, d, h = OWN.size(o)
+        said = OWN.util_text(o, C.fmt_pipe)
         return (u"{0} stands for every {1}: {2:g} x {3:g} x {4:g} in, {5}. Turn it if its front does not face the "
-                u"customer. Water, drain and power stay as the catalog has them.").format(
+                u"customer. {6}").format(
                     o["name"], C.EQUIP[key].short, round(w, 1), round(d, 1), round(h, 1),
-                    u"{0} connectors".format(o["conns"]) if o["conns"] else u"no connectors: pipes end behind it")
+                    u"{0} connectors: pipes are joined to them with a hose".format(o["conns"]) if o["conns"] else
+                    u"no connectors: pipes end behind it",
+                    (u"From the family itself: {0}; the rest is the catalog's.".format(said)) if said else
+                    u"It says nothing of its power, water or drain: the catalog's values stand.")
 
     def _turn(self, s, e):
         it = self._sel_inst()
@@ -690,8 +694,9 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             self._add(self.lbCircuits, u"{0}   {1}".format(num, label), bold=True)
             self._add(self.lbCircuits, u"      {0}, {1}, {2}, breaker {3}. {4}".format(volt, va, amps, br, note), True)
         prep = [u"{0}: {1}".format(C.CAB_KINDS[k], r["family"]) for k, r in sorted(self.prepared_cabs.items())]
-        prep += [u"{0}: {1}".format(C.EQUIP[k].short, o["name"]) for k, o in sorted((st.cfg.own or {}).items())
-                 if any(g.of(k) for g in st.legs)]
+        prep += [u"{0}: {1}{2}".format(C.EQUIP[k].short, o["name"], (
+            u" (its own values: {0})".format(OWN.util_text(o, C.fmt_pipe)) if OWN.util_text(o, C.fmt_pipe) else u""))
+            for k, o in sorted((st.cfg.own or {}).items()) if any(g.of(k) for g in st.legs)]
         notes = [n for g in st.legs for n in g.notes]
         self.txtCalcs.Text = R.report(st) + (u"\n\n" + u"\n".join(notes) if notes else u"") + (
             u"\n\nYour families in place of the generated ones\n  " + u"\n  ".join(prep) if prep else u"") + (
@@ -951,8 +956,10 @@ def summary(st, res, failed, done=u"placed"):
         msg.append(u"Pipes: {0} pieces, {1} fittings, {2} joined to machines{3}.".format(
             p["pipes"], p["fittings"], p["joined"],
             u", {0} could not be made (see notes)".format(p["failed"]) if p["failed"] else u"") + (
-                u" {0} end behind your own families: join them to the family's connections by hand.".format(p["loose"])
-                if p.get("loose") else u""))
+                u" {0} of them by a hose to your own families' connectors.".format(p["hoses"]) if p.get("hoses")
+                else u"") + (
+                u" {0} end behind your own families, which have no free connector for them: join them by "
+                u"hand.".format(p["loose"]) if p.get("loose") else u""))
     if res.get("own"):
         msg.append(u"{0} of your own families placed, with the ODI parameters added.".format(res["own"]))
     c = res.get("circuits")

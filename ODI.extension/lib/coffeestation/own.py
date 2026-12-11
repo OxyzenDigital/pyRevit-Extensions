@@ -1,19 +1,70 @@
 # -*- coding: utf-8 -*-
 """Your own family in place of a generated one: a catalog item mapped to an .rfa you downloaded (a manufacturer's, KCL's).
 The mapping lives in Config.own: {key: {"path", "name", "box": [minx, miny, minz, maxx, maxy, maxz] in inches in the
-family's own coordinates, "turn": quarter turns counter-clockwise, "conns": how many connectors it has}}.
+family's own coordinates, "turn": quarter turns counter-clockwise, "conns": how many connectors it has,
+"util": {"kw", "volts", "cw", "drain"} as its own connectors give them (sizes in inches; what it does not say is
+left out, and the catalog's value stands)}}.
 
 The generated families stand with their back on y = 0, centred on x = 0, projecting toward -y, on z = 0. A downloaded
 family has its origin anywhere (often the left rear corner) and its front any way round, so it is measured by its box,
 turned by the quarter turns asked for, and shifted so its box stands where the generated one would. Pure Python.
 """
 
+import copy
 import os
 
+UTIL = ("kw", "volts", "cw", "drain")
 
-def entry(path, box, conns=0, turn=0):
-    return {"path": path, "name": os.path.splitext(os.path.basename(path))[0], "box": [round(float(v), 3) for v in box],
-            "turn": int(turn) % 4, "conns": int(conns)}
+
+def entry(path, box, conns=0, turn=0, util=None):
+    o = {"path": path, "name": os.path.splitext(os.path.basename(path))[0], "box": [round(float(v), 3) for v in box],
+         "turn": int(turn) % 4, "conns": int(conns)}
+    u = dict((k, v) for k, v in (util or {}).items() if k in UTIL and v)
+    if u:
+        o["util"] = u
+    return o
+
+
+def util(o):
+    """{what: value} the family itself says about its power, water and drain; empty when it says nothing."""
+    u = (o or {}).get("util") or {}
+    out = {}
+    try:
+        if u.get("kw") and float(u["kw"]) > 0.0:
+            out["kw"] = round(float(u["kw"]), 3)
+            if u.get("volts") and float(u["volts"]) >= 100.0:
+                out["volts"] = int(round(float(u["volts"])))
+        for k in ("cw", "drain"):
+            if u.get(k) and 0.1 <= float(u[k]) <= 4.0:
+                out[k] = round(float(u[k]), 4)
+    except (TypeError, ValueError):
+        return {}
+    return out
+
+
+def equip(cfg, key, base):
+    """The catalog item `base` with the family's own power, water and drain values where the family has them."""
+    u = util(of(cfg, key))
+    if not u:
+        return base
+    e = copy.copy(base)
+    for k, v in u.items():
+        setattr(e, k, v)
+    e.from_family = sorted(u)
+    return e
+
+
+def util_text(o, fmt_pipe):
+    """"3.2 kW 208 V, water 3/8", drain 3/4"" of what the family says, or u""."""
+    u = util(o)
+    t = []
+    if "kw" in u:
+        t.append(u"{0:g} kW".format(u["kw"]) + (u" {0} V".format(u["volts"]) if "volts" in u else u""))
+    if "cw" in u:
+        t.append(u"water " + fmt_pipe(u["cw"]))
+    if "drain" in u:
+        t.append(u"drain " + fmt_pipe(u["drain"]))
+    return u", ".join(t)
 
 
 def _turned(o):
