@@ -1,80 +1,57 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Select Unit" Width="460" Height="600" MinWidth="420" MinHeight="480" FontSize="12"
-        ShowInTaskbar="False" WindowStartupLocation="CenterScreen"
-        Background="{DynamicResource WindowBrush}" Foreground="{DynamicResource TextBrush}">
-    <Window.Resources>
-        <Style TargetType="{x:Type CheckBox}">
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
-            <Setter Property="Margin" Value="0,3"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-        </Style>
-        <Style TargetType="{x:Type Button}">
-            <Setter Property="Background" Value="{DynamicResource ButtonBrush}"/>
-            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
-            <Setter Property="BorderBrush" Value="{DynamicResource BorderBrush}"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="{x:Type Button}">
-                        <Border x:Name="Bd" Background="{TemplateBinding Background}" CornerRadius="3" Padding="12,5"
-                                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1">
-                            <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                        </Border>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Bd" Property="Opacity" Value="0.85"/></Trigger>
-                            <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Bd" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/></Trigger>
-                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value="0.45"/></Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="Head" TargetType="{x:Type TextBlock}">
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-        </Style>
-    </Window.Resources>
-    <Grid Margin="14">
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="*"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-            <RowDefinition Height="Auto"/>
-        </Grid.RowDefinitions>
-        <DockPanel Margin="0,0,0,6">
-            <Button x:Name="btnPick" DockPanel.Dock="Right" Content="Pick in model"
-                    ToolTip="Click any element of a unit in the model to tick that unit"/>
-            <TextBlock Style="{StaticResource Head}" Text="Units"/>
-        </DockPanel>
-        <Border Grid.Row="1" Background="{DynamicResource ControlBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1">
-            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8,4">
-                <StackPanel x:Name="pnlUnits"/>
-            </ScrollViewer>
+        Title="Select Unit" Width="460" Height="620" MinWidth="420" MinHeight="500" FontFamily="Segoe UI" FontSize="12"
+        ShowInTaskbar="False" WindowStartupLocation="CenterScreen">
+    <!-- The look comes from odishared.ui.theme.apply(win) (docs/UI_STANDARD.md section 9): no style block, no colours. -->
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Style="{DynamicResource StatusBar}">
+            <TextBlock x:Name="txtStatus" TextWrapping="Wrap"/>
         </Border>
-        <DockPanel Grid.Row="2" Margin="0,12,0,2">
-            <CheckBox x:Name="chkAll" DockPanel.Dock="Right" Content="Everything" IsThreeState="False"/>
-            <TextBlock Style="{StaticResource Head}" Text="Parts"/>
-        </DockPanel>
-        <StackPanel Grid.Row="3" x:Name="pnlParts" Margin="9,0,0,0"/>
-        <DockPanel Grid.Row="4" Margin="0,12,0,0">
-            <TextBlock x:Name="txtCount" VerticalAlignment="Center" Foreground="{DynamicResource TextLightBrush}"/>
-            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button x:Name="btnAdd" Content="Add to selection" ToolTip="Keep what is selected in Revit and add these"/>
-                <Button x:Name="btnSelect" Content="Select" Margin="6,0,0,0" IsDefault="True" FontWeight="SemiBold"
-                        Background="{DynamicResource AccentBrush}" Foreground="{DynamicResource OnAccentTextBrush}"
-                        ToolTip="Select these in Revit, in place of what is selected now"/>
+        <Grid Margin="12">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+            <StackPanel Margin="0,0,0,8">
+                <TextBlock Style="{DynamicResource Headline}" Text="Select units"/>
+                <TextBlock Style="{DynamicResource Hint}"
+                           Text="Tick the units and their parts, then select them in Revit or save them as a selection set."/>
             </StackPanel>
-        </DockPanel>
-        <Border Grid.Row="5" Margin="0,12,0,0" Padding="0,10,0,0" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0">
-            <DockPanel>
-                <TextBlock Text="Selection set" VerticalAlignment="Center" Margin="0,0,8,0"/>
+            <DockPanel Grid.Row="1" Margin="0,0,0,4">
+                <Button x:Name="btnPick" DockPanel.Dock="Right" Content="Pick unit..."
+                        ToolTip="Click any element of a unit in the model to tick that unit"/>
+                <TextBlock Style="{DynamicResource Group}" Margin="0" VerticalAlignment="Center" Text="Units"/>
+            </DockPanel>
+            <Border Grid.Row="2" Background="{DynamicResource KitPanel}" BorderBrush="{DynamicResource KitLine}" BorderThickness="1">
+                <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="8,4">
+                    <StackPanel x:Name="pnlUnits"/>
+                </ScrollViewer>
+            </Border>
+            <DockPanel Grid.Row="3" Margin="0,8,0,2">
+                <CheckBox x:Name="chkAll" DockPanel.Dock="Right" Content="Select all" IsThreeState="False"
+                          ToolTip="Tick every part, or none"/>
+                <TextBlock Style="{DynamicResource Group}" Margin="0" VerticalAlignment="Center" Text="Parts"/>
+            </DockPanel>
+            <StackPanel Grid.Row="4" x:Name="pnlParts" Margin="9,0,0,0"/>
+            <DockPanel Grid.Row="5" Margin="0,12,0,0">
+                <TextBlock Style="{DynamicResource Label}" Text="Selection set"/>
                 <Button x:Name="btnSave" DockPanel.Dock="Right" Content="Save set" Margin="6,0,0,0"
                         ToolTip="Save these as one of Revit's selection sets (Manage > Selection > Load). For a set that exists you are asked to add to it or replace it."/>
-                <ComboBox x:Name="cbSet" IsEditable="True" IsTextSearchEnabled="False" VerticalContentAlignment="Center"
-                          Foreground="Black" Padding="6,4,22,4" ToolTip="Type a name, or choose a set that exists"/>
+                <ComboBox x:Name="cbSet" IsEditable="True" IsTextSearchEnabled="False" DisplayMemberPath=""
+                          ToolTip="Type a name, or choose a set that exists"/>
             </DockPanel>
-        </Border>
-    </Grid>
+            <StackPanel Grid.Row="6" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                <Button x:Name="btnClose" Content="Close" IsCancel="True" Margin="0,0,6,0"/>
+                <Button x:Name="btnAdd" Content="Add to selection" Margin="0,0,6,0"
+                        ToolTip="Keep what is selected in Revit and add these"/>
+                <Button x:Name="btnSelect" Content="Select" Style="{DynamicResource Primary}" IsDefault="True"
+                        ToolTip="Select these in Revit, in place of what is selected now"/>
+            </StackPanel>
+        </Grid>
+    </DockPanel>
 </Window>

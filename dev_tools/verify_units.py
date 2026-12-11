@@ -58,7 +58,7 @@ for f in ("units.py", "unitselect.py"):
     ast.parse(src("odishared", f))
 xaml = xml.dom.minidom.parseString(src("odishared", "unitselect.xaml").encode("utf-8"))
 names = set(n.getAttribute("x:Name") for n in xaml.getElementsByTagName("*"))
-check(all(n in names for n in "btnPick btnSelect btnAdd btnSave cbSet chkAll pnlUnits pnlParts txtCount".split()), "window controls")
+check(all(n in names for n in "btnPick btnSelect btnAdd btnSave cbSet chkAll pnlUnits pnlParts txtStatus btnClose".split()), "window controls")
 
 print("\n{0} failure(s)".format(len(FAILS)))
 sys.exit(1 if FAILS else 0)

@@ -8,15 +8,15 @@ import clr
 clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
-from System.Windows import HorizontalAlignment, TextTrimming
+from System.Windows import HorizontalAlignment, TextTrimming, Thickness
 from System.Windows.Controls import CheckBox, Dock, DockPanel, TextBlock
 
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 from pyrevit import forms, revit, script
 
-import odi_theme
 from odishared import units as U
+from odishared.ui import theme
 
 TITLE = u"Select Unit"
 ALL = [k for k, _n, _t in U.PARTS]
@@ -41,10 +41,10 @@ class Window(forms.WPFWindow):
     def apply_contrast_foregrounds(self):
         """Off: pyRevit would fix black text on our brushes before the dark theme is applied."""
 
-    def __init__(self, units, ticked, parts, sets):
+    def __init__(self, doc, units, ticked, parts, sets, status=None):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "unitselect.xaml"))
-        odi_theme.apply_window_theme(self, odi_theme.is_revit_dark_theme())
-        self.units, self.answer = units, None
+        theme.apply(self)
+        self.doc, self.units, self.answer = doc, units, None
         self._busy, self._named = True, False
         self.unit_boxes = [self._row(self.pnlUnits, u.name, str(len(u.ids())), None, k in ticked)[0]
                            for k, u in enumerate(units)]
@@ -58,17 +58,28 @@ class Window(forms.WPFWindow):
         self.btnSelect.Click += lambda s, e: self._done("select")
         self.btnAdd.Click += lambda s, e: self._done("add")
         self.btnSave.Click += self._save
+        self.btnClose.Click += lambda s, e: self.Close()
         self.cbSet.SelectionChanged += self._set_chosen
         self.cbSet.PreviewKeyDown += self._set_chosen
         self._show()
+        if status:
+            self.say(status[0], status[1])
+
+    def say(self, text, sev=None):
+        """One line in the status bar; sev colours it (odishared.ui.severity)."""
+        self.txtStatus.Text = text or u""
+        if sev is None:
+            self.txtStatus.ClearValue(TextBlock.ForegroundProperty)
+        else:
+            self.txtStatus.Foreground = theme.sev_brush(sev, theme.is_dark(self))
 
     def _row(self, panel, text, count, tip, on):
         row = DockPanel()
         n = TextBlock()
         n.Text = count
         n.HorizontalAlignment = HorizontalAlignment.Right
-        n.SetResourceReference(TextBlock.ForegroundProperty, "TextLightBrush")
-        n.Margin = self.btnSelect.Margin
+        n.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
+        n.Margin = Thickness(6, 0, 0, 0)
         DockPanel.SetDock(n, Dock.Right)
         row.Children.Add(n)
         t = TextBlock()                                  # a TextBlock: an underscore in a name is not an access key
@@ -107,8 +118,9 @@ class Window(forms.WPFWindow):
         parts = self.parts()
         self.chkAll.IsChecked = len(parts) == len(ALL)
         n = self._count(mine, parts)                     # counted, not listed: this runs on every tick
-        self.txtCount.Text = (u"{0} elements".format(n) if n else u"Tick a unit, or pick one in the model" if not mine
-                              else u"Tick a part" if not parts else u"None of these in the unit")
+        self.say(u"{0} elements".format(n) if n else u"Tick a unit, or pick one in the model." if not mine
+                 else u"Tick a part." if not parts else u"None of these parts are in the unit.")
+        self.btnSelect.Content = u"Select {0} element{1}".format(n, u"" if n == 1 else u"s") if n else u"Select"
         for b in (self.btnSelect, self.btnAdd, self.btnSave):
             b.IsEnabled = n > 0
         if not self._named:                              # until a name is typed or chosen, suggest one
@@ -129,11 +141,23 @@ class Window(forms.WPFWindow):
         self._named = self._named or not self._busy
 
     def _save(self, sender, args):
-        self.set_name = U.clean(self.cbSet.Text)
-        if not self.set_name:
+        """Save the set from the window (a modal window: Revit's API is ours) and say what happened here."""
+        name = U.clean(self.cbSet.Text)
+        if not name:
+            self.say(u"Type a name for the selection set.", "warn")
             self.cbSet.Focus()
             return
-        self._done("save")
+        res = _save_set(self.doc, name, self.ids())
+        if res is None:
+            return
+        n, err = res
+        if err:
+            self.say(u"The selection set was not saved: {0}".format(err), "fail")
+            return
+        if name not in list(self.cbSet.Items):
+            self.cbSet.Items.Add(name)
+        self.answer = "saved"
+        self.say(u"'{0}' holds {1} elements. Load it from Manage > Selection.".format(name, n), "ok")
 
     def _done(self, answer):
         self.answer = answer
@@ -141,23 +165,19 @@ class Window(forms.WPFWindow):
 
 
 def _save_set(doc, name, ids):
-    """True when the set was saved."""
+    """(count, None) when saved, (0, error) when not, None when the user cancelled. One transaction."""
     add = False
-    if name in U.sets(doc):
+    if name in U.sets(doc):                              # replacing a set's contents is not something to do unasked
         how = forms.alert(u"The selection set '{0}' exists.".format(name), title=TITLE, warn_icon=False,
                           options=[u"Add to it", u"Replace it", u"Cancel"])
         if how not in (u"Add to it", u"Replace it"):
-            return False
+            return None
         add = how == u"Add to it"
     try:
         with revit.Transaction(u"Save selection set"):
-            n = U.save_set(doc, name, ids, add)
+            return U.save_set(doc, name, ids, add), None
     except Exception as ex:
-        forms.alert(u"The selection set was not saved.\n{0}".format(ex), title=TITLE)
-        return False
-    forms.alert(u"'{0}' holds {1} elements. Load it from Manage > Selection.".format(name, n), title=TITLE,
-                warn_icon=False)
-    return True
+        return 0, u"{0}".format(ex)
 
 
 def _pick(uidoc, units):
@@ -186,22 +206,23 @@ def run():
     ticked = set(units.index(u) for u in U.containing(units, chosen)) if chosen else set()
     if len(units) == 1:
         ticked = set([0])
+    status = None
     while True:
-        w = Window(units, ticked, parts, U.sets(doc))
+        w = Window(doc, units, ticked, parts, U.sets(doc), status)
         w.ShowDialog()
         ticked, parts = set(w.ticked()), w.parts()
         if w.answer == "pick":
             k = _pick(uidoc, units)
+            status = None if k is not None else (u"No unit was picked.", "info")
             if k is not None:
                 ticked.add(k)
             continue
-        if w.answer is None:
+        if w.answer in (None, "saved"):
+            if w.answer == "saved":
+                cfg.parts = parts
+                script.save_config()
             return
         cfg.parts = parts
         script.save_config()
-        if w.answer == "save":
-            if _save_set(doc, w.set_name, w.ids()):
-                return
-            continue
         U.select(uidoc, (chosen if w.answer == "add" else []) + w.ids())
         return
