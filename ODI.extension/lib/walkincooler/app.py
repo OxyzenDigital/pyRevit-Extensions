@@ -205,6 +205,7 @@ class CoolerWindow(forms.WPFWindow):
         self.btnSelect.Click += self._select_clicked
         self.btnSync.Click += self._sync_clicked
         self.btnPickRoom.Click += self._pick_room_clicked
+        self.btnPickSink.Click += self._pick_sink_clicked
         self.btnClearRoom.Click += lambda s, e: self.set_room(None)
         self.cbRef.SelectionChanged += self._ref_picked
         self.btnCsv.Click += lambda s, e: self._calc_clicked(self._save_csv)
@@ -623,6 +624,38 @@ class CoolerWindow(forms.WPFWindow):
         if ctx is None:
             return set()
         return set(B.get_id_val(i) for i in list(ctx["delete_ids"]) + list(ctx["extra_ids"]))
+
+    def _pick_sink_clicked(self, sender, args):
+        """Pick the floor sink this unit's drain runs to."""
+        if self._busy or self.vm is None:
+            return
+        vm = self.vm
+
+        def go():
+            from Autodesk.Revit.UI.Selection import ObjectType
+            doc = B.bind(self.resources_dir)
+            try:
+                el = doc.GetElement(HOST_APP.uidoc.Selection.PickObject(
+                    ObjectType.Element, "Pick the floor sink the drain runs to").ElementId)
+            except OperationCanceledException:
+                self._say(u"No floor sink picked.")
+                return
+            try:
+                name = el.Symbol.FamilyName
+            except Exception:
+                name = B.get_element_name(el) or u"the picked element"
+            if B._get_element_xy(el) is None:
+                self._say(u"{0} has no point to run the drain to: pick a floor sink or floor drain.".format(name))
+                return
+            uid = el.UniqueId
+
+            def use():
+                vm.drain_sink = uid
+                vm.select_key("DrainDrop", "sink")
+                self.btnPickSink.Content = u"Pick another floor sink…"
+                vm.StatusText = u"The drain runs to {0}. Click Place or Update to draw it.".format(name)
+            self.dispatch(use)
+        self.run_in_revit(go)
 
     def _pick_room_clicked(self, sender, args):
         if self._busy or self.vm is None:

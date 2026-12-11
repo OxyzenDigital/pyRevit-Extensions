@@ -28,6 +28,8 @@ DRAIN_STUB = 4.0 * IN         # shortest pipe from the unit cooler to the drain 
 DRAIN_IN = 2.0 * IN           # drain line off the panel's inside face
 DRAIN_OUT = 4.0 * IN          # ... and off its outside face
 TRAP_Z = 8.0 * IN             # bottom of the trap above the floor
+SINK_GAP = 2.0 * IN           # the open end stays this far above the floor at a floor sink (air gap over its rim)
+TAIL_MAX = (DRAIN_END - SINK_GAP) / DRAIN_SLOPE      # longest run from the trap to a floor sink at 1/4" per ft
 
 
 def nominal(od_in):
@@ -183,15 +185,39 @@ class Drop(object):
     def __init__(self, side, inside, toward=False):
         self.side, self.inside = side, inside
         self.toward = toward            # outside: the trap runs toward that end, so the drop is at the box's corner
+        self.sink = None                # (u, v) of the floor sink the open end runs to
+        self.tail = None                # ft of pipe from the trap to that sink, once drawn
 
     def text(self):
         return u"{0} the box, {1} end of the back wall".format(u"inside" if self.inside else u"outside",
                                                               self.side.lower())
 
 
+def tail_to(end, sink, ahead):
+    """Points from the trap's open end to over a floor sink: along the wall and square to it, sloping all the way.
+    ahead: (du, dv) the trap ran in; the tail never turns back under it. None when the sink is too far or too near."""
+    (eu, ev, ez), (su, sv) = end, sink
+    du, dv = su - eu, sv - ev
+    if abs(du) < DRAIN_LEG:
+        du = 0.0
+    if abs(dv) < DRAIN_LEG:
+        dv = 0.0
+    if abs(du) + abs(dv) < DRAIN_LEG or abs(du) + abs(dv) > TAIL_MAX + 1e-9:
+        return None
+    first_u = (ahead[0] != 0.0 and du * ahead[0] > 0.0) or (ahead[1] != 0.0 and dv * ahead[1] <= 0.0)
+    legs = [(du, 0.0), (0.0, dv)] if first_u else [(0.0, dv), (du, 0.0)]
+    pts, run = [], 0.0
+    for lu, lv in legs:
+        if lu or lv:
+            run += abs(lu) + abs(lv)
+            eu, ev = eu + lu, ev + lv
+            pts.append((eu, ev, ez - run * DRAIN_SLOPE))
+    return pts
+
+
 def drop_for(key, frozen, entry_wall):
     """Drop for the window's choice. "auto": away from the entry door; inside a cooler, outside a freezer."""
-    if key and key != "auto":
+    if key and key not in ("auto", "sink"):
         place, side = key.split("_")
         return Drop(side.capitalize(), place == "in")
     return Drop("Left" if entry_wall == "Right" else "Right", not frozen)
@@ -249,6 +275,12 @@ def condensate(units, wall, ext_w, ext_d, panel_t, drop, back=None):
     path = [line[-1]]
     for k, z in ((0, TRAP_Z), (1, TRAP_Z), (1, TRAP_Z + DRAIN_LEG), (2, TRAP_Z + DRAIN_LEG), (2, DRAIN_END)):
         path.append((foot[0] + k * du * DRAIN_LEG, foot[1] + k * dv * DRAIN_LEG, z))
+    drop.tail = None
+    if getattr(drop, "sink", None):             # on to the floor sink, the open end over it
+        more = tail_to(path[-1], drop.sink, (du, dv))
+        if more:
+            path += more
+            drop.tail = sum(abs(a[0] - b[0]) + abs(a[1] - b[1]) for a, b in zip(more, [path[-len(more) - 1]] + more))
     for p, q in zip(path, path[1:]):
         net.add(p, q, size)
     return net

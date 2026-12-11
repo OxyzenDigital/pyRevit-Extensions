@@ -266,13 +266,45 @@ def zone_specs(found, p, vm=None):
 def drain_drop(vm, d, w):
     """Where wing w's drain comes down; an L's is at the end of the wing unless the entry door is there."""
     other = {"Left": "Right", "Right": "Left"}
-    beside = getattr(vm, "beside", None) or {}
-    if vm.SelectedDrainDrop.key == "auto" and w.corner is None:
-        for side in ("Left", "Right"):          # units side by side: both drains come down at the wall between them
-            if side in beside:
-                return RF.Drop(side, False, True)
+    sink = getattr(vm, "sink", None)            # (u, v, name) of the floor sink, read from the model
+    if vm.SelectedDrainDrop.key == "sink" and sink and w.corner is None:
+        u, v = sink[0], sink[1]
+        in_box = w.t < u < w.length - w.t and w.t < v < w.depth - w.t
+        behind = v > w.depth
+        drop = RF.Drop("Left" if u < 0.5 * w.length else "Right", in_box if (in_box or behind) else not d.bt.frozen)
+        if in_box or behind:                    # no panel between the drop and the sink
+            drop.sink = (u, v)
+        return drop
     away_from = w.entry if w.corner is None else (w.entry or other[w.far])
     return RF.drop_for(vm.SelectedDrainDrop.key, d.bt.frozen, away_from)
+
+
+def _drain_findings(vm, d, w, drop):
+    """What to know about where the drain comes down: the floor sink it runs to, a unit standing at that end."""
+    out = []
+    if vm.SelectedDrainDrop.key == "sink":
+        sink = getattr(vm, "sink", None)
+        if w.corner is not None:
+            out.append(R.Finding("drain_sink", R.WARN, u"An L-shaped box does not run its drain to a floor sink",
+                                 u"Choose the end for each wing, and connect the open end by hand.", "indirect_waste"))
+        elif not sink:
+            out.append(R.Finding("drain_sink", R.WARN, u"No floor sink found for the drain",
+                                 u"Pick the floor sink in the window, or choose an end of the back wall.", "indirect_waste"))
+        elif drop.tail:
+            out.append(R.Finding("drain_sink", R.INFO, u"The drain runs {0:.1f} ft to {1}".format(drop.tail, sink[2]),
+                                 u"Its open end stops 2\" above the floor over the sink: an air gap, no direct "
+                                 u"connection.", "indirect_waste"))
+        else:
+            out.append(R.Finding("drain_sink", R.WARN, u"The drain stops at the {0} end: {1} is not reached".format(
+                drop.side.lower(), sink[2]),
+                u"The sink is across a panel, or further than {0:.0f} ft of pipe at 1/4\" per ft. Run the open end to "
+                u"it by hand, or pick a nearer sink.".format(RF.TAIL_MAX), "indirect_waste"))
+    if w.corner is None and drop.side in (getattr(vm, "beside", None) or {}):
+        out.append(R.Finding("drain_beside", R.WARN, u"The drain comes down at the {0} end, where another unit stands"
+                             .format(drop.side.lower()),
+                             u"Left and right are this unit's own, seen from outside its doors. Keep it if both units "
+                             u"drain to one floor sink there; otherwise choose the other end.", "indirect_waste"))
+    return out
 
 
 def shelves_hit(net, found):
@@ -404,5 +436,6 @@ def evaluate(vm, found, site, blocked=None):
                                             drop.text() + wing_name(p.wings[n.wing])),
                                         u"In a freezer the trap freezes: drop the drain outside the box." if cold
                                         else u"Connect it to a drain through an air gap.", "indirect_waste"))
+            b.findings += _drain_findings(vm, d, p.wings[n.wing], drop)
     b.findings.sort(key=lambda f: R.ORDER[f.status])
     return b

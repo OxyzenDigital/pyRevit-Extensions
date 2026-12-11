@@ -201,6 +201,54 @@ def _instances_named(words, cats):
     return out
 
 
+SINK_WORDS = ("floor sink", "floor drain", "hub drain", "mop sink")
+
+
+def _sink(r):
+    """(u, v, name) in the unit's frame of the floor sink the drain runs to: the one picked in the window, else the
+    nearest in the model. None when the drain does not go to a sink, or there is none."""
+    if r.vm.SelectedDrainDrop.key != "sink":
+        return None
+    C = BuiltInCategory
+    el, uid = None, getattr(r.vm, "drain_sink", None)
+    if uid:
+        try:
+            el = B.doc.GetElement(uid)
+        except Exception:
+            el = None
+    fr = r.frame
+
+    def uv(e):
+        pt = B._get_element_xy(e)
+        if pt is None:
+            return None
+        rel = pt - fr.origin
+        return rel.DotProduct(fr.right_vec), rel.DotProduct(fr.back_vec)
+
+    if el is None or uv(el) is None:
+        w = LY.plan_from(r.vm).wings[0]
+        own = set(B.get_id_val(i) for i in list(r.ctx["delete_ids"]) + list(r.ctx["extra_ids"]))
+        best = None
+        for e in _instances_named(SINK_WORDS, (C.OST_PlumbingFixtures, C.OST_GenericModel, C.OST_SpecialityEquipment,
+                                               C.OST_PipeAccessory, C.OST_MechanicalEquipment)):
+            p = uv(e)
+            if p is None or B.get_id_val(e.Id) in own:
+                continue
+            far = max(0.0, -p[0], p[0] - w.length) + max(0.0, -p[1], p[1] - w.depth)
+            key = (not (p[1] > w.depth or far == 0.0), far)         # one the drain can reach first: behind or inside
+            if best is None or key < best[0]:
+                best = (key, e)
+        el = best[1] if best else None
+    if el is None:
+        return None
+    try:
+        name = el.Symbol.FamilyName
+    except Exception:
+        name = u"the picked element"
+    r.watch.add(B.get_id_val(el.Id))
+    return uv(el) + (name,)
+
+
 def _gap(p, pts):
     """Plan distance from a point to the nearest of pts (a rectangle's corners and middle)."""
     return min(((p.X - q.X) ** 2 + (p.Y - q.Y) ** 2) ** 0.5 for q in pts)
@@ -365,6 +413,7 @@ def read(ctx, check=True):
                 r.found.append(f)
     r.beside = B.neighbours(ctx)
     r.vm.beside = dict((n["side"], n["their_id"]) for n in r.beside)
+    r.vm.sink = _sink(r)
     r.built = AB.evaluate(r.vm, r.found, _site(r), _blocked(r, cooler_vals))
     b, fr = r.built, r.frame
     at = [B._rnd(x) for x in (fr.origin.X, fr.origin.Y, fr.origin.Z, fr.right_vec.X, fr.right_vec.Y)]
@@ -377,8 +426,7 @@ def read(ctx, check=True):
         if n["shared"] is None:
             b.findings.append(R.Finding(
                 "beside_" + n["role"], R.WARN, u"Two panels back to back with {0}".format(n["their_name"]),
-                u"One panel is enough between two units. Share keeps the thicker one (a freezer's). The drains of "
-                u"both units come down together behind that wall.", None,
+                u"One panel is enough between two units. Share keeps the thicker one (a freezer's).", None,
                 (u"Share one panel", {"share": [B.get_id_val(n["mine"].Id), B.get_id_val(n["theirs"].Id)]})))
         else:
             door = any(f.role == "SIDE_DOOR" for f in r.found)
@@ -386,8 +434,8 @@ def read(ctx, check=True):
                 r.vm.SelectedSideDoor is None or r.vm.SelectedSideDoor.wall != n["side"] or not door)
             b.findings.append(R.Finding(
                 "shared_" + n["role"], R.INFO, u"Shares its {0} panel with {1}".format(n["side"].lower(), n["their_name"]),
-                u"The drains of both units come down together behind that wall.", None,
-                (u"Enter through it", {"enter": n["side"]}) if can else None))
+                u"The panel is that unit's and is counted once. Each unit's drain comes down at the end chosen for it.",
+                None, (u"Enter through it", {"enter": n["side"]}) if can else None))
     if SH.has_cave(r.vm):
         cave = [w for w in b.plan.wings if w.cave]
         cooled = any(f.role == "EVAP" and _in_cave(f, cave) for f in r.found)

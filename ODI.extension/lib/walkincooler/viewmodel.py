@@ -938,7 +938,8 @@ def _engine_options():
 
 DRAIN_DROPS = [CatalogOption(label, key=key) for label, key in (
     (u"Automatic", "auto"), (u"Inside the box, left end", "in_left"), (u"Inside the box, right end", "in_right"),
-    (u"Outside the box, left end", "out_left"), (u"Outside the box, right end", "out_right"))]
+    (u"Outside the box, left end", "out_left"), (u"Outside the box, right end", "out_right"),
+    (u"To a floor sink", "sink"))]
 
 
 FRONT_MODES = [CatalogOption(u"Aisle in this room", key="aisle"),
@@ -1172,6 +1173,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         for n in self._FLAGS:
             d[n] = getattr(self, n)
         d["Room"] = self.room_ref
+        d["DrainSink"] = getattr(self, "drain_sink", None)              # UniqueId of the floor sink the drain runs to
         d["Shared"] = dict(getattr(self, "shared", None) or {})         # {wall role: unit whose panel stands there}
         d["Serves"] = dict(getattr(self, "serves", None) or {})         # {wall role: unit that relies on this panel}
         d["Depth"] = self.ClearDepthFt
@@ -1197,6 +1199,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
             if n in d:
                 setattr(self, n, d[n])
         self.room_ref = d.get("Room")
+        self.drain_sink = d.get("DrainSink")
         self.shared, self.serves = dict(d.get("Shared") or {}), dict(d.get("Serves") or {})
         self.accepted = list(d.get("Accepted") or [])
         if len(self.shared) > 1 and d.get("Depth"):                     # no side wall left to measure it from
