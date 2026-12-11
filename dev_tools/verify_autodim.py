@@ -766,6 +766,39 @@ check([i for i, _w in op] == [1, 2, 3] and all(w == LN.OFF_SHELL for _i, w in op
 check(LN.off_purpose([(1, ["wall"], u"")], "construction") == [] and LN.off_purpose([(1, ["wall"], u"")], "restroom") == [],
       "other plans: nothing flagged (walls and openings are theirs)")
 
+# --- clear aisles (decided 2026-12-11: clear widths to chair backs and equipment faces) --------------------------
+# A banquet hall: six rows of seating 40 ft long and 8 ft deep to the chair backs. Rows 1-3 a foot apart (the
+# chairs interleave: no aisle), an 11.8 ft cross aisle, rows 4-6 a foot apart again. One CLEAR dimension, across
+# the cross aisle, chair back to chair back.
+def abox(i, x0, y0, x1, y1, label=u"8 Seats Array", room="hall"):
+    return PL.AisleBox(i, room, (x0, y0, x1, y1), label)
+HALLB = [abox(10 + k, 0, y, 40, y + 8) for k, y in enumerate((0, 9, 18, 37.8, 46.8, 55.8))]
+ad = PL.aisle_dims(HALLB, "lean_aisles")
+check(len(ad) == 1 and ad[0].note == u"CLEAR" and ad[0].at_u == [26, 37.8] and ad[0].u == (0.0, 1.0) and
+      [r[:3] for r in ad[0].refs] == [("face", 12, 1), ("face", 13, -1)] and ad[0].exact,
+      "aisles: the cross aisle between seating groups, chair back to chair back; a 1 ft gap is not an aisle")
+# A storage room: a row of four shelving units along each long wall and an island of two rows back to back.
+# The two aisles are equal (5.23 ft): one dimension, TYP. Units side by side leave no aisle between them.
+STORE = [abox(20 + k, 4 * k, 0, 4 * k + 3.9, 2, u"Shelving", "store") for k in range(4)] + \
+        [abox(30 + k, 4 * k, 7.23, 4 * k + 3.9, 11.33, u"Shelving", "store") for k in range(4)] + \
+        [abox(40 + k, 4 * k, 16.56, 4 * k + 3.9, 18.56, u"Shelving", "store") for k in range(4)]
+sd = PL.aisle_dims(STORE, "lean_aisles")
+check(len(sd) == 1 and sd[0].note == u"CLEAR TYP." and abs(sd[0].at_u[1] - sd[0].at_u[0] - 5.23) < 1e-9 and
+      len(sd[0].counted) == 2,
+      "aisles: one dimension per walkway however many units line it; equal aisles between the same things once, TYP.")
+# A kitchen line: three pieces of different depth face a counter across the aisle. The clear width is the narrowest.
+KIT = [abox(50, 0, 0, 3, 2.5, u"Range", "kit"), abox(51, 3.1, 0, 6, 3.0, u"Fryer", "kit"),
+       abox(52, 6.1, 0, 9, 2.0, u"Table", "kit"), abox(53, 0, 6.5, 9, 9, u"Counter", "kit")]
+kd = PL.aisle_dims(KIT, "lean_aisles")
+check(len(kd) == 1 and kd[0].at_u == [3.0, 6.5] and kd[0].refs[0][1] == 51,
+      "aisles: a walkway lined by pieces of different depth is dimensioned at its narrowest")
+# Something standing in the strip, another room, a gap wider than an aisle: no dimension.
+check([d.at_u for d in PL.aisle_dims([abox(60, 0, 0, 4, 2), abox(61, 0, 8, 4, 10), abox(62, 1, 4, 3, 5.5)], "x")]
+      == [[2, 4], [5.5, 8]] and
+      PL.aisle_dims([abox(63, 0, 0, 4, 2, room="a"), abox(64, 0, 8, 4, 10, room="b")], "x") == [] and
+      PL.aisle_dims([abox(65, 0, 0, 4, 2), abox(66, 0, 40, 4, 42)], "x") == [],
+      "aisles: measured to what stands in the way; never across rooms; a gap over 25 ft is not an aisle")
+
 # --- loose furniture: rows / arrays and large pieces only (decided 2026-12-11) -----------------------------------
 def loose(i, label, cat="OST_Furniture", size=None, row=False):
     x = li(i, (5, 5), label)

@@ -125,6 +125,7 @@ def dim_id(d):
 COLUMN_CATS = ("OST_StructuralColumns", "OST_Columns")
 FURNITURE_PLAN_CATS = ((("OST_PlumbingFixtures", "OST_SpecialityEquipment", "OST_Casework"), "item"),
                        (("OST_FurnitureSystems", "OST_Furniture"), "furniture"))
+AISLE_RULE = "lean_aisles"      # clear aisle widths (planner.aisle_dims)
 FURNITURE_KINDS = ("to_grid",)
 RESTROOM_KINDS = ("to_grid", "interior", "callout")   # a restroom plan also sets out its partitions      # rule kinds a furniture plan keeps: its items (the engine places them)
 
@@ -467,4 +468,11 @@ def _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds):
                   purpose=purpose, office_face=rs.wall_face, defer=defer,
                   given=IO.given_dims(doc, view), oc_noted=IO.oc_noted(doc, view))
     out["panel_refs"] = panel_refs
+    if purpose == R.FURNITURE:
+        # clear aisle widths, face to face: chair backs between rows of seating, equipment faces in kitchens and
+        # storage rooms (what this plan sets out here: not what an enlarged plan takes, nor what it leaves out)
+        keep = [it for it in items if it.id not in defer and getattr(it, "imp", 1.0) > 0]
+        IO.item_extents(keep, item_by_id)
+        out["dims"] += PL.aisle_dims([PL.AisleBox(it.id, it.room, it.ext, it.label) for it in keep
+                                      if it.ext is not None and it.room is not None], AISLE_RULE)
     return out

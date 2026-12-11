@@ -196,7 +196,8 @@ def _coverage(doc, view, disc, tier, kind, r_ft, tol):
     return cov, [], len(data["unsure"])
 
 
-LEAN_KINDS = {"lean_doors": "interior", "lean_walls": "interior", "lean_columns": "to_grid", "hand": "hand"}
+LEAN_KINDS = {"lean_doors": "interior", "lean_walls": "interior", "lean_columns": "to_grid", "hand": "hand",
+              "lean_aisles": "interior"}
 
 
 def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):

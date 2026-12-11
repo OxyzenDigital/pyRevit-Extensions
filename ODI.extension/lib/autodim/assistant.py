@@ -563,7 +563,7 @@ class AssistantWindow(forms.WPFWindow):
         self.empty_text.Visibility = Visibility.Collapsed
         labels = dict((k, l) for k, l, _b, _o in self.snap.get("rows", []))
         labels.update({"lean_doors": u"Doors in partitions", "lean_columns": u"Columns",
-                       "lean_walls": u"Walls"})
+                       "lean_walls": u"Walls", "lean_aisles": u"Clear aisles"})
         self.cover_rows, self.n_now, self.n_after = S.coverage(self.snap, self.skip, self.add,
                                                                others=bool(self.others_chk.IsChecked))
         self.layers = S.build(self.snap, self.skip, labels=labels, cover_rows=self.cover_rows, add=self.add,

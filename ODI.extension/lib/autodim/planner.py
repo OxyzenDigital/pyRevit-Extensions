@@ -109,6 +109,87 @@ def value_errors(at_u, values, tol=1.0 / 32):
     return best
 
 
+class AisleBox(object):
+    """An element's outline in plan for aisle_dims: its id, the room it stands in, its extent (x0, y0, x1, y1)
+    and what it is. For seating the outline runs to the chair backs as modelled (pushed in)."""
+
+    def __init__(self, eid, room, ext, label=u""):
+        self.id = eid
+        self.room = room
+        self.lo = (ext[0], ext[1])
+        self.hi = (ext[2], ext[3])
+        self.label = label
+
+
+def aisle_dims(boxes, rule_key, min_ft=1.5, max_ft=25.0, lap_ft=1.0, tol=1.0 / 96, near_ft=6.0, note=u"CLEAR"):
+    """Clear aisle widths on furniture and equipment plans (decided 2026-12-11): the clear distance between two
+    things that face each other across a walkway, face to face - chair back to chair back between rows of
+    seating, equipment face to equipment face in a kitchen or a storage room.
+
+    Two outlines in one room make an aisle along an axis when the gap between them is min_ft..max_ft wide, they
+    overlap by at least lap_ft across it, and nothing stands in that strip. Pairs across the same walkway (their
+    gaps overlap along the axis and their strips lie within near_ft of each other) are one aisle: its narrowest
+    pair is dimensioned, since that is the clear width. Aisles of equal width between the same kinds of thing
+    are dimensioned once, with TYP. Returns Dims: refs ("face", id, +1 / -1, position, axis), note CLEAR, exact
+    (the writer takes only a face at that position, never one near it: a clear width must not be overstated)."""
+    dims = []
+    rooms = {}
+    for bx in boxes:
+        if bx.room is not None:
+            rooms.setdefault(bx.room, []).append(bx)
+    for room in sorted(rooms, key=lambda r: str(r)):
+        bs = rooms[room]
+        for ax in (0, 1):
+            o = 1 - ax
+            u = (1.0, 0.0) if ax == 0 else (0.0, 1.0)
+            pairs = []
+            for A in bs:
+                for B in bs:
+                    if A is B:
+                        continue
+                    g = B.lo[ax] - A.hi[ax]
+                    if g < min_ft - tol or g > max_ft + tol:
+                        continue
+                    lo, hi = max(A.lo[o], B.lo[o]), min(A.hi[o], B.hi[o])
+                    if hi - lo < lap_ft - tol:
+                        continue
+                    if any(C is not A and C is not B and C.lo[ax] < B.lo[ax] - tol and C.hi[ax] > A.hi[ax] + tol
+                           and min(C.hi[o], hi) - max(C.lo[o], lo) > tol for C in bs):
+                        continue            # something stands in the strip between them
+                    pairs.append((g, A.hi[ax], B.lo[ax], lo, hi, A, B))
+            pairs.sort(key=lambda p: (round(p[0] / tol), p[1], p[3], str(p[5].id), str(p[6].id)))
+            group = list(range(len(pairs)))     # pairs along one walkway, chained: one dimension, the narrowest
+
+            def root(i):
+                while group[i] != i:
+                    i = group[i]
+                return i
+            for i, p in enumerate(pairs):
+                for j in range(i):
+                    k = pairs[j]
+                    along = min(p[2], k[2]) - max(p[1], k[1])
+                    apart = max(p[3], k[3]) - min(p[4], k[4])
+                    if along > 0.5 * min(p[0], k[0]) and apart < near_ft and root(i) != root(j):
+                        group[max(root(i), root(j))] = min(root(i), root(j))
+            kept = [p for i, p in enumerate(pairs) if root(i) == i]     # sorted narrowest first
+            typical = {}
+            for g, a_hi, b_lo, lo, hi, A, B in sorted(kept, key=lambda p: (p[1], p[3])):
+                kind = (round(g * 96.0), tuple(sorted((A.label, B.label))))
+                if kind in typical:         # the same width between the same kinds of thing: once, TYP.
+                    first = typical[kind]
+                    first.note = note + u" TYP."
+                    first.counted += [A.id, B.id]
+                    continue
+                t = (lo + hi) / 2.0
+                a = (a_hi, t) if ax == 0 else (t, a_hi)
+                b = (b_lo, t) if ax == 0 else (t, b_lo)
+                d = Dim(rule_key, [("face", A.id, 1, a_hi, u), ("face", B.id, -1, b_lo, u)], a, b, note=note)
+                d.u, d.at_u, d.exact, d.counted, d.local = u, [a_hi, b_lo], True, [], True
+                typical[kind] = d
+                dims.append(d)
+    return dims
+
+
 class GridFamily(object):
     """Parallel grids: direction d, normal n, grids sorted by position along n (duplicates dropped)."""
 

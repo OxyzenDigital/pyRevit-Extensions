@@ -804,6 +804,43 @@ def item_planes(items, by_id):
     return n
 
 
+def item_extents(items, by_id):
+    """Set ext = (x0, y0, x1, y1) on lean items: the plan extent of the element's solids (a banquet array runs
+    to its chair backs; clearance circles and other lines do not count), for planner.aisle_dims. Only elements
+    whose family axes lie along the project's X / Y are read: a clear width across a turned element is not a
+    plain X or Y distance. Returns the number set."""
+    from Autodesk.Revit.DB import GeometryInstance, Options, Solid
+    n = 0
+    for it in items:
+        it.ext = None
+        e = by_id.get(it.id)
+        if not isinstance(real(e), FamilyInstance) or min(abs(it.bx[0]), abs(it.bx[1])) > 1e-3:
+            continue
+        box = [None, None, None, None]
+
+        def walk(geo):
+            for o in geo:
+                if isinstance(o, GeometryInstance):
+                    walk(o.GetInstanceGeometry())
+                elif isinstance(o, Solid) and o.Volume > 1e-6:
+                    for ed in o.Edges:
+                        crv = ed.AsCurve()
+                        for p in list(crv.Tessellate()):
+                            if box[0] is None:
+                                box[0], box[1], box[2], box[3] = p.X, p.Y, p.X, p.Y
+                            else:
+                                box[0], box[1] = min(box[0], p.X), min(box[1], p.Y)
+                                box[2], box[3] = max(box[2], p.X), max(box[3], p.Y)
+        try:
+            walk(e.get_Geometry(Options()))
+        except Exception:
+            continue
+        if box[0] is not None:
+            it.ext = tuple(box)
+            n += 1
+    return n
+
+
 def _hull(pts):
     """Convex hull of 2D points (monotone chain)."""
     pts = sorted(pts)
@@ -1026,6 +1063,8 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
                 raise ValueError(u"casework {0}: no reference at its edge".format(r[1]))
         elif r[0] == "face":
             ref = face_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame)
+            if ref is None and getattr(dim, "exact", False):    # a clear width is never measured to a face near by
+                raise ValueError(u"element {0}: no flat face at its edge to measure a clear width to".format(r[1]))
             if ref is None:     # rounded corners, an overhanging top: its own plane or face within 3"
                 ref = face_reference(doc, view, items[r[1]], r[3], r[4], z, tol=NEAR_FT, frame=frame)
                 dim.value_tol = max(dim.value_tol, NEAR_FT)
