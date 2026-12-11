@@ -308,7 +308,7 @@ PLANE = u"ODI Kitchen {0} - {1}"
 
 def _open_edges(doc, sc, fr, o, notes):
     """Where there is no wall: a reference plane on that side's line and room separation lines on it. A side with no wall
-    at all has its line locked to the plane: move the plane and the room follows; Check room reads it and Update redraws
+    at all has its line locked to the plane: move the plane and the room follows; Check reads it and Update redraws
     the kitchen to it. Returns the lines and planes."""
     W, D = sc.W, sc.D
     ws = L.walls(sc.cfg, W, D)

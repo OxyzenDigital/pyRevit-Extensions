@@ -308,6 +308,31 @@ def test_files():
                 check(ok, "parses: " + os.path.relpath(os.path.join(root, n), PULL_DIR))
 
 
+def test_window():
+    """The window follows the ODI UI standard (docs/UI_STANDARD.md): every control the Python uses is in app.xaml; no
+    style block and no colours in it (odishared.ui.theme); the kit's form, checks and bridge; the standard's words."""
+    lib = os.path.join(LIB_DIR, "commkitchen")
+    xaml = open(os.path.join(lib, "app.xaml"), "rb").read().decode("utf-8")
+    names = set(re.findall(r'x:Name="(\w+)"', xaml))
+    src = u"".join(open(os.path.join(lib, n), "rb").read().decode("utf-8") for n in ("app.py", "createtab.py"))
+    used = set(re.findall(r"(?:self|app|w|self\.w|self\.app)\.((?:btn|lb|txt|pnl|chk|cb|rb|cv|tab|ex|sp|status)[A-Z]?\w*)\b",
+                          src))
+    used = set(u for u in used if re.match(r"(btn|txt|pnl|chk|tab|lb|cb|rb|ex|cv|sp)[A-Z]", u) or u == "statusLabel")
+    used -= set(re.findall(r"self\.(\w+)\s*(?:,\s*self\.\w+\s*)*=", src))          # made in code, not in the XAML
+    check(not used - names, "every control app.py and createtab.py use is in app.xaml {0}".format(sorted(used - names)))
+    check("Window.Resources" not in xaml and "StaticResource" not in xaml, "no style block of its own in app.xaml")
+    check(not re.search(r'"#[0-9A-Fa-f]{6}"', xaml), "no colours in app.xaml: Kit* brushes only")
+    check("UT.apply(self)" in src and "UW.Bridge" in src and "odishared.ui import form" in src,
+          "the window takes the kit's theme, bridge and form")
+    for old in (u"Update model", u"Arrange automatically", u"\"Remove\"", u"Check room", u"Create new"):
+        check(old not in xaml and old not in src, "the standard's words: no {0}".format(old))
+    for word in (u'Content="Update"', u"Arrange for me", u"Take out", u"Pick room or line", u"Reference plane",
+                 u'Header="  Create  "', u'Header="  Check  "'):
+        check(word in xaml, "app.xaml says " + word)
+    check("forms.alert(u\"\\n\\n\".join" not in src and "title=u\"Commercial Kitchen\")" not in src,
+          "results go in the window, not in a dialog")
+
+
 # ---------------------------------------------------------------------------
 def render(name, sc, checks, scale=4):
     from PIL import Image, ImageDraw
@@ -869,6 +894,7 @@ if __name__ == "__main__":
     test_sparse()
     test_famspecs()
     test_files()
+    test_window()
     if "--png" in sys.argv:
         render("default", sc, R.run(sc))
         render("fixed_16x14", fx, R.run(fx))

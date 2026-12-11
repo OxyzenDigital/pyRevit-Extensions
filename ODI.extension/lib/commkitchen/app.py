@@ -1,14 +1,17 @@
 # -*- coding: utf-8 -*-
-"""Commercial Kitchen: one modeless window with two tabs, like ADA Restroom.
+"""Commercial Kitchen: one modeless window with two tabs, in the ODI look (odishared.ui: theme, form, checks, review
+markers, the bridge to Revit).
 
-  Check room  the kitchen room you select, read straight from the model: equipment, devices, pipes, ducts and what is
-              missing. Move, add or delete equipment in Revit and it is read again; the hood, the devices and the MEP
-              are planned again around it (replan.py) and listed. Nothing changes in the model until Update model.
-  Create new  the layout engine for a new kitchen (createtab.py).
+  Create  the layout engine for a new kitchen (createtab.py).
+  Check   the kitchen room you select, read straight from the model: equipment, devices, pipes, ducts and what is
+          missing. Move, add or delete equipment in Revit and it is read again; the hood, the devices and the MEP are
+          planned again around it (replan.py) and listed. Nothing changes in the model until Update.
 
-Both ribbon buttons open this window. A selected kitchen opens Check room; a selected empty room opens Create new laid
-out in it. The model is the only state of the Check tab, with the design settings stored on the Room (store.py).
-Reading and building run in Revit's API context, checks and planning on a background thread. (Revit / IronPython.)"""
+Both ribbon buttons open this window. A selected kitchen opens Check; a selected empty room opens Create laid out in
+it. The model is the only state of the Check tab, with the design settings stored on the Room (store.py). Reading
+and building run in Revit's API context (ui.window.Bridge), checks and planning on a background thread. Results go in
+the window: the status bar, the Checks lists and the Numbers; a dialog only asks "Place it anyway?".
+(Revit / IronPython.)"""
 
 import copy
 import os
@@ -39,7 +42,6 @@ from commkitchen import catalog as C
 from commkitchen import choices as CH
 from commkitchen import createtab as CT
 from commkitchen import elec as E
-from commkitchen import form as FM
 from commkitchen import layout as L
 from commkitchen import planview as PV
 from commkitchen import reader as RD
@@ -48,16 +50,19 @@ from commkitchen import report as RP
 from commkitchen import rules as R
 from commkitchen import sprites as S
 from commkitchen import store as ST
+from odishared.ui import checks as UC
+from odishared.ui import form as FM
+from odishared.ui import review as UR
+from odishared.ui import severity as SV
+from odishared.ui import theme as UT
+from odishared.ui import window as UW
 
 ENVVAR_KEY = "ODI_COMMERCIAL_KITCHEN_WINDOW"
-SEV = {"fail": (185, 28, 28), "warn": (180, 83, 9), "ok": (21, 128, 61), "info": (55, 65, 81)}
-ORDER = {"fail": 0, "warn": 1, "ok": 2, "info": 3}
-GREY = (107, 114, 128)
 MOUNTS = {C.FLOOR: u"on the floor", C.WALL: u"on the wall", C.WALLHIGH: u"on the wall", C.HOOD: u"over the cook line",
           C.CEILING: u"in the ceiling", C.INFLOOR: u"in the floor", C.UNDER: u"under the counter", C.ROOF: u"on the roof",
           C.BURIED: u"buried outside", C.EXTERIOR: u"outside the kitchen", C.ATTACH: u"on the wall"}
-VERB = {u"add": ((6, 120, 172), u"+ "), u"remove": ((185, 28, 28), u"− "), u"resize": ((180, 83, 9), u"↔ "),
-        u"replace": ((180, 83, 9), u"↻ ")}
+VERB = {u"add": ("KitPrimary", u"+ "), u"remove": (SV.FAIL, u"− "), u"resize": (SV.WARN, u"↔ "),
+        u"replace": (SV.WARN, u"↻ ")}           # a kit brush or a severity, and the sign
 
 
 def clone(sc):
@@ -77,13 +82,16 @@ class UpdateOpts(object):
         self.panel, self.duct, self.circuits, self.clearances, self.group = 0, True, True, False, False
 
 
-class KitchenApp(forms.WPFWindow):
+class KitchenApp(forms.WPFWindow, UW.Bridge):
     def __init__(self, resources_dir):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"),
                                  handle_esc=False, set_owner=True)
+        UT.apply(self)
         self._closing = False
         self._pending = False
-        self._busy = False
+        self.bridge(status=self.statusLabel, busy_buttons=[
+            self.btnUpdate, self.btnSuggest, self.btnBring, self.btnClear, self.btnPlace, self.btnPick, self.btnPlane])
+        self.ck_last = []                       # what the last Update made, for the Numbers
         self._filling = False
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
         self.resources_dir = resources_dir
@@ -100,7 +108,7 @@ class KitchenApp(forms.WPFWindow):
         self._gen = 0
 
         PV.refresh_view(HOST_APP.doc)          # plans are drawn as this view shows the model
-        self.plan = PV.PlanCanvas(self.cvCheck, self._plan_clicked)
+        self.plan = PV.PlanCanvas(self.cvCheck, self._plan_clicked, win=self, on_mark=self._mark_clicked)
         self.btnRefresh.Click += lambda s, e: self.request_refresh()
         self.btnCkFit.Click += lambda s, e: self.plan.zoom_fit()
         self.btnCkZoomIn.Click += lambda s, e: self.plan.zoom_by(1.25)
@@ -109,13 +117,14 @@ class KitchenApp(forms.WPFWindow):
         self.rbAfter.Click += lambda s, e: self.draw()
         self.chkCkMep.Click += lambda s, e: self.draw()
         self.chkCkTop.Click += lambda s, e: self.draw()
+        self.chkCkMarks.Click += lambda s, e: self.draw()
         self.btnUpdate.Click += self._update
         self.btnSuggest.Click += lambda s, e: self._job(self._suggest)
         self.btnBring.Click += lambda s, e: self._job(self._bring)
         self.btnClear.Click += lambda s, e: self._job(self._clear)
         self.chkAddMissing.Click += self._design_changed
         self.chkCkHard.Click += self._hard_changed
-        for lb in (self.lbCkChecks, self.lbCkItems, self.lbUnknown, self.lbMissing):
+        for lb in (self.lbCkItems, self.lbUnknown, self.lbMissing):
             lb.SelectionChanged += self._list_picked
         self.tabs.SelectionChanged += self._tab_changed
         self.Closed += self._on_closed
@@ -145,7 +154,7 @@ class KitchenApp(forms.WPFWindow):
         f.combo(cfg, "sewer_wall", u"On Auto, the sewer leaves through", CT.SEWERS)
         f.check(cfg, "ss_finish", u"Stainless wall at the hood")
         f.check(cfg, "tile_floor", u"Quarry tile floor")
-        f.cat("upd", u"Update model draws", False)
+        f.cat("upd", u"Update draws", False)
         f.check(opt, "duct", u"Pipes, gas and ducts again around the equipment")
         f.check(opt, "circuits", u"Power circuits")
         f.check(opt, "clearances", u"Clearance zones")
@@ -191,30 +200,10 @@ class KitchenApp(forms.WPFWindow):
         except Exception:
             return None
 
-    def run_in_revit(self, fn, done=None):
-        """Run fn in Revit's API context; done(text fn returned, or what went wrong). False: not queued."""
-        def safe():
-            r = None
-            try:
-                r = fn()
-            except Exception:
-                r = u"It failed: nothing was changed."
-                forms.alert(u"Commercial Kitchen:\n\n" + traceback.format_exc())
-            finally:
-                if done is not None:
-                    done(r)
-        return bool(events.execute_in_revit_context(safe))
-
-    def dispatch(self, fn):
-        if self._closing:
-            return
-        try:
-            if self.Dispatcher.CheckAccess():
-                fn()
-            else:
-                self.Dispatcher.BeginInvoke(System.Action(fn))
-        except Exception:
-            pass
+    def dispatch(self, fn, *args):
+        """ui.window.Bridge.dispatch, and nothing once the window is closing."""
+        if not self._closing:
+            UW.Bridge.dispatch(self, fn, *args)
 
     @staticmethod
     def _doc_key(doc):
@@ -270,7 +259,7 @@ class KitchenApp(forms.WPFWindow):
                     try:
                         fn(*a)
                     except Exception:
-                        self.txtNote.Text = traceback.format_exc()
+                        self.say(traceback.format_exc(), SV.FAIL)
             self.Dispatcher.BeginInvoke(System.Action(go))
         try:
             rr.scene.cfg._stop = lambda: gen != self._gen or self._closing
@@ -315,7 +304,7 @@ class KitchenApp(forms.WPFWindow):
 
     # -- Revit events (API context) -------------------------------------------------------------------
     def on_doc_changed(self, sender, args):
-        if self._closing or self.rr is None or self._busy:
+        if self._closing or self.rr is None or self.busy:
             return
         try:
             doc = args.GetDocument()
@@ -334,7 +323,7 @@ class KitchenApp(forms.WPFWindow):
             pass
 
     def on_selection_changed(self, sender, args):
-        if self._closing or self._busy:
+        if self._closing or self.busy:
             return
         try:
             doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
@@ -401,34 +390,47 @@ class KitchenApp(forms.WPFWindow):
             pass
 
     # -- display ----------------------------------------------------------------------------------------
-    def line(self, text, rgb=None, tag=None, bold=False):
+    def line(self, text, sev=None, tag=None, bold=False, grey=False):
+        """A line of text. sev: in that severity's colour (odishared.ui.severity), or the name of a kit brush
+        ("KitPrimary"); grey: the light text colour; else the window's text colour."""
         tb = TextBlock()
         tb.Text = text
         tb.TextWrapping = TextWrapping.Wrap
         tb.MaxWidth = 330
-        tb.Foreground = PV.brush(rgb or (30, 30, 30))
+        if grey:
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
+        elif sev in SV.ORDER:
+            tb.Foreground = UT.sev_brush(sev, UT.is_dark(self))
+        elif sev:
+            tb.SetResourceReference(TextBlock.ForegroundProperty, sev)
         tb.Tag = tag
         if bold:
             tb.FontWeight = FontWeights.SemiBold
         return tb
 
-    def add(self, lb, text, rgb=None, tag=None, bold=False):
+    def add(self, lb, text, sev=None, tag=None, bold=False, grey=False):
         it = ListBoxItem()
-        it.Content = self.line(text, rgb, None, bold)
+        it.Content = self.line(text, sev, None, bold, grey)
         it.Tag = tag
         lb.Items.Add(it)
 
-    def fill_checks(self, lb, checks, only=None):
-        lb.Items.Clear()
-        for c in sorted(checks, key=lambda c: ORDER.get(c.severity, 4)):
-            if only is None or only in c.keys:
-                self.add(lb, c.Display, SEV.get(c.severity), c, c.severity == "fail")
+    def fill_checks(self, panel, checks, on_pick, only=None):
+        """The Checks list (odishared.ui.checks); only: the checks of that item key. Returns the headline."""
+        cs = [c for c in checks if only is None or only in c.keys]
+        head = UC.fill(self, panel, cs, on_pick=on_pick)
+        if only is not None and not cs:
+            panel.Children.Add(self.line(u"No rule for this item.", grey=True))
+        return head
+
+    def headline_brush(self, checks):
+        """The colour of the line under a headline: the worst of what is to fix or look at, else met."""
+        return UT.sev_brush(SV.worst([c for c in checks if SV.of(c) != SV.INFO]), UT.is_dark(self))
 
     def fill_circuits(self, lb, sc):
         lb.Items.Clear()
         cs = getattr(sc, "circuits", None) or []
         if not cs:
-            self.add(lb, u"No powered equipment.", GREY)
+            self.add(lb, u"No powered equipment.", grey=True)
             return
         pl = E.panel_load(sc.cfg, cs)
         self.add(lb, u"{0} circuits, {1} spaces  ·  {2:.1f} kVA demand  ·  {3} A main".format(
@@ -437,9 +439,9 @@ class KitchenApp(forms.WPFWindow):
             self.add(lb, u"{0}  {1}\n{2}, {3:,.0f} VA, {4:.1f} A, {5} A breaker  ·  {6}".format(
                 c.number, c.label, c.volt_text, c.va, c.amps, c.breaker, c.note), None, getattr(c, "item", None))
 
-    def describe(self, it, sc, checks, name, kind, lb):
-        """The selection panel of either tab."""
-        lb.Items.Clear()
+    def describe(self, it, sc, checks, name, kind, panel, on_pick):
+        """The selection panel of either tab: what the item is, and its checks."""
+        panel.Children.Clear()
         if it is None:
             name.Text, kind.Text = u"Click an item in the plan", u""
             return
@@ -456,15 +458,17 @@ class KitchenApp(forms.WPFWindow):
             if z.kind in (S.WORK, S.KEEP):
                 t.append(u"Keep clear: {0}".format(z.label))
         kind.Text = u"\n".join(t)
-        self.fill_checks(lb, checks, it.key)
-        if not lb.Items.Count:
-            self.add(lb, u"No rule for this item.", GREY)
+        self.fill_checks(panel, checks, on_pick, it.key)
+
+    def _grey(self, tb):
+        tb.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
 
     def _status(self, text):
         self.txtRoom.Text, self.txtStatus.Text = u"No room", text
-        self.txtStatus.Foreground = PV.brush(GREY)
-        for lb in (self.lbCkChecks, self.lbCkItems, self.lbUnknown, self.lbMissing, self.lbChanges, self.lbCkCircuits):
+        self._grey(self.txtStatus)
+        for lb in (self.lbCkItems, self.lbUnknown, self.lbMissing, self.lbChanges, self.lbCkCircuits):
             lb.Items.Clear()
+        self.pnlCkChecks.Children.Clear()
         self.pnlCkSel.Visibility = Visibility.Collapsed
         self.btnUpdate.IsEnabled = False
         self.plan.sc = None
@@ -478,11 +482,11 @@ class KitchenApp(forms.WPFWindow):
         self.txtRoom.Text = u"{0}  ·  {1} x {2}  ·  {3:.0f} sf  ·  {4} items".format(
             rr.room_name or u"Room", C.fmt_ft_in(sc.W), C.fmt_ft_in(sc.D), sc.area_sf(), len(sc.insts))
         self.txtStatus.Text = u"Checking…"
-        self.txtStatus.Foreground = PV.brush(GREY)
+        self._grey(self.txtStatus)
         self.btnUpdate.IsEnabled = False
         self.rbAfter.IsEnabled = False
         self.lbChanges.Items.Clear()
-        self.add(self.lbChanges, u"Planning the hood, devices, pipes, ducts and circuits around the equipment…", GREY)
+        self.add(self.lbChanges, u"Planning the hood, devices, pipes, ducts and circuits around the equipment…", grey=True)
         self._filling = True
         try:
             self.lbCkItems.Items.Clear()
@@ -490,11 +494,12 @@ class KitchenApp(forms.WPFWindow):
                 self.add(self.lbCkItems, i.label or i.eq.Label, None, i)
             self.lbUnknown.Items.Clear()
             for f in rr.unknown:
-                self.add(self.lbUnknown, f.name, SEV["warn"], f.elem_id)
+                self.add(self.lbUnknown, f.name, SV.WARN, f.elem_id)
             if rr.unknown:
-                self.add(self.lbUnknown, u"Type the item's key in its 'ODI Item Key' parameter to have it checked.", GREY)
+                self.add(self.lbUnknown, u"Type the item's key in its 'ODI Item Key' parameter to have it checked.",
+                         grey=True)
             else:
-                self.add(self.lbUnknown, u"None.", GREY)
+                self.add(self.lbUnknown, u"None.", grey=True)
         finally:
             self._filling = False
         self.draw()
@@ -502,39 +507,35 @@ class KitchenApp(forms.WPFWindow):
     def render_checks(self, checks, text):
         self.ck_checks = checks
         sc = self.rr.scene
-        f, w = R.summary(checks)
         needs = list(getattr(sc, "needs", []) or [])
         code = [n for n in needs if n.required]
-        if f:
-            st = u"✗ {0} check(s) fail: {1}".format(f, next(c.text for c in checks if c.severity == "fail"))
-        else:
-            st = u"✓ {0} checks pass{1}".format(len([c for c in checks if c.severity == "ok"]),
-                                               u", {0} warning(s)".format(w) if w else u"")
+        head = SV.headline(checks)
+        st = head
         if code:
             st = u"Missing: {0}\n{1}".format(u", ".join(sorted(set(CT.short(n.label) for n in code))), st)
         if self.rr.notes:
             st += u"\n" + u"  ".join(self.rr.notes[:3])
         self.txtStatus.Text = st
-        self.txtStatus.Foreground = PV.brush((220, 38, 38) if f else (22, 163, 74))
-        self.txtCkChecks.Text = u"{0} fail, {1} warning(s)".format(f, w)
+        self.txtStatus.Foreground = self.headline_brush(checks)
+        self.txtCkChecks.Text = head
         self._filling = True
         try:
-            self.fill_checks(self.lbCkChecks, checks)
+            self.fill_checks(self.pnlCkChecks, checks, self._ck_check_picked)
             self.lbMissing.Items.Clear()
             from commkitchen import assembly as A
             for n in sorted(needs, key=lambda n: not n.required):
                 self.add(self.lbMissing, u"{0}: {1} ({2})\n{3}".format(CT.short(n.label), n.why, n.ref,
                                                                       A.where(n.spot, sc.W, sc.D)),
-                         SEV["fail" if n.required else "warn"], n.parent)
+                         SV.FAIL if n.required else SV.WARN, n.parent)
             for s in self.rr.strays:
                 self.add(self.lbMissing, u"{0} is {1} away from its {2}".format(
-                    s.f.name.split(u" : ")[0], C.fmt_ft_in(s.dist), s.parent_name), SEV["warn"], s.f.elem_id)
+                    s.f.name.split(u" : ")[0], C.fmt_ft_in(s.dist), s.parent_name), SV.WARN, s.f.elem_id)
             if not needs and not self.rr.strays:
-                self.add(self.lbMissing, u"Nothing: every required item and companion is here.", SEV["ok"])
+                self.add(self.lbMissing, u"Nothing: every required item and companion is here.", SV.OK)
         finally:
             self._filling = False
         self.exMissing.Header = u"Missing equipment ({0})".format(len(needs)) if needs else u"Missing equipment"
-        self.txtCkCalcs.Text = text
+        self.txtCkCalcs.Text = text + (u"\n\nUpdated last\n" + u"\n\n".join(self.ck_last) if self.ck_last else u"")
         self.fill_circuits(self.lbCkCircuits, sc)
         self.draw()
         self.show_selected()
@@ -546,26 +547,29 @@ class KitchenApp(forms.WPFWindow):
         lb = self.lbChanges
         lb.Items.Clear()
         if r is None:
-            self.add(lb, err or u"No equipment yet: lay the kitchen out in the Create new tab.", SEV["warn"] if err else GREY)
+            if err:
+                self.add(lb, err, SV.WARN)
+            else:
+                self.add(lb, u"No equipment yet: lay the kitchen out in the Create tab.", grey=True)
             return
         for verb, text in r.changes:
-            rgb, sign = VERB.get(verb, ((30, 30, 30), u""))
-            self.add(lb, sign + text, rgb)
+            col, sign = VERB.get(verb, (None, u""))
+            self.add(lb, sign + text, col)
         if not r.changes:
-            self.add(lb, u"The hood and the devices already fit the equipment.", SEV["ok"])
-        self.add(lb, u"Pipes, gas, ducts and circuits are drawn again from the connectors.", GREY)
+            self.add(lb, u"The hood and the devices already fit the equipment.", SV.OK)
+        self.add(lb, u"Pipes, gas, ducts and circuits are drawn again from the connectors.", grey=True)
         for _k, t in r.failures:
-            self.add(lb, u"✗ " + t, SEV["fail"])
+            self.add(lb, SV.mark(SV.FAIL) + u" " + t, SV.FAIL)
         for t in M.problems(M.get(r))[:5]:
-            self.add(lb, u"⚠ {0}".format(t), SEV["warn"])
-        f, w = R.summary(checks)
-        self.add(lb, u"After the update: {0} fail, {1} warning(s)".format(f, w), SEV["fail" if f else "ok"], None, True)
-        for c in [c for c in checks if c.severity == "fail"][:6]:
-            self.add(lb, u"✗ " + c.text, SEV["fail"])
+            self.add(lb, u"{0} {1}".format(SV.mark(SV.WARN), t), SV.WARN)
+        self.add(lb, u"After the update: " + SV.headline(checks), SV.worst([c for c in checks if SV.of(c) != SV.INFO]),
+                 None, True)
+        for c in [c for c in checks if SV.of(c) == SV.FAIL][:6]:
+            self.add(lb, SV.mark(SV.FAIL) + u" " + c.text, SV.FAIL)
         if getattr(r, "circuits", None):
             self.fill_circuits(self.lbCkCircuits, r)
-        self.btnUpdate.Content = u"Update model ({0})".format(len(r.changes)) if r.changes else u"Update model"
-        self.btnUpdate.IsEnabled = not self._busy
+        self.btnUpdate.Content = u"Update ({0})".format(len(r.changes)) if r.changes else u"Update"
+        self.btnUpdate.IsEnabled = not self.busy
         self.rbAfter.IsEnabled = True
         self.draw()
 
@@ -579,6 +583,7 @@ class KitchenApp(forms.WPFWindow):
             return
         self.plan.show_mep = bool(self.chkCkMep.IsChecked)
         self.plan.show_top = bool(self.chkCkTop.IsChecked)
+        self.plan.marks = bool(self.chkCkMarks.IsChecked)
         fr = self.rr.frame if self.rr is not None else None
         self.plan.turn(PV.turn_of(fr.U, fr.V) if fr is not None else None, u"As in the Revit view" if fr else None)
         self.plan.show(sc, self.after_checks if sc is self.after else self.ck_checks, self._inst(sc))
@@ -594,7 +599,7 @@ class KitchenApp(forms.WPFWindow):
         self.pnlCkSel.Visibility = Visibility.Visible if it is not None else Visibility.Collapsed
         if it is not None:
             self.describe(it, sc, self.after_checks if sc is self.after else self.ck_checks, self.txtCkName,
-                          self.txtCkKind, self.lbCkSel)
+                          self.txtCkKind, self.pnlCkSelChecks, self._ck_check_picked)
             plug = it.key in CH.PLUGGABLE
             self.chkCkHard.Visibility = Visibility.Visible if plug else Visibility.Collapsed
             self.chkCkHard.IsChecked = plug and it.key in (self.ck_cfg.hardwired or [])
@@ -624,14 +629,29 @@ class KitchenApp(forms.WPFWindow):
         tag = s.SelectedItem.Tag
         if tag is None:
             return
-        if hasattr(tag, "keys") and hasattr(tag, "severity"):
-            tag = next((i for k in tag.keys for i in self.rr.scene.insts if i.key == k), None)
-        if tag is None:
-            return
         if hasattr(tag, "elem_id"):
             self._pick(tag, tag.elem_id)
         else:
             self._pick(None, tag)
+
+    # -- the review layer: a check's line or its marker selects its items and zooms Revit to them ----------------------
+    def _ck_check_picked(self, c):
+        sc = self.shown()
+        insts = [i for k in (c.keys or ()) for i in (sc.insts if sc is not None else []) if i.key == k]
+        self.say(c.text, SV.of(c))
+        self._show_in_revit(insts[0] if insts else None, insts)
+
+    def _mark_clicked(self, inst, c):
+        self.say(c.text, SV.of(c))
+        self._show_in_revit(inst, [inst])
+
+    def _show_in_revit(self, inst, insts):
+        """Select it in the plan, and the placed ones in Revit, the view zoomed to them (odishared.ui.review)."""
+        self.sel_inst, self.selected_id = inst, getattr(inst, "elem_id", None)
+        self.show_selected()
+        ids = [B.eid(i.elem_id) for i in insts if getattr(i, "elem_id", None) is not None]
+        if ids and not self.busy:
+            self.run_in_revit(lambda: UR.show(HOST_APP.uidoc, ids), self.restore_buttons)
 
     # -- design settings ------------------------------------------------------------------------------------
     def _design_changed(self, s=None, e=None):
@@ -649,21 +669,22 @@ class KitchenApp(forms.WPFWindow):
 
     # -- changes to the model ---------------------------------------------------------------------------------
     def _job(self, fn):
-        if self.rr is None or self._busy:
+        if self.rr is None or self.busy:
             return
-        self._busy = True
-        self.btnUpdate.IsEnabled = False
-        self.txtNote.Text = u"Working in Revit…"
-        if not self.run_in_revit(fn, self._job_done):
-            self._job_done(u"Revit is busy: try again.")
+        self.run_in_revit(fn, self._job_done, u"Working in Revit…")
 
-    def _job_done(self, text):
-        self._busy = False
+    def restore_buttons(self, *_a):
+        """After a job: the Bridge turned every busy button back on; Place and Update only when they have a plan."""
+        self.btnUpdate.IsEnabled = self.after is not None and not self.busy
+        self.btnPlace.IsEnabled = self.create.ready and not self.busy
 
-        def go():
-            self.txtNote.Text = text or u""
-            self.btnUpdate.IsEnabled = self.after is not None
-        self.dispatch(go)
+    def _job_done(self, text, err):
+        """A job in Revit ended (window thread): what it returned is said in the status bar, not in a dialog."""
+        self.restore_buttons()
+        if err:
+            self.say(u"It failed, and nothing was changed: {0}".format(err), SV.FAIL)
+        else:
+            self.say(text or u"")
         self.request_refresh()
 
     def _room(self):
@@ -677,7 +698,7 @@ class KitchenApp(forms.WPFWindow):
         doc = HOST_APP.doc
         r, rr, o = self.after, self.rr, self.ck_opts
         if r is None or self._doc_key(doc) != self.doc_key:
-            return u"The room was being read again: click Update model once more."
+            return u"The room was being read again: click Update once more."
         mp = None
         if o.duct:
             from commkitchen import mep as M
@@ -688,9 +709,10 @@ class KitchenApp(forms.WPFWindow):
         head = u"Kitchen updated: {0} placed, {1} moved or resized, {2} old parts removed.".format(
             res["placed"], res.get("moved", 0), res["removed"])
         msg = CT.summary(res, failed)
-        if msg:
-            forms.alert(u"\n\n".join([head] + msg), title=u"Commercial Kitchen")
-        return head + u" One undo takes it back."
+        self.ck_last = [head] + msg                    # in the Numbers, under "Updated last"
+        return head + u" One undo takes it back." + (
+            u" Numbers, under Updated last, has what was made and what was not." if failed or res["missing"] or
+            res["notes"] else u"")
 
     def _suggest(self):
         needs = list(getattr(self.rr.scene, "needs", []) or [])
@@ -713,21 +735,22 @@ class KitchenApp(forms.WPFWindow):
 
 
 def launch(resources_dir, mode="create"):
-    """Ribbon button entry: open the window (or bring it up) on the tab that fits the selection."""
-    if forms.activate_open_window(ENVVAR_KEY):
-        win = script.get_envvar(ENVVAR_KEY)
-        if win is not None:
-            try:
-                win.route(mode)
-            except Exception:
-                pass
+    """Ribbon button entry: open the window (or bring it up, ui.window.launch) on the tab that fits the selection."""
+    made = []
+
+    def make():
+        win = KitchenApp(resources_dir)
+        events.handle("doc-changed")(win.on_doc_changed)
+        events.handle("view-activated", "doc-closed")(win.on_context_changed)
+        if not HOST_APP.is_older_than(2023):
+            events.handle("selection-changed")(win.on_selection_changed)
+        win.route(mode, first=True)
+        made.append(win)
         return win
-    win = KitchenApp(resources_dir)
-    script.set_envvar(ENVVAR_KEY, win)
-    events.handle("doc-changed")(win.on_doc_changed)
-    events.handle("view-activated", "doc-closed")(win.on_context_changed)
-    if not HOST_APP.is_older_than(2023):
-        events.handle("selection-changed")(win.on_selection_changed)
-    win.route(mode, first=True)
-    win.show(modal=False)
+    win = UW.launch(ENVVAR_KEY, make)
+    if not made and win is not None:
+        try:
+            win.route(mode)
+        except Exception:
+            pass
     return win

@@ -387,7 +387,7 @@ def fixes(cfg):
         set_qty(own, "hand_sink", qty(own, "hand_sink") + 1)
         auto = L.Config.from_dict(cfg.to_dict())
         auto.arrange = None
-        out = [(u"One more hand sink", own), (u"Arrange automatically again", auto)]
+        out = [(u"One more hand sink", own), (u"Arrange for me again", auto)]
         if cfg.aisle > 42.0:
             a42 = L.Config.from_dict(cfg.to_dict())
             a42.aisle = 42.0

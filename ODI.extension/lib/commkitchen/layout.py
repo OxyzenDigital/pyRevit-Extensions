@@ -103,7 +103,7 @@ class Config(object):
         self.lights = True                # 2x4 LED troffers by the lumen method
         self.ceiling_grid = "long"        # 2x4 lay-in grid, 4 ft side along the room's long side | across | none
         self.receptacles = True
-        self.add_missing = True           # Update model: add what code requires and the room does not have
+        self.add_missing = True           # Update: add what code requires and the room does not have
         self.roof_units = True            # exhaust fan, makeup air unit, rooftop unit
         for k, v in kw.items():
             setattr(self, k, v)

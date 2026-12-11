@@ -12,5 +12,5 @@ Revit modules (IronPython inside Revit only):
     builder   places a layout in the model (walls, door, equipment, hood, devices, clearances) as a Group
     reader    reads a kitchen Room back from the model into a scene (Kitchen Check)
     planview  WPF plan drawing of a scene (sprites + clearances)
-    app       the window (Create layout / Check room)
+    app       the window (Create / Check tabs)
 """

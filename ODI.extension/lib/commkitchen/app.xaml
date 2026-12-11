@@ -1,443 +1,305 @@
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Commercial Kitchen" Width="1380" Height="880" MinWidth="1040" MinHeight="620"
+        Title="Commercial Kitchen" Width="1380" Height="860" MinWidth="1040" MinHeight="600"
         WindowStartupLocation="CenterScreen" ShowInTaskbar="False" FontFamily="Segoe UI" FontSize="12"
-        Background="#F0F0F0">
-    <!-- Revit look: light grey chrome, white Properties palette with grey category bars and label | value
-         rows, ribbon-style panels with captions, a view control bar under each plan. -->
-    <Window.Resources>
-        <SolidColorBrush x:Key="TextBrush" Color="#1E1E1E"/>
-        <SolidColorBrush x:Key="TextLightBrush" Color="#6B6B6B"/>
-        <SolidColorBrush x:Key="ControlBrush" Color="#FFFFFF"/>
-        <SolidColorBrush x:Key="LineBrush" Color="#BEBEBE"/>
-
-        <Style x:Key="Hint" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Foreground" Value="#6B6B6B"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="Margin" Value="0,2,0,0"/>
-        </Style>
-        <Style x:Key="Label" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#1E1E1E"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="Margin" Value="0,0,6,0"/>
-        </Style>
-        <Style x:Key="Group" TargetType="TextBlock">
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Foreground" Value="#3C3C3C"/>
-            <Setter Property="Margin" Value="0,8,0,2"/>
-        </Style>
-        <Style x:Key="SelName" TargetType="TextBlock">
-            <Setter Property="FontSize" Value="13"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Foreground" Value="#1E1E1E"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-        </Style>
-        <Style x:Key="SelText" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#1E1E1E"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-        </Style>
-        <Style x:Key="Row" TargetType="Border">
-            <Setter Property="BorderBrush" Value="#E4E4E4"/>
-            <Setter Property="BorderThickness" Value="0,0,0,1"/>
-            <Setter Property="Padding" Value="8,3,6,3"/>
-            <Setter Property="Background" Value="#FFFFFF"/>
-        </Style>
-        <Style x:Key="RowLabel" TargetType="TextBlock">
-            <Setter Property="Foreground" Value="#1E1E1E"/>
-            <Setter Property="VerticalAlignment" Value="Center"/>
-            <Setter Property="TextWrapping" Value="Wrap"/>
-            <Setter Property="Margin" Value="0,0,8,0"/>
-        </Style>
-        <Style x:Key="Cat" TargetType="Expander">
-            <Setter Property="IsExpanded" Value="True"/>
-            <Setter Property="Template">
-                <Setter.Value>
-                    <ControlTemplate TargetType="Expander">
-                        <DockPanel>
-                            <ToggleButton DockPanel.Dock="Top" Focusable="False" Cursor="Hand" Content="{TemplateBinding Header}"
-                                          IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-                                <ToggleButton.Template>
-                                    <ControlTemplate TargetType="ToggleButton">
-                                        <Border Background="#E3E3E3" BorderBrush="#C9C9C9" BorderThickness="0,0,0,1" Padding="4,3">
-                                            <DockPanel>
-                                                <TextBlock x:Name="arr" Text="▾" Width="14" Foreground="#555555" FontSize="11"
-                                                           VerticalAlignment="Center"/>
-                                                <ContentPresenter TextBlock.FontWeight="SemiBold" TextBlock.Foreground="#1E1E1E"
-                                                                  VerticalAlignment="Center"/>
-                                            </DockPanel>
-                                        </Border>
-                                        <ControlTemplate.Triggers>
-                                            <Trigger Property="IsChecked" Value="False">
-                                                <Setter TargetName="arr" Property="Text" Value="▸"/>
-                                            </Trigger>
-                                        </ControlTemplate.Triggers>
-                                    </ControlTemplate>
-                                </ToggleButton.Template>
-                            </ToggleButton>
-                            <ContentPresenter x:Name="body"/>
-                        </DockPanel>
-                        <ControlTemplate.Triggers>
-                            <Trigger Property="IsExpanded" Value="False">
-                                <Setter TargetName="body" Property="Visibility" Value="Collapsed"/>
-                            </Trigger>
-                        </ControlTemplate.Triggers>
-                    </ControlTemplate>
-                </Setter.Value>
-            </Setter>
-        </Style>
-        <Style x:Key="Chip" TargetType="Button">
-            <Setter Property="Padding" Value="8,2"/>
-            <Setter Property="Margin" Value="0,0,4,3"/>
-            <Setter Property="Background" Value="#FFFFFF"/>
-            <Setter Property="BorderBrush" Value="#BEBEBE"/>
-            <Setter Property="Foreground" Value="#1E1E1E"/>
-        </Style>
-        <Style x:Key="Primary" TargetType="Button">
-            <Setter Property="Background" Value="#0696D7"/>
-            <Setter Property="BorderBrush" Value="#0577AB"/>
-            <Setter Property="Foreground" Value="#FFFFFF"/>
-            <Setter Property="FontWeight" Value="SemiBold"/>
-            <Setter Property="Padding" Value="14,4"/>
-        </Style>
-        <Style x:Key="Tool" TargetType="Button">
-            <Setter Property="Padding" Value="7,0"/>
-            <Setter Property="Margin" Value="0,0,2,0"/>
-            <Setter Property="Background" Value="#F4F4F4"/>
-            <Setter Property="BorderBrush" Value="#BEBEBE"/>
-            <Setter Property="MinWidth" Value="24"/>
-        </Style>
-        <Style x:Key="PalTitle" TargetType="Border">
-            <Setter Property="Background" Value="#D6D6D6"/>
-            <Setter Property="BorderBrush" Value="#BEBEBE"/>
-            <Setter Property="BorderThickness" Value="0,0,0,1"/>
-            <Setter Property="Padding" Value="8,4"/>
-        </Style>
-        <Style x:Key="TypeBox" TargetType="Border">
-            <Setter Property="Background" Value="#FFFFFF"/>
-            <Setter Property="BorderBrush" Value="#BEBEBE"/>
-            <Setter Property="BorderThickness" Value="0,0,0,1"/>
-            <Setter Property="Padding" Value="8,6"/>
-        </Style>
-        <Style x:Key="RibbonCaption" TargetType="TextBlock">
-            <Setter Property="HorizontalAlignment" Value="Center"/>
-            <Setter Property="Foreground" Value="#555555"/>
-            <Setter Property="FontSize" Value="11"/>
-            <Setter Property="Margin" Value="0,1,0,1"/>
-        </Style>
-        <Style TargetType="RadioButton">
-            <Setter Property="Margin" Value="0,1,12,1"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-        </Style>
-        <Style TargetType="CheckBox">
-            <Setter Property="Margin" Value="0,1,0,1"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-        </Style>
-        <Style TargetType="ComboBox">
-            <Setter Property="Margin" Value="0,1,0,1"/>
-            <Setter Property="DisplayMemberPath" Value="Label"/>
-        </Style>
-        <Style TargetType="TextBox">
-            <Setter Property="Padding" Value="3,1"/>
-            <Setter Property="BorderBrush" Value="#ABABAB"/>
-            <Setter Property="VerticalContentAlignment" Value="Center"/>
-        </Style>
-        <Style TargetType="Button">
-            <Setter Property="Padding" Value="10,3"/>
-            <Setter Property="Background" Value="#F4F4F4"/>
-            <Setter Property="BorderBrush" Value="#ABABAB"/>
-        </Style>
-        <Style TargetType="ListBox">
-            <Setter Property="BorderThickness" Value="0"/>
-            <Setter Property="Background" Value="Transparent"/>
-            <Setter Property="Padding" Value="4,2"/>
-            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
-        </Style>
-    </Window.Resources>
-
-    <TabControl x:Name="tabs" Margin="6" Padding="8" Background="#F7F7F7">
-        <!-- ======================================================================== CHECK ROOM -->
-        <TabItem x:Name="tabCheck" Header="  Check room  ">
-            <DockPanel>
-                <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock x:Name="txtRoom" FontSize="17" FontWeight="SemiBold" Text="No room selected" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="txtStatus" Margin="0,2,0,0" Foreground="{StaticResource TextLightBrush}" TextWrapping="Wrap"
-                                   Text="Select the kitchen room in Revit, or anything standing in it. To make a new kitchen, use the Create new tab."/>
-                    </StackPanel>
-                    <StackPanel Grid.Column="1" VerticalAlignment="Top" Margin="10,0,0,0">
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                            <Button x:Name="btnRefresh" Content="Refresh" Margin="0,0,6,0"/>
-                            <Button x:Name="btnUpdate" Content="Update model" MinWidth="130" Style="{StaticResource Primary}" IsEnabled="False"
-                                    ToolTip="Makes the planned changes in Revit: hood, devices, outlets, pipes, ducts, gas and circuits follow the equipment as it stands now. One undo step."/>
+        >
+    <!-- The look comes from odishared.ui.theme.apply(win): its styles and Kit* brushes are merged in after this file
+         is read, so every style and colour here is a DynamicResource. No style block, no colours. -->
+    <DockPanel Margin="8">
+        <Border DockPanel.Dock="Bottom" Margin="0,6,0,0" Style="{DynamicResource StatusBar}">
+            <TextBlock x:Name="statusLabel" TextWrapping="Wrap" MaxHeight="50"
+                       Text="Create lays out a new kitchen. Check reads the kitchen you select in Revit and checks it."/>
+        </Border>
+        <TabControl x:Name="tabs" Padding="8" Background="{DynamicResource KitChrome}">
+            <!-- ======================================================================== CREATE -->
+            <TabItem x:Name="tabCreate" Header="  Create  ">
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock x:Name="txtHeadline" Style="{DynamicResource Headline}" Text="Laying out…" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="txtChecks" Margin="0,2,0,0" TextWrapping="Wrap"/>
                         </StackPanel>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
-                            <CheckBox x:Name="chkFollow" Content="Follow selection" IsChecked="True"
-                                      ToolTip="Switch to the room of whatever you select in Revit"/>
+                        <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="10,0,0,0">
+                            <Button x:Name="btnPlane" Content="Reference plane" Margin="0,0,6,0"
+                                    ToolTip="Opens Revit's Reference Plane tool: draw the line of the hood wall with every alignment and orthogonal snap, then Pick room or line... and pick that plane."/>
+                            <Button x:Name="btnPick" Content="Pick room or line…" Margin="0,0,6,0"
+                                    ToolTip="With a room selected in Revit, the kitchen is laid out in it. Otherwise pick the reference plane, wall or line of the hood wall (Esc: pick two points instead, kept as a reference plane), then the side the kitchen is on, to see the plan and the sewer as Revit will show them. Place then builds there."/>
+                            <Button x:Name="btnPlace" Content="Place…" MinWidth="110" Style="{DynamicResource Primary}"
+                                    ToolTip="Places the kitchen in the model: walls, room, equipment, hood, devices, pipes, gas, ducts, circuits, finishes and clearance zones. One undo step."/>
                         </StackPanel>
-                    </StackPanel>
-                </Grid>
-                <Border DockPanel.Dock="Bottom" Margin="0,6,0,0" Padding="6,3" Background="#E9E9E9" BorderBrush="#C9C9C9" BorderThickness="1">
-                    <TextBlock x:Name="txtNote" TextWrapping="Wrap" Foreground="#3C3C3C"
-                               Text="Live: move, add, swap or delete equipment in Revit and this view follows. Nothing in the model changes until you click Update model."/>
-                </Border>
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="8"/>
-                        <ColumnDefinition Width="370"/>
-                    </Grid.ColumnDefinitions>
-                    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Background="#FFFFFF">
-                        <DockPanel>
-                            <Border DockPanel.Dock="Bottom" Background="#EDEDED" BorderBrush="#C9C9C9" BorderThickness="0,1,0,0" Padding="4,2">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Plan" Foreground="#555555" VerticalAlignment="Center" Margin="2,0,10,0"/>
-                                    <Button x:Name="btnCkFit" Content="Zoom to fit" Style="{StaticResource Tool}"/>
-                                    <Button x:Name="btnCkZoomIn" Content="+" Style="{StaticResource Tool}" ToolTip="Zoom in (or mouse wheel)"/>
-                                    <Button x:Name="btnCkZoomOut" Content="−" Style="{StaticResource Tool}" ToolTip="Zoom out (or mouse wheel)"/>
-                                    <RadioButton x:Name="rbNow" GroupName="ckview" Content="As built" IsChecked="True" Margin="16,1,10,1"/>
-                                    <RadioButton x:Name="rbAfter" GroupName="ckview" Content="After update" IsEnabled="False"
-                                                 ToolTip="The plan after Update model. New and resized items are outlined blue."/>
-                                    <CheckBox x:Name="chkCkMep" Content="Pipes and ducts" IsChecked="True" Margin="16,1,0,1"/>
-                                    <CheckBox x:Name="chkCkTop" Content="Ceiling and roof" IsChecked="False" Margin="12,1,0,1"
-                                              ToolTip="Lights, diffusers, heat detector, exhaust fan and roof units"/>
-                                </StackPanel>
-                            </Border>
-                            <Border ClipToBounds="True" Background="#FAFAFA">
-                                <Canvas x:Name="cvCheck" Background="Transparent"/>
-                            </Border>
-                        </DockPanel>
-                    </Border>
-                    <Border Grid.Column="2" Background="#FFFFFF" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
-                        <DockPanel>
-                            <Border DockPanel.Dock="Top" Style="{StaticResource PalTitle}">
-                                <TextBlock Text="Properties" FontWeight="SemiBold"/>
-                            </Border>
-                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                    </Grid>
+
+                    <Border DockPanel.Dock="Top" Background="{DynamicResource KitPanel}" BorderBrush="{DynamicResource KitLine}" BorderThickness="1" Margin="0,0,0,6">
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto"/>
+                                <ColumnDefinition Width="*"/>
+                            </Grid.ColumnDefinitions>
+                            <DockPanel>
+                                <Border DockPanel.Dock="Bottom" Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitCatLine}" BorderThickness="0,1,0,0">
+                                    <TextBlock Text="Placement order  (each step re-arranges everything after it; details on the right)" Style="{DynamicResource RibbonCaption}"/>
+                                </Border>
+                                <UniformGrid x:Name="pnlSteps" Columns="5" Margin="6,5,2,3"/>
+                            </DockPanel>
+                            <DockPanel Grid.Column="1">
+                                <Border DockPanel.Dock="Left" Width="1" Background="{DynamicResource KitCatLine}"/>
                                 <StackPanel>
-                                    <Border x:Name="pnlCkSel" Visibility="Collapsed">
-                                        <StackPanel>
-                                            <Border Style="{StaticResource TypeBox}">
-                                                <StackPanel>
-                                                    <TextBlock x:Name="txtCkName" Style="{StaticResource SelName}"/>
-                                                    <TextBlock x:Name="txtCkKind" Foreground="{StaticResource TextLightBrush}" TextWrapping="Wrap"/>
-                                                    <CheckBox x:Name="chkCkHard" Content="Wired direct (no plug): dedicated circuit and disconnect" Visibility="Collapsed" Margin="0,4,0,0"/>
-                                                </StackPanel>
-                                            </Border>
-                                            <ListBox x:Name="lbCkSel"/>
-                                        </StackPanel>
+                                    <Border Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitCatLine}" BorderThickness="0,0,0,1">
+                                        <TextBlock Text="Layouts with these choices  (click to use)" Style="{DynamicResource RibbonCaption}"/>
                                     </Border>
-                                    <Expander x:Name="exMissing" Header="Missing equipment" Style="{StaticResource Cat}">
-                                        <StackPanel>
-                                            <ListBox x:Name="lbMissing"/>
-                                            <Border Style="{StaticResource Row}">
-                                                <StackPanel>
-                                                    <CheckBox x:Name="chkAddMissing" Content="Add what code requires when updating" IsChecked="True"/>
-                                                    <WrapPanel Margin="0,4,0,0">
-                                                        <Button x:Name="btnSuggest" Content="Show suggested spots" Style="{StaticResource Chip}"
-                                                                ToolTip="Places an Information zone in the model on each suggested spot"/>
-                                                        <Button x:Name="btnBring" Content="Bring companions back" Style="{StaticResource Chip}"
-                                                                ToolTip="Moves devices left behind back beside the item they belong with"/>
-                                                        <Button x:Name="btnClear" Content="Draw clearances" Style="{StaticResource Chip}"
-                                                                ToolTip="Places the clearance zones in the model, replacing this kitchen's earlier ones"/>
-                                                    </WrapPanel>
-                                                </StackPanel>
-                                            </Border>
-                                        </StackPanel>
-                                    </Expander>
-                                    <Expander Header="Update will change" Style="{StaticResource Cat}">
-                                        <ListBox x:Name="lbChanges"/>
-                                    </Expander>
-                                    <Expander Header="Code checks" Style="{StaticResource Cat}">
-                                        <StackPanel>
-                                            <Border Style="{StaticResource Row}">
-                                                <TextBlock x:Name="txtCkChecks" FontWeight="SemiBold" Text="Checks" TextWrapping="Wrap"/>
-                                            </Border>
-                                            <ListBox x:Name="lbCkChecks" MaxHeight="320"/>
-                                        </StackPanel>
-                                    </Expander>
-                                    <StackPanel x:Name="pnlCkForm"/>
-                                    <Expander Header="Circuits" Style="{StaticResource Cat}" IsExpanded="False">
-                                        <ListBox x:Name="lbCkCircuits"/>
-                                    </Expander>
-                                    <Expander Header="Calculations and schedule" Style="{StaticResource Cat}" IsExpanded="False">
-                                        <Border Style="{StaticResource Row}"><TextBlock x:Name="txtCkCalcs" TextWrapping="Wrap"/></Border>
-                                    </Expander>
-                                    <Expander Header="In this room" Style="{StaticResource Cat}" IsExpanded="False">
-                                        <ListBox x:Name="lbCkItems"/>
-                                    </Expander>
-                                    <Expander Header="Not recognized" Style="{StaticResource Cat}" IsExpanded="False">
-                                        <ListBox x:Name="lbUnknown"/>
-                                    </Expander>
+                                    <WrapPanel x:Name="pnlThemes" Margin="6,5,4,2" MinHeight="50"/>
+                                    <Border Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitCatLine}" BorderThickness="0,1,0,1">
+                                        <TextBlock Text="Presets" Style="{DynamicResource RibbonCaption}"/>
+                                    </Border>
+                                    <WrapPanel x:Name="pnlPresets" Margin="6,5,4,2"/>
                                 </StackPanel>
-                            </ScrollViewer>
-                        </DockPanel>
+                            </DockPanel>
+                        </Grid>
                     </Border>
-                </Grid>
-            </DockPanel>
-        </TabItem>
 
-        <!-- ======================================================================== CREATE NEW -->
-        <TabItem x:Name="tabCreate" Header="  Create new  ">
-            <DockPanel>
-                <Grid DockPanel.Dock="Top" Margin="0,0,0,6">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="Auto"/>
-                    </Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock x:Name="txtHeadline" FontSize="17" FontWeight="SemiBold" Text="Computing…" TextWrapping="Wrap"/>
-                        <TextBlock x:Name="txtChecks" Margin="0,2,0,0" TextWrapping="Wrap"/>
-                    </StackPanel>
-                    <Button x:Name="btnPlace" Grid.Column="1" VerticalAlignment="Top" Margin="10,0,0,0" Content="Place…" MinWidth="110" Style="{StaticResource Primary}"/>
-                </Grid>
-
-                <Border DockPanel.Dock="Top" Background="#FBFBFB" BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Margin="0,0,0,6">
                     <Grid>
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto"/>
                             <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="390"/>
                         </Grid.ColumnDefinitions>
-                        <DockPanel>
-                            <Border DockPanel.Dock="Bottom" Background="#EDEDED" BorderBrush="#D4D4D4" BorderThickness="0,1,0,0">
-                                <TextBlock Text="Placement order  (each step re-arranges everything after it; details on the right)" Style="{StaticResource RibbonCaption}"/>
-                            </Border>
-                            <UniformGrid x:Name="pnlSteps" Columns="5" Margin="6,5,2,3"/>
-                        </DockPanel>
-                        <DockPanel Grid.Column="1">
-                            <Border DockPanel.Dock="Left" Width="1" Background="#D4D4D4"/>
-                            <StackPanel>
-                                <Border Background="#EDEDED" BorderBrush="#D4D4D4" BorderThickness="0,0,0,1">
-                                    <TextBlock Text="Layouts with these choices  (click to use)" Style="{StaticResource RibbonCaption}"/>
-                                </Border>
-                                <WrapPanel x:Name="pnlThemes" Margin="6,5,4,2" MinHeight="50"/>
-                                <Border Background="#EDEDED" BorderBrush="#D4D4D4" BorderThickness="0,1,0,1">
-                                    <TextBlock Text="Presets" Style="{StaticResource RibbonCaption}"/>
-                                </Border>
-                                <WrapPanel x:Name="pnlPresets" Margin="6,5,4,2"/>
-                            </StackPanel>
-                        </DockPanel>
-                    </Grid>
-                </Border>
-
-                <Border DockPanel.Dock="Bottom" Margin="0,6,0,0" Padding="6,3" Background="#E9E9E9" BorderBrush="#C9C9C9" BorderThickness="1">
-                    <TextBlock x:Name="statusLabel" TextWrapping="Wrap" Foreground="#3C3C3C" MaxHeight="50"/>
-                </Border>
-
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*"/>
-                        <ColumnDefinition Width="8"/>
-                        <ColumnDefinition Width="390"/>
-                    </Grid.ColumnDefinitions>
-                    <Border BorderBrush="{StaticResource LineBrush}" BorderThickness="1" Background="#FFFFFF">
-                        <DockPanel>
-                            <Border DockPanel.Dock="Bottom" Background="#EDEDED" BorderBrush="#C9C9C9" BorderThickness="0,1,0,0" Padding="4,2">
-                                <StackPanel Orientation="Horizontal">
-                                    <TextBlock Text="Plan" Foreground="#555555" VerticalAlignment="Center" Margin="2,0,10,0"/>
-                                    <Button x:Name="btnFit" Content="Zoom to fit" Style="{StaticResource Tool}"/>
-                                    <Button x:Name="btnZoomIn" Content="+" Style="{StaticResource Tool}" ToolTip="Zoom in (or mouse wheel)"/>
-                                    <Button x:Name="btnZoomOut" Content="−" Style="{StaticResource Tool}" ToolTip="Zoom out (or mouse wheel)"/>
-                                    <CheckBox x:Name="chkMep" Content="Pipes and ducts" IsChecked="True" Margin="16,1,0,1"/>
-                                    <CheckBox x:Name="chkTop" Content="Ceiling and roof" IsChecked="False" Margin="12,1,0,1"
-                                              ToolTip="Lights, diffusers, heat detector, exhaust fan and roof units"/>
-                                    <StackPanel x:Name="pnlArr" Orientation="Horizontal" Margin="16,0,0,0" Visibility="Collapsed">
-                                        <Button x:Name="btnUndo" Content="Undo" Style="{StaticResource Tool}"/>
-                                        <Button x:Name="btnAuto" Content="Arrange automatically" Style="{StaticResource Tool}"
-                                                ToolTip="Give up your own arrangement: the tool places everything again, in the smallest room that passes"/>
+                        <Border BorderBrush="{DynamicResource KitLine}" BorderThickness="1" Background="{DynamicResource KitPanel}">
+                            <DockPanel>
+                                <Border DockPanel.Dock="Bottom" Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitCatLine}" BorderThickness="0,1,0,0" Padding="4,2">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="Plan" Foreground="{DynamicResource KitTextLight}" VerticalAlignment="Center" Margin="2,0,10,0"/>
+                                        <Button x:Name="btnFit" Content="Fit" Style="{DynamicResource Tool}" ToolTip="Zoom to fit (or double-click the plan)"/>
+                                        <Button x:Name="btnZoomIn" Content="+" Style="{DynamicResource Tool}" ToolTip="Zoom in (or mouse wheel)"/>
+                                        <Button x:Name="btnZoomOut" Content="−" Style="{DynamicResource Tool}" ToolTip="Zoom out (or mouse wheel)"/>
+                                        <CheckBox x:Name="chkMep" Content="Pipes and ducts" IsChecked="True" Margin="16,1,0,1"/>
+                                        <CheckBox x:Name="chkTop" Content="Ceiling and roof" IsChecked="False" Margin="12,1,0,1"
+                                                  ToolTip="Lights, diffusers, heat detector, exhaust fan and roof units"/>
+                                        <CheckBox x:Name="chkMarks" Content="Check markers" IsChecked="True" Margin="12,1,0,1"
+                                                  ToolTip="A round marker at every item a check is about: red to fix, amber to look at. Click one to select the item."/>
+                                        <StackPanel x:Name="pnlArr" Orientation="Horizontal" Margin="16,0,0,0" Visibility="Collapsed">
+                                            <Button x:Name="btnUndo" Content="Undo" Style="{DynamicResource Tool}"/>
+                                            <Button x:Name="btnAuto" Content="Arrange for me" Style="{DynamicResource Tool}"
+                                                    ToolTip="Give up your own arrangement: the tool places everything again, in the smallest room that passes"/>
+                                        </StackPanel>
                                     </StackPanel>
-                                </StackPanel>
-                            </Border>
-                            <Border ClipToBounds="True" Background="#FAFAFA">
-                                <Canvas x:Name="cvPlan" Background="Transparent"/>
-                            </Border>
-                        </DockPanel>
-                    </Border>
-                    <Border Grid.Column="2" Background="#FFFFFF" BorderBrush="{StaticResource LineBrush}" BorderThickness="1">
-                        <DockPanel>
-                            <Border DockPanel.Dock="Top" Style="{StaticResource PalTitle}">
-                                <TextBlock Text="Properties" FontWeight="SemiBold" VerticalAlignment="Center"/>
-                            </Border>
-                            <Border x:Name="pnlFix" DockPanel.Dock="Top" Visibility="Collapsed" Background="#FEF2F2"
-                                    BorderBrush="#F2B8B8" BorderThickness="0,0,0,1" Padding="8,5">
-                                <StackPanel>
-                                    <TextBlock x:Name="txtFixHead" FontWeight="SemiBold" Foreground="#B91C1C" TextWrapping="Wrap"/>
-                                    <StackPanel x:Name="spFixes" Margin="0,4,0,0"/>
-                                </StackPanel>
-                            </Border>
-                            <Grid>
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="*" MinHeight="120"/>
-                                    <RowDefinition Height="5"/>
-                                    <RowDefinition Height="200" MinHeight="100"/>
-                                </Grid.RowDefinitions>
-                                <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                    <StackPanel x:Name="pnlForm"/>
-                                </ScrollViewer>
-                                <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" Background="#D6D6D6"/>
-                                <TabControl x:Name="tabsLow" Grid.Row="2" BorderThickness="0" Padding="0">
-                                    <TabItem Header="Checks"><ListBox x:Name="lbChecks"/></TabItem>
-                                    <TabItem x:Name="tabSel" Header="Selection">
-                                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                            <StackPanel>
-                                                <Border Style="{StaticResource TypeBox}">
-                                                    <StackPanel>
-                                                        <TextBlock x:Name="txtSelName" Style="{StaticResource SelName}" Text="Click an item in the plan"/>
-                                                        <TextBlock x:Name="txtSelKind" Foreground="{StaticResource TextLightBrush}" TextWrapping="Wrap"/>
-                                                        <StackPanel x:Name="pnlMove" Margin="0,6,0,0" Visibility="Collapsed">
-                                                            <WrapPanel>
-                                                                <Button x:Name="btnMoveLo" Style="{StaticResource Chip}" FontWeight="SemiBold"
-                                                                        ToolTip="Change places with the next item on that side. At the end of the wall it goes round to the other end and the others close up. (Arrow key)"/>
-                                                                <Button x:Name="btnMoveHi" Style="{StaticResource Chip}" FontWeight="SemiBold"
-                                                                        ToolTip="Change places with the next item on that side. At the end of the wall it goes round to the other end and the others close up. (Arrow key)"/>
-                                                                <Button x:Name="btnInchLo" Style="{StaticResource Chip}" ToolTip="Move 1&quot;, pushing what it touches. An item under the hood takes the hood and the cook line along. (Shift + arrow key)"/>
-                                                                <Button x:Name="btnInchHi" Style="{StaticResource Chip}" ToolTip="Move 1&quot;, pushing what it touches. An item under the hood takes the hood and the cook line along. (Shift + arrow key)"/>
-                                                            </WrapPanel>
-                                                            <TextBlock x:Name="txtMove" TextWrapping="Wrap" Margin="0,1,0,3" Visibility="Collapsed"/>
-                                                            <Button x:Name="btnGrow" Style="{StaticResource Chip}" HorizontalAlignment="Left" Visibility="Collapsed"/>
-                                                            <TextBlock Text="Keep together with" Foreground="{StaticResource TextLightBrush}" Margin="0,2,0,2"/>
-                                                            <WrapPanel>
-                                                                <Button x:Name="btnTieLo" Style="{StaticResource Chip}" ToolTip="From now on both move as one"/>
-                                                                <Button x:Name="btnTieHi" Style="{StaticResource Chip}" ToolTip="From now on both move as one"/>
-                                                                <Button x:Name="btnUntie" Content="Separate" Style="{StaticResource Chip}"/>
+                                </Border>
+                                <Border ClipToBounds="True" Background="{DynamicResource KitCanvas}">
+                                    <Canvas x:Name="cvPlan" Background="Transparent"/>
+                                </Border>
+                            </DockPanel>
+                        </Border>
+                        <Border Grid.Column="2" Background="{DynamicResource KitPanel}" BorderBrush="{DynamicResource KitLine}" BorderThickness="1">
+                            <DockPanel>
+                                <Border DockPanel.Dock="Top" Style="{DynamicResource PalTitle}">
+                                    <TextBlock Text="Properties" FontWeight="SemiBold" VerticalAlignment="Center"/>
+                                </Border>
+                                <Border x:Name="pnlFix" DockPanel.Dock="Top" Visibility="Collapsed" Background="{DynamicResource KitPanel}"
+                                        BorderBrush="{DynamicResource KitFail}" BorderThickness="0,0,0,1" Padding="8,5">
+                                    <StackPanel>
+                                        <TextBlock x:Name="txtFixHead" FontWeight="SemiBold" Foreground="{DynamicResource KitFail}" TextWrapping="Wrap"/>
+                                        <StackPanel x:Name="spFixes" Margin="0,4,0,0"/>
+                                    </StackPanel>
+                                </Border>
+                                <Grid>
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition Height="*" MinHeight="120"/>
+                                        <RowDefinition Height="5"/>
+                                        <RowDefinition Height="200" MinHeight="100"/>
+                                    </Grid.RowDefinitions>
+                                    <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                        <StackPanel x:Name="pnlForm"/>
+                                    </ScrollViewer>
+                                    <GridSplitter Grid.Row="1" HorizontalAlignment="Stretch" Background="{DynamicResource KitPalTitle}"/>
+                                    <TabControl x:Name="tabsLow" Grid.Row="2" BorderThickness="0" Padding="0">
+                                        <TabItem Header="Checks">
+                                            <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel x:Name="pnlChecks" Margin="6,4"/></ScrollViewer>
+                                        </TabItem>
+                                        <TabItem x:Name="tabSel" Header="Selection">
+                                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                                <StackPanel>
+                                                    <Border Style="{DynamicResource TypeBox}">
+                                                        <StackPanel>
+                                                            <TextBlock x:Name="txtSelName" Style="{DynamicResource SelName}" Text="Click an item in the plan"/>
+                                                            <TextBlock x:Name="txtSelKind" Foreground="{DynamicResource KitTextLight}" TextWrapping="Wrap"/>
+                                                            <StackPanel x:Name="pnlMove" Margin="0,6,0,0" Visibility="Collapsed">
+                                                                <WrapPanel>
+                                                                    <Button x:Name="btnMoveLo" Style="{DynamicResource Chip}" FontWeight="SemiBold"
+                                                                            ToolTip="Change places with the next item on that side. At the end of the wall it goes round to the other end and the others close up. (Arrow key)"/>
+                                                                    <Button x:Name="btnMoveHi" Style="{DynamicResource Chip}" FontWeight="SemiBold"
+                                                                            ToolTip="Change places with the next item on that side. At the end of the wall it goes round to the other end and the others close up. (Arrow key)"/>
+                                                                    <Button x:Name="btnInchLo" Style="{DynamicResource Chip}" ToolTip="Move 1&quot;, pushing what it touches. An item under the hood takes the hood and the cook line along. (Shift + arrow key)"/>
+                                                                    <Button x:Name="btnInchHi" Style="{DynamicResource Chip}" ToolTip="Move 1&quot;, pushing what it touches. An item under the hood takes the hood and the cook line along. (Shift + arrow key)"/>
+                                                                </WrapPanel>
+                                                                <TextBlock x:Name="txtMove" TextWrapping="Wrap" Margin="0,1,0,3" Visibility="Collapsed"/>
+                                                                <Button x:Name="btnGrow" Style="{DynamicResource Chip}" HorizontalAlignment="Left" Visibility="Collapsed"/>
+                                                                <TextBlock Text="Keep together with" Foreground="{DynamicResource KitTextLight}" Margin="0,2,0,2"/>
+                                                                <WrapPanel>
+                                                                    <Button x:Name="btnTieLo" Style="{DynamicResource Chip}" ToolTip="From now on both move as one"/>
+                                                                    <Button x:Name="btnTieHi" Style="{DynamicResource Chip}" ToolTip="From now on both move as one"/>
+                                                                    <Button x:Name="btnUntie" Content="Separate" Style="{DynamicResource Chip}"/>
+                                                                </WrapPanel>
+                                                            </StackPanel>
+                                                            <DockPanel x:Name="pnlSelKind" Margin="0,4,0,0" Visibility="Collapsed">
+                                                                <TextBlock Text="Kind" Style="{DynamicResource Label}"/>
+                                                                <ComboBox x:Name="cbSelKind" ToolTip="Put another kind of equipment in its place"/>
+                                                            </DockPanel>
+                                                            <DockPanel x:Name="pnlSelWall" Margin="0,4,0,0" Visibility="Collapsed">
+                                                                <TextBlock Text="Wall" Style="{DynamicResource Label}"/>
+                                                                <ComboBox x:Name="cbSelWall"/>
+                                                            </DockPanel>
+                                                            <CheckBox x:Name="chkSelHard" Content="Wired direct (no plug): dedicated circuit and disconnect" Visibility="Collapsed" Margin="0,4,0,0"/>
+                                                            <WrapPanel x:Name="pnlSelBtn" Margin="0,6,0,0" Visibility="Collapsed">
+                                                                <Button x:Name="btnSelMore" Content="Add another" Style="{DynamicResource Chip}"/>
+                                                                <Button x:Name="btnSelLess" Content="Take out" Style="{DynamicResource Chip}" ToolTip="Takes this item out of the kitchen"/>
                                                             </WrapPanel>
                                                         </StackPanel>
-                                                        <DockPanel x:Name="pnlSelKind" Margin="0,4,0,0" Visibility="Collapsed">
-                                                            <TextBlock Text="Kind" Style="{StaticResource Label}"/>
-                                                            <ComboBox x:Name="cbSelKind" ToolTip="Put another kind of equipment in its place"/>
-                                                        </DockPanel>
-                                                        <DockPanel x:Name="pnlSelWall" Margin="0,4,0,0" Visibility="Collapsed">
-                                                            <TextBlock Text="Wall" Style="{StaticResource Label}"/>
-                                                            <ComboBox x:Name="cbSelWall"/>
-                                                        </DockPanel>
-                                                        <CheckBox x:Name="chkSelHard" Content="Wired direct (no plug): dedicated circuit and disconnect" Visibility="Collapsed" Margin="0,4,0,0"/>
-                                                        <WrapPanel x:Name="pnlSelBtn" Margin="0,6,0,0" Visibility="Collapsed">
-                                                            <Button x:Name="btnSelMore" Content="Add another" Style="{StaticResource Chip}"/>
-                                                            <Button x:Name="btnSelLess" Content="Remove" Style="{StaticResource Chip}"/>
+                                                    </Border>
+                                                    <StackPanel x:Name="pnlSelChecks" Margin="6,4"/>
+                                                </StackPanel>
+                                            </ScrollViewer>
+                                        </TabItem>
+                                        <TabItem Header="Circuits"><ListBox x:Name="lbCircuits"/></TabItem>
+                                        <TabItem Header="Numbers">
+                                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                                <TextBlock x:Name="txtCalcs" TextWrapping="Wrap" Margin="8,4"/>
+                                            </ScrollViewer>
+                                        </TabItem>
+                                    </TabControl>
+                                </Grid>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+
+            <!-- ======================================================================== CHECK -->
+            <TabItem x:Name="tabCheck" Header="  Check  ">
+                <DockPanel>
+                    <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="Auto"/>
+                        </Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <TextBlock x:Name="txtRoom" Style="{DynamicResource Headline}" Text="No room selected" TextWrapping="Wrap"/>
+                            <TextBlock x:Name="txtStatus" Margin="0,2,0,0" Foreground="{DynamicResource KitTextLight}" TextWrapping="Wrap"
+                                       Text="Select the kitchen room in Revit, or anything standing in it. To make a new kitchen, use the Create tab."/>
+                        </StackPanel>
+                        <StackPanel Grid.Column="1" VerticalAlignment="Top" Margin="10,0,0,0">
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                                <Button x:Name="btnRefresh" Content="Refresh" Margin="0,0,6,0"/>
+                                <Button x:Name="btnUpdate" Content="Update" MinWidth="110" Style="{DynamicResource Primary}" IsEnabled="False"
+                                        ToolTip="Makes the planned changes in Revit: hood, devices, outlets, pipes, ducts, gas and circuits follow the equipment as it stands now. One undo step."/>
+                            </StackPanel>
+                            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
+                                <CheckBox x:Name="chkFollow" Content="Follow selection" IsChecked="True"
+                                          ToolTip="Switch to the room of whatever you select in Revit"/>
+                            </StackPanel>
+                        </StackPanel>
+                    </Grid>
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*"/>
+                            <ColumnDefinition Width="8"/>
+                            <ColumnDefinition Width="370"/>
+                        </Grid.ColumnDefinitions>
+                        <Border BorderBrush="{DynamicResource KitLine}" BorderThickness="1" Background="{DynamicResource KitPanel}">
+                            <DockPanel>
+                                <Border DockPanel.Dock="Bottom" Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitCatLine}" BorderThickness="0,1,0,0" Padding="4,2">
+                                    <StackPanel Orientation="Horizontal">
+                                        <TextBlock Text="Plan" Foreground="{DynamicResource KitTextLight}" VerticalAlignment="Center" Margin="2,0,10,0"/>
+                                        <Button x:Name="btnCkFit" Content="Fit" Style="{DynamicResource Tool}" ToolTip="Zoom to fit (or double-click the plan)"/>
+                                        <Button x:Name="btnCkZoomIn" Content="+" Style="{DynamicResource Tool}" ToolTip="Zoom in (or mouse wheel)"/>
+                                        <Button x:Name="btnCkZoomOut" Content="−" Style="{DynamicResource Tool}" ToolTip="Zoom out (or mouse wheel)"/>
+                                        <RadioButton x:Name="rbNow" GroupName="ckview" Content="As built" IsChecked="True" Margin="16,1,10,1"/>
+                                        <RadioButton x:Name="rbAfter" GroupName="ckview" Content="After update" IsEnabled="False"
+                                                     ToolTip="The plan after Update. New and resized items are outlined blue."/>
+                                        <CheckBox x:Name="chkCkMep" Content="Pipes and ducts" IsChecked="True" Margin="16,1,0,1"/>
+                                        <CheckBox x:Name="chkCkTop" Content="Ceiling and roof" IsChecked="False" Margin="12,1,0,1"
+                                                  ToolTip="Lights, diffusers, heat detector, exhaust fan and roof units"/>
+                                        <CheckBox x:Name="chkCkMarks" Content="Check markers" IsChecked="True" Margin="12,1,0,1"
+                                                  ToolTip="A round marker at every item a check is about: red to fix, amber to look at. Click one to select the item in Revit and zoom to it."/>
+                                    </StackPanel>
+                                </Border>
+                                <Border ClipToBounds="True" Background="{DynamicResource KitCanvas}">
+                                    <Canvas x:Name="cvCheck" Background="Transparent"/>
+                                </Border>
+                            </DockPanel>
+                        </Border>
+                        <Border Grid.Column="2" Background="{DynamicResource KitPanel}" BorderBrush="{DynamicResource KitLine}" BorderThickness="1">
+                            <DockPanel>
+                                <Border DockPanel.Dock="Top" Style="{DynamicResource PalTitle}">
+                                    <TextBlock Text="Properties" FontWeight="SemiBold"/>
+                                </Border>
+                                <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                    <StackPanel>
+                                        <Border x:Name="pnlCkSel" Visibility="Collapsed">
+                                            <StackPanel>
+                                                <Border Style="{DynamicResource TypeBox}">
+                                                    <StackPanel>
+                                                        <TextBlock x:Name="txtCkName" Style="{DynamicResource SelName}"/>
+                                                        <TextBlock x:Name="txtCkKind" Foreground="{DynamicResource KitTextLight}" TextWrapping="Wrap"/>
+                                                        <CheckBox x:Name="chkCkHard" Content="Wired direct (no plug): dedicated circuit and disconnect" Visibility="Collapsed" Margin="0,4,0,0"/>
+                                                    </StackPanel>
+                                                </Border>
+                                                <StackPanel x:Name="pnlCkSelChecks" Margin="6,4"/>
+                                            </StackPanel>
+                                        </Border>
+                                        <Expander x:Name="exMissing" Header="Missing equipment" Style="{DynamicResource Cat}">
+                                            <StackPanel>
+                                                <ListBox x:Name="lbMissing"/>
+                                                <Border Style="{DynamicResource Row}">
+                                                    <StackPanel>
+                                                        <CheckBox x:Name="chkAddMissing" Content="Add what code requires when updating" IsChecked="True"/>
+                                                        <WrapPanel Margin="0,4,0,0">
+                                                            <Button x:Name="btnSuggest" Content="Show suggested spots" Style="{DynamicResource Chip}"
+                                                                    ToolTip="Places an Information zone in the model on each suggested spot"/>
+                                                            <Button x:Name="btnBring" Content="Bring companions back" Style="{DynamicResource Chip}"
+                                                                    ToolTip="Moves devices left behind back beside the item they belong with"/>
+                                                            <Button x:Name="btnClear" Content="Draw clearances" Style="{DynamicResource Chip}"
+                                                                    ToolTip="Places the clearance zones in the model, replacing this kitchen's earlier ones"/>
                                                         </WrapPanel>
                                                     </StackPanel>
                                                 </Border>
-                                                <ListBox x:Name="lbSel"/>
                                             </StackPanel>
-                                        </ScrollViewer>
-                                    </TabItem>
-                                    <TabItem Header="Circuits"><ListBox x:Name="lbCircuits"/></TabItem>
-                                    <TabItem Header="Calculations">
-                                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                                            <TextBlock x:Name="txtCalcs" TextWrapping="Wrap" Margin="8,4"/>
-                                        </ScrollViewer>
-                                    </TabItem>
-                                </TabControl>
-                            </Grid>
-                        </DockPanel>
-                    </Border>
-                </Grid>
-            </DockPanel>
-        </TabItem>
-    </TabControl>
+                                        </Expander>
+                                        <Expander Header="Update will change" Style="{DynamicResource Cat}">
+                                            <ListBox x:Name="lbChanges"/>
+                                        </Expander>
+                                        <Expander Header="Checks" Style="{DynamicResource Cat}">
+                                            <StackPanel>
+                                                <Border Style="{DynamicResource Row}">
+                                                    <TextBlock x:Name="txtCkChecks" FontWeight="SemiBold" Text="Checks" TextWrapping="Wrap"/>
+                                                </Border>
+                                                <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto">
+                                                    <StackPanel x:Name="pnlCkChecks" Margin="6,4"/>
+                                                </ScrollViewer>
+                                            </StackPanel>
+                                        </Expander>
+                                        <StackPanel x:Name="pnlCkForm"/>
+                                        <Expander Header="Circuits" Style="{DynamicResource Cat}" IsExpanded="False">
+                                            <ListBox x:Name="lbCkCircuits"/>
+                                        </Expander>
+                                        <Expander x:Name="exCkCalcs" Header="Numbers" Style="{DynamicResource Cat}" IsExpanded="False">
+                                            <Border Style="{DynamicResource Row}"><TextBlock x:Name="txtCkCalcs" TextWrapping="Wrap"/></Border>
+                                        </Expander>
+                                        <Expander Header="In this room" Style="{DynamicResource Cat}" IsExpanded="False">
+                                            <ListBox x:Name="lbCkItems"/>
+                                        </Expander>
+                                        <Expander Header="Not recognized" Style="{DynamicResource Cat}" IsExpanded="False">
+                                            <ListBox x:Name="lbUnknown"/>
+                                        </Expander>
+                                    </StackPanel>
+                                </ScrollViewer>
+                            </DockPanel>
+                        </Border>
+                    </Grid>
+                </DockPanel>
+            </TabItem>
+        </TabControl>
+    </DockPanel>
 </Window>

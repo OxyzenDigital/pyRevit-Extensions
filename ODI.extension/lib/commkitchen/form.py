@@ -1,7 +1,10 @@
 # -*- coding: utf-8 -*-
 """Property rows of the Commercial Kitchen window, made from a short list instead of XAML: grey category bars and
 label | value rows as in Revit's Properties palette. A Form reads and writes the attributes of plain objects
-(layout.Config, the model options). (WPF / IronPython.)"""
+(layout.Config, the model options). (WPF / IronPython.)
+
+Replaced by odishared.ui.form, which the Commercial Kitchen window uses now. Kept for the tools that still import
+it (Counter Space); new code takes odishared.ui.form."""
 
 import clr
 clr.AddReference("PresentationCore")

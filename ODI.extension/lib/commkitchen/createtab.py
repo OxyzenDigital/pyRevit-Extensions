@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Create new tab of the Commercial Kitchen window: the placement steps, the layouts to compare, every setting, and
-Place. The engine runs on a background thread: first the plan, then the routing and the checks, then the other
+"""Create tab of the Commercial Kitchen window: the placement steps, the layouts to compare, every setting, and
+Place, in the ODI look (odishared.ui). The engine runs on a background thread: first the plan, then the routing and the checks, then the other
 layouts and - when something fails - the changes that fix it. (WPF / IronPython.)"""
 
 import json
@@ -25,12 +25,15 @@ from commkitchen import builder as B
 from commkitchen import catalog as C
 from commkitchen import choices as CH
 from commkitchen import famgen as F
-from commkitchen import form as FM
 from commkitchen import layout as L
 from commkitchen import planview as PV
 from commkitchen import report as RP
 from commkitchen import rules as R
 from odishared import placing
+from odishared.ui import checks as UC
+from odishared.ui import form as FM
+from odishared.ui import severity as SV
+from odishared.ui import theme as UT
 
 CONFIG_SECTION = "ODICommercialKitchen"
 WALLS = [("auto", u"Auto"), ("back", u"Hood wall"), ("left", u"Left wall"), ("right", u"Right wall"),
@@ -49,7 +52,6 @@ SERVICES = [("208Y/120", u"208Y/120 V, 3-phase"), ("120/240", u"120/240 V, 1-pha
 GRIDS = [("long", u"2x4, 4 ft side along the room's length"), ("across", u"2x4, 4 ft side across the room"),
          ("none", u"None (hard ceiling)")]
 GAS_ROUTES = [("ceiling", u"Above the ceiling"), ("floor", u"Under the floor")]
-CHIP_ON, CHIP_EDGE = (204, 232, 246), (6, 150, 215)
 FIXES_MAX = 4
 
 
@@ -84,8 +86,8 @@ class CreateTab(object):
         self.in_room, self.room_turn, self.turn_auto = False, 0, True
         self._gen = 0
         self._worker = False
-        self._busy = False
         self._filling = True
+        self.last = []                        # what Place made last, for the Numbers
         self._alts = []
         self._want = None
         self.fixed = False
@@ -95,7 +97,8 @@ class CreateTab(object):
         self._off = []                        # equipment unticked in the list: [(key)]
         self._grow = None
 
-        self.plan = PV.PlanCanvas(app.cvPlan, self._plan_clicked, self._move, lambda i: AR.movable(i.key))
+        self.plan = PV.PlanCanvas(app.cvPlan, self._plan_clicked, self._move, lambda i: AR.movable(i.key), win=app,
+                                  on_mark=self._mark_clicked)
         app.btnMoveLo.Click += lambda s, e: self._move(-1, False)
         app.btnMoveHi.Click += lambda s, e: self._move(1, False)
         app.btnInchLo.Click += lambda s, e: self._move(-1, True)
@@ -111,8 +114,10 @@ class CreateTab(object):
         app.btnZoomOut.Click += lambda s, e: self.plan.zoom_by(0.8)
         app.chkMep.Click += self._mep_shown
         app.chkTop.Click += self._mep_shown
+        app.chkMarks.Click += self._mep_shown
         app.btnPlace.Click += self._place
-        app.lbChecks.SelectionChanged += self._check_picked
+        app.btnPick.Click += self._pick_line
+        app.btnPlane.Click += self._plane
         app.cbSelWall.SelectionChanged += self._sel_wall
         app.cbSelKind.SelectionChanged += self._sel_kind
         app.chkSelHard.Click += self._sel_hard
@@ -317,18 +322,11 @@ class CreateTab(object):
 
     def _room_row(self, f):
         cb = ComboBox()
-        f.row(u"Lay out in", cb, u"The room selected in Revit, or a new one: Place asks for the line of its hood wall and the side")
+        f.row(u"Lay out in", cb, u"The room selected in Revit, or a new one: Pick room or line... (or Place) asks for the line "
+                                 u"of its hood wall and the side")
         cb.SelectionChanged += self._room_picked
         self.cbRoom = cb
         FM.fill(cb, [(-1, u"A new room")])
-        bt = Button()
-        bt.Content = u"Draw the hood wall now…"
-        bt.HorizontalAlignment = HorizontalAlignment.Left
-        bt.ToolTip = (u"A new room: draw the line of its hood wall and pick the side now, to see the plan and the sewer as "
-                      u"Revit will show them. Place then builds there.")
-        bt.Click += self._pick_line
-        f._border(bt)
-        self.btnLine = bt
         self.line_base = None                           # the hood wall's line, drawn before Place (placing.Base)
 
     # -- the equipment list -----------------------------------------------------------------------------
@@ -604,15 +602,30 @@ class CreateTab(object):
         return None
 
     def _pick_line(self, s, e):
-        if self._busy:
-            return
-        self._busy = True
-        self.w.statusLabel.Text = u"Draw the hood wall's line in Revit…"
-        if not self.app.run_in_revit(self._pick_line_in_revit, self._done):
-            self._done(u"Revit is busy: try again.")
+        self.app.run_in_revit(self._pick_line_in_revit, self._done, u"Pick the room, or the hood wall's line, in Revit…")
+
+    def _plane(self, s, e):
+        self.app.run_in_revit(self._plane_in_revit, self._done, u"Opening Revit's Reference Plane tool…")
+
+    def _plane_in_revit(self):
+        if placing.start_reference_plane(HOST_APP.uiapp):
+            return (u"Draw the reference plane along the hood wall (Revit's snaps and alignment work), press Esc twice, "
+                    u"then Pick room or line... and pick it.")
+        return u"Revit cannot open the Reference Plane tool now: open a floor plan and finish the command in progress."
 
     def _pick_line_in_revit(self):
-        PV.refresh_view(HOST_APP.doc)
+        """Pick room or line...: a room selected in Revit is laid out in; else the hood wall's line is picked."""
+        from commkitchen import reader as RD
+        doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+        PV.refresh_view(doc)
+        room = RD.selected_room(doc, uidoc)
+        if room is not None:
+            info = self.app._room_info(doc, room)
+            if info is not None:
+                self.app.dispatch(lambda: self.set_room(info, True))
+                return u"Laid out in {0}: check the plan, then Place.".format(info["name"])
+        if getattr(uidoc.ActiveView, "GenLevel", None) is None:
+            return u"Open a floor plan first: the hood wall's line is picked in one."
         try:
             b = placing.pick_base(HOST_APP.uidoc, u"kitchen", u"hood wall")
         except OperationCanceledException:
@@ -657,7 +670,7 @@ class CreateTab(object):
         self._want = (self._gen, turns, self.in_room, self.wall_t())
         self.ready = False
         self.w.btnPlace.IsEnabled = False
-        self.w.statusLabel.Text = u"Laying out…"
+        self.app.say(u"Laying out…")
         if self._worker:
             return                                      # the running worker picks it up
         self._worker = True
@@ -671,7 +684,7 @@ class CreateTab(object):
                 try:
                     fn(*a)
                 except Exception:
-                    self.w.statusLabel.Text = traceback.format_exc()
+                    self.app.say(traceback.format_exc(), SV.FAIL)
         self.w.Dispatcher.BeginInvoke(Action(go))
 
     def _work(self):
@@ -744,7 +757,7 @@ class CreateTab(object):
     def _failed(self, err):
         self.w.txtHeadline.Text = u"Could not lay out the kitchen"
         self.w.txtChecks.Text = err
-        self.w.statusLabel.Text = u"Change a setting and it tries again."
+        self.app.say(u"Change a setting and it tries again.", SV.FAIL)
 
     def _size_text(self, sc):
         return u"{0} x {1}  ·  {2:.0f} sf  ·  {3} hood".format(
@@ -765,7 +778,7 @@ class CreateTab(object):
         self.sc, self.info, self.checks = sc, info, []
         self.w.txtHeadline.Text = self._size_text(sc) + (u"  ·  arranged by you" if AR.active(sc.cfg) else u"")
         self.w.txtChecks.Text = u"Routing pipes and ducts, checking…"
-        self.w.txtChecks.Foreground = PV.brush((107, 107, 107))
+        self.w.txtChecks.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
         self.plan.show_mep = False
         self._plan_gen = self._gen
         self._turn_plan()
@@ -791,20 +804,15 @@ class CreateTab(object):
     def _show_checks(self, sc, checks, text, hints):
         w = self.w
         self.checks, self.ready = checks, True
-        f, n = R.summary(checks)
-        if f:
-            t = u"✗ {0} check(s) fail: {1}".format(f, next(c.text for c in checks if c.severity == "fail"))
-        else:
-            t = u"✓ {0} checks pass{1}".format(len([c for c in checks if c.severity == "ok"]),
-                                              u", {0} warning(s)".format(n) if n else u"")
-        w.txtChecks.Text = t
-        w.txtChecks.Foreground = PV.brush((220, 38, 38) if f else (22, 163, 74))
+        f = len([c for c in checks if SV.of(c) == SV.FAIL])
+        w.txtChecks.Text = UC.fill(self.app, w.pnlChecks, checks, on_pick=self._check_clicked)
+        w.txtChecks.Foreground = self.app.headline_brush(checks)
         why = self.info.get("why", {})
         notes = [u"{0}: 2\" less and {1}".format(lbl, why[k]) for k, lbl in
                  (("W", u"Length"), ("D", u"Depth")) if why.get(k)]
         if AR.active(self.cfg):
             self.form.say("room", u"\n".join([u"Arranged by you: the room stays this size. Type another one to change it, or "
-                                             u"click Arrange automatically under the plan."] + list(sc.notes)))
+                                             u"click Arrange for me under the plan."] + list(sc.notes)))
         else:
             self.form.say("room", u"\n".join(notes + list(sc.notes)) or u"The smallest room that passes."
                           if not (self.fixed or self.in_room) else u"\n".join(sc.notes) or u"Fits.")
@@ -816,14 +824,14 @@ class CreateTab(object):
         wh = R.calcs(sc.cfg, sc)["hw"]
         self.form.say("water", u"{0:.1f} gpm peak: {1} heater(s)".format(wh["peak_gpm"], wh["units"])
                       if wh["peak_gpm"] else u"")
-        self.app.fill_checks(w.lbChecks, checks)
         self.app.fill_circuits(w.lbCircuits, sc)
-        w.txtCalcs.Text = text
+        self.calcs = text
+        self.show_numbers()
         self.plan.show_mep = bool(w.chkMep.IsChecked)
         self.plan.show(sc, checks, self.selected)
         self.show_selected()
-        w.btnPlace.IsEnabled = not self._busy
-        w.statusLabel.Text = u"Click an item in the plan for its settings. Wheel zooms, right-drag pans. Comparing layouts…"
+        w.btnPlace.IsEnabled = not self.app.busy
+        self.app.say(u"Click an item in the plan for its settings. Wheel zooms, right-drag pans. Comparing layouts…")
         if not f:
             w.pnlFix.Visibility = Visibility.Collapsed
         else:
@@ -833,8 +841,9 @@ class CreateTab(object):
         b = Button()
         b.Content, b.ToolTip, b.Tag = text, tip, tag
         b.Style = self.w.FindResource("Chip")
-        if on:
-            b.Background, b.BorderBrush = PV.brush(CHIP_ON), PV.brush(CHIP_EDGE)
+        if on:                                          # the layout in use
+            b.SetResourceReference(Button.BorderBrushProperty, "KitPrimary")
+            b.BorderThickness = Thickness(2)
             b.FontWeight = FontWeights.SemiBold
         b.Click += click
         panel.Children.Add(b)
@@ -858,8 +867,8 @@ class CreateTab(object):
                                            u"Does not fit: " + u"; ".join(why[:3]))
             self._chip(p, t, tip, key == (self.cfg.shape, self.cfg.hood_pos) and not AR.active(self.cfg),
                        self._alt_clicked, (key, c))
-        self.w.statusLabel.Text = u"Click an item, then its arrows (or the arrow keys) to change places; Shift moves 1\". " \
-                                  u"Wheel zooms, right-drag pans."
+        self.app.say(u"Click an item, then its arrows (or the arrow keys) to change places; Shift moves 1\". "
+                     u"Wheel zooms, right-drag pans.")
 
     def _take(self, c):
         """Use a Config the engine made (a layout chip, a fix, a preset)."""
@@ -877,24 +886,23 @@ class CreateTab(object):
     def _show_fixes(self, bad, fixes, done=False):
         w = self.w
         w.pnlFix.Visibility = Visibility.Visible
-        w.txtFixHead.Text = u"How to pass  ({0} check{1})".format(len(bad), u" fails" if len(bad) == 1 else u"s fail")
+        w.txtFixHead.Text = u"How to pass  ({0} to fix)".format(len(bad))
         sp = w.spFixes
         sp.Children.Clear()
         for c in bad[:3]:
-            sp.Children.Add(self.app.line(u"✗ " + c.text, (185, 28, 28)))
+            sp.Children.Add(self.app.line(SV.mark(SV.FAIL) + u" " + c.text, SV.FAIL))
         if not fixes:
             sp.Children.Add(self.app.line(u"No single change makes it pass: free the size, pick another layout above, "
-                                          u"or leave something out." if done else u"Trying changes…", (107, 114, 128)))
+                                          u"or leave something out." if done else u"Trying changes…", grey=True))
             return
-        sp.Children.Add(self.app.line(u"Tested fixes (click to apply):", (55, 65, 81), bold=True))
+        sp.Children.Add(self.app.line(u"Tested fixes (click to apply):", bold=True))
         for label, c, W, D, left in fixes:
             b = Button()
             b.HorizontalContentAlignment = HorizontalAlignment.Left
             b.Margin = Thickness(0, 2, 0, 0)
-            b.Background = PV.brush((255, 255, 255))
             b.Content = self.app.line(u"{0}  ·  {1} x {2}, {3}".format(
-                label, C.fmt_ft_in(W), C.fmt_ft_in(D), u"passes" if not left else u"{0} left".format(len(left))),
-                (22, 163, 74) if not left else (180, 83, 9))
+                label, C.fmt_ft_in(W), C.fmt_ft_in(D), u"passes" if not left else u"{0} still to fix".format(len(left))),
+                SV.OK if not left else SV.WARN)
             b.Tag = c
             b.Click += self._fix_clicked
             sp.Children.Add(b)
@@ -934,6 +942,7 @@ class CreateTab(object):
     def _mep_shown(self, s, e):
         self.plan.show_mep = bool(self.w.chkMep.IsChecked) and self.ready
         self.plan.show_top = bool(self.w.chkTop.IsChecked)
+        self.plan.marks = bool(self.w.chkMarks.IsChecked)
         self.plan.draw()
 
     def _plan_clicked(self, inst):
@@ -943,18 +952,23 @@ class CreateTab(object):
         if inst is not None:
             self.w.tabSel.IsSelected = True
 
-    def _check_picked(self, s, e):
-        it = self.w.lbChecks.SelectedItem
-        c = it.Tag if it is not None else None
-        if c is None or self.sc is None:
+    def _check_clicked(self, c):
+        """A check's line in the Checks list: its first item is selected in the plan (nothing is placed yet)."""
+        if self.sc is None:
             return
         self._select(next((i for k in c.keys for i in self.sc.insts if i.key == k), None))
         self.plan.select(self.selected)
         self.show_selected()
+        self.app.say(c.text, SV.of(c))
+
+    def _mark_clicked(self, inst, c):
+        """A marker on the plan: its item is selected, and the status bar says what is wrong."""
+        self._plan_clicked(inst)
+        self.app.say(c.text, SV.of(c))
 
     def show_selected(self):
         w, it = self.w, self.selected
-        self.app.describe(it, self.sc, self.checks, w.txtSelName, w.txtSelKind, w.lbSel)
+        self.app.describe(it, self.sc, self.checks, w.txtSelName, w.txtSelKind, w.pnlSelChecks, self._check_clicked)
         was, self._filling = self._filling, True
         try:
             on_line = it is not None and it.key in C.LINE_KEYS
@@ -1018,7 +1032,7 @@ class CreateTab(object):
         w = self.w
         w.txtMove.Text = text
         w.txtMove.Visibility = Visibility.Visible if text else Visibility.Collapsed
-        w.txtMove.Foreground = PV.brush((22, 101, 52) if ok else (185, 28, 28))
+        w.txtMove.Foreground = UT.sev_brush(SV.OK if ok else SV.FAIL, UT.is_dark(self.app))
         self._grow = grow
         w.btnGrow.Visibility = Visibility.Visible if grow else Visibility.Collapsed
         w.btnGrow.Content = grow[0] if grow else u""
@@ -1105,21 +1119,22 @@ class CreateTab(object):
 
     # -- place (Revit API context) ----------------------------------------------------------------------
     def _place(self, s, e):
-        if self.sc is None or not self.ready or self._busy:
+        if self.sc is None or not self.ready or self.app.busy:
             return
-        self._busy = True
-        self.w.btnPlace.IsEnabled = False
-        self.w.statusLabel.Text = u"Working in Revit…"
-        if not self.app.run_in_revit(self._place_in_revit, self._done):
-            self._done(u"Revit is busy: try again.")
+        self.app.run_in_revit(self._place_in_revit, self._done, u"Working in Revit…")
 
-    def _done(self, status=u""):
-        def go():
-            self._busy = False
-            self.w.btnPlace.IsEnabled = self.ready
-            if status:
-                self.w.statusLabel.Text = status
-        self.app.dispatch(go)
+    def _done(self, status, err=None):
+        """A job in Revit ended (window thread, ui.window.Bridge): said in the status bar, not in a dialog."""
+        self.app.restore_buttons()
+        if err:
+            self.app.say(u"It failed, and nothing was changed: {0}".format(err), SV.FAIL)
+        elif status:
+            self.app.say(status)
+
+    def show_numbers(self):
+        """The Numbers tab: the calculations, and what Place made last."""
+        self.w.txtCalcs.Text = getattr(self, "calcs", u"") + (
+            u"\n\nPlaced last\n" + u"\n\n".join(self.last) if self.last else u"")
 
     def build_options(self):
         o = self.opts
@@ -1132,8 +1147,8 @@ class CreateTab(object):
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         sc, checks = self.sc, self.checks
         self.save_settings()
-        bad = [c for c in checks if c.severity == "fail"]
-        if bad and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nPlace it anyway?".format(
+        bad = [c for c in checks if SV.of(c) == SV.FAIL]
+        if bad and not forms.alert(u"{0} to fix:\n\n{1}\n\nPlace it anyway?".format(
                 len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
             return u"Not placed."
         opts = self.build_options()
@@ -1145,7 +1160,6 @@ class CreateTab(object):
         else:
             level = getattr(uidoc.ActiveView, "GenLevel", None)
             if level is None:
-                forms.alert(u"Open a floor plan to place the kitchen.")
                 return u"Not placed: open a floor plan."
             try:
                 b = self.line_base or placing.pick_base(uidoc, u"kitchen", u"hood wall")
@@ -1164,13 +1178,16 @@ class CreateTab(object):
             mp = M.get(sc)
         fams, failed = ensure(doc, self.resources_dir, B.needed_families(sc, mp))
         res = B.build(doc, sc, origin, U, V, level, opts, fams)
-        msg = [u"Commercial kitchen {0} placed: {1} items.".format(self._size_text(sc), res["placed"])]
-        forms.alert(u"\n\n".join(msg + summary(res, failed)), title=u"Commercial Kitchen")
+        head = u"Commercial kitchen {0} placed: {1} items.".format(self._size_text(sc), res["placed"])
+        more = summary(res, failed)
+        self.last = [head] + more                       # in the Numbers tab, under "Placed last"
+        self.app.dispatch(self.show_numbers)
         room = res.get("room") or opts.in_room
         if room is not None:
             self.app.selected_id = None
             self.app.load(room)
-        return u"Placed. Change it in Revit, then use Check room > Update model."
+        return head + u" Change it in Revit, then Check > Update. The Numbers tab has what was made" + (
+            u", and what was not." if failed or res["missing"] or res["notes"] else u".")
 
 
 def ensure(doc, resources_dir, names):

@@ -25,6 +25,8 @@ from commkitchen import layout as L
 from commkitchen import sprites as S
 from odishared import flow as FL
 from odishared import flowdraw as FD
+from odishared.ui import review as RV
+from odishared.ui import severity as SV
 
 VIEW = FL.VIEW                      # the active Revit view's right and up, shared by every plan drawing
 refresh_view = FL.refresh_view
@@ -73,12 +75,15 @@ ARROWS = {Key.Left: ("u", -1), Key.Right: ("u", 1), Key.Up: ("v", 1), Key.Down: 
 
 
 class PlanCanvas(object):
-    def __init__(self, canvas, on_click=None, on_move=None, can_move=None):
+    def __init__(self, canvas, on_click=None, on_move=None, can_move=None, win=None, on_mark=None):
         """on_move(d, inch): an arrow beside the selected item (can_move(inst)) or an arrow key; d = -1 / +1 along its wall,
-        inch: Shift held, 1\" instead of changing places."""
+        inch: Shift held, 1\" instead of changing places. win: the window, for the review markers (odishared.ui.review)
+        at the items of failing and doubtful checks; on_mark(inst, check): one was clicked (else on_click(inst))."""
         self.cv = canvas
         self.on_click = on_click
         self.on_move, self.can_move = on_move, can_move
+        self.win, self.on_mark = win, on_mark
+        self.marks = True                             # the review markers, when there is a window to theme them
         if on_move is not None:
             canvas.Focusable = True
             canvas.FocusVisualStyle = None
@@ -351,10 +356,48 @@ class PlanCanvas(object):
                            (91, 33, 182), size=10)
         if self.show_mep:
             self._mep(sc)
+        if self.marks and self.win is not None:
+            self._marks(sc)
         if self._movable():
             self._arrows(self.selected)
         if self.view_note:
             self._note(self.view_note)
+
+    def _marks(self, sc):
+        """A round marker (odishared.ui.review) at every item a failing or doubtful check is about, in the top right
+        corner of the item, one beside the other when there are more; the tooltip says what is wrong. A click selects
+        the item."""
+        n = {}
+        for c in sorted(self.checks, key=SV.rank):
+            sev = SV.of(c)
+            if sev not in (SV.FAIL, SV.WARN):
+                continue
+            for key in sorted(set(getattr(c, "keys", ()) or ())):
+                for it in sc.insts:
+                    if it.key != key or (it.eq.mount in (C.CEILING, C.ROOF) and not self.show_top
+                                         and it is not self.selected):
+                        continue
+                    b = it.body
+                    pts = [self.xy(u, v) for u in (b[0], b[2]) for v in (b[1], b[3])]
+                    x, y = max(p.X for p in pts), min(p.Y for p in pts)
+                    k = n.get(id(it), 0)
+                    n[id(it)] = k + 1
+                    tip = u"{0}\n{1}".format(c.text, c.ref) if getattr(c, "ref", None) else c.text
+                    m = RV.marker(self.win, sev, tip=tip, on_click=lambda i=it, c=c: self._mark_hit(i, c))
+                    m.MouseLeftButtonDown += self._swallow           # not a click on the empty plan
+                    RV.put(self.cv, m, x - k * (RV.SIZE + 2.0), y)
+
+    @staticmethod
+    def _swallow(s, e):
+        e.Handled = True
+
+    def _mark_hit(self, inst, check):
+        if self.on_move is not None:
+            self.cv.Focus()
+        if self.on_mark is not None:
+            self.on_mark(inst, check)
+        elif self.on_click is not None:
+            self.on_click(inst)
 
     def _note(self, txt):
         tb = TextBlock()
