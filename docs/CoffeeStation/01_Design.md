@@ -200,3 +200,23 @@ the face of the wall behind.
 - One put off the station, or in the corner of an L, is moved onto it, and the Numbers tab says so.
 - With more than six draining machines there are two floor sinks: the one you placed takes the nearer machines.
 - On an L the placed floor sink is the main run's.
+
+## 13. The window and the shared UI kit
+
+The window follows `docs/UI_STANDARD.md` and is built on `lib/odishared/ui`:
+
+- **Look**: `ui.theme.apply`; `app.xaml` has no style block and no colours, only DynamicResource names, so it
+  follows Revit's light or dark theme. The drawing keeps its material colours; what is drawn on the canvas itself
+  (captions, dimensions, the floor line) follows the theme.
+- **Settings**: `ui.form`, with the L rows (Turn, At, Return length) and the floor sink anchor.
+- **Checks**: `ui.severity` words and colours and the `ui.checks` list. A click on a line that names items selects
+  the first in the drawing, and selects and zooms to them in Revit when the station was placed from this window.
+- **Markers**: `ui.review` markers at the items of every check to fix or to look at; a click selects the item.
+  View bar layers: Pipes, Clearances, Check markers.
+- **Revit**: `ui.window` launch and Bridge (one job at a time, busy buttons, results in the status bar). Placing
+  shows no dialog: the status bar says it, and Numbers > Placed last has what was made and what was not. The one
+  dialog left asks "Place it anyway?" when something is to fix.
+- **Reference plane** opens Revit's Reference Plane tool; **Pick line...** then takes that plane, a wall or a line.
+
+Not there yet: the Create and Check tabs, Update of a placed station, a Fit button (the drawing always fits), and
+picking a room (a coffee station stands on a line, so the button says Pick line...).

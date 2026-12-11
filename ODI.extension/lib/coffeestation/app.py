@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Coffee Station: one modeless window. Properties on the left (machines, counter, wall, plumbing, power and light,
+"""Coffee Station: one modeless window, in the ODI look (odishared.ui: theme, form, checks, review markers, the
+bridge to Revit). Properties on the left (machines, counter, wall, plumbing, power and light,
 floor), the elevation and plan in the middle, the checks, schedule, circuits and numbers on the right. Every change
 plans the station again; nothing is in the model until Place. Placing asks for the wall line (odishared.placing)
 unless one was drawn. (Revit / IronPython.)"""
@@ -17,8 +18,6 @@ import System
 from System.Windows import FontWeights, TextWrapping, Thickness, VerticalAlignment
 from System.Windows.Controls import Button, ComboBox, ComboBoxItem, Dock, DockPanel, ListBoxItem, TextBlock, TextBox
 from System.Windows.Input import Key, Keyboard
-from System.Windows.Media import SolidColorBrush
-from System.Windows.Media import Color as WColor
 
 from Autodesk.Revit.DB import BuiltInParameter, FilteredElementCollector, Line, Wall
 from Autodesk.Revit.Exceptions import OperationCanceledException
@@ -37,14 +36,15 @@ from coffeestation import layout as L
 from coffeestation import own as OWN
 from coffeestation import preview as PV
 from coffeestation import rules as R
+from odishared.ui import checks as UC
 from odishared.ui import form as FM
+from odishared.ui import review as UR
+from odishared.ui import severity as S
+from odishared.ui import theme as UT
+from odishared.ui import window as UW
 from odishared import placing
 
 ENVVAR_KEY = "ODI_COFFEE_STATION_WINDOW"
-SEV = {"fail": (185, 28, 28), "warn": (180, 83, 9), "ok": (21, 128, 61), "info": (55, 65, 81)}
-ORDER = {"fail": 0, "warn": 1, "ok": 2, "info": 3}
-MARK = {"fail": u"\u2717", "warn": u"!", "ok": u"\u2713", "info": u"i"}
-GREY = (107, 114, 128)
 SETTINGS = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "pyRevit", "ODI_coffee_station.json")
 KEEP = ("host_h", "max_len")              # of one wall, not of the next station
 KCL_URL = "https://app.kclcad.com/"
@@ -56,16 +56,19 @@ class ModelOpts(object):
         self.fam_dir = u""                 # where the last downloaded family was picked from
 
 
-def _brush(rgb):
-    return SolidColorBrush(WColor.FromRgb(rgb[0], rgb[1], rgb[2]))
+def _grey(tb):
+    tb.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
 
 
-class CoffeeApp(forms.WPFWindow):
+class CoffeeApp(forms.WPFWindow, UW.Bridge):
     def __init__(self, resources_dir):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"), handle_esc=False,
                                  set_owner=True)
+        UT.apply(self)
         self.resources_dir = resources_dir
-        self._closing, self._busy = False, False
+        self._closing = False
+        self.bridge(status=self.statusLabel, busy_buttons=[self.btnPlace, self.btnPick, self.btnPlane])
+        self.placed, self.last = {}, []    # {key: [element ids]} and the summary of the station placed last
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
         self.cfg, self.opts = L.Config(), ModelOpts()
         self.base, self.base_note = None, u""
@@ -73,7 +76,7 @@ class CoffeeApp(forms.WPFWindow):
         self._load()
         self._prepared()
         self.sel, self._undo, self._filling = None, [], False
-        self.view = PV.Preview(self.cvPlan, self._picked)
+        self.view = PV.Preview(self.cvPlan, self._picked, self)
         self._build_form()
         self.btnLeft.Click += lambda s, e: self._move(-1)
         self.btnRight.Click += lambda s, e: self._move(1)
@@ -86,8 +89,10 @@ class CoffeeApp(forms.WPFWindow):
         self.btnOwn.Click += self._own_clicked
         self.btnTurn.Click += self._turn
         self.btnPick.Click += self._pick
+        self.btnPlane.Click += self._plane
         self.btnPlace.Click += self._place
-        self.chkPipes.Click += lambda s, e: self._draw()
+        for c in (self.chkPipes, self.chkZones, self.chkMarks):
+            c.Click += lambda s, e: self._draw()
         self.Closed += self._on_closed
         self.form.load()
         self.recompute()
@@ -211,7 +216,7 @@ class CoffeeApp(forms.WPFWindow):
             h = TextBlock()
             h.Text = title
             h.FontWeight = FontWeights.SemiBold
-            h.Foreground = _brush(GREY)
+            _grey(h)
             h.Margin = Thickness(8, 6, 8, 2)
             p.Children.Add(h)
             for k in keys:
@@ -421,14 +426,26 @@ class CoffeeApp(forms.WPFWindow):
         for c in self.checks:
             if c.severity == "fail":
                 bad |= set(c.keys)
-        self.view.show(self.st, bad, bool(self.chkPipes.IsChecked), self.sel)
+        self.view.show(self.st, bad, bool(self.chkPipes.IsChecked), self.sel, bool(self.chkZones.IsChecked),
+                       self.checks if self.chkMarks.IsChecked else ())
 
-    def _add(self, lb, text, rgb=None, bold=False, tip=None):
+    def _show_check(self, c):
+        """A click on a check's line: its first item is selected in the drawing, and in Revit when it was placed."""
+        keys = [k for k in (c.keys or ())]
+        got = [i for leg in self.st.legs for i in leg.items if i.key in keys and i.sel is not None] if self.st else []
+        if got:
+            self._picked(got[0])
+        self.say(c.text, S.of(c))
+        ids = [i for k in keys for i in self.placed.get(k, ())]
+        if ids and not self.busy:
+            self.run_in_revit(lambda: UR.show(HOST_APP.uidoc, ids), lambda r, err: None)
+
+    def _add(self, lb, text, grey=False, bold=False, tip=None):
         tb = TextBlock()
         tb.Text = text
         tb.TextWrapping = TextWrapping.Wrap
-        if rgb is not None:
-            tb.Foreground = _brush(rgb)
+        if grey:
+            _grey(tb)
         if bold:
             tb.FontWeight = FontWeights.SemiBold
         it = ListBoxItem()
@@ -439,8 +456,6 @@ class CoffeeApp(forms.WPFWindow):
 
     def _render(self):
         st, cs = self.st, self.checks
-        fails = [c for c in cs if c.severity == "fail"]
-        warns = [c for c in cs if c.severity == "warn"]
         self.txtHeadline.Text = u"Coffee station {0} long{3}, {1} deep, {2} machines".format(
             C.fmt_ft_in(st.L), C.fmt_ft_in(st.cfg.counter_d), sum(len(g.machines) for g in st.legs),
             u" with a {0} return".format(C.fmt_ft_in(R.return_length(st))) if st.ret is not None else u"")
@@ -448,36 +463,28 @@ class CoffeeApp(forms.WPFWindow):
                       u"{0} at the {1}: {2} of counter on the return".format(
                           C.ELL_NAMES[st.cfg.ell].capitalize(), st.cfg.ell_at,
                           C.fmt_ft_in(st.ret.L - sum(st.ret.corner))))
-        self.txtChecks.Text = (u"{0} to fix. ".format(len(fails)) if fails else u"Every check passes. ") + (
-            u"{0} to look at.".format(len(warns)) if warns else u"")
-        self.txtChecks.Foreground = _brush(SEV["fail"] if fails else SEV["warn"] if warns else SEV["ok"])
+        self.txtChecks.Text = UC.fill(self, self.pnlChecks, cs, on_pick=self._show_check)
+        self.txtChecks.Foreground = UT.sev_brush(S.worst([c for c in cs if S.of(c) != S.INFO]), UT.is_dark(self))
         self.form.say("length", u"The counter is {0} long".format(C.fmt_ft_in(st.L)) + (
             u"; the wall behind is finished to {0}".format(C.fmt_ft_in(st.cfg.wall_h))))
-        self.lbChecks.Items.Clear()
-        group = None
-        for c in sorted(cs, key=lambda c: ORDER[c.severity]):
-            if c.severity in ("ok", "info") and group != "rest":
-                group = "rest"
-                self._add(self.lbChecks, u"Met, and for the drawings", GREY, True)
-            self._add(self.lbChecks, u"{0}  {1}".format(MARK[c.severity], c.text), SEV[c.severity], tip=c.ref)
-            self._add(self.lbChecks, u"      " + c.ref, GREY)
         self.lbItems.Items.Clear()
         for name, size, util in R.schedule(st):
             self._add(self.lbItems, u"{0}   {1}".format(name, size), bold=bool(util))
             if util:
-                self._add(self.lbItems, u"      " + util, GREY)
+                self._add(self.lbItems, u"      " + util, True)
         self.lbCircuits.Items.Clear()
         for c in R.circuits(st):
             num, label, volt, va, amps, br, note = c.row()
             self._add(self.lbCircuits, u"{0}   {1}".format(num, label), bold=True)
-            self._add(self.lbCircuits, u"      {0}, {1}, {2}, breaker {3}. {4}".format(volt, va, amps, br, note), GREY)
+            self._add(self.lbCircuits, u"      {0}, {1}, {2}, breaker {3}. {4}".format(volt, va, amps, br, note), True)
         prep = [u"{0}: {1}".format(C.CAB_KINDS[k], r["family"]) for k, r in sorted(self.prepared_cabs.items())]
         prep += [u"{0}: {1}".format(C.EQUIP[k].short, o["name"]) for k, o in sorted((st.cfg.own or {}).items())
                  if any(g.of(k) for g in st.legs)]
         notes = [n for g in st.legs for n in g.notes]
         self.txtCalcs.Text = R.report(st) + (u"\n\n" + u"\n".join(notes) if notes else u"") + (
-            u"\n\nYour families in place of the generated ones\n  " + u"\n  ".join(prep) if prep else u"")
-        self.btnPlace.IsEnabled = not self._busy
+            u"\n\nYour families in place of the generated ones\n  " + u"\n  ".join(prep) if prep else u"") + (
+            u"\n\nPlaced last\n" + u"\n\n".join(self.last) if self.last else u"")
+        self.btnPlace.IsEnabled = not self.busy
         said = self.statusLabel.Text
         self._show_sel()
         if said:                                          # what was just said stays; a click describes the item
@@ -485,47 +492,26 @@ class CoffeeApp(forms.WPFWindow):
         self._draw()
 
     # -- Revit --------------------------------------------------------------------------------------------------------
-    def run_in_revit(self, fn, done=None):
-        def safe():
-            r = None
-            try:
-                r = fn()
-            except Exception:
-                r = u"It failed: nothing was changed."
-                forms.alert(u"Coffee Station:\n\n" + traceback.format_exc())
-            finally:
-                if done is not None:
-                    done(r)
-        return bool(events.execute_in_revit_context(safe))
-
-    def dispatch(self, fn):
-        if self._closing:
-            return
-        try:
-            if self.Dispatcher.CheckAccess():
-                fn()
-            else:
-                self.Dispatcher.BeginInvoke(System.Action(fn))
-        except Exception:
-            pass
-
-    def _done(self, status=u""):
-        def go():
-            self._busy = False
-            self.btnPlace.IsEnabled = self.st is not None
-            self.btnPick.IsEnabled = True
-            if status:
-                self.statusLabel.Text = status
-        self.dispatch(go)
+    def _finished(self, res, err):
+        """A job in Revit ended: what it returned is said in the status bar; nothing is said in a dialog."""
+        self.btnPlace.IsEnabled = self.st is not None
+        if err:
+            self.say(u"It failed, and nothing was changed: {0}".format(err), S.FAIL)
+        elif res:
+            self.say(res)
 
     def _start(self, fn, text):
-        if self._busy or self.st is None:
-            return
-        self._busy = True
-        self.btnPlace.IsEnabled = self.btnPick.IsEnabled = False
-        self.statusLabel.Text = text
-        if not self.run_in_revit(fn, self._done):
-            self._done(u"Revit is busy: try again.")
+        if self.st is not None:
+            self.run_in_revit(fn, self._finished, text)
+
+    def _plane(self, s, e):
+        self._start(self._plane_in_revit, u"Opening Revit's Reference Plane tool...")
+
+    def _plane_in_revit(self):
+        if placing.start_reference_plane(HOST_APP.uiapp):
+            return (u"Draw the reference plane along the wall behind the counter (Revit's snaps and alignment work), "
+                    u"press Esc twice, then Pick line... and pick it.")
+        return u"Revit cannot open the Reference Plane tool now: open a floor plan and finish the command in progress."
 
     def _pick(self, s, e):
         self._start(self._pick_in_revit, u"Draw the wall line in Revit...")
@@ -534,8 +520,7 @@ class CoffeeApp(forms.WPFWindow):
         uidoc = HOST_APP.uidoc
         level = getattr(uidoc.ActiveView, "GenLevel", None)
         if level is None:
-            forms.alert(u"Open a floor plan to draw the station's wall line.")
-            return u"Open a floor plan first."
+            return u"Open a floor plan first: the station's line is picked in one."
         try:
             b = placing.pick_base(uidoc, u"coffee station", u"wall behind it")
         except OperationCanceledException:
@@ -569,7 +554,6 @@ class CoffeeApp(forms.WPFWindow):
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         level = getattr(uidoc.ActiveView, "GenLevel", None)
         if level is None:
-            forms.alert(u"Open a floor plan to place the station.")
             return u"Not placed: open a floor plan."
         if self.base is None:
             r = self._pick_in_revit()
@@ -579,8 +563,8 @@ class CoffeeApp(forms.WPFWindow):
             self.checks = R.check(self.st)
         st, checks = self.st, self.checks
         self._save()
-        bad = [c for c in checks if c.severity == "fail"]
-        if bad and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nPlace it anyway?".format(
+        bad = [c for c in checks if S.of(c) == S.FAIL]
+        if bad and not forms.alert(u"{0} to fix:\n\n{1}\n\nPlace it anyway?".format(
                 len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
             return u"Not placed."
         origin, U, V = self.base.frame(st.L * B.IN)
@@ -592,8 +576,14 @@ class CoffeeApp(forms.WPFWindow):
         res = B.build(doc, st, origin, U, V, level,
                       B.Options(pipes=o.pipes, circuits=o.circuits, clearances=o.clearances, panel_id=o.panel or None),
                       fams)
-        forms.alert(u"\n\n".join(summary(st, res, failed)), title=u"Coffee Station")
-        return u"Placed as unit {0}. Select Unit and Remove Unit know it by that name.".format(res["unit"])
+        msg = summary(st, res, failed)
+        self.placed, self.last = res.get("ids", {}), msg
+
+        def go():
+            self._render()
+        self.dispatch(go)
+        return msg[0] + u" Select Unit and Remove Unit know it by that name. The Numbers tab has what was made" + (
+            u", and what was not." if failed or res["missing"] or res["notes"] else u".")
 
     def _on_closed(self, s, e):
         self._closing = True
@@ -673,9 +663,4 @@ def summary(st, res, failed):
 
 
 def launch(resources_dir):
-    if forms.activate_open_window(ENVVAR_KEY):
-        return script.get_envvar(ENVVAR_KEY)
-    win = CoffeeApp(resources_dir)
-    script.set_envvar(ENVVAR_KEY, win)
-    win.show(modal=False)
-    return win
+    return UW.launch(ENVVAR_KEY, lambda: CoffeeApp(resources_dir))

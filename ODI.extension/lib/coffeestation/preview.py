@@ -16,6 +16,8 @@ from System.Windows.Media import Color as WColor
 from System.Windows.Shapes import Line as WLine, Rectangle
 
 from coffeestation import catalog as C
+from odishared.ui import review, theme
+from odishared.ui import severity as S
 
 INK, GREY, RED, SEL = (31, 41, 55), (107, 114, 128), (220, 38, 38), (37, 99, 235)
 NET = {"indirect": (13, 148, 136), "cw": (37, 99, 235)}
@@ -34,17 +36,35 @@ def light(rgb, k=0.55):
 
 
 class Preview(object):
-    def __init__(self, canvas, picked=None):
-        self.cv = canvas
+    def __init__(self, canvas, picked=None, win=None):
+        self.cv, self.win = canvas, win
         self.st, self.bad, self.pipes = None, set(), True
+        self.zones, self.checks = True, ()         # layers: clear floor; the checks that get a marker at their items
+        self.ink, self.grey = INK, GREY            # what is drawn on the canvas itself follows the theme
+        self.spots = {}                            # {key: [(x, y, Inst)]}: where each kind's items are in the elevation
         self.sel = None                    # the selected item's place (layout.Inst.sel)
         self.picked = picked               # picked(inst or None): an item of the counter's row was clicked
         canvas.SizeChanged += lambda s, e: self.draw()
         canvas.MouseLeftButtonDown += self._off
 
-    def show(self, st, bad=(), pipes=True, sel=None):
+    def show(self, st, bad=(), pipes=True, sel=None, zones=True, checks=()):
         self.st, self.bad, self.pipes, self.sel = st, set(bad), pipes, sel
+        self.zones, self.checks = zones, list(checks or ())
         self.draw()
+
+    def _marks(self):
+        """A round marker at every item a failing or doubtful check is about (odishared.ui.review); a click picks it."""
+        n = {}
+        for c in sorted(self.checks, key=S.rank):
+            if S.of(c) not in (S.FAIL, S.WARN):
+                continue
+            for key in sorted(set(getattr(c, "keys", ()) or ())):
+                for x, y, inst in self.spots.get(key, ()):
+                    k = n.get(id(inst), 0)
+                    n[id(inst)] = k + 1
+                    m = review.marker(self.win, S.of(c), tip=u"{0}\n{1}".format(c.text, c.ref),
+                                      on_click=(lambda i=inst: self.picked(i)) if self.picked is not None else None)
+                    review.put(self.cv, m, x + k * (review.SIZE + 2.0), y)
 
     def _off(self, s, e):
         if e.OriginalSource is self.cv and self.picked is not None:
@@ -122,6 +142,9 @@ class Preview(object):
         if st is None or W < 80 or H < 80:
             return
         cfg = st.cfg
+        dark = theme.is_dark(self.win) if self.win is not None else False
+        self.ink, self.grey = ((229, 231, 235), (163, 168, 176)) if dark else (INK, GREY)
+        self.spots = {}
         legs = st.phys                                     # from the customer's left: the elevation is unfolded
         top_h = min(max(cfg.wall_h, cfg.light_h + 10.0 if cfg.lights == "pendant" else 0.0), 132.0)
         aisle = min(cfg.aisle, 72.0)
@@ -150,22 +173,24 @@ class Preview(object):
         # ---- elevation, one run after the other
         ox = (W - total * s) / 2.0
         self._text(ox, pad - 26.0, u"Elevation, as the customer sees it" + (
-            u": the two runs side by side" if len(legs) > 1 else u""), 11.0, GREY)
+            u": the two runs side by side" if len(legs) > 1 else u""), 11.0, self.grey)
         for g in legs:
             self._elevation(g, ox, s, ez, top_h, floor, len(legs) > 1)
             ox += (g.L + gap) * s
 
         # ---- plan
-        self._text(ox_p + px0 * s, oy_p + (py0 + 8.0) * s - 30.0, u"Plan", 11.0, GREY)
+        self._text(ox_p + px0 * s, oy_p + (py0 + 8.0) * s - 30.0, u"Plan", 11.0, self.grey)
         for g in legs:
             self._plan(g, lambda x, y, g=g: (ox_p + to_main(g, x, y)[0] * s, oy_p + to_main(g, x, y)[1] * s), aisle, s)
         self._text(ox_p + px1 * s - 190.0, oy_p - 22.0 - (8.0 * s if cfg.ell == "out" else 0.0),
-                   dict(C.BACKINGS)[cfg.backing], 9.5, GREY)
+                   dict(C.BACKINGS)[cfg.backing], 9.5, self.grey)
         f0, f1 = st.front
         self._text(ox_p + (f0 + f1) / 2.0 * s, oy_p + (st.D + aisle / 2.0) * s - 7.0,
-                   u"{0} clear".format(C.fmt_ft_in(cfg.aisle)), 10.5, GREY, width=120.0)
+                   u"{0} clear".format(C.fmt_ft_in(cfg.aisle)), 10.5, self.grey, width=120.0)
         self._text(ox_p + px0 * s, oy_p + (py1 + 2.0) * s, u"pipes: indirect waste green, cold water blue; dashed: "
-                   u"under the counter, above, clear floor", 9.0, GREY)
+                   u"under the counter, above, clear floor", 9.0, self.grey)
+        if self.checks:
+            self._marks()
 
     def _elevation(self, st, ox, s, ez, top_h, floor, named):
         cfg = st.cfg
@@ -186,7 +211,7 @@ class Preview(object):
         if named:
             self._text(ex(0) + 4.0, ez(min(cfg.wall_h, top_h)) + 3.0, u"Return" if st.leg is not None else u"Main run",
                        9.5, GREY, True)
-        self._line(ex(0) - 12.0, ez(0), ex(st.L) + 12.0, ez(0), INK, 1.5)
+        self._line(ex(0) - 12.0, ez(0), ex(st.L) + 12.0, ez(0), self.ink, 1.5)
         for c in st.cabs:
             self._rect(ex(c.x0), ez(cfg.cab_h), ex(c.x1), ez(0), CAB[c.kind], INK, 0.8,
                        dash=(3, 2) if c.kind in ("utility", "corner") else None)
@@ -216,6 +241,9 @@ class Preview(object):
         for i in st.items:
             m = i.eq.mount
             red = i.key in self.bad
+            if m in (C.COUNTER, C.INCOUNTER, C.FLOORSINK):         # where a check's marker goes: its top corner
+                self.spots.setdefault(i.key, []).append(
+                    (ex(i.x0) + 9.0, (ez(i.z + i.h) + 9.0) if m == C.COUNTER else ez(i.z) - 2.0, i))
             if m == C.FLOORSINK:
                 self._rect(ex(i.x0), ez(0) + 1.0, ex(i.x1), ez(-8.0), light(i.eq.rgb), RED if red else i.eq.rgb, 1.2)
             elif m == C.UNDER:
@@ -240,9 +268,9 @@ class Preview(object):
                 self._text(ex(i.x), (ez(i.z + i.h / 2.0) - 12.0) if tall else (ez(i.z + i.h) - 14.0), i.name, 9.0, INK,
                            tall, width=max(i.w * s + 10.0, 48.0))
         if st.leg is None or not named:
-            self._text(ex(0) - 30.0, ez(cfg.counter_h) - 7.0, C.fmt_ft_in(cfg.counter_h), 9.5, GREY)
-        self._line(ex(0), floor + 9.0, ex(st.L), floor + 9.0, GREY, 0.6)
-        self._text(ex(st.L / 2.0), floor + 11.0, C.fmt_ft_in(st.L), 10.5, INK, True, width=90.0)
+            self._text(ex(0) - 30.0, ez(cfg.counter_h) - 7.0, C.fmt_ft_in(cfg.counter_h), 9.5, self.grey)
+        self._line(ex(0), floor + 9.0, ex(st.L), floor + 9.0, self.grey, 0.6)
+        self._text(ex(st.L / 2.0), floor + 11.0, C.fmt_ft_in(st.L), 10.5, self.ink, True, width=90.0)
 
     def _plan(self, st, at, aisle, s):
         """One run in plan. at(x, y): the run's frame to the canvas (a return is turned a quarter)."""
@@ -257,7 +285,7 @@ class Preview(object):
             self._line(p[0], p[1], q[0], q[1], *a, **k)
         if st.wall[1] > st.wall[0]:
             rect(st.wall[0], -7.0, st.wall[1], 0.0, (120, 120, 120) if cfg.backing != "half" else (170, 170, 170), INK, 0.8)
-        for z in st.zones:
+        for z in (st.zones if self.zones else ()):
             col = (37, 99, 235) if z.kind == "ada" else (22, 163, 74)
             rect(z.x0, z.y0, z.x1, min(z.y1, st.D + aisle), col, col, 0.8, (4, 3), a=18)
         rect(0.0, 0.0, st.L, cfg.counter_d, TOP[cfg.top_mat], INK, 1.0)

@@ -629,7 +629,8 @@ def build(doc, st, origin, U, V, level, opts, fams):
     """Place the station. origin, U, V: odishared.placing's frame of the wall line, st.L long. Returns a result dict."""
     cfg = st.cfg
     notes = []
-    res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "pipes": None, "circuits": None, "zones": 0}
+    res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "pipes": None, "circuits": None, "zones": 0,
+           "ids": {}}
     # with a wall that is there the line is its face and the finish goes on it; a new wall stands behind the line
     fr = Frame(origin, U, V, level, st.L)
     off = C.FINISH_T[cfg.finish] if cfg.backing == "wall" else 0.0
@@ -665,6 +666,9 @@ def build(doc, st, origin, U, V, level, opts, fams):
             insts, got = _place_all(doc, g, f, fams, res)
             made += insts
             by_item.update(got)
+            for i in g.items:                  # {key: [element ids]}: the window zooms to them
+                if id(i) in got:
+                    res["ids"].setdefault(i.key, []).append(got[id(i)].Id)
         t.Commit()
 
         if opts.pipes and any(g.nets for g, _f in runs):
