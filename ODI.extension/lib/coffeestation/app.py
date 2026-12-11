@@ -514,7 +514,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         return u"Revit cannot open the Reference Plane tool now: open a floor plan and finish the command in progress."
 
     def _pick(self, s, e):
-        self._start(self._pick_in_revit, u"Draw the wall line in Revit...")
+        self._start(self._pick_in_revit, u"Pick a reference plane, wall or line in Revit...")
 
     def _pick_in_revit(self):
         uidoc = HOST_APP.uidoc
