@@ -80,6 +80,10 @@ class Config(object):
         self.ell_len = 72.0                # the return, from the corner of the walls along its own wall
         self.ret_order = None              # [key] along the return, once arranged by hand
         self.ret_of = None                 # set on the return's own Config: {"side", "corner", "keep", "fixed"}
+        self.ret_backing = None            # what the return stands against, once it was looked for in the model:
+        #                                    "wall" (one is there) | "new" | "half" (one is built); None: as the main run
+        self.ret_host_h = None             # the height of the return's wall that is there, when it stops short
+        self.ret_near = None               # inches to a wall that runs along the return but not on its line, or None
         self.lights, self.light_h = "pendant", 84.0
         self.aisle = 60.0
         self.service = "120/208"
@@ -410,6 +414,11 @@ def ret_cfg(cfg, order=None):
           "keep": 0.0 if out else CORNER_KEEP - END, "fixed": ret_len(cfg)}
     c = cfg.copy(ell=None, ret_order=None, max_len=None, ret_of=of, fs_anchor=None, gaps=cfg.ret_gaps, ret_gaps=None,
                  floor_sink=cfg.floor_sink if cfg.floor_sink in ("auto", "under", "front") else "auto")
+    if cfg.ret_backing in ("wall", "new", "half"):       # its own wall, as found in the model
+        c.backing = cfg.ret_backing
+        c.host_h = cfg.ret_host_h if cfg.ret_backing == "wall" else None
+    of["meets"] = cfg.backing != "wall" and c.backing != "wall"        # two new walls meet at the corner
+    c.ret_backing = c.ret_host_h = c.ret_near = None
     c.order = legs_order(cfg)[1] if order is None else list(order)
     return c
 
@@ -487,9 +496,13 @@ def _place_counter(st):
         if inside:                         # its wall, finish and splash go on to the corner, behind the main run
             st.wall = (-D, L) if cfg.ret_of["side"] == "left" else (0.0, L + D)
             st.wall_ext = (1, 0) if cfg.ret_of["side"] == "left" else (0, 1)
+            if not cfg.ret_of.get("meets", True):          # a wall that is there is not built into
+                st.wall_ext = (0, 0)
         else:                              # nothing behind the corner square: the wall ends there
             st.wall = (c0, L - c1)
             st.wall_ext = (-1, 0) if cfg.ret_of["side"] == "left" else (0, -1)
+            if not cfg.ret_of.get("meets", True):
+                st.wall_ext = (0, 0)
             st.front = (0.0, L)
     gaps, grow, extra = spare(cfg)         # what is left: to the condiment space, a clear stretch, or the two ends
     lead = (c0 + k0) if cfg.flow != "rl" else (c1 + k1)

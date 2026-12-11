@@ -47,7 +47,7 @@ from odishared import placing
 
 ENVVAR_KEY = "ODI_COFFEE_STATION_WINDOW"
 SETTINGS = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "pyRevit", "ODI_coffee_station.json")
-KEEP = ("host_h", "max_len")              # of one wall, not of the next station
+KEEP = ("host_h", "max_len", "ret_backing", "ret_host_h", "ret_near")      # of one wall, not of the next station
 KCL_URL = "https://app.kclcad.com/"
 
 
@@ -751,6 +751,12 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             cfg.host_h = h if h and h < cfg.ceiling_h - 6.0 else None
             note = u"Against the wall there" + (u", {0} high".format(C.fmt_ft_in(h)) if cfg.host_h else u"") + \
                    u": the finish goes on its face."
+        if cfg.ell:                                       # and the wall the return stands against
+            st = L.plan(cfg)
+            origin, U, V = b.frame(st.L * B.IN)
+            return_wall(uidoc.Document, level, cfg, st, origin, U, V)
+            note += (u" The return has a wall behind it too." if cfg.ret_backing == "wall" else
+                     u" No wall where the return stands: it gets a new one.")
 
         def go():
             self.form.load()
@@ -781,6 +787,10 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
                 len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
             return u"Not placed."
         origin, U, V = self.base.frame(st.L * B.IN)
+        if return_wall(doc, level, self.cfg, st, origin, U, V):       # the design changed since the line was picked
+            st = self.st = L.plan(self.cfg)
+            self.checks = R.check(st)
+            origin, U, V = self.base.frame(st.L * B.IN)
         self.base = None                                  # used: the next station asks again
         with forms.ProgressBar(title=u"Coffee station families ({value} of {max_value})") as pb:
             fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, st,
@@ -825,6 +835,13 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             ask.append(u"{0} to fix:\n\n{1}".format(len(bad), u"\n".join(c.text for c in bad[:6])))
         if ask and not forms.alert(u"\n\n".join(ask) + u"\n\nUpdate it?", yes=True, no=True):
             return u"Not updated."
+        level = doc.GetElement(B.eid(old["rec"]["level"]))
+        if level is not None:                             # the return's wall, not counting the station's own
+            rec = old["rec"]
+            if return_wall(doc, level, self.cfg, st, B.XYZ(*REC.origin_for(rec, st.cfg, st.L)), B.XYZ(*rec["U"]),
+                           B.XYZ(*rec["V"]), skip=old["ids"]):
+                st = self.st = L.plan(self.cfg)
+                self.checks = R.check(st)
         with forms.ProgressBar(title=u"Coffee station families ({value} of {max_value})") as pb:
             fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, st,
                                              lambda i, n, name: pb.update_progress(i + 1, n))
@@ -857,11 +874,17 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
 
 def wall_at(doc, level, base):
     """The straight wall whose face the base line is on, or None."""
-    o, d = base.origin, base.along
-    best = None
+    return wall_on(doc, level, base.origin, base.along)[0]
+
+
+def wall_on(doc, level, o, d, skip=(), near=0.0):
+    """(the straight wall whose face the line through o along d is on, or None; the distance in feet to the nearest
+    wall along that line within `near` feet that it is not on, or None). skip: element ids not to look at."""
+    best, close = None, None
+    skip = set(skip)
     for w in FilteredElementCollector(doc).OfClass(Wall).WhereElementIsNotElementType():
         c = getattr(w.Location, "Curve", None)
-        if not isinstance(c, Line):
+        if not isinstance(c, Line) or B.eid_val(w.Id) in skip:
             continue
         a, b = c.GetEndPoint(0), c.GetEndPoint(1)
         e = (b - a).Normalize()
@@ -870,14 +893,42 @@ def wall_at(doc, level, base):
         r = o - a
         off = abs(r.X * e.Y - r.Y * e.X)
         t = r.X * e.X + r.Y * e.Y
-        if off <= w.Width / 2.0 + 2.0 * B.IN and -1.0 <= t <= c.Length + 1.0:
-            try:
-                base_z = doc.GetElement(w.LevelId).Elevation
-            except Exception:
-                base_z = level.Elevation
-            if abs(base_z - level.Elevation) < 4.0 and (best is None or off < best[0]):
+        if not -1.0 <= t <= c.Length + 1.0:
+            continue
+        try:
+            base_z = doc.GetElement(w.LevelId).Elevation
+        except Exception:
+            base_z = level.Elevation
+        if abs(base_z - level.Elevation) >= 4.0:
+            continue
+        if off <= w.Width / 2.0 + 2.0 * B.IN:
+            if best is None or off < best[0]:
                 best = (off, w)
-    return best[1] if best else None
+        else:
+            face = off - w.Width / 2.0
+            if face <= near and (close is None or face < close):
+                close = face
+    return (best[1] if best else None), (close if best is None else None)
+
+
+def return_wall(doc, level, cfg, st, origin, U, V, skip=()):
+    """Looks for the wall the return of an L stands against and sets cfg.ret_backing, ret_host_h and ret_near: the
+    finish goes on a wall that is there; where none is, a new wall (a half wall, when the main run has one) is
+    built. True when that changed the design."""
+    was = (cfg.ret_backing, cfg.ret_host_h, cfg.ret_near)
+    if st.ret is None:
+        cfg.ret_backing = cfg.ret_host_h = cfg.ret_near = None
+        return was != (None, None, None)
+    p, d = B.return_line(st, origin, U, V, level)
+    host, near = wall_on(doc, level, p, d, skip, near=2.0)
+    if host is not None:
+        h = host_height(host)
+        cfg.ret_backing, cfg.ret_near = "wall", None
+        cfg.ret_host_h = h if h and h < cfg.ceiling_h - 6.0 else None
+    else:
+        cfg.ret_backing, cfg.ret_host_h = ("half" if cfg.backing == "half" else "new"), None
+        cfg.ret_near = round(near / B.IN, 1) if near is not None else None
+    return was != (cfg.ret_backing, cfg.ret_host_h, cfg.ret_near)
 
 
 def host_height(w):

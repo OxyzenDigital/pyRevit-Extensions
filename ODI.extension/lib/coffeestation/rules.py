@@ -424,10 +424,21 @@ def r_corner(st):
     out.append(Check(True, u"Layout", u"The return has its own floor sink, filter and pipes: nothing crosses the "
                      u"corner" if r.fs is not None else u"No machine on the return drains: the one floor sink is on "
                      u"the main run", "info", group=G))
-    if cfg.backing == "wall":
-        out.append(Check(True, u"Layout", u"The return stands against the wall that meets this one at the {0} end of "
-                         u"the line you draw: check that it is there, the tool does not".format(cfg.ell_at), "info",
-                         group=G))
+    rb = cfg.ret_backing
+    if rb == "wall":
+        out.append(Check(True, u"Layout", u"The return stands against the wall that is there{0}: the finish goes on "
+                         u"its face".format(u", {0} high".format(C.fmt_ft_in(cfg.ret_host_h)) if cfg.ret_host_h
+                                            else u""), group=G))
+    elif rb in ("new", "half"):
+        out.append(Check(False, u"Layout", u"No wall where the return stands: a new {0} is built behind it".format(
+            u"{0} half wall".format(C.fmt_ft_in(cfg.half_h)) if rb == "half" else u"wall") + (
+                u". A wall runs along it {0} away: to stand against that one, put the end of the line at the corner "
+                u"of the walls".format(C.fmt_ft_in(cfg.ret_near)) if cfg.ret_near else u""),
+            "warn" if cfg.ret_near else "info", group=G))
+    else:
+        out.append(Check(True, u"Layout", u"The wall behind the return is looked for in the model when the line is "
+                         u"picked: the finish goes on one that is there, and a new wall is built where none is",
+                         "info", group=G))
     return out
 
 

@@ -141,6 +141,13 @@ class Frame(object):
         return f
 
 
+def return_line(st, origin, U, V, level):
+    """(point, direction) of the line the return of an L stands against, at the middle of the return."""
+    rf = Frame(origin, U, V, level, st.L).leg(st.ret.leg)
+    p = rf.pt(st.ret.L / 2.0, 0.0)
+    return XYZ(p.X, p.Y, 0.0), rf.X
+
+
 def default_wall(doc):
     types = [t for t in FilteredElementCollector(doc).OfClass(WallType) if t.Kind == WallKind.Basic]
 
@@ -773,7 +780,8 @@ def build(doc, st, origin, U, V, level, opts, fams, uid=None, name=None):
     runs = [(st, fr)]
     if st.ret is not None:                 # the return of an L: its finished face is off the wall that meets this one
         toward = 1.0 if (cfg.ell == "in") == (cfg.ell_at == "start") else -1.0
-        runs.append((st.ret, fr.leg(st.ret.leg, toward * off)))
+        roff = C.FINISH_T[cfg.finish] if st.ret.cfg.backing == "wall" else 0.0
+        runs.append((st.ret, fr.leg(st.ret.leg, toward * roff)))
     kit = CL.get_kit(doc, notes) if opts.clearances else None
     try:
         OP.ensure_item_params(doc, doc.Application)

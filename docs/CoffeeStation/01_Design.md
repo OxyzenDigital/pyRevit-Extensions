@@ -192,8 +192,12 @@ frame into the main run's):
   corner; the way into the blind corner, or that it is a dead corner; a 60 in turning space inside the L (ADA
   304.3.1) or a 36 in route round an outside corner; one sealed seam in the top. The reach, water and drainage
   rules run on the return too, their lines starting "Return:".
-- **Not checked**: that the wall the return stands against is there. The tool reads only the wall under the line
-  you draw.
+- **The return's wall** is looked for in the model when the line is picked, and again at Place and Update
+  (`app.return_wall`): a straight wall on the return's line, at the middle of the return. If one is there, the
+  finish goes on its face, to its own height. If none is, a new wall is built behind the return (a half wall when
+  the main run has one). A check in the Corner group says which; when a wall runs along the return within 2 ft but
+  not on its line, the check says how far off it is, so the line's end can be put at the corner of the walls.
+  Two new walls meet at the corner; a new wall is never built into one that is there.
 - **Preview**: the elevation shows the two runs side by side, left to right; the plan shows the true L.
 
 ## 12. The floor sink where you want it

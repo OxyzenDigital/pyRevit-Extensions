@@ -548,6 +548,29 @@ old["cfg"] = dict(rec["cfg"], no_longer_known=1)
 check(REC.config(old).ell == "out", "a record with a setting this version does not know still opens")
 
 # ---------------------------------------------------------------------------------------------------------------------
+# The wall behind the return: one that is there, or a new one
+# ---------------------------------------------------------------------------------------------------------------------
+for ell in ("in", "out"):
+    base = L.plan(L.Config(ell=ell, backing="wall"))
+    there = L.plan(L.Config(ell=ell, backing="wall", ret_backing="wall", ret_host_h=96.0))
+    none = L.plan(L.Config(ell=ell, backing="wall", ret_backing="new", ret_near=5.0))
+    both = L.plan(L.Config(ell=ell, backing="new", ret_backing="new"))
+    half = L.plan(L.Config(ell=ell, backing="half", ret_backing="half"))
+    texts = lambda st: u" | ".join(c.text for c in R.check(st) if c.group == u"Corner")
+    check(there.ret.cfg.backing == "wall" and there.ret.cfg.wall_h == 96.0 and there.wall_ext == (0, 0) and
+          there.ret.wall_ext == (0, 0) and "wall that is there, 8'-0\" high" in texts(there),
+          ell + "side corner: a wall that is there behind the return takes the finish, to its own height")
+    check(none.ret.cfg.backing == "new" and none.cfg.backing == "wall" and none.ret.wall_ext == (0, 0) and
+          "a new wall is built" in texts(none) and "0'-5\" away" in texts(none) and
+          any(c.severity == "warn" and "new wall" in c.text for c in R.check(none)),
+          ell + "side corner: with no wall there the return gets a new one, not built into the wall that is there, "
+                "and a wall just off its line is pointed out")
+    check(both.ret.wall_ext != (0, 0) and half.ret.cfg.backing == "half" and "half wall" in texts(half) and
+          base.ret.cfg.backing == "wall" and "looked for" in texts(base),
+          ell + "side corner: two new walls meet at the corner; a half wall goes on round it; not looked for yet says so")
+    check(not fails(there) and not fails(none) and not fails(both), ell + "side corner: none of this fails a check")
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII
 # ---------------------------------------------------------------------------------------------------------------------
 pkg = os.path.join(LIB_DIR, "coffeestation")
