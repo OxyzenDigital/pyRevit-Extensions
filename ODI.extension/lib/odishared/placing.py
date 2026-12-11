@@ -2,16 +2,20 @@
 """Where a laid-out space goes in the model, asked the same way by every tool that places one.
 
 A room is best: the tool reads its size, fits the layout to it and asks nothing more (selected_room, pick_room).
-With no room the user draws the base line as with Detail Line - an insertion point, then a point along the line, with
-Revit's snaps - and picks the side of it the space is on (pick_base). The line keeps to the wall it is drawn on, or to
-the horizontal and vertical of the view when it is within a few degrees of them. Where it is drawn on a wall the space
-starts at that wall's face.
+With no room the base line is picked (pick_base): a reference plane, a wall or a model or detail line already in the
+view - drawn with Revit's own Reference Plane tool, it has every alignment and orthogonal snap Revit offers
+(start_reference_plane opens that tool) - or, on Esc, two points picked with Revit's snaps. Two picked points are kept
+as a reference plane in the view (Base.plane), so the line stays visible to align to and to pick again. Then the user
+picks the side of the line the space is on. The line keeps to the wall it is drawn on, or to the horizontal and
+vertical of the view when it is within a few degrees of them. Where it is drawn on a wall the space starts at that
+wall's face.
 
 pick_* run in Revit's API context. base() holds the geometry and has no picks in it."""
 
 import math
 
-from Autodesk.Revit.DB import FilteredElementCollector, Line, Wall, XYZ
+from Autodesk.Revit.DB import (CurveElement, FilteredElementCollector, Line, ReferencePlane, Transaction, Wall,
+                               XYZ)
 from Autodesk.Revit.DB.Architecture import Room, RoomTag
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectSnapTypes, ObjectType
@@ -20,6 +24,7 @@ from pyrevit import forms
 
 STRAIGHT = 4.0                # degrees: a line this close to a wall or the view's axes is meant to follow it
 REACH = 1.0 / 12.0            # feet: a point this close to a wall is on it
+PLANE = u"ODI {0} line"       # name of the reference plane two picked points leave in the view
 
 
 class Base(object):
@@ -27,6 +32,7 @@ class Base(object):
 
     def __init__(self, origin, along, into):
         self.origin, self.along, self.into = origin, along, into
+        self.plane = None                                # ElementId of the reference plane the line was drawn as
 
     def frame(self, length):
         """(origin, U, V) of a space `length` feet long with U x V up, never the mirror image: when the line was drawn
@@ -66,20 +72,110 @@ def pick_room(uidoc, what):
     return e.Room if isinstance(e, RoomTag) else e
 
 
+class _Lines(ISelectionFilter):
+    """What a base line can be picked as: a reference plane, a straight wall or a straight model or detail line."""
+    def AllowElement(self, e):
+        return ends_of(e) is not None
+
+    def AllowReference(self, r, p):
+        return False
+
+
+def ends_of(e):
+    """(p, q) of a reference plane, straight wall or straight model or detail line, at z 0; None for anything else."""
+    try:
+        if isinstance(e, ReferencePlane):
+            a, b = e.BubbleEnd, e.FreeEnd
+        elif isinstance(e, Wall):
+            c = getattr(e.Location, "Curve", None)
+            if not isinstance(c, Line):
+                return None
+            a, b = c.GetEndPoint(0), c.GetEndPoint(1)
+        elif isinstance(e, CurveElement) and isinstance(e.GeometryCurve, Line):
+            a, b = e.GeometryCurve.GetEndPoint(0), e.GeometryCurve.GetEndPoint(1)
+        else:
+            return None
+    except Exception:
+        return None
+    if math.hypot(b.X - a.X, b.Y - a.Y) < 0.01:                 # seen end on: a plane square to the plan
+        return None
+    return XYZ(a.X, a.Y, 0.0), XYZ(b.X, b.Y, 0.0)
+
+
+def start_reference_plane(uiapp):
+    """Open Revit's own Reference Plane tool (it runs once the calling command ends). Draw the line with it, then pick
+    the plane at pick_base's first prompt. False when Revit cannot open it now."""
+    from Autodesk.Revit.UI import PostableCommand, RevitCommandId
+    try:
+        cid = RevitCommandId.LookupPostableCommandId(PostableCommand.ReferencePlane)
+        if cid is None or not uiapp.CanPostCommand(cid):
+            return False
+        uiapp.PostCommand(cid)
+        return True
+    except Exception:
+        return False
+
+
 def pick_base(uidoc, what, line):
-    """Base of a `what` from its `line` ("hood wall"): insertion point, direction, side. Esc raises
-    OperationCanceledException. The active view has to be a plan."""
-    sel, view, T = uidoc.Selection, uidoc.ActiveView, ObjectSnapTypes
+    """Base of a `what` from its `line` ("hood wall"): insertion point, direction, side. A reference plane, wall or line
+    is picked first; Esc there picks two points instead, kept as a reference plane (Base.plane). Esc at a point
+    raises OperationCanceledException. The active view has to be a plan."""
+    sel, view, T, doc = uidoc.Selection, uidoc.ActiveView, ObjectSnapTypes, uidoc.Document
     snaps = T.Endpoints | T.Midpoints | T.Intersections | T.Nearest | T.Perpendicular | T.Centers | T.Points
-    with forms.WarningBar(title=u"1/3  {0}: pick the insertion point, one end of the {1}".format(what.capitalize(), line)):
-        p = sel.PickPoint(snaps, u"Insertion point: one end of the {0}".format(line))
-    with forms.WarningBar(title=u"2/3  Pick a second point ALONG the {0}".format(line)):
-        q = sel.PickPoint(snaps, u"A second point along the {0}".format(line))
-    with forms.WarningBar(title=u"3/3  Pick the SIDE of that line the {0} is on".format(what)):
+    pq, drawn = None, None
+    with forms.WarningBar(title=u"1/2  {0}: pick the REFERENCE PLANE, wall or line of the {1}  -  Esc: pick two points "
+                                u"instead".format(what.capitalize(), line)):
+        try:
+            drawn = doc.GetElement(sel.PickObject(ObjectType.Element, _Lines(), u"The {0}".format(line)).ElementId)
+            pq = ends_of(drawn)
+        except OperationCanceledException:
+            pass
+    if pq is None:
+        with forms.WarningBar(title=u"1/3  {0}: pick the insertion point, one end of the {1}".format(what.capitalize(),
+                                                                                                    line)):
+            p = sel.PickPoint(snaps, u"Insertion point: one end of the {0}".format(line))
+        with forms.WarningBar(title=u"2/3  Pick a second point ALONG the {0}".format(line)):
+            q = sel.PickPoint(snaps, u"A second point along the {0}".format(line))
+        pq = (p, q)
+    step = u"2/2" if drawn is not None else u"3/3"
+    with forms.WarningBar(title=u"{0}  Pick the SIDE of that line the {1} is on".format(step, what)):
         s = sel.PickPoint(getattr(T, "None"), u"The side the {0} is on".format(what))
     level = getattr(view, "GenLevel", None)
-    walls = straight_walls(uidoc.Document, level.Id if level is not None else None)
-    return base(p, q, s, walls, (view.RightDirection, view.UpDirection))
+    walls = straight_walls(doc, level.Id if level is not None else None)
+    b = base(pq[0], pq[1], s, walls, (view.RightDirection, view.UpDirection))
+    if drawn is None:
+        b.plane = keep_line(doc, view, pq[0], pq[1], what)
+    elif isinstance(drawn, ReferencePlane):
+        b.plane = drawn.Id
+    return b
+
+
+def keep_line(doc, view, p, q, what):
+    """Leave the line p-q in the view as a reference plane named for `what`; its ElementId, or None when it could not
+    be made. Opens its own transaction unless one is open."""
+    def make():
+        # a name in use fails the transaction, not the assignment: choose a free one first
+        used = set(e.Name for e in FilteredElementCollector(doc).OfClass(ReferencePlane))
+        name, k = PLANE.format(what), 2
+        while name in used:
+            name, k = u"{0} {1}".format(PLANE.format(what), k), k + 1
+        rp = doc.Create.NewReferencePlane(XYZ(p.X, p.Y, 0.0), XYZ(q.X, q.Y, 0.0), XYZ.BasisZ, view)
+        rp.Name = name
+        return rp.Id
+    try:
+        if doc.IsModifiable:
+            return make()
+        t = Transaction(doc, u"ODI - {0} line".format(what))
+        t.Start()
+        try:
+            i = make()
+            t.Commit()
+            return i
+        except Exception:
+            t.RollBack()
+            raise
+    except Exception:
+        return None
 
 
 def straight_walls(doc, level_id=None):
