@@ -32,6 +32,17 @@ follows Revit's light or dark theme.
   failing ones that can be fixed are repeated on top under "How to pass") and Numbers (refrigeration, load calculation,
   panel order, electrical, Export CSV, Calculation view; for a placed cooler what is installed and "make again").
 - **Words:** Place… / Update, Pick room or line…, Reference plane, Take out.
+- **Settings** are `odishared.ui.form` rows made from the list in `walkincooler/formview.py` (kind, setting, label,
+  tooltip, shape), not XAML. They stay in the view model, which the builder reads: a control writes its own setting,
+  and the form shows the view model again after every re-plan. To add a setting, add a row to that list.
+- **Markers:** every check to fix or to look at puts a round marker on the plan at the item it is about (aisle, entry
+  door, unit cooler, shelving, condensing unit, a clashing part). A click on the marker or on the check's line selects
+  the item; in Check, Revit selects it and zooms to it. "Check markers" under the plan turns them off.
+- **Results stay in the window.** The status bar says what happened, coloured by severity; what Place or Update did is
+  listed under Numbers, "Placed in the model". A dialog only asks a question: place with checks that fail, a cooler
+  that overlaps or does not fit, room walls that move, doors that were moved, two panels to share.
+- **One window** per Revit session (`odishared.ui.window.launch`); the buttons that start a pick are off while Revit
+  works.
 
 ## 1. What we take from the ADA Restroom window
 

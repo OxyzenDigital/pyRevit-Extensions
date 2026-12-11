@@ -285,7 +285,7 @@ def test_layout():
 def test_sources():
     for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
                 "builder.py", "app.py", "planview.py", "refrigerant.py", "roomfit.py", "asbuilt.py", "reader.py", "shape.py", "roomread.py", "camshelving_family.py", "doorlight_family.py",
-                "equipment_family.py", "calcsheet.py", "calcview.py"):
+                "equipment_family.py", "calcsheet.py", "calcview.py", "formview.py", "clash.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
         src = io.open(path, encoding="utf-8").read()
         ast.parse(src)
@@ -314,6 +314,32 @@ def test_sources():
     check(not re.search(r'"#[0-9A-Fa-f]{6}"', app_src), "app.py: no colours of its own")
     for word in (u"Place\u2026", u"Update", u"Pick room or line\u2026", u"Reference plane"):
         check(word in xsrc or word in app_src, u"standard word: " + word)
+    # the settings are odishared.ui.form rows from formview.SPEC; only the status bar is bound
+    from walkincooler import formview as FV
+    check(set(re.findall(r"\{Binding (\w+)", xsrc)) == set(["StatusText"]), "app.xaml: the settings are not bound XAML rows")
+    vm = VM.CoolerAppViewModel()
+    rows = FV.rows()
+    check(len(rows) >= 65, "formview: {0} settings rows".format(len(rows)))
+    for cat, kind, name in rows:
+        if kind != "button":
+            check(hasattr(vm, FV.attr(kind, name)), "formview: the view model has " + FV.attr(kind, name))
+        if kind == "combo":
+            check(getattr(vm, name + "Options") is not None, "formview: options of " + name)
+    check(all(r[4] for c in FV.SPEC for r in c[3] if r[0] != "info"), "formview: every row has a tooltip")
+    shown = set(name for _c, _k, name in rows)
+    stored = set(VM.CoolerAppViewModel._CHOICES + VM.CoolerAppViewModel._TEXTS + VM.CoolerAppViewModel._SWITCHES
+                 + VM.CoolerAppViewModel._FLAGS)
+    check(not (stored - shown), "formview: every stored setting has a row ({0})".format(sorted(stored - shown)))
+    check(set(c[0] for c in FV.SPEC) >= set(["box", "doors", "shelving", "lighting", "refrigeration"]),
+          "formview: the categories the plan opens")
+    # results in the window: a dialog only asks a question
+    check("TaskDialog" not in app_src, "app.py: no TaskDialog")
+    check(app_src.count("forms.alert(") == 4, "app.py: 4 dialogs, each a question ({0})".format(app_src.count("forms.alert(")))
+    bsrc0 = io.open(os.path.join(LIB_DIR, "walkincooler", "builder.py"), encoding="utf-8").read()
+    check(bsrc0.count("forms.alert(") == 3, "builder.py: 3 dialogs, each a question ({0})".format(bsrc0.count("forms.alert(")))
+    check("UW.Bridge" in app_src and "UW.launch(" in app_src, "one window per tool through odishared.ui.window")
+    check("UR.marker(" in io.open(os.path.join(LIB_DIR, "walkincooler", "planview.py"), encoding="utf-8").read()
+          and "UR.show(" in app_src, "review markers on the plan, zoom in Revit")
     f = R.Finding("k", R.PASS, u"Title", u"detail", None)
     from odishared.ui import severity as SV
     check(SV.of(f) == SV.OK and f.text == u"Title" and SV.of(R.Finding("k", R.FAIL, u"t")) == SV.FAIL,

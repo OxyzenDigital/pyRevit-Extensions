@@ -16,6 +16,7 @@ from System.Windows.Media import DoubleCollection
 from System.Windows.Shapes import Line, Rectangle, Shape
 
 from walkincooler.viewmodel import format_feet_inches
+from odishared.ui import review as UR
 from odishared.ui import theme as UT
 
 MARGIN = 36.0
@@ -57,9 +58,12 @@ PIPES = {"suction": "#1F6FD1", "liquid": "#B45309", "condensate": "#3E9C5A"}
 
 
 class PlanCanvas(object):
-    def __init__(self, canvas, on_click):
+    def __init__(self, canvas, on_click, win=None, on_mark=None):
+        """win: the window, for the review markers' theme; on_mark(item key, tag): a marker was clicked."""
         self.cv = canvas
         self.on_click = on_click
+        self.win, self.on_mark = win, on_mark
+        self.marks = []                  # (item key, severity, tooltip, tag): odishared.ui.review markers
         self.plan = None
         self.selected = None
         self.s = 1.0
@@ -86,9 +90,10 @@ class PlanCanvas(object):
         return (x - self.x0) / self.s, self.plan.ext_d - (y - self.y0) / self.s
 
     # -- drawing ----------------------------------------------------------------------------------
-    def set_plan(self, plan, selected=None):
+    def set_plan(self, plan, selected=None, marks=None):
         self.plan = plan
         self.selected = selected
+        self.marks = list(marks or ())
         self.draw()
 
     def select(self, key):
@@ -117,6 +122,30 @@ class PlanCanvas(object):
         for system, (u0, v0), (u1, v1) in p.pipes:
             self._line(*(self._xy(u0, v0) + self._xy(u1, v1) + (PIPES[system], 2.0)))
         self._dims()
+        self._marks()
+
+    def _marks(self):
+        """A round marker at the top right corner of every item a failing or doubtful check is about, one beside the
+        other when an item has more; the tooltip says what is wrong. A click calls on_mark."""
+        n = {}
+        for key, sev, tip, tag in self.marks:
+            it = self.plan.item(key)
+            if it is None:
+                continue
+            (xa, ya), (xb, yb) = self._xy(it.rect.u0, it.rect.v0), self._xy(it.rect.u1, it.rect.v1)
+            k = n.get(key, 0)
+            n[key] = k + 1
+            m = UR.marker(self.win, sev, tip=tip, on_click=lambda key=key, tag=tag: self._mark_hit(key, tag))
+            m.MouseLeftButtonDown += self._swallow                  # not a click on the plan under it
+            UR.put(self.cv, m, max(xa, xb) - k * (UR.SIZE + 2.0), min(ya, yb))
+
+    @staticmethod
+    def _swallow(sender, args):
+        args.Handled = True
+
+    def _mark_hit(self, key, tag):
+        if self.on_mark is not None:
+            self.on_mark(key, tag)
 
     def _room(self, room):
         for r, name, ok in room["zones"]:

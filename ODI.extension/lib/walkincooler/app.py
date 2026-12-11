@@ -1,8 +1,10 @@
 # -*- coding: utf-8 -*-
 """Walk-In Cooler: one modeless window (same concept as the ADA Restroom window).
 
-The window follows docs/UI_STANDARD.md and takes its look from odishared.ui (theme, checks, severity): no styles or
-colours of its own.
+The window follows docs/UI_STANDARD.md and is built with odishared.ui: theme (no styles or colours of its own),
+form (the settings, from the list in formview.py), severity and checks, review markers, and window (one window per
+tool, the busy state). Results are said in the window: the status bar, the Checks list and Numbers; a dialog only
+asks a question (place with checks that fail, move walls, doors that were moved, panels to share).
 
   Tabs       Create lays out a new cooler or changes the placed one that is selected; Check reads a placed one.
   Chips      box type, display-door count, clear depth, product: one click re-plans the cooler.
@@ -46,7 +48,6 @@ from System.Windows.Threading import DispatcherTimer
 
 from Autodesk.Revit.DB import ElementId, TransactionGroup
 from Autodesk.Revit.Exceptions import OperationCanceledException
-from Autodesk.Revit.UI import TaskDialog
 
 from pyrevit import forms, script, HOST_APP
 from pyrevit.revit import events
@@ -60,6 +61,7 @@ from walkincooler import calcsheet as CS
 from walkincooler import calcview as CV
 from walkincooler import catalog as C
 from walkincooler import electrical as E
+from walkincooler import formview as FV
 from walkincooler import layout as LY
 from walkincooler import loadcalc as LC
 from walkincooler import panels as PN
@@ -73,12 +75,20 @@ from walkincooler import rules as R
 from walkincooler.viewmodel import format_feet_inches
 from odishared import placing
 from odishared.ui import checks as UC
+from odishared.ui import review as UR
 from odishared.ui import severity as SV
 from odishared.ui import theme as UT
+from odishared.ui import window as UW
 
 ENVVAR_KEY = "ODI_WALKIN_COOLER_WINDOW"
-SECTION_EXPANDER = {"box": "expBox", "doors": "expDoors", "shelving": "expShelving", "lighting": "expLighting",
-                    "refrigeration": "expRefrig"}
+# The kind of plan item a check is about, by the check's key: where its marker goes on the plan.
+MARK_KINDS = {"aisle": "aisle", "front_space": "aisle", "entry_space": "entry", "closer": "entry",
+              "safety_release": "entry", "entrapment_alarm": "entry", "glass": "door", "heated_frame": "door",
+              "evap_fit": "evap", "evap_clear": "evap", "fans": "evap", "condensate": "evap", "drain_drop": "evap",
+              "drain_sink": "evap", "drain_beside": "evap", "lighting": "light", "light_eff": "light",
+              "egress_light": "light", "off_floor": "shelf", "roof_edge": "cu", "roof_ref": "cu", "roof_access": "cu",
+              "roof_moved": "cu", "intake": "cu", "service_rcpt": "cu", "disconnect": "cu", "cu_circuit": "cu",
+              "cu_breaker": "cu"}
 DOOR_CHIPS = (3, 5, 8, 11, 15)
 DEPTH_CHIPS = (8.0, 10.0, 12.0)
 PRODUCT_CHIPS = ("general", "beverage", "dairy", "produce", "meat")
@@ -176,11 +186,16 @@ def _doors(p):
     return u" + ".join(u"{0}".format(w.door_n) for w in p.wings) or u"{0}".format(p.door_n)
 
 
-class CoolerWindow(forms.WPFWindow):
+class CoolerWindow(forms.WPFWindow, UW.Bridge):
     def __init__(self, resources_dir):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"),
                                  handle_esc=False, set_owner=True)
         UT.apply(self)
+        self.bridge(busy_buttons=[self.btnPick, self.btnPlane, self.btnNew])
+        self.view = None              # formview.View: the settings column
+        self.btnPickSink = None       # made by the form
+        self._say_sev = None          # severity of the status line being said
+        self._confirmed = False       # Place with failing checks was agreed to
         self.resources_dir = resources_dir
         self.vm = None
         self.edit_ids = None          # ids that select the cooler being edited (group, else door wall)
@@ -192,7 +207,6 @@ class CoolerWindow(forms.WPFWindow):
         self.elec = None
         self.findings = []
         self.sel_key = None
-        self._busy = False
         self.checking = False         # Check mode
         self.check_ids = None         # ids that find the cooler being checked
         self.reading = None           # reader.Reading
@@ -211,7 +225,8 @@ class CoolerWindow(forms.WPFWindow):
         self._undo = None             # TransactionGroup open while room walls move and the cooler is built
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
 
-        self.planview = PV.PlanCanvas(self.cvPlan, self._plan_clicked)
+        self.planview = PV.PlanCanvas(self.cvPlan, self._plan_clicked, win=self, on_mark=self._mark_clicked)
+        self.chkMarks.Click += lambda s, e: self.render()
         self.timer = DispatcherTimer()
         self.timer.Interval = TimeSpan.FromMilliseconds(150)
         self.timer.Tick += self._tick
@@ -221,7 +236,6 @@ class CoolerWindow(forms.WPFWindow):
         self.btnSync.Click += self._sync_clicked
         self.btnPick.Click += self._pick_room_clicked
         self.btnPlane.Click += self._plane_clicked
-        self.btnPickSink.Click += self._pick_sink_clicked
         self.btnClearRoom.Click += lambda s, e: self.set_room(None)
         self.cbRef.SelectionChanged += self._ref_picked
         self.btnCsv.Click += lambda s, e: self._calc_clicked(self._save_csv)
@@ -239,8 +253,12 @@ class CoolerWindow(forms.WPFWindow):
         self.edit_name = edit_name
         if edit_ids:
             self.check_ids = edit_ids
-        self.DataContext = vm
+        self.DataContext = vm                           # the status bar shows vm.StatusText
+        self.view = FV.build(self, vm, self.pnlForm, self.pnlRoomForm, self._form_button,
+                             self.view.open_cats() if self.view is not None else None)
         vm.add_PropertyChanged(self._vm_changed)
+        if not edit_ids:
+            self.expPlaced.Visibility = Visibility.Collapsed
         self.btnNew.Visibility = self.btnSelect.Visibility = Visibility.Visible if edit_ids else Visibility.Collapsed
         self.chkLive.Visibility = self.btnNew.Visibility
         self.recompute()
@@ -248,7 +266,19 @@ class CoolerWindow(forms.WPFWindow):
         if edit_ids and self.real is not None:
             self.render()                           # as it stands in the model, now that the settings are known as its
 
+    def _form_button(self, name, button):
+        """A button the settings form made (formview.build)."""
+        if name == "btnPickSink":
+            self.btnPickSink = button
+            if getattr(self.vm, "drain_sink", None):
+                button.Content = u"Pick another floor sink…"
+            button.Click += self._pick_sink_clicked
+
     def _vm_changed(self, sender, args):
+        if getattr(args, "PropertyName", args) == "StatusText":
+            sev, self._say_sev = self._say_sev, None    # a line said with say() has its colour; any other is plain
+            self._paint_status(sev)
+            return
         self.timer.Stop()
         self.timer.Start()
 
@@ -668,7 +698,8 @@ class CoolerWindow(forms.WPFWindow):
             def use():
                 vm.drain_sink = uid
                 vm.select_key("DrainDrop", "sink")
-                self.btnPickSink.Content = u"Pick another floor sink…"
+                if self.btnPickSink is not None:
+                    self.btnPickSink.Content = u"Pick another floor sink…"
                 vm.StatusText = u"The drain runs to {0}. Click Place or Update to draw it.".format(name)
             self.dispatch(use)
         self.run_in_revit(go)
@@ -697,7 +728,7 @@ class CoolerWindow(forms.WPFWindow):
                 self._say(u"No room picked.")
                 return
             except ValueError as ex:
-                forms.alert(u"{0}".format(ex))
+                self.say(u"{0}".format(ex), SV.FAIL)
                 return
             self.vm.room_ref = None
 
@@ -715,7 +746,11 @@ class CoolerWindow(forms.WPFWindow):
         if self.edit_ids:
             self._say(u"No room picked. A placed cooler stays where it stands.")
             return
-        base = B.pick_line(self.vm)
+        try:
+            base = B.pick_line(self.vm)
+        except ValueError as ex:
+            self.say(u"{0}".format(ex), SV.FAIL)
+            return
         if base is None:
             self._say(u"No room and no line picked.")
             return
@@ -781,8 +816,10 @@ class CoolerWindow(forms.WPFWindow):
             self.render_check()
             return
         vm, p, s = self.vm, self.plan, self.sel
+        if self.view is not None:
+            self.view.refresh(vm)
         shown = self._shown_plan()
-        self.planview.set_plan(shown, self.sel_key)
+        self.planview.set_plan(shown, self.sel_key, self._marks(self.findings, shown))
         self.txtLegend.Text = LEGEND[False] if not self.edit_ids else (LEGEND_REAL if shown is not p else LEGEND_PREVIEW)
         self._render_chips()
         editing = bool(self.edit_ids)
@@ -902,7 +939,7 @@ class CoolerWindow(forms.WPFWindow):
     def _finding_row(self, f, with_fix=True):
         """One check as the kit draws it (mark, text, detail, reference), and under it the buttons of its fixes:
         the standard's "How to pass". with_fix: True, or the fix keys allowed (Check: those that change the model)."""
-        b = UC.line(self, f)
+        b = UC.line(self, f, self._check_picked)
         row = StackPanel()
         row.Orientation = Orientation.Horizontal
         row.Margin = Thickness(16, 0, 0, 2)
@@ -920,6 +957,46 @@ class CoolerWindow(forms.WPFWindow):
             b.Child.Children.Add(row)
         b.Tag = row.Children.Count
         return b
+
+    # -- the review layer: a check's marker on the plan, or its line, selects the item it is about ---------------
+    def _marks(self, findings, plan):
+        """Give every finding the plan items it is about (its keys) and return the markers of what is to fix or to
+        look at: [(item key, severity, tooltip, finding)]."""
+        out = []
+        if plan is None or not plan.ok:
+            return out
+        for f in findings:
+            keys, ids = [], set()
+            try:
+                for choice in (f.fix, getattr(f, "alt", None), getattr(f, "show", None)):
+                    if choice is not None:
+                        for k in ("show", "ids"):
+                            ids.update(choice[1].get(k) or ())
+                if ids:
+                    keys = [it.key for it in plan.items if ids & set(it.extra.get("ids") or ())]
+            except Exception:
+                keys = []
+            if not keys:
+                kind = MARK_KINDS.get(f.key) or ("aisle" if f.key.startswith("zone_") else None)
+                keys = [it.key for it in plan.items if it.kind == kind][:1] if kind else []
+            f.keys = tuple(k for i, k in enumerate(keys) if k not in keys[:i])
+            if SV.of(f) in (SV.FAIL, SV.WARN):
+                tip = u"{0}\n{1}".format(f.title, f.detail) if f.detail else f.title
+                out.extend((k, SV.of(f), tip, f) for k in f.keys)
+        return out if self.chkMarks.IsChecked else []
+
+    def _check_picked(self, f):
+        """A line of the Checks list was clicked."""
+        if getattr(f, "keys", None):
+            self._mark_clicked(f.keys[0], f)
+
+    def _mark_clicked(self, key, f):
+        """Select the item on the plan; in Check, Revit selects it and zooms to it (odishared.ui.review)."""
+        self.say(f.title, SV.of(f))
+        if self.checking:
+            self._check_clicked(key, True)
+        else:
+            self._plan_clicked(key)
 
     def _fill_checks(self, findings, with_fix=True):
         """The Checks list: to fix, to look at, then what is met (the order and divider of odishared.ui.checks)."""
@@ -1139,8 +1216,8 @@ class CoolerWindow(forms.WPFWindow):
         it = shown.item(key) if (shown is not None and key) else None
         if it is None:
             return
-        name = SECTION_EXPANDER.get(it.section) or SECTION_EXPANDER.get(REAL_SECTION.get(it.kind))
-        exp = getattr(self, name, None) if name else None
+        cats = self.view.form.cats if self.view is not None else {}
+        exp = cats.get(it.section) or cats.get(REAL_SECTION.get(it.kind))
         if exp is not None:
             exp.IsExpanded = True
             try:
@@ -1195,7 +1272,7 @@ class CoolerWindow(forms.WPFWindow):
             return
         b = r.built
         p, s = b.plan, b.sel
-        self.planview.set_plan(p, self.check_key)
+        self.planview.set_plan(p, self.check_key, self._marks(b.findings, p))
         self.txtHeadline.Text = u"In the model: {0} · {1} doors · {2} clear".format(
             r.vm.SelectedBoxType.Label, _doors(p), p.size_text(format_feet_inches))
         self._render_summary(b.findings)
@@ -1216,13 +1293,17 @@ class CoolerWindow(forms.WPFWindow):
         self._render_redo()
         self._fill_checks(b.findings, MODEL_FIX_KEYS)
 
-    def _check_clicked(self, key):
+    def _check_clicked(self, key, zoom=False):
+        """An item of the placed cooler was clicked: Revit selects it; zoom: and zooms the view to it."""
         self.check_key = key
         self.render_check()
         it = self.reading.built.plan.item(key) if (self.reading is not None and key) else None
         ids = it.extra.get("ids") if it is not None else None
         if ids:
             def go():
+                if zoom:
+                    UR.show(HOST_APP.uidoc, [_eid(v) for v in ids])
+                    return
                 HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](
                     [i for i in (_eid(v) for v in ids) if HOST_APP.doc.GetElement(i) is not None]))
             self.run_in_revit(go)
@@ -1372,8 +1453,25 @@ class CoolerWindow(forms.WPFWindow):
             then(doc, ctx.get("cooler_id") if ctx is not None else None, label, tabs, head)
         self.run_in_revit(go)
 
-    def _say(self, text):
-        self.dispatch(lambda: setattr(self.vm, "StatusText", text))
+    def say(self, text, sev=None):
+        """One line in the status bar, in the colour of its severity (odishared.ui.severity). The bar shows the view
+        model's StatusText, which the builder writes too."""
+        def go():
+            self._say_sev = sev
+            self._paint_status(sev)
+            if sev is None:
+                self.statusLabel.ToolTip = None
+            if self.vm is not None:
+                self.vm.StatusText = text or u""
+        self.dispatch(go)
+
+    _say = say
+
+    def _paint_status(self, sev):
+        if sev is None:
+            self.statusLabel.SetResourceReference(TextBlock.ForegroundProperty, "KitText")
+        else:
+            self.statusLabel.Foreground = UT.sev_brush(sev, UT.is_dark(self))
 
     def _save_csv(self, doc, cooler_id, label, tabs, head):
         path = forms.save_file(file_ext="csv", default_name=u"Walk-In Cooler Calculations - " + label)
@@ -1383,7 +1481,8 @@ class CoolerWindow(forms.WPFWindow):
             with io.open(path, "w", encoding="utf-8-sig", newline="") as f:       # the mark makes Excel read ft² and °F
                 f.write(CS.to_csv(tabs, head))
         except (IOError, OSError) as ex:
-            forms.alert(u"The file could not be saved. If it is open in Excel, close it and try again.\n\n{0}".format(ex))
+            self.say(u"The file could not be saved. If it is open in Excel, close it and try again. ({0})".format(ex),
+                     SV.FAIL)
             return
         self._say(u"Calculations saved: {0}".format(path))
 
@@ -1394,19 +1493,27 @@ class CoolerWindow(forms.WPFWindow):
         HOST_APP.uidoc.RequestViewChange(view)
 
     # -- Revit side -----------------------------------------------------------------------------------
-    def run_in_revit(self, fn):
+    def run_in_revit(self, fn, done=None, status=None):
+        """fn() in Revit's API context. True when Revit took the job. The jobs of this window end by themselves and
+        count on a dispatch that waits, so this is not the Bridge's run_in_revit; what fails is said in the status bar
+        (a ValueError is its own reason; anything else its last line, the whole trace in the bar's tooltip)."""
         def safe():
             try:
                 fn()
+            except ValueError as ex:
+                self.say(u"{0}".format(ex), SV.FAIL)
             except Exception:
-                forms.alert(u"Walk-In Cooler:\n\n" + traceback.format_exc())
+                trace = traceback.format_exc()
+                self.say(u"It failed: {0}".format(trace.strip().split("\n")[-1]), SV.FAIL)
+                self.dispatch(lambda: setattr(self.statusLabel, "ToolTip", trace))
         return bool(events.execute_in_revit_context(safe))
 
-    def dispatch(self, fn):
+    def dispatch(self, fn, *args):
+        """fn on the window's thread, and wait for it (the Bridge's does not wait)."""
         try:
-            self.Dispatcher.Invoke(Action(fn))
+            self.Dispatcher.Invoke(Action(lambda: fn(*args)))
         except Exception:
-            fn()
+            fn(*args)
 
     @staticmethod
     def _doc_key(doc):
@@ -1501,9 +1608,10 @@ class CoolerWindow(forms.WPFWindow):
             self._say(u"Selected {0} parts of the cooler: move or copy them together.".format(B.select_unit(ctx)))
         self.run_in_revit(go)
 
-    def _set_busy(self, busy):
-        self._busy = busy
-        self.btnPlace.IsEnabled = not busy and not self.vm.ValidationMessage
+    def _set_busy(self, busy, text=None):
+        """The Bridge's busy state (its buttons are off while Revit works), and Place only with a valid design."""
+        UW.Bridge._set_busy(self, busy, text)
+        self.btnPlace.IsEnabled = not busy and self.vm is not None and not self.vm.ValidationMessage
 
     def _place_clicked(self, sender, args, live=False):
         if self.vm is None or self.vm.ValidationMessage or self._busy:
@@ -1533,6 +1641,15 @@ class CoolerWindow(forms.WPFWindow):
                 if live and (ctx is None or notes or self.room is not None):
                     self.dispatch(lambda: setattr(vm, "StatusText", u"Click Update to apply this change."))
                     return
+                self._confirmed = False
+                bad = [f for f in self.findings if f.status == R.FAIL]
+                if bad and not live:
+                    if not forms.alert(u"{0} to fix:\n\n{1}\n\n{2} it anyway?".format(
+                            len(bad), u"\n".join(f.title for f in bad[:6]), u"Update" if ctx is not None else u"Place"),
+                            yes=True, no=True):
+                        self.say(u"Not placed." if ctx is None else u"Not updated.")
+                        return
+                    self._confirmed = True
                 if not notes:
                     vm.keep_door_layout = None
                 at = None
@@ -1560,13 +1677,11 @@ class CoolerWindow(forms.WPFWindow):
                 self._end_undo(True)
                 pushed = (self._live_key(), self._size_key())
                 if result.get("unchanged"):
-                    title = u"Walk-In Cooler Unchanged"
+                    title = u"Unchanged"
                 elif result.get("is_update"):
-                    title = u"Walk-In Cooler Updated"
+                    title = u"Updated"
                 else:
-                    title = u"Walk-In Cooler Created"
-                if not live:
-                    TaskDialog.Show(title, summary)
+                    title = u"Placed"
                 name = result.get("group_name")
 
                 def done():
@@ -1578,7 +1693,9 @@ class CoolerWindow(forms.WPFWindow):
                     self.check_ids = ids
                     self.btnNew.Visibility = self.btnSelect.Visibility = Visibility.Visible if ids else Visibility.Collapsed
                     self.chkLive.Visibility = self.btnNew.Visibility
-                    vm.StatusText = u"{0}: {1}. Change settings and click Update to rebuild it.".format(title, name)
+                    self._show_placed(title, summary, not live)
+                    self.say(u"{0}: {1}. What was done is under Numbers. Change settings and click Update to rebuild "
+                             u"it.".format(title, name), SV.OK)
                     self.render()
                 self.dispatch(done)
             finally:
@@ -1589,6 +1706,18 @@ class CoolerWindow(forms.WPFWindow):
 
         if not self.run_in_revit(go):
             self._set_busy(False)
+
+    def _show_placed(self, title, summary, bring=True):
+        """What Place or Update did, in the Numbers tab (it was a dialog)."""
+        sp = self.spPlaced
+        sp.Children.Clear()
+        sp.Children.Add(_tb(title, "KitText", True))
+        for line in (summary or u"").replace("\r", "").split("\n"):
+            if line.strip():
+                sp.Children.Add(_tb(line, "KitText", margin=(0, 2, 0, 0)))
+        self.expPlaced.Visibility = Visibility.Visible
+        if bring:
+            self.tabsRight.SelectedItem = self.tabNumbers
 
     def _stand_in_room(self):
         """Where the cooler goes in its room: (corner, right, back, level), after moving walls when allowed and agreed;
@@ -1601,7 +1730,7 @@ class CoolerWindow(forms.WPFWindow):
             self._say(u"The room changed: check the new fit, then click again.")
             return None
         fit, rd = self.fit, self.room
-        if not fit.ok and forms.alert(u"The cooler does not fit the room with its clearances:\n\n{0}.".format(
+        if not fit.ok and not self._confirmed and forms.alert(u"The cooler does not fit the room with its clearances:\n\n{0}.".format(
                 fit.why[:1].upper() + fit.why[1:]), options=[u"Place anyway", u"Cancel"]) != u"Place anyway":
             self._say(u"Not placed.")
             return None
@@ -1616,8 +1745,7 @@ class CoolerWindow(forms.WPFWindow):
             try:
                 rd = RR.move(rd, fit, self._own_ids())
             except ValueError as ex:
-                forms.alert(u"{0}".format(ex))
-                self._say(u"Not placed.")
+                self.say(u"Not placed: {0}".format(ex), SV.FAIL)
                 return None
             vm = self.vm
             fit = RO.solve(rd.space.view(), RO.need_for(vm), fit.n, fit.depth, vm.SelectedKeepTo.key,
@@ -1659,21 +1787,23 @@ class CoolerWindow(forms.WPFWindow):
 
 
 def launch(resources_dir):
-    """Ribbon button entry: open the window (or bring it up), on the selected cooler or a new design."""
-    if forms.activate_open_window(ENVVAR_KEY):
-        win = script.get_envvar(ENVVAR_KEY)
-        if win is not None:
-            try:
-                win.route()
-            except Exception:
-                pass
+    """Ribbon button entry: open the window (or bring it up, odishared.ui.window.launch), on the selected cooler or a
+    new design."""
+    made = []
+
+    def make():
+        win = CoolerWindow(resources_dir)
+        events.handle("doc-changed")(win.on_doc_changed)
+        events.handle("view-activated", "doc-closed")(win.on_context_changed)
+        if not HOST_APP.is_older_than(2023):
+            events.handle("selection-changed")(win.on_selection_changed)
+        win.route()
+        made.append(win)
         return win
-    win = CoolerWindow(resources_dir)
-    script.set_envvar(ENVVAR_KEY, win)
-    events.handle("doc-changed")(win.on_doc_changed)
-    events.handle("view-activated", "doc-closed")(win.on_context_changed)
-    if not HOST_APP.is_older_than(2023):
-        events.handle("selection-changed")(win.on_selection_changed)
-    win.route()
-    win.show(modal=False)
+    win = UW.launch(ENVVAR_KEY, make)
+    if not made and win is not None:
+        try:
+            win.route()
+        except Exception:
+            pass
     return win

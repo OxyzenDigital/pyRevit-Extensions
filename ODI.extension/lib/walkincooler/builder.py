@@ -4518,21 +4518,21 @@ UNCHANGED_SUMMARY = (
 
 def pick_line(vm):
     """placing.Base of the cooler's back wall, drawn by the user; None: cancelled. For an L the line starts where the two
-    back walls meet, and the way it is drawn says on which side wing 2 is."""
+    back walls meet, and the way it is drawn says on which side wing 2 is. ValueError: it cannot be picked here; the
+    window says why in its status bar."""
     if getattr(uidoc.ActiveView, "GenLevel", None) is None:
-        forms.alert("Open a floor plan to place the cooler without a room.")
-        return None
+        raise ValueError(u"Open a floor plan to place the cooler without a room.")
     l = SH.is_l(vm)
     try:
         return placing.pick_base(uidoc, u"walk-in cooler",
                                  u"back wall of wing 1, from its corner with wing 2" if l else u"back wall")
     except OperationCanceledException:
         return None
-    except ValueError as ex:
-        forms.alert(u"{0}".format(ex))
+    except ValueError:
+        raise
     except Exception:
-        forms.alert("Unable to pick points in the current view.\n\n{0}".format(traceback.format_exc()))
-    return None
+        raise ValueError(u"The line could not be picked in this view: {0}".format(
+            traceback.format_exc().strip().split("\n")[-1]))
 
 
 def _wall_at(walls, o, k):
@@ -4578,11 +4578,11 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None, base
     included (one of CATEGORIES, or ALL_REDO); everything else is treated as on any Update.
     base: the placing.Base of the back wall when its line was picked before (Pick room or line...).
 
-    Returns (result dict, summary text), or None when the user cancelled."""
+    Returns (result dict, summary text), or None when the user cancelled. ValueError: it cannot be placed, with the
+    reason (the window says it in its status bar; nothing was changed)."""
     level = at[3] if at is not None else get_active_level(doc.ActiveView)
     if level is None:
-        forms.alert("No Level found in the project.")
-        return None
+        raise ValueError(u"No level found in the project: add one before placing a cooler.")
 
     if existing_ctx is not None:
         sync_sharing(vm, existing_ctx)
@@ -4632,8 +4632,7 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None, base
             return None
         right_vec, back_vec, origin_for = line_frame(vm, b, placing.straight_walls(doc, level.Id))
         if vm.ValidationMessage:                                   # the other hand of an L can need one door more
-            forms.alert(vm.ValidationMessage)
-            return None
+            raise ValueError(u"{0}".format(vm.ValidationMessage))
         origin = origin_for(vm.get_parsed_door_count())
 
     def frame_for(n):
