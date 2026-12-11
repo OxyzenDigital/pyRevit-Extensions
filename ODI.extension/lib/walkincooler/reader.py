@@ -76,6 +76,7 @@ class Reading(object):
         self.watch = set()                # ids whose change makes this reading old
         self.missing = []                 # builder.missing_items: parts deleted since the cooler was built
         self.beside = []                  # builder.neighbours: the units standing against this one
+        self.sleeves_due = False          # the pipes pass through other elements than their sleeves say
 
     def touched(self, doc, changed, gone):
         """True when a change can matter: to something read before, or to anything within NEAR_FT of the box."""
@@ -103,6 +104,8 @@ class Reading(object):
         if not els:
             return u"missing"
         tag = "{0}-{1}".format(want, len(els))
+        if role == LINE_ROLE and self.sleeves_due:
+            return u"out of date"
         return None if all(B._parse_cooler_sig(e) == tag for e in els) else u"out of date"
 
 
@@ -247,6 +250,20 @@ def _sink(r):
         name = u"the picked element"
     r.watch.add(B.get_id_val(el.Id))
     return uv(el) + (name,)
+
+
+def _sleeves_due(r):
+    """True when the drawn pipes need other sleeves than they have: a wall, floor or ceiling was built across them, or
+    one they passed through is gone or has moved. The pipes are then due, and are drawn again with their sleeves."""
+    els = r.drawn[LINE_ROLE]
+    pipes = [e for e in els if isinstance(e, Pipe)]
+    if not pipes:
+        return False
+    try:
+        have = sorted(e.ApplicationDataId for e in els if getattr(e, "ApplicationId", None) == SL.APP_ID)
+        return have != sorted(sp.sig for sp in SL.specs(B.doc, pipes))
+    except Exception:
+        return False
 
 
 def _gap(p, pts):
@@ -411,6 +428,7 @@ def read(ctx, check=True):
             f = _found(el, role, r.frame)
             if f is not None:
                 r.found.append(f)
+    r.sleeves_due = _sleeves_due(r)
     r.beside = B.neighbours(ctx)
     r.vm.beside = dict((n["side"], n["their_id"]) for n in r.beside)
     r.vm.beside_names = dict((n["side"], n["their_name"]) for n in r.beside)

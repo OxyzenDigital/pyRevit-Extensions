@@ -294,8 +294,8 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
   wall, roof, floor, ceiling or one of the cooler's own panels, a sleeve is drawn round it with the pipes: bore = pipe
   with insulation + 1 in, up to the next 1/2 in; 1 in past each face, 8 in above a roof. A DirectShape in Pipe
   Accessories, part of the unit, deleted and drawn again with the pipes. It does not cut the
-  host. A wall built after the pipes gets its sleeve at the next "Update pipes and clearances" only when the pipes
-  are due.
+  host. A wall, floor or ceiling built across the pipes later (or one taken away or moved) makes the pipes due:
+  "Update pipes and clearances" draws them again with the sleeves they need now.
 - **Door frame** (`catalog.py`, from a vendor's fabrication drawing: 4 doors of 762 x 2006.5 mm in an opening of
   3138 x 2067 mm): the door size in the list is the **leaf**. The leaves stand 22.5 mm apart, so the opening in the
   cooler wall is doors x (leaf + 22.5 mm) wide and leaf + 60.5 mm high; a 30 in door is on 30.89 in centres. The
