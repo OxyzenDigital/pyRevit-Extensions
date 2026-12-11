@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Kitchen Check: checks a kitchen in the model and updates what follows from its equipment.
 
-Opens the Commercial Kitchen window (modeless) on its Check room tab."""
+Opens the Commercial Kitchen window (modeless) on its Check tab."""
 
 __title__ = "Kitchen\nCheck"
 __author__ = "Oxyzen Digital Inc"

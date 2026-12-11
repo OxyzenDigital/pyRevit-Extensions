@@ -8,7 +8,7 @@
   bearing. The sewer, and the grease interceptor with it, go out through the outside wall that faces that way most,
   and the leg to the sewer bends toward it (22.5°, 45° or 90°) past the sanitary line's tee. **Auto** keeps "Sewer
   leaves through".
-- **The plan as Revit shows it.** With a room picked, or the hood wall drawn first (**Draw the hood wall now…**), the
+- **The plan as Revit shows it.** With a room picked, or the hood wall drawn first (**Pick room or line…**), the
   plan is turned as in the active Revit view; so is the Check tab's. Drains show arrows the way the waste water flows,
   through the interceptor to "TO SEWER", and the drawing is fitted to them. The arrow keys move the selected item the
   way they point on the screen.
@@ -44,6 +44,25 @@
 - **ODI DFU** in the families. The ODI families carry their DFU, and their vent size where they drain directly.
   **Prepare Family** writes ODI DFU into a vendor family that has none and keeps the value of one that has. A
   value edited in Revit is what the tool sizes from.
+
+### Changed
+- **The window has the ODI look** shared by every ODI tool (Coffee Station's too), in light and dark themes. The
+  tabs are now **Create** and **Check**, and both use the same words:
+  - **Update** (was Update model)
+  - **Arrange for me** (was Arrange automatically)
+  - **Take out** (was Remove)
+  - **Numbers** (was Calculations)
+- **Check markers.** A round marker on the plan, in both tabs, sits on every item a check is about: ✗ to fix,
+  ! to look at. Point at it to read the check; click it to select the item. In Check, a marker or a line in the
+  Checks list also selects the item in Revit and zooms the view to it. Turn them off with **Check markers** above
+  the plan.
+- **Checks** are listed To fix, To look at, Met, under a line that counts them ("2 to fix. 1 to look at.").
+- **Pick room or line…** lays out in the room selected in Revit, or asks for the hood wall's line (it replaces
+  **Draw the hood wall now…**). **Reference plane**, beside it, opens Revit's Reference Plane tool to draw the
+  hood wall's line first, with Revit's snaps.
+- **Results stay in the window.** What Place and Update made, and what they could not, is in the status bar at the
+  bottom and in **Numbers** ("Placed last", "Updated last"), not in a message box. The only question left is
+  **Place it anyway?** when checks still fail.
 
 ## 1.5.0 — 2026-12-07
 

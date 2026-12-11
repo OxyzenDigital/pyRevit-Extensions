@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
 """Commercial Kitchen: lays out a compact commercial kitchen with its MEP.
 
-Opens the Commercial Kitchen window (modeless) on the tab that fits the selection: an empty room or nothing opens
-Create new, a kitchen opens Check room."""
+Opens the Commercial Kitchen window (modeless, in the ODI look) on the tab that fits the selection: an empty room
+or nothing opens Create, a kitchen opens Check. Check markers on the plan point at what to fix; results show in the
+window; Reference plane draws the hood wall's line first."""
 
 __title__ = "Commercial\nKitchen"
 __author__ = "Oxyzen Digital Inc"
