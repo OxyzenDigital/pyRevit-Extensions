@@ -209,6 +209,11 @@ def cabinet_name(kind, w, mat, d, h):
     return n
 
 
+def cab_depth(cfg, c):
+    """A cabinet's depth: the corner cabinet of an outside corner has no chase behind it and fills the square."""
+    return cfg.cab_d + (cfg.chase if getattr(c, "deep", False) else 0.0)
+
+
 def cabinet_spec(kind, w, mat, d, h):
     """A base cabinet w wide, d deep, h high (to the underside of the top), its back on y = 0."""
     box, front = ("steel", "steel") if mat == "steel" else ("cs_lam", "cs_front")
@@ -218,6 +223,10 @@ def cabinet_spec(kind, w, mat, d, h):
     p = []
     if kind == "filler":
         p = [("box", -x, x, -d - F, -d, 0.0, h, front, None)]
+    elif kind == "corner":                        # closed: a toe kick, a box, a plain panel on its face
+        p = [("box", -x, x, -d + C.TOE_SET, 0.0, 0.0, T, "cs_black", None),
+             ("box", -x, x, -d, 0.0, T, h, box, None),
+             ("box", -x + 0.125, x - 0.125, -d - F, -d, T + 0.125, h - 0.125, front, None)]
     elif kind == "utility":                       # open to the front and the back: the floor sink and the filter
         p = [("box", -x, -x + F, -d, 0.0, 0.0, h, box, None),
              ("box", x - F, x, -d, 0.0, 0.0, h, box, None),
@@ -245,6 +254,7 @@ def cabinet_spec(kind, w, mat, d, h):
     return _done(FamSpec(name, "casework", p, params=[
         ("ODI Code Reference", "text", False, {
             "utility": u"Open bay: floor sink readily accessible (IPC 802.4); water filter, shutoff",
+            "corner": u"Corner of an L: closed, nothing stored that needs reaching",
             "trash": u"Bin under the counter chute"}.get(kind, u"NSF/ANSI 2 or equal: smooth, sealed, cleanable"),
          None)], desc=C.CAB_KINDS[kind]))
 
@@ -295,9 +305,11 @@ def specs_for(st, skip=(), skip_cabs=()):
     for c in st.cabs:
         if c.kind in skip_cabs:                   # a prepared vendor cabinet stands there
             continue
-        sp = cabinet_spec(c.kind, c.w, cfg.cab_mat, cfg.cab_d, cfg.cab_h)
+        sp = cabinet_spec(c.kind, c.w, cfg.cab_mat, cab_depth(cfg, c), cfg.cab_h)
         out[sp.name] = sp
     out[C.top_family(cfg.top_mat)] = top_spec(cfg.top_mat, cfg)
     if cfg.splash_h > 0.0:
         out[C.splash_family(cfg.top_mat)] = splash_spec(cfg.top_mat, cfg)
+    if st.ret is not None:                        # the return of an L
+        out.update(specs_for(st.ret, skip, skip_cabs))
     return out

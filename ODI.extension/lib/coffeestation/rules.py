@@ -31,7 +31,7 @@ def circuits(st):
     """[commkitchen.elec.Circuit]: one per powered machine, one for the lights."""
     cfg = st.cfg
     out = []
-    for r in sorted(st.of("recept"), key=lambda r: r.x):
+    for r in [r for leg in st.phys for r in sorted(leg.of("recept"), key=lambda r: r.x)]:
         i = r.of
         v, p = volts_poles(cfg, i.eq)
         va = i.eq.kw * 1000.0
@@ -43,7 +43,7 @@ def circuits(st):
         c = E.Circuit(i.name, v, p, va, "hard" if hard else "plug", [r], note, cooking=i.eq.kw >= 1.0)
         c.item = i
         out.append(c)
-    lights = st.of("pendant", "downlight")
+    lights = [i for leg in st.legs for i in leg.of("pendant", "downlight")]
     if lights:
         out.append(E.Circuit(u"Station lights ({0})".format(len(lights)), 120, 1,
                              sum(i.eq.kw for i in lights) * 1000.0, "light", lights, u"with the sales floor lighting"))
@@ -78,13 +78,16 @@ def drain_dfu(st):
 def calcs(st):
     cs = circuits(st)
     ld = load(st, cs)
-    ws = [i for i in st.items if i.eq.cw and i.eq.mount == C.COUNTER]
-    dfu = drain_dfu(st)
+    ws = [i for leg in st.legs for i in leg.items if i.eq.cw and i.eq.mount == C.COUNTER]
+    sinks = sum(len(leg.of("floor_sink")) for leg in st.legs)
+    dfu = sum(drain_dfu(leg) for leg in st.legs)
     return {"length": st.L, "depth": st.cfg.counter_d, "load": ld, "circuits": cs,
-            "gph": sum(i.eq.gph for i in ws), "water_points": len(ws),
-            "dfu": max(dfu, C.FS_DFU * len(st.of("floor_sink"))), "drain_lines": len(st.drains()),
-            "fc": light_fc(st), "finish_sf": st.L * st.cfg.wall_h / 144.0,
-            "cabinets": len([c for c in st.cabs if c.kind != "filler"])}
+            "return": st.ret.L if st.ret is not None else 0.0,
+            "gph": sum(i.eq.gph for i in ws), "water_points": len(ws), "floor_sinks": sinks,
+            "dfu": max(dfu, C.FS_DFU * sinks), "drain_lines": sum(len(leg.drains()) for leg in st.legs),
+            "fc": light_fc(st),
+            "finish_sf": sum(leg.wall[1] - leg.wall[0] for leg in st.legs) * st.cfg.wall_h / 144.0,
+            "cabinets": len([c for leg in st.legs for c in leg.cabs if c.kind != "filler"])}
 
 
 def report(st):
@@ -92,15 +95,20 @@ def report(st):
     ld = c["load"]
     out = [u"Counter  {0} long, {1} deep, top at {2}".format(C.fmt_ft_in(st.L), C.fmt_ft_in(st.cfg.counter_d),
                                                           C.fmt_ft_in(st.cfg.counter_h)),
+           u"__RET__",
            u"Power  {0:.1f} kVA connected, {1} circuits, {2} panel spaces, {3:.0f} A at {4} V {5}-phase".format(
                ld["connected"] / 1000.0, ld["circuits"], ld["spaces"], ld["amps"], ld["volts"],
                3 if ld["poles"] == 3 else 1)]
+    out = [t for t in out if t != u"__RET__"]
+    if st.ret is not None:
+        out.insert(1, u"Return  {0} of counter at the {1} end, {2}: {3} from the corner of the walls".format(
+            C.fmt_ft_in(st.ret.L), st.cfg.ell_at, C.ELL_NAMES[st.cfg.ell], C.fmt_ft_in(return_length(st))))
     if c["water_points"]:
         out.append(u"Water  {0} machines on filtered cold water, about {1:.0f} gal/h at the peak".format(
             c["water_points"], c["gph"]))
-    if st.fs:
+    if c["floor_sinks"]:
         out.append(u"Drainage  {0} indirect lines to {1} floor sink(s), {2:g} DFU, {3} trapped outlet".format(
-            c["drain_lines"], len(st.of("floor_sink")), c["dfu"], C.fmt_pipe(C.FS_DRAIN)))
+            c["drain_lines"], c["floor_sinks"], c["dfu"], C.fmt_pipe(C.FS_DRAIN)))
     if c["fc"] is not None:
         out.append(u"Light  about {0:.0f} fc on the counter".format(c["fc"]))
     out.append(u"Wall finish  {0:.0f} sq ft of {1}".format(c["finish_sf"], C.FINISH_NAMES[st.cfg.finish].split(u",")[0]))
@@ -226,7 +234,21 @@ def r_drain(st):
                  u"sink".format(len(ds)), group=u"Drainage")]
     if fs is None:
         return out
-    if st.fs_mode == "front":
+    if st.fs_at:
+        x, y = st.fs_at
+        end = "right" if L.anchor_of(st.cfg)[0] == "end" else "left"
+        out.append(Check(True, u"Layout", u"The floor sink is where you put it: its centre {0} from the {1} end and "
+                         u"{2} from the wall; the lines run to it".format(
+                             C.fmt_ft_in(x if end == "left" else st.L - x), end, C.fmt_ft_in(y)), "info",
+                         keys=["floor_sink"], group=u"Drainage"))
+    if st.fs_straddle:
+        face = st.cfg.counter_d - st.cfg.overhang
+        out.append(Check(False, C.REFS["receptor"], u"The floor sink sits across the cabinet face, half under the toe "
+                         u"kick: put its centre {0} from the wall or less to have it under the counter, or {1} or more "
+                         u"to have it clear in front".format(C.fmt_ft_in(face - L.FS_HALF),
+                                                             C.fmt_ft_in(st.cfg.counter_d + L.FS_HALF)),
+                         keys=["floor_sink"], group=u"Drainage"))
+    elif st.fs_mode == "front":
         out.append(Check(False, C.REFS["receptor"], u"The floor sink is in the floor in front of the counter: easy to "
                          u"reach, but customers walk on it and the lines cross under the cabinets. Under the counter "
                          u"in an open bay is the better place", "warn", keys=["floor_sink"], group=u"Drainage"))
@@ -290,6 +312,104 @@ def r_finish(st):
     return out
 
 
+# ---------------------------------------------------------------------------------------------------------------------
+# The corner of an L
+# ---------------------------------------------------------------------------------------------------------------------
+def return_length(st):
+    """The return as built, from the corner of the walls along its own wall."""
+    return st.ret.L + (st.D if st.cfg.ell == "in" else -st.D)
+
+
+def corner_gap(leg, side):
+    """(how far the nearest thing a customer uses stands from the corner at that end, that item)."""
+    edge = leg.corner[0] if side == "left" else leg.L - leg.corner[1]
+    its = [i for i in leg.counter]
+    if not its:
+        return None, None
+    i = min(its, key=lambda i: (i.x0 - edge) if side == "left" else (edge - i.x1))
+    return ((i.x0 - edge) if side == "left" else (edge - i.x1)), i
+
+
+def in_corner(leg):
+    """What stands in the corner of a run, where nothing should."""
+    c0, c1 = leg.corner
+    return [i for i in leg.counter if i.x0 < c0 - 0.01 or i.x1 > leg.L - c1 + 0.01]
+
+
+def r_corner(st):
+    cfg, r = st.cfg, st.ret
+    if r is None:
+        return []
+    G = u"Corner"
+    inside = cfg.ell == "in"
+    out = []
+    fits = r.L <= r.want + 0.01
+    out.append(Check(fits, u"Layout", u"The return is {0} from the corner of the walls, {1} of it counter{2}".format(
+        C.fmt_ft_in(return_length(st)), C.fmt_ft_in(r.L - sum(r.corner)),
+        u" clear of the corner" if inside else u" beyond the corner square") if fits else
+        u"What stands on the return takes {0} from the corner of the walls and the return is {1}: lengthen it, or move "
+        u"a machine to the main run (click it, then the arrow toward the corner)".format(
+            C.fmt_ft_in(return_length(st)), C.fmt_ft_in(cfg.ell_len)),
+        keys=[] if fits else [i.key for i in r.counter], group=G))
+    if abs(return_length(st) - cfg.ell_len) > 0.01 and fits:
+        out.append(Check(True, u"Layout", u"You asked for a {0} return: it comes to {1}, the cabinets go by 6\" and the "
+                         u"least is {2} of counter".format(C.fmt_ft_in(cfg.ell_len), C.fmt_ft_in(return_length(st)),
+                                                           C.fmt_ft_in(L.RET_MIN)), "info", group=G))
+    bad = in_corner(st) + in_corner(r)
+    out.append(Check(not bad, u"Layout", (
+        u"Nothing stands in the corner, where no one reaches: a closed blind corner cabinet is below it" if inside else
+        u"The corner square of the top is kept clear, open on two sides; the cabinet below it is closed") if not bad
+        else u"In the corner: " + u", ".join(i.name for i in bad), keys=[i.key for i in bad], group=G))
+    if inside:
+        near = []
+        for leg, side in ((st, L.side_of(cfg)), (r, r.cfg.ret_of["side"])):
+            d, i = corner_gap(leg, side)
+            if i is not None and d < L.CORNER_KEEP - 0.01:
+                near.append((i, d))
+        out.append(Check(not near, u"Practice", u"On both runs the machines start {0:g}\" from the inside corner: two "
+                         u"customers do not stand in each other's way, and doors and drawers clear the other run".format(
+                             L.CORNER_KEEP) if not near else u"Closer than {0:g}\" to the inside corner: ".format(
+                                 L.CORNER_KEEP) + u", ".join(u"{0} ({1:.0f}\")".format(i.name, d) for i, d in near),
+                         "warn", keys=[i.key for i, _d in near], group=G))
+        b = st.beside
+        ok = b is not None and b.kind in ("doors", "utility")
+        out.append(Check(True, u"Practice", u"The blind corner is reached through the {0} beside it".format(
+            u"open bay" if b is not None and b.kind == "utility" else u"door cabinet") if ok else
+            u"The blind corner is a dead corner, closed and left empty: the {0} beside it gives no way in".format(
+                C.CAB_KINDS[b.kind].lower() if b is not None else u"wall"), "ok" if ok else "info", group=G))
+        turn = cfg.aisle >= 60.0 - 0.01
+        out.append(Check(turn, C.REFS["turn"], u"A wheelchair turns in the corner of the L: {0} clear in front of both "
+                         u"runs".format(C.fmt_ft_in(cfg.aisle)) if turn else u"{0} clear in front: a wheelchair cannot "
+                         u"turn round in the corner of the L. 60\" lets it".format(C.fmt_ft_in(cfg.aisle)), "warn",
+                         group=u"Accessibility"))
+    else:
+        out.append(Check(cfg.aisle >= C.ADA_ROUTE - 0.01, C.REFS["route"], u"The way round the corner is {0} clear, the "
+                         u"same on both sides of it".format(C.fmt_ft_in(cfg.aisle)), group=u"Accessibility"))
+        out.append(Check(True, u"Practice", u"The top's outside corner is rounded or clipped: it stands in the way "
+                         u"round the corner at hip height", "info", group=G))
+    out.append(Check(True, C.REFS["seam"], (u"The two tops meet in one sealed seam at the corner, and the backsplash "
+                                            u"goes round it") if inside else
+                     u"The two tops meet in one sealed seam; the backsplash ends at the corner of the wall, and the "
+                     u"corner square has none", "info", group=G))
+    out.append(Check(True, u"Layout", u"The return has its own floor sink, filter and pipes: nothing crosses the "
+                     u"corner" if r.fs is not None else u"No machine on the return drains: the one floor sink is on "
+                     u"the main run", "info", group=G))
+    if cfg.backing == "wall":
+        out.append(Check(True, u"Layout", u"The return stands against the wall that meets this one at the {0} end of "
+                         u"the line you draw: check that it is there, the tool does not".format(cfg.ell_at), "info",
+                         group=G))
+    return out
+
+
+def _return_checks(r):
+    """The rules that are about one run, on the return."""
+    out = [c for c in r_length(r) if c.group == u"Layout" and c.ref == u"Layout"][-1:]      # machines on the top
+    out += r_reach(r)[1:] + r_water(r)[:1] + r_drain(r)
+    for c in out:
+        c.text = u"Return: " + c.text[:1].lower() + c.text[1:] if not c.text[:2].isupper() else u"Return: " + c.text
+    return out
+
+
 RULES = [r_length, r_reach, r_aisle, r_power, r_water, r_drain, r_light, r_finish]
 
 
@@ -297,13 +417,15 @@ def check(st):
     out = []
     for r in RULES:
         out += r(st)
+    if st.ret is not None:
+        out += r_corner(st) + _return_checks(st.ret)
     return out
 
 
 def schedule(st):
     """[(name, size, utilities)] of what is placed, left to right."""
     rows = []
-    for i in sorted(st.counter, key=lambda i: i.x):
+    for i in [i for leg in st.phys for i in sorted(leg.counter, key=lambda i: i.x)]:
         u = []
         if i.eq.powered:
             v, p = volts_poles(st.cfg, i.eq)
@@ -313,6 +435,6 @@ def schedule(st):
         if i.eq.drain:
             u.append(u"drain " + C.fmt_pipe(i.eq.drain))
         rows.append((i.name, u"{0:g} x {1:g} x {2:g}".format(i.w, i.d, i.h), u", ".join(u)))
-    for c in st.cabs:
+    for c in [c for leg in st.phys for c in leg.cabs]:
         rows.append((C.CAB_KINDS[c.kind], u"{0:g} wide".format(c.w), u""))
     return rows

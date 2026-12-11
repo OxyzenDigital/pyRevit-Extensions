@@ -57,6 +57,8 @@ REFS = {
     "circuit": u"NEC 210.19, 210.20, 210.23",
     "finish": u"FDA 6-101.11, 6-201.11, 6-201.13",
     "light": u"FDA 6-303.11, 6-202.11",
+    "turn": u"ADA 304.3.1",
+    "seam": u"FDA 4-202.16",
 }
 
 
@@ -274,7 +276,7 @@ TOP_NOTES = {
 }
 CABINETS = (("laminate", u"Plastic laminate on plywood"), ("steel", u"Stainless steel"))
 CAB_KINDS = {"doors": u"Base cabinet, doors", "drawers": u"Base cabinet, drawers", "utility": u"Utility bay, open",
-             "trash": u"Trash cabinet", "filler": u"Filler panel"}
+             "trash": u"Trash cabinet", "filler": u"Filler panel", "corner": u"Corner cabinet, closed"}
 CAB_WIDTHS = (36.0, 30.0, 24.0, 18.0, 12.0)
 UTILITY_W = 24.0
 TRASH_W = 18.0
@@ -289,6 +291,11 @@ BACKINGS = (("wall", u"A wall that is there"), ("new", u"A new full-height wall"
             ("half", u"A 5 ft half wall (station in the sales floor)"))
 FLOOR_SINKS = (("auto", u"Automatic"), ("left", u"Left end, under the counter"), ("right", u"Right end, under the counter"),
                ("under", u"Under the wettest machines"), ("front", u"In the floor in front"))
+ENDS = (("start", u"The start (the customer's left)"), ("end", u"The end (the customer's right)"))
+ELLS = (("none", u"None: a straight run"), ("in", u"Inside: the return comes out along the next wall"),
+        ("out", u"Outside: the return goes round the end of the wall"))
+ANCHOR_ENDS = (("start", u"From the start (left end)"), ("end", u"From the end (right end)"))
+ELL_NAMES = {"in": u"inside corner", "out": u"outside corner"}
 LIGHTS = (("pendant", u"Linear pendants over the counter"), ("ceiling", u"Downlights at the ceiling"),
           ("none", u"None"))
 FLOWS = (("lr", u"Left to right"), ("rl", u"Right to left"))
@@ -298,7 +305,8 @@ SERVICES = (("120/208", u"120/208 V 3-phase"), ("120/240", u"120/240 V 1-phase")
 def cabinet_family(kind, w, mat="laminate"):
     return u"ODI - CS {0} {1:g}{2}".format({"doors": u"Base Cabinet Doors", "drawers": u"Base Cabinet Drawers",
                                             "utility": u"Utility Bay", "trash": u"Trash Cabinet",
-                                            "filler": u"Filler Panel"}[kind], w, u" SS" if mat == "steel" else u"")
+                                            "filler": u"Filler Panel", "corner": u"Corner Cabinet"}[kind], w,
+                                           u" SS" if mat == "steel" else u"")
 
 
 def top_family(mat):

@@ -115,6 +115,16 @@ class Frame(object):
         p = self.o + self.X * (x * IN) + self.V * (y * IN)
         return XYZ(p.X, p.Y, self.level.Elevation + z * IN)
 
+    def leg(self, g, dx=0.0):
+        """The frame of the return of an L (g: its layout.Leg in this frame), moved dx along this one."""
+        f = Frame.__new__(Frame)
+        f.level = self.level
+        f.X = self.V * float(g.q)
+        f.V = self.X * float(-g.q)
+        f.U = f.X.Negate()
+        f.o = self.o + self.X * ((g.ox + dx) * IN) + self.V * (g.oy * IN)
+        return f
+
 
 def default_wall(doc):
     types = [t for t in FilteredElementCollector(doc).OfClass(WallType) if t.Kind == WallKind.Basic]
@@ -194,14 +204,15 @@ def _walls(doc, st, fr, opts, notes):
         else:
             t = wt.Width / IN
             h = cfg.half_h if cfg.backing == "half" else cfg.ceiling_h
-            w = _wall(doc, fr, 0.0, st.L, -tf - t / 2.0, wt, h, notes,
+            e = tf + t                     # at the corner of an L it meets, or stops at, the other run's wall
+            w = _wall(doc, fr, st.wall[0] - st.wall_ext[0] * e, st.wall[1] + st.wall_ext[1] * e, -tf - t / 2.0, wt, h, notes,
                       u"half wall" if cfg.backing == "half" else u"wall", bounding=cfg.backing != "half")
             made.append(w)
     ft = finish_type(doc, cfg.finish)
     if ft is None:
         notes.append(u"No basic wall type in the project: the wall finish is not drawn.")
     else:
-        made.append(_wall(doc, fr, 0.0, st.L, -tf / 2.0, ft, cfg.wall_h, notes,
+        made.append(_wall(doc, fr, st.wall[0], st.wall[1], -tf / 2.0, ft, cfg.wall_h, notes,
                           C.FINISH_NAMES[cfg.finish].split(u",")[0] + u" (FDA 6-101.11)", bounding=False))
     return [w for w in made if w is not None]
 
@@ -214,7 +225,9 @@ def ensure_families(doc, app, resources_dir, st, progress=None):
     from commkitchen import famgen as FG
     FG.BIC.setdefault("casework", BuiltInCategory.OST_Casework)
     fams, failed = {}, []
-    for key in sorted(set(i.key for i in st.items)):          # your own families first: they need no generated one
+    items = [i for g in st.legs for i in g.items]
+    all_cabs = [c for g in st.legs for c in g.cabs]
+    for key in sorted(set(i.key for i in items)):             # your own families first: they need no generated one
         o = OWN.of(st.cfg, key) if C.EQUIP[key].mount == C.COUNTER else None
         if o:
             try:
@@ -229,7 +242,7 @@ def ensure_families(doc, app, resources_dir, st, progress=None):
             from coffeestation import prepare as PR
             from odishared import prepfamily as PF
             for kind, rec in PR.cabinets(PF.load(resources_dir)).items():
-                if any(c.kind == kind for c in st.cabs):
+                if any(c.kind == kind for c in all_cabs):
                     f = PF.load_family(doc, resources_dir, rec)
                     if f is not None:
                         cabs[kind] = (f, rec)
@@ -375,7 +388,8 @@ def _place_all(doc, st, fr, fams, res):
     for c in st.cabs:
         v = fams.get(CAB_PREFIX + c.kind)
         if v is None:
-            put(F.cabinet_name(c.kind, c.w, cfg.cab_mat, cfg.cab_d, cfg.cab_h), c.x, cfg.chase, 0.0, "cabinet_" + c.kind)
+            put(F.cabinet_name(c.kind, c.w, cfg.cab_mat, F.cab_depth(cfg, c), cfg.cab_h), c.x,
+                0.0 if getattr(c, "deep", False) else cfg.chase, 0.0, "cabinet_" + c.kind)
             continue
         try:                                   # a prepared vendor cabinet, sized to the bay where it can be
             inst, w = _place_fit(doc, v[0], v[1], fr, c.x, cfg.chase, 0.0, (c.w, cfg.cab_d, cfg.cab_h))
@@ -393,10 +407,10 @@ def _place_all(doc, st, fr, fams, res):
         _length(top, "Counter Depth", cfg.counter_d)
         _length(top, "Counter Thickness", cfg.top_t)
         _length(top, "Counter Top", cfg.counter_h)
-    if cfg.splash_h > 0.0:
-        sp = put(C.splash_family(cfg.top_mat), st.L / 2.0, 0.0, 0.0, "backsplash")
+    if cfg.splash_h > 0.0 and st.wall[1] > st.wall[0]:
+        sp = put(C.splash_family(cfg.top_mat), (st.wall[0] + st.wall[1]) / 2.0, 0.0, 0.0, "backsplash")
         if sp is not None:
-            _length(sp, "Splash Length", st.L)
+            _length(sp, "Splash Length", st.wall[1] - st.wall[0])
             _length(sp, "Splash Height", cfg.splash_h)
             _length(sp, "Splash Bottom", cfg.counter_h)
     for i in st.items:
@@ -618,8 +632,13 @@ def build(doc, st, origin, U, V, level, opts, fams):
     res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "pipes": None, "circuits": None, "zones": 0}
     # with a wall that is there the line is its face and the finish goes on it; a new wall stands behind the line
     fr = Frame(origin, U, V, level, st.L)
-    if cfg.backing == "wall":
-        fr = fr.moved(C.FINISH_T[cfg.finish])
+    off = C.FINISH_T[cfg.finish] if cfg.backing == "wall" else 0.0
+    if off:
+        fr = fr.moved(off)
+    runs = [(st, fr)]
+    if st.ret is not None:                 # the return of an L: its finished face is off the wall that meets this one
+        toward = 1.0 if (cfg.ell == "in") == (cfg.ell_at == "start") else -1.0
+        runs.append((st.ret, fr.leg(st.ret.leg, toward * off)))
     kit = CL.get_kit(doc, notes) if opts.clearances else None
     try:
         OP.ensure_item_params(doc, doc.Application)
@@ -634,23 +653,36 @@ def build(doc, st, origin, U, V, level, opts, fams):
     try:
         t = Transaction(doc, "Coffee station wall and finish")
         t.Start()
-        made = _walls(doc, st, fr, opts, notes)
+        made = []
+        for g, f in runs:
+            made += _walls(doc, g, f, opts, notes)
         t.Commit()
 
         t = Transaction(doc, "Coffee station casework and equipment")
         t.Start()
-        insts, by_item = _place_all(doc, st, fr, fams, res)
-        made += insts
+        by_item = {}
+        for g, f in runs:
+            insts, got = _place_all(doc, g, f, fams, res)
+            made += insts
+            by_item.update(got)
         t.Commit()
 
-        if opts.pipes and st.nets:
+        if opts.pipes and any(g.nets for g, _f in runs):
             t = Transaction(doc, "Coffee station pipes")
             t.Start()
             MK.quiet(t)
             del MK.DROPPED[:]
             try:
-                pipes, res["pipes"] = build_pipes(doc, st, fr, by_item, notes)
-                made += pipes
+                for g, f in runs:
+                    if not g.nets:
+                        continue
+                    pipes, stats = build_pipes(doc, g, f, by_item, notes)
+                    made += pipes
+                    if res["pipes"] is None:
+                        res["pipes"] = stats
+                    else:
+                        for k, v in stats.items():
+                            res["pipes"][k] = res["pipes"].get(k, 0) + v
             except Exception as ex:
                 notes.append(u"Pipes not drawn: {0}".format(ex))
             t.Commit()
@@ -674,7 +706,8 @@ def build(doc, st, origin, U, V, level, opts, fams):
         name = OU.default_name(uid)
         zones = []
         if kit is not None:
-            res["zones"] = CL.place_all(doc, kit, level, zone_list(st, fr, by_item), notes, zones)
+            res["zones"] = CL.place_all(doc, kit, level, [z for g, f in runs for z in zone_list(g, f, by_item)],
+                                        notes, zones)
         bad = 0
         for e in made + zones:
             try:

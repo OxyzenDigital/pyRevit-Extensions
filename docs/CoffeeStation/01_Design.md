@@ -148,3 +148,55 @@ saved to `_Resources/Standards`. From then on the Coffee Station uses it for tha
 The Numbers tab lists the families standing in for generated ones. "Your family..." in the window (section 9)
 is the quick way for one file; Prepare Family is the lasting standard. To go back, take the entry (its key
 starts with `cs.`) out of `_Resources/Standards/standards.json`.
+
+## 11. L-shaped stations
+
+An L is two straight runs: the **main run** on the line you draw, and the **return** on the wall that meets it at
+one end. Three settings (the words of `docs/UI_STANDARD.md` section 3):
+
+- **Turn**: *Inside*, the return comes out toward the customer along the wall that meets this one in an inside
+  corner; or *Outside*, it goes round the end of the wall, away from the customer.
+- **At**: the *start* (the customer's left as they face the counter) or the *end* (their right).
+- **Return length**: from the corner of the walls along the return's own wall. Cabinets go by 6 in, and the least
+  is 24 in of counter, so the built length can differ; a check says so.
+
+How it is laid out (`layout.py`: the main `Station` holds the return as `.ret`, and `.ret.leg` turns the return's
+frame into the main run's):
+
+| | Inside corner | Outside corner |
+|---|---|---|
+| Who owns the corner square | the main run | the return |
+| Under it | a closed blind corner cabinet, cabinet depth | a closed corner cabinet, full depth (no wall behind) |
+| On it | nothing; machines start 12 in away on both runs | nothing: open on two sides, a place to set a cup down |
+| Beside it | a door cabinet (never drawers), the way into the blind corner | - |
+| Wall finish and backsplash | go on along the return's wall to the corner | end at the corner of the wall |
+| A new wall behind | the return's meets the main run's | the return's stops at the main run's |
+| Clear floor | the main run's aisle stops at the return | each run has its own, round the corner |
+
+- **Order.** Until it is arranged by hand, the usual order goes on round the corner: as much of it as the return
+  holds, and machines of a kind stay on one run. Click an item and use the arrows: at the corner it goes round to
+  the other run. Arrange for me shares everything out again. Turning the L off brings it all back to one run.
+- **Each run is piped on its own**: its own floor sink, filter and lines, so nothing crosses the corner. Circuits
+  and machine numbers run across both.
+- **Checks** (group Corner): the return holds what is on it; nothing stands in the corner; 12 in from an inside
+  corner; the way into the blind corner, or that it is a dead corner; a 60 in turning space inside the L (ADA
+  304.3.1) or a 36 in route round an outside corner; one sealed seam in the top. The reach, water and drainage
+  rules run on the return too, their lines starting "Return:".
+- **Not checked**: that the wall the return stands against is there. The tool reads only the wall under the line
+  you draw.
+- **Preview**: the elevation shows the two runs side by side, left to right; the plan shows the true L.
+
+## 12. The floor sink where you want it
+
+Plumbing > Floor sink place (`odishared.ui.form.anchor`): *Where the tool puts it* (the default), or *From the
+start* / *From the end* with two offsets to the floor sink's centre: along the counter from that end, and out from
+the face of the wall behind.
+
+- Behind the cabinet face it is **under the counter**: an open utility bay is made over it. Clear of the top's
+  edge it is **in the floor in front**, and the lines run low under the cabinets to it.
+- The indirect waste lines are routed to it and still checked: air gap, fall of 1/4 in per ft all the way, traps
+  on long lines. A floor sink across the cabinet face (half under the toe kick) fails, with the two offsets that
+  fix it.
+- One put off the station, or in the corner of an L, is moved onto it, and the Numbers tab says so.
+- With more than six draining machines there are two floor sinks: the one you placed takes the nearer machines.
+- On an L the placed floor sink is the main run's.

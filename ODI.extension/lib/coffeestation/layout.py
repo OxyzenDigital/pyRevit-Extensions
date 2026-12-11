@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Coffee station layout engine: one straight counter, everything on, under, behind and above it.
+"""Coffee station layout engine: a straight counter, or an L of two, with everything on, under, behind and above.
 
 Frame (inches): x along the counter from its left end as the customer facing it sees it, y out from the wall face
 toward the customer, z above the floor.
@@ -17,6 +17,12 @@ Order (each step sees what came before):
      out over the floor sink, ending an air gap above its rim. Lines from farther away run lower, so none crosses
   6. cold water: from the filter along the chase just under the top, a riser to each machine
   7. a receptacle behind every powered machine, lights over the counter's front edge, the clear floor in front
+
+An L is two straight runs: the main run on the wall line, and the return on the wall that meets it at one end. Each
+is a Station in its own frame; the main one holds the return as .ret, and the return's .leg turns its frame into the
+main run's. At an INSIDE corner the return comes toward the customer and the main run owns the corner (a blind corner
+cabinet, nothing on the top). At an OUTSIDE corner the return goes round the end of the wall, away from the customer,
+and owns the corner square, which is open on two sides. Each run has its own floor sink, filter and pipes.
 
 Pure Python (CPython-testable). Inches.
 """
@@ -38,6 +44,9 @@ STUB_Z = 2.0                 # a machine's drain and water connections above the
 DRAIN_STUB, CW_STUB = 0.75, 2.25      # behind the machine's back
 FS_INSET = 10.0              # floor sink centre behind the cabinet face line
 FS_FRONT = 10.0              # or in front of the counter's edge
+FS_HALF = 6.0                # half a 12" floor sink
+CORNER_KEEP = 12.0           # machines stand this far from an inside corner: two customers meet there
+RET_MIN = 24.0               # the least a return is worth building, clear of the corner
 
 
 class Config(object):
@@ -62,7 +71,15 @@ class Config(object):
         self.host_h = None                 # the height of the wall that is there, when it stops short of the ceiling
         self.finish = "frp"
         self.ceiling_h = 120.0
-        self.floor_sink = "auto"
+        self.floor_sink = "auto"           # auto | under | front | left | right
+        self.fs_anchor = None              # {"from": "auto" | "start" | "end", "along", "back"} (odishared.ui anchor):
+        #                                    the floor sink's centre from an end of the run and from the wall's face
+        self.ell = None                    # None: one straight run | "in": an L at an inside corner | "out": outside
+        self.ell_at = "end"                # the end of the main run the return is at: "start" is the customer's
+        #                                    left as they face the counter, "end" their right
+        self.ell_len = 72.0                # the return, from the corner of the walls along its own wall
+        self.ret_order = None              # [key] along the return, once arranged by hand
+        self.ret_of = None                 # set on the return's own Config: {"side", "corner", "keep", "fixed"}
         self.lights, self.light_h = "pendant", 84.0
         self.aisle = 60.0
         self.service = "120/208"
@@ -79,6 +96,8 @@ class Config(object):
         c = Config(**dict((k, v) for k, v in self.__dict__.items()))
         if c.order is not None:
             c.order = list(c.order)
+        if c.ret_order is not None:
+            c.ret_order = list(c.ret_order)
         c.own = dict(c.own or {})
         for k, v in kw.items():
             setattr(c, k, v)
@@ -115,6 +134,7 @@ class Inst(object):
         self.label = label or self.eq.short
         self.n = 0                         # its number among its kind, from the left
         self.slot = None                   # its place in the order along the counter (arrange moves it by this)
+        self.leg = 0                       # 0: on the main run, 1: on the return of an L
         self.s0, self.s1 = self.x0, self.x1          # the stretch of counter that is its own
 
     @property
@@ -132,6 +152,13 @@ class Inst(object):
     @property
     def name(self):
         return u"{0} {1}".format(self.label, self.n) if self.n else self.label
+
+    @property
+    def sel(self):
+        """What picks it out in the window: its slot on the main run, (1, slot) on the return; None: not in the row."""
+        if self.slot is None:
+            return None
+        return (1, self.slot) if self.leg else self.slot
 
     def __repr__(self):
         return "<{0} x={1:g}>".format(self.key, self.x)
@@ -193,10 +220,28 @@ class Zone(object):
         self.name, self.kind, self.x0, self.x1, self.y0, self.y1, self.code, self.of = name, kind, x0, x1, y0, y1, code, of
 
 
+class Leg(object):
+    """The return's frame in the main run's: a quarter turn q (+1 or -1) about (ox, oy)."""
+
+    def __init__(self, q, ox, oy):
+        self.q, self.ox, self.oy = q, float(ox), float(oy)
+
+    def pt(self, x, y):
+        return (self.ox - self.q * y, self.oy + self.q * x)
+
+
 class Station(object):
     def __init__(self, cfg):
         self.cfg = cfg
         self.L = 0.0
+        self.ret, self.leg = None, None    # the return of an L (a Station); on the return: its Leg
+        self.corner = (0.0, 0.0)           # the corner's width at the left and the right end: nothing stands there
+        self.front = (0.0, 0.0)            # the stretch a customer can stand in front of
+        self.wall = (0.0, 0.0)             # the stretch with a wall behind: finish, backsplash
+        self.wall_ext = (0, 0)             # a new wall behind is this many thicknesses longer (+) or shorter at each end
+        self.want = None                   # the length asked for (a return)
+        self.fs_at = None                  # (x, y) of the floor sink when the user placed it; fs_straddle: on the
+        self.fs_straddle = False           # cabinet face line
         self.items, self.cabs, self.nets, self.zones, self.notes = [], [], [], [], []
         self.bay, self.bays = None, []      # the utility bays (Cab); the first holds the filter
         self.fs_mode = None                # under | front | None
@@ -229,6 +274,23 @@ class Station(object):
     def drains(self):
         return [n for n in self.nets if n.system == "indirect"]
 
+    @property
+    def legs(self):
+        """The runs: this one, and the return of an L."""
+        return [self] + ([self.ret] if self.ret is not None else [])
+
+    @property
+    def phys(self):
+        """The runs from the customer's left to their right."""
+        return self.legs[::-1] if (self.ret is not None and self.cfg.ell_at == "start") else self.legs
+
+    def box(self):
+        """(x0, y0, x1, y1) of the counters of every run, in this run's frame."""
+        pts = [(0.0, 0.0), (self.L, self.D)]
+        if self.ret is not None:
+            pts += [self.ret.leg.pt(0.0, 0.0), self.ret.leg.pt(self.ret.L, self.ret.D)]
+        return (min(p[0] for p in pts), min(p[1] for p in pts), max(p[0] for p in pts), max(p[1] for p in pts))
+
 
 def _dist(a, b):
     return math.sqrt(sum((p - q) ** 2 for p, q in zip(a, b)))
@@ -258,11 +320,96 @@ def default_order(cfg):
     return seq
 
 
-def order_of(cfg):
-    """[key] along the counter: as arranged by hand, or the usual order."""
-    if cfg.order is None:
-        return default_order(cfg)
-    return [k for k in cfg.order if k in C.EQUIP and C.EQUIP[k].mount in C.ON_TOP]
+def _keys(seq):
+    return [k for k in seq if k in C.EQUIP and C.EQUIP[k].mount in C.ON_TOP]
+
+
+def ret_first(cfg):
+    """True when a customer walking the station comes to the return before the main run."""
+    return (cfg.ell_at == "start") == (cfg.flow != "rl")
+
+
+def ret_len(cfg):
+    """The return's counter, clear of an inside corner or with the square of an outside one: rounded to 6\"."""
+    n = cfg.ell_len - cfg.counter_d if cfg.ell == "in" else cfg.ell_len + cfg.counter_d
+    floor = RET_MIN + (cfg.counter_d if cfg.ell == "out" else 0.0)
+    return max(_up(n, 6.0), _up(floor, 6.0))
+
+
+def side_of(cfg):
+    """The end of the main run the return is at, as the customer faces it: "left" (the start) or "right"."""
+    return "left" if cfg.ell_at == "start" else "right"
+
+
+def anchor_of(cfg):
+    """(from, along, back) of the floor sink the user placed, or None when the tool places it."""
+    a = cfg.fs_anchor or {}
+    if a.get("from") not in ("start", "end"):
+        return None
+    return a["from"], float(a.get("along") or 36.0), float(a.get("back") or 14.0)
+
+
+def _ends(cfg):
+    """(corner at the left end, at the right end, counter kept clear beside it at the left, at the right)."""
+    c = k = 0.0
+    side = None
+    if cfg.ret_of:
+        side, c, k = cfg.ret_of["side"], cfg.ret_of["corner"], cfg.ret_of["keep"]
+    elif cfg.ell == "in":
+        side, c, k = side_of(cfg), cfg.counter_d, CORNER_KEEP - END
+    if side == "left":
+        return c, 0.0, k, 0.0
+    if side == "right":
+        return 0.0, c, 0.0, k
+    return 0.0, 0.0, 0.0, 0.0
+
+
+def legs_order(cfg):
+    """([key] along the main run, [key] along the return), each in the order a customer walks it. With no L the return
+    is empty, and what was arranged on one comes back to the main run."""
+    if cfg.ret_of:
+        return _keys(cfg.order or []), []
+    base = default_order(cfg) if cfg.order is None else _keys(cfg.order)
+    ret = _keys(cfg.ret_order) if cfg.ret_order is not None else None
+    first = ret_first(cfg)
+    if not cfg.ell:
+        if ret:
+            return (ret + base if first else base + ret), []
+        return base, []
+    if ret is not None:
+        return base, ret
+    # not arranged yet: the station's order goes on round the corner, as much of it as the return holds
+    c0, c1, k0, k1 = _ends(ret_cfg(cfg, []))
+    room = ret_len(cfg) - c0 - c1 - k0 - k1 - 2.0 * END
+    seq = base[::-1] if first else list(base)
+    took, used = [], 0.0
+    while len(seq) > 1:
+        w = _width(cfg, seq[-1]) + (GAP if took else 0.0)
+        if used + w > room + 0.01:
+            break
+        used += w
+        took.insert(0, seq.pop())
+    while took and seq[-1] == took[0]:     # machines of a kind stay on one run
+        seq.append(took.pop(0))
+    if first:
+        return seq[::-1], took[::-1]
+    return seq, took
+
+
+def ret_cfg(cfg, order=None):
+    """The Config of the return of an L: a straight run of a set length with the corner at one end."""
+    out = cfg.ell == "out"
+    of = {"side": "left" if side_of(cfg) == "right" else "right", "corner": cfg.counter_d if out else 0.0,
+          "keep": 0.0 if out else CORNER_KEEP - END, "fixed": ret_len(cfg)}
+    c = cfg.copy(ell=None, ret_order=None, max_len=None, ret_of=of, fs_anchor=None,
+                 floor_sink=cfg.floor_sink if cfg.floor_sink in ("auto", "under", "front") else "auto")
+    c.order = legs_order(cfg)[1] if order is None else list(order)
+    return c
+
+
+def order_of(cfg, leg=0):
+    """[key] along the counter (leg 0) or the return of an L (leg 1): as arranged by hand, or the usual order."""
+    return legs_order(cfg)[1 if leg else 0]
 
 
 def sequence(cfg):
@@ -284,10 +431,14 @@ def _width(cfg, key):
 
 
 def needed_length(cfg):
-    """(length the items take, the same rounded up to 6\")."""
+    """(length the items take, the run's length: that with the corner of an L, rounded up to 6\")."""
     seq = order_of(cfg)
     need = 2.0 * END + sum(_width(cfg, k) for k in seq) + GAP * max(len(seq) - 1, 0)
-    return need, max(_up(need, 6.0), 24.0)
+    c0, c1, k0, k1 = _ends(cfg)
+    L = max(_up(need + c0 + c1 + k0 + k1, 6.0), 24.0)
+    if cfg.ret_of:
+        L = max(L, cfg.ret_of["fixed"])
+    return need, L
 
 
 def _place_counter(st):
@@ -295,10 +446,26 @@ def _place_counter(st):
     seq = order_of(cfg)
     need, L = needed_length(cfg)
     st.L = L
-    extra = L - need                       # to the condiment space, or a clear stretch, or the two ends
+    c0, c1, k0, k1 = _ends(cfg)
+    st.corner = (c0, c1)
+    inside = cfg.ell == "in" or bool(cfg.ret_of and not cfg.ret_of["corner"])
+    st.front = (c0, L - c1)
+    st.wall = (0.0, L)
+    if cfg.ret_of:
+        st.want = cfg.ret_of["fixed"]
+        D = cfg.counter_d
+        if inside:                         # its wall, finish and splash go on to the corner, behind the main run
+            st.wall = (-D, L) if cfg.ret_of["side"] == "left" else (0.0, L + D)
+            st.wall_ext = (1, 0) if cfg.ret_of["side"] == "left" else (0, 1)
+        else:                              # nothing behind the corner square: the wall ends there
+            st.wall = (c0, L - c1)
+            st.wall_ext = (-1, 0) if cfg.ret_of["side"] == "left" else (0, -1)
+            st.front = (0.0, L)
+    extra = L - need - c0 - c1 - k0 - k1   # to the condiment space, or a clear stretch, or the two ends
     grow = ([n for n, k in enumerate(seq) if k == "condiment"] or [n for n, k in enumerate(seq) if k == "space"] or
             [None])[0]
-    x = END + (extra / 2.0 if grow is None else 0.0)
+    lead = (c0 + k0) if cfg.flow != "rl" else (c1 + k1)
+    x = lead + END + (extra / 2.0 if grow is None else 0.0)
     clear = []
     for n, key in enumerate(seq):
         eq = C.EQUIP[key]
@@ -373,25 +540,47 @@ def _place_floor_sink(st):
     if mode == "auto":
         mode = "under"
     W = C.UTILITY_W
-    st.fs_mode = "front" if mode == "front" else "under"
+    lo, hi = st.corner[0], st.L - st.corner[1] - W        # where a bay can start
     groups = _groups(ds)
+    centres = [(sum(i.x * (i.eq.dfu or 0.5) for i in g) / sum(i.eq.dfu or 0.5 for i in g)) if g else c for g in groups]
+    at, mine = None, None
+    anc = anchor_of(cfg)
+    if anc:                                # where the user put it; with more than one, the group nearest gets it
+        face = cfg.counter_d - cfg.overhang
+        fx = anc[1] if anc[0] == "start" else st.L - anc[1]
+        at = (min(max(fx, lo + FS_HALF + 1.0), hi + W - FS_HALF - 1.0),
+              min(max(anc[2], FS_HALF), cfg.counter_d + max(cfg.aisle, 24.0) - FS_HALF))
+        if abs(at[0] - fx) > 0.01 or abs(at[1] - anc[2]) > 0.01:
+            st.notes.append(u"The floor sink was moved to {0} from the {1} and {2} from the wall: where you put it "
+                            u"is off the station.".format(C.fmt_ft_in(at[0] if anc[0] == "start" else st.L - at[0]),
+                                                          anc[0], C.fmt_ft_in(at[1])))
+        mine = min(range(len(groups)), key=lambda k: abs(centres[k] - at[0]))
+        under = at[1] + FS_HALF <= face + 0.01
+        st.fs_straddle = not under and at[1] - FS_HALF < cfg.counter_d - 0.01
+        st.fs_at = at
+        mode = "under" if under else "front"
+    st.fs_mode = "front" if mode == "front" else "under"
     x0s = []
     for k, g in enumerate(groups):
-        gc = (sum(i.x * (i.eq.dfu or 0.5) for i in g) / sum(i.eq.dfu or 0.5 for i in g)) if g else c
-        if mode == "left" and k == 0:
-            x0 = 0.0
+        gc = centres[k]
+        if k == mine and mode == "under":
+            x0 = min(max(round((at[0] - W / 2.0) / 6.0) * 6.0, lo), hi)
+        elif mode == "left" and k == 0:
+            x0 = lo
         elif mode == "right" and k == len(groups) - 1:
-            x0 = st.L - W
+            x0 = hi
         else:
-            x0 = min(max(round((gc - W / 2.0) / 6.0) * 6.0, 0.0), st.L - W)
-        if x0s and x0 < x0s[-1] + W:
+            x0 = min(max(round((gc - W / 2.0) / 6.0) * 6.0, lo), hi)
+        if k != mine and x0s and x0 < x0s[-1] + W:
             x0 = x0s[-1] + W
         x0s.append(x0)
         bay = Cab("doors" if mode == "front" else "utility", x0, W)
         if k == 0 or mode != "front":
             st.bays.append(bay)
         if g:
-            if mode == "front":
+            if k == mine:
+                fs = Inst("floor_sink", at[0], at[1] - FS_HALF, 0.0, u"drain")
+            elif mode == "front":
                 fs = Inst("floor_sink", min(max(gc, 8.0), st.L - 8.0), cfg.counter_d + FS_FRONT - 6.0, 0.0, u"drain")
             else:
                 fs = Inst("floor_sink", x0 + W / 2.0, cfg.counter_d - cfg.overhang - FS_INSET - 6.0, 0.0, u"drain")
@@ -399,6 +588,11 @@ def _place_floor_sink(st):
             st.items.append(fs)
     for n, fs in enumerate(st.of("floor_sink")):
         fs.n = n + 1 if len(groups) > 1 else 0
+    if mine is not None and len(st.bays) > 1:              # two bays never share a place
+        st.bays.sort(key=lambda b: b.x0)
+        for a, b in zip(st.bays, st.bays[1:]):
+            if b.x0 < a.x1:
+                b.x0 = a.x1
     st.bay = st.bays[0]
     x0 = st.bay.x0
     if any(i.eq.cw for i in st.items if i.eq.mount == C.COUNTER):
@@ -416,12 +610,17 @@ def _place_floor_sink(st):
 def fill(n):
     """Cabinet widths that make up n inches (a multiple of 6), the widest first."""
     out = []
-    n = int(round(n))
+    rest = n - 6.0 * math.floor(n / 6.0 + 1e-6)          # what is left of a length that is no multiple of 6
+    n = int(round(n - rest))
+    if n < 0:
+        return []
     while n >= 72:
         out.append(36.0)
         n -= 36
     out += {66: [36.0, 30.0], 60: [30.0, 30.0], 54: [30.0, 24.0], 48: [24.0, 24.0], 42: [24.0, 18.0], 36: [36.0],
             30: [30.0], 24: [24.0], 18: [18.0], 12: [12.0], 6: [6.0], 0: []}[n]
+    if rest > 0.5:
+        out.append(round(rest, 3))
     return out
 
 
@@ -438,8 +637,14 @@ def _zone_at(st, x):
 def _place_cabinets(st):
     fixed = []
     fixed += st.bays
+    c0, c1 = st.corner
+    corner = None
+    if c0 or c1:                           # the corner of an L: blind behind the return, or open on two sides
+        corner = Cab("corner", 0.0 if c0 else st.L - c1, c0 or c1)
+        corner.deep = bool(st.cfg.ret_of)  # an outside corner has no wall behind it: the cabinet fills the square
+        fixed.append(corner)
     for t in st.of("trash"):
-        x0 = min(max(round((t.x - C.TRASH_W / 2.0) / 6.0) * 6.0, 0.0), st.L - C.TRASH_W)
+        x0 = min(max(round((t.x - C.TRASH_W / 2.0) / 6.0) * 6.0, c0), st.L - c1 - C.TRASH_W)
         c = Cab("trash", x0, C.TRASH_W)
         free = not [f for f in fixed if c.x0 < f.x1 and f.x0 < c.x1]
         if free and 0.0 <= c.x0 and c.x1 <= st.L:
@@ -461,8 +666,16 @@ def _place_cabinets(st):
             cabs.append(f)
             x = f.x1
     st.cabs = cabs
+    beside = None
+    if corner is not None and not corner.deep:           # a blind corner is reached through the cabinet beside it
+        k = cabs.index(corner)
+        nb = [c for c in (cabs[:k][::-1] if c1 else cabs[k + 1:]) if c.kind != "filler"]    # past a filler panel
+        beside = nb[0] if nb else None
+        if beside is not None and beside.kind == "drawers":
+            beside.kind = "doors"
+    st.beside = beside
     if not any(c.kind == "drawers" for c in cabs):       # supplies need one
-        ds = [c for c in cabs if c.kind == "doors" and c not in st.bays]
+        ds = [c for c in cabs if c.kind == "doors" and c not in st.bays and c is not beside]
         if ds:
             min(ds, key=lambda c: abs(c.x - (st.prep[0] + st.prep[1]) / 2.0)).kind = "drawers"
 
@@ -500,8 +713,9 @@ def _drain_to(st, fs):
             gap = max(2.0 * dia, C.AIR_GAP_MIN)
             a = (xd, yd, cfg.counter_h + STUB_Z)
             if st.fs_mode == "front":
-                ye -= 4.0
-                pts = [a, (xd, yd, z1), (xs, yd, z2), (xs, yd, gap + 1.0), (xs, ye, gap + 1.0 - k * abs(ye - yd))]
+                ye = max(ye - 2.0, fs.y + 1.0)         # short of its centre, over its near half
+                zf = min(z2, max(gap + 1.0, gap + 0.25 + k * abs(ye - yd)))      # low, and still falling to the end
+                pts = [a, (xd, yd, z1), (xs, yd, z2), (xs, yd, zf), (xs, ye, zf - k * abs(ye - yd))]
             else:
                 pts = [a, (xd, yd, z1), (xs, yd, z2), (xs, ye, z2 - k * abs(ye - yd)), (xs, ye, gap)]
             pts = n.add(pts, dia)
@@ -543,7 +757,7 @@ def _place_power(st):
     cfg = st.cfg
     z = cfg.counter_h + C.OUTLET_H_OVER_COUNTER
     for i in [i for i in st.items if i.eq.mount == C.COUNTER and i.eq.powered]:
-        x = min(max(i.x + i.w / 2.0 - 4.0, 3.0), st.L - 3.0)
+        x = min(max(i.x + i.w / 2.0 - 4.0, st.wall[0] + 3.0, 3.0), min(st.wall[1], st.L) - 3.0)
         st.items.append(Inst("recept", x, 0.0, z, u"power", of=i))
 
 
@@ -571,23 +785,52 @@ def _place_lights(st):
 def _place_zones(st):
     cfg = st.cfg
     D = cfg.counter_d
-    st.zones.append(Zone(u"Customer aisle", "info", 0.0, st.L, D, D + cfg.aisle, C.REFS["route"]))
+    f0, f1 = st.front
+    st.zones.append(Zone(u"Customer aisle", "info", f0, f1, D, D + cfg.aisle, C.REFS["route"]))
     groups = {}
     for i in st.counter:
         if i.zone in (u"coffee", u"cold", u"prep", u"food"):
             groups.setdefault(i.zone, []).append(i)
     for zone, its in sorted(groups.items()):
         c = (min(i.x0 for i in its) + max(i.x1 for i in its)) / 2.0
-        c = min(max(c, C.ADA_CFS[0] / 2.0), st.L - C.ADA_CFS[0] / 2.0) if st.L >= C.ADA_CFS[0] else st.L / 2.0
+        c = min(max(c, f0 + C.ADA_CFS[0] / 2.0), f1 - C.ADA_CFS[0] / 2.0) if f1 - f0 >= C.ADA_CFS[0] else (f0 + f1) / 2.0
         st.zones.append(Zone(u"Clear floor space: {0}".format({u"coffee": u"coffee", u"cold": u"cold beverages",
                                                               u"prep": u"condiments", u"food": u"food"}[zone]), "ada",
                              c - C.ADA_CFS[0] / 2.0, c + C.ADA_CFS[0] / 2.0, D, D + C.ADA_CFS[1], C.REFS["cfs"],
                              of=its[len(its) // 2]))
 
 
+def _leg_of(st, r):
+    """The return's frame in the main run's."""
+    D, at, q = st.D, side_of(st.cfg), 0
+    if st.cfg.ell == "in":
+        q = 1 if at == "right" else -1
+        return Leg(q, st.L if at == "right" else 0.0, D if at == "right" else D + r.L)
+    q = -1 if at == "right" else 1
+    return Leg(q, st.L if at == "right" else 0.0, D if at == "right" else D - r.L)
+
+
+def _number(st):
+    """Machines of a kind are numbered across both runs, from the customer's left."""
+    row = []
+    for leg in st.phys:
+        row += sorted([i for i in leg.items if i.slot is not None and i.eq.mount != C.SPACE], key=lambda i: i.x)
+    count = {}
+    for i in row:
+        i.n = 0
+        if sum(1 for j in row if j.key == i.key) > 1:
+            count[i.key] = count.get(i.key, 0) + 1
+            i.n = count[i.key]
+
+
 def plan(cfg):
     st = Station(cfg)
     st.prep = (0.0, 0.0)
+    st.beside = None
+    if cfg.ell and not cfg.ret_of:
+        st.ret = plan(ret_cfg(cfg))
+        for i in st.ret.items:
+            i.leg = 1
     _place_counter(st)
     _place_floor_sink(st)
     _place_cabinets(st)
@@ -596,4 +839,7 @@ def plan(cfg):
     _place_power(st)
     _place_lights(st)
     _place_zones(st)
+    if st.ret is not None:
+        st.ret.leg = _leg_of(st, st.ret)
+        _number(st)
     return st

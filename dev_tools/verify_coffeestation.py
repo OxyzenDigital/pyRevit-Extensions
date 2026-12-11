@@ -215,6 +215,196 @@ check(list(oe) == ["frozen"] and OWN.size(oe["frozen"]) == (26.0, 33.0, 41.5) an
 check(list(PR.cabinets(std)) == ["doors"], "a prepared cabinet stands for its kind")
 
 # ---------------------------------------------------------------------------------------------------------------------
+# L-shaped stations: the return inside or outside, at the start or the end
+# ---------------------------------------------------------------------------------------------------------------------
+def rect_of(st):
+    """(x0, y0, x1, y1) of a run's counter in the main run's frame."""
+    a = st.leg.pt(0.0, 0.0) if st.leg is not None else (0.0, 0.0)
+    b = st.leg.pt(st.L, st.D) if st.leg is not None else (st.L, st.D)
+    return (min(a[0], b[0]), min(a[1], b[1]), max(a[0], b[0]), max(a[1], b[1]))
+
+
+def run_ok(g):
+    """One run of an L: its cabinets fill it, and nothing stands in the corner or outside it."""
+    bad = []
+    x = 0.0
+    for c in g.cabs:
+        if abs(c.x0 - x) > EPS:
+            bad.append("cabinets leave a gap at {0:g}".format(x))
+        x = c.x1
+    if abs(x - g.L) > EPS:
+        bad.append("cabinets end at {0:g} of {1:g}".format(x, g.L))
+    c0, c1 = g.corner
+    for i in g.counter:
+        if i.x0 < c0 + L.END - EPS or i.x1 > g.L - c1 - L.END + EPS:
+            bad.append("{0} in the corner or off the end".format(i.key))
+    row = g.row
+    for p, q in zip(row, row[1:]):
+        if min(p.s1, q.s1) - max(p.s0, q.s0) > EPS:
+            bad.append("{0} and {1} share counter".format(p.key, q.key))
+    for fs in g.of("floor_sink"):
+        if fs.x0 < c0 - EPS or fs.x1 > g.L - c1 + EPS:
+            bad.append("floor sink under the corner")
+    for n in g.drains():
+        if n.air_gap < max(2.0 * n.dia, C.AIR_GAP_MIN) - EPS:
+            bad.append("air gap")
+    return bad
+
+
+n_l, bad_l = 0, []
+for ell, at, flow, depth, rl in itertools.product(("in", "out"), ("start", "end"), ("lr", "rl"), (30.0, 36.0),
+                                                  (48.0, 72.0, 96.0, 144.0)):
+    cfg = L.Config(ell=ell, ell_at=at, flow=flow, counter_d=depth, ell_len=rl, backing="new")
+    tag = "{0} {1} {2} D{3:g} R{4:g}".format(ell, at, flow, depth, rl)
+    st = L.plan(cfg)
+    r = st.ret
+    n_l += 1
+    bad = run_ok(st) + run_ok(r)
+    m, t = rect_of(st), rect_of(r)
+    if min(m[2], t[2]) - max(m[0], t[0]) > EPS and min(m[3], t[3]) - max(m[1], t[1]) > EPS:
+        bad.append("the two tops overlap")
+    right = at == "end"
+    if ell == "in":                        # the return comes out from the main run's front, flush with its end
+        want = (st.L - depth if right else 0.0, depth, st.L if right else depth, depth + r.L)
+    else:                                  # it goes back from the main run's front, beyond its end
+        want = (st.L if right else -depth, depth - r.L, st.L + depth if right else 0.0, depth)
+    if max(abs(p - q) for p, q in zip(t, want)) > EPS:
+        bad.append("the return is at {0}, not {1}".format(t, want))
+    if sorted(L.order_of(cfg) + L.order_of(cfg, 1)) != sorted(L.default_order(cfg)):
+        bad.append("items lost or made up")
+    if (st.corner != (0.0, 0.0)) != (ell == "in") or (r.corner != (0.0, 0.0)) != (ell == "out"):
+        bad.append("the corner belongs to the wrong run")
+    corner = [c for g in st.legs for c in g.cabs if c.kind == "corner"]
+    if len(corner) != 1 or abs(corner[0].w - depth) > EPS:
+        bad.append("no corner cabinet")
+    if abs(R.return_length(st) - max(rl, L.RET_MIN + (depth if ell == "in" else 0.0))) > 6.0:
+        bad.append("return {0:g} long for {1:g}".format(R.return_length(st), rl))
+    names = [i.name for g in st.legs for i in g.machines]
+    if len(names) != len(set(names)):
+        bad.append("two machines with one name")
+    if len(R.circuits(st)) != sum(len(g.of("recept")) for g in st.legs) + 1:
+        bad.append("circuits")
+    f = [c.text for c in fails(st)]
+    if f:
+        bad.append("checks fail: " + f[0][:80])
+    if bad:
+        bad_l.append(tag + ": " + "; ".join(bad[:3]))
+check(not bad_l, "{0} L-shaped stations: both turns, both ends, both flows: geometry, corner, order, checks{1}".format(
+    n_l, "" if not bad_l else " | " + " | ".join(bad_l[:4])))
+
+st = L.plan(L.Config(ell="in", ell_at="end"))
+check(st.ret.leg.pt(0.0, 0.0) == (st.L, st.D) and st.ret.leg.pt(10.0, 0.0) == (st.L, st.D + 10.0)
+      and st.ret.leg.pt(0.0, 10.0) == (st.L - 10.0, st.D), "inside at the end: the return runs toward the customer, "
+                                                            "facing back along the main run")
+st = L.plan(L.Config(ell="out", ell_at="start"))
+check(st.ret.leg.pt(st.ret.L, 0.0) == (0.0, st.D) and st.ret.leg.pt(st.ret.L, 10.0) == (-10.0, st.D),
+      "outside at the start: the return goes back round the end of the wall, facing away from the main run")
+st = L.plan(L.Config(ell="in"))
+check(all(R.corner_gap(g, s)[0] >= L.CORNER_KEEP - EPS for g, s in ((st, "right"), (st.ret, "left"))),
+      "inside corner: machines 12 in away on both runs")
+dr = L.plan(L.Config(ell="in", order=["btc", "condiment", "lid_rack"], ret_order=["microwave"]))
+check(dr.beside is not None and dr.beside.kind == "doors" and dr.cabs[-1].kind == "corner",
+      "a door cabinet, not drawers, beside the blind corner: the way into it")
+check(st.zones[0].x1 <= st.L - st.D + EPS and st.ret.wall == (-st.D, st.ret.L) and st.wall == (0.0, st.L),
+      "inside corner: the aisle stops at the return, whose wall finish goes on to the corner")
+st = L.plan(L.Config(ell="out"))
+check(st.ret.wall == (st.D, st.ret.L) and st.ret.cabs[0].kind == "corner" and st.ret.cabs[0].deep and
+      st.ret.front == (0.0, st.ret.L), "outside corner: no wall behind the corner square, a full-depth cabinet under it")
+heavy = L.Config(ell="in", ell_len=60.0, ret_order=["btc", "btc", "fountain", "frozen"])
+st = L.plan(heavy)
+c = [c for c in R.check(st) if c.severity == "fail" and c.group == u"Corner"]
+check(len(c) == 1 and st.ret.L > st.ret.want and "lengthen" in c[0].text, "a return too short for what is on it fails, "
+                                                                           "and says to lengthen it")
+tight = L.plan(L.Config(ell="in", aisle=48.0))
+check(any(c.ref == C.REFS["turn"] and c.severity == "warn" for c in R.check(tight)),
+      "inside corner with under 60 in clear: no room to turn a wheelchair")
+check(not [c for c in R.check(L.plan(L.Config())) if c.group == u"Corner" or c.text.startswith(u"Return")],
+      "a straight run has no corner checks")
+
+# arranging round the corner
+for at, flow in itertools.product(("start", "end"), ("lr", "rl")):
+    cfg = L.Config(ell="in", ell_at=at, flow=flow, ell_len=96.0)
+    st = L.plan(cfg)
+    left, rightleg = st.phys
+    it = max(left.row, key=lambda i: i.x)              # the last on the left run goes right, round the corner
+    r1 = AR.move(cfg, it.sel, 1)
+    st1 = L.plan(r1.cfg)
+    got = [i for g in st1.legs for i in g.items if i.sel is not None and i.sel == r1.sel]
+    ok = (r1.ok and len(got) == 1 and got[0].key == it.key and got[0].leg != it.leg and
+          got[0] is min(st1.phys[1].row, key=lambda i: i.x))
+    r2 = AR.move(r1.cfg, r1.sel, -1)
+    ok = ok and r2.ok and L.legs_order(r2.cfg) == L.legs_order(cfg) and r2.sel == it.sel
+    far = min(left.row, key=lambda i: i.x)
+    ok = ok and not AR.move(cfg, far.sel, -1).ok
+    check(ok, "L at the {0}, flow {1}: an item goes round the corner and back, and stops at the far end".format(at, flow))
+cfg = L.Config(ell="out", ell_len=96.0)
+r = AR.add(cfg, "frozen", after=(1, 0))
+check(r.sel == (1, 1) and L.order_of(r.cfg, 1)[1] == "frozen" and AR.count(r.cfg, "frozen") == 1,
+      "an item is added on the return, after the one selected there")
+r = AR.remove(r.cfg, r.sel)
+check(L.legs_order(r.cfg) == L.legs_order(cfg), "and taken out again")
+r = AR.swap(cfg, (1, 0), "napkin")
+check(r.ok and L.order_of(r.cfg, 1)[0] == "napkin", "another kind in the same place on the return")
+r = AR.move(cfg, L.plan(cfg).ret.row[0].sel, -1)
+straight = r.cfg.copy(ell=None)
+check(sorted(L.order_of(straight)) == sorted(L.default_order(cfg)) and L.order_of(straight, 1) == [] and
+      L.plan(straight).ret is None, "turning the L off brings what was on the return back to the one run")
+r = AR.auto(r.cfg)
+check(r.ok and r.cfg.ret_order is None and L.legs_order(r.cfg) == L.legs_order(cfg), "Arrange for me shares the items "
+                                                                                      "out over both runs again")
+specs = F.specs_for(L.plan(L.Config(ell="out")))
+check(any("Corner Cabinet" in n for n in specs) and len([n for n in specs if "Countertop" in n]) == 1,
+      "family specs cover the return and its corner cabinet")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The floor sink where the user puts it
+# ---------------------------------------------------------------------------------------------------------------------
+def anchored(frm, along, back, **kw):
+    return L.plan(L.Config(fs_anchor={"from": frm, "along": along, "back": back}, **kw))
+
+
+base = L.plan(L.Config())
+check(L.plan(L.Config(fs_anchor={"from": "auto", "along": 20.0, "back": 20.0})).fs.x == base.fs.x and
+      base.fs_at is None, "floor sink: 'where the tool puts it' is the automatic place")
+bad_fs = []
+for frm, along, back in itertools.product(("start", "end"), (24.0, 60.0, 111.0, 150.0), (8.0, 14.0, 20.0, 40.0, 60.0)):
+    st = anchored(frm, along, back)
+    fs = st.fs
+    x = along if frm == "start" else st.L - along
+    tag = "{0} {1:g} {2:g}".format(frm, along, back)
+    if abs(fs.x - x) > EPS or abs(fs.y + fs.d / 2.0 - back) > EPS:
+        bad_fs.append(tag + ": not where it was put")
+    under = back + 6.0 <= st.cfg.counter_d - st.cfg.overhang
+    if (st.fs_mode == "under") != under:
+        bad_fs.append(tag + ": mode " + str(st.fs_mode))
+    if under and not [c for c in st.cabs if c.kind == "utility" and c.x0 <= fs.x0 + EPS and fs.x1 <= c.x1 + EPS]:
+        bad_fs.append(tag + ": no open bay over it")
+    for n in st.drains():                  # every line ends over the sink, above its rim
+        e = n.edges[-1][1]
+        if not (fs.x0 - EPS <= e[0] <= fs.x1 + EPS and fs.y - EPS <= e[1] <= fs.front + EPS):
+            bad_fs.append(tag + ": a line ends off the sink at ({0:g}, {1:g})".format(e[0], e[1]))
+            break
+    if len(st.drains()) != len(base.drains()) or run_ok(st):
+        bad_fs.append(tag + ": " + "; ".join(run_ok(st) or ["lines lost"]))
+check(not bad_fs, "floor sink at 40 offsets from either end: where it was put, an open bay over it when under the "
+                  "counter, every line rerouted to it" + ("" if not bad_fs else " | " + " | ".join(bad_fs[:4])))
+st = anchored("start", 60.0, 28.0)
+check(st.fs_straddle and any(c.severity == "fail" and "toe" in c.text for c in R.check(st)),
+      "a floor sink half under the cabinet face fails")
+st = anchored("end", 60.0, 14.0)
+check(not st.fs_straddle and not fails(st) and any("where you put it" in c.text for c in R.check(st)),
+      "one under the counter passes and is reported")
+st = anchored("start", 900.0, 400.0)
+check(st.fs.x1 <= st.L and st.notes and "moved" in st.notes[0], "one put off the station is moved onto it, with a note")
+st = anchored("start", 30.0, 14.0, ell="in", ell_at="start")
+check(st.fs.x0 >= st.corner[0] and st.ret.fs_at is None, "on an L the placed floor sink is the main run's, clear of "
+                                                         "the corner")
+far = anchored("end", 20.0, 14.0, order=["frozen", "btc", "btc", "iced", "capp", "fountain", "condiment", "lid_rack"])
+low = [c for c in R.check(far) if "Too long" in c.text]
+check(len(far.drains()) == 6 and bool(low) == any(n.low < n.air_gap - EPS for n in far.drains()),
+      "lines too long to keep falling to a far floor sink are reported")
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII
 # ---------------------------------------------------------------------------------------------------------------------
 pkg = os.path.join(LIB_DIR, "coffeestation")

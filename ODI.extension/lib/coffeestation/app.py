@@ -37,7 +37,7 @@ from coffeestation import layout as L
 from coffeestation import own as OWN
 from coffeestation import preview as PV
 from coffeestation import rules as R
-from commkitchen import form as FM
+from odishared.ui import form as FM
 from odishared import placing
 
 ENVVAR_KEY = "ODI_COFFEE_STATION_WINDOW"
@@ -165,6 +165,16 @@ class CoffeeApp(forms.WPFWindow):
         f.length(cfg, "max_len", u"Wall length there is", u"Blank: as long as it takes", blank=True)
         f.info("length")
 
+        f.cat("shape", u"L shape")
+        f.combo(cfg, "ell", u"Turn", C.ELLS, u"Inside: the return turns toward the customer, along the wall that meets "
+                u"this one in an inside corner. Outside: it goes round the end of the wall, away from the customer",
+                get=lambda v: v or "none", put=lambda k: None if k == "none" else k)
+        f.combo(cfg, "ell_at", u"At", C.ENDS, u"The end of the run the return is at, as the customer faces the counter")
+        f.length(cfg, "ell_len", u"Return length", u"From the corner of the walls along the return's own wall. Click a "
+                                                   u"machine and use the arrows to take it round the corner",
+                 default=72.0)
+        f.info("corner")
+
         f.cat("wall", u"Wall behind")
         f.combo(cfg, "backing", u"Stands against", C.BACKINGS, u"Drawing the line on no wall chooses the half wall")
         f.num(cfg, "half_h", u"Half wall height (in)", lo=42.0, hi=84.0)
@@ -174,6 +184,9 @@ class CoffeeApp(forms.WPFWindow):
         f.cat("plumbing", u"Plumbing")
         f.combo(cfg, "floor_sink", u"Floor sink", C.FLOOR_SINKS, u"Automatic: under the counter in an open bay below "
                                                                  u"the wettest machines, the lines shortest")
+        f.anchor(cfg, "fs_anchor", u"Floor sink place", along=u"Along the counter", ends=C.ANCHOR_ENDS,
+                 tip=u"To the floor sink's centre: along the counter from that end, and out from the face of the wall "
+                     u"behind. The indirect waste lines run to it. On an L this is the main run's floor sink")
         f.check(opt, "pipes", u"Draw the indirect waste and cold water pipes")
 
         f.cat("power", u"Power and light")
@@ -194,7 +207,6 @@ class CoffeeApp(forms.WPFWindow):
         """A row for every kind there is: how many, - and +."""
         p = self.pnlEquip
         p.Children.Clear()
-        order = L.order_of(self.cfg)
         for title, keys in C.GROUPS:
             h = TextBlock()
             h.Text = title
@@ -203,7 +215,7 @@ class CoffeeApp(forms.WPFWindow):
             h.Margin = Thickness(8, 6, 8, 2)
             p.Children.Add(h)
             for k in keys:
-                eq, n = C.EQUIP[k], order.count(k)
+                eq, n = C.EQUIP[k], AR.count(self.cfg, k)
                 d = DockPanel()
                 d.Margin = Thickness(8, 1, 8, 1)
                 d.ToolTip = u"{0}\n{1:g} x {2:g} x {3:g} in\n{4}".format(eq.label, eq.w, eq.d, eq.h, eq.ref)
@@ -244,7 +256,7 @@ class CoffeeApp(forms.WPFWindow):
             self.statusLabel.Text = r.text
         if not r.ok:
             return
-        self._undo.append((self.cfg.order, self.sel))
+        self._undo.append((self.cfg.order, self.cfg.ret_order, self.sel))
         del self._undo[:-40]
         self.cfg, self.sel = r.cfg, r.sel
         self._fill_equip()
@@ -253,8 +265,7 @@ class CoffeeApp(forms.WPFWindow):
     def _undo_clicked(self, s, e):
         if not self._undo:
             return
-        order, self.sel = self._undo.pop()
-        self.cfg.order = order
+        self.cfg.order, self.cfg.ret_order, self.sel = self._undo.pop()
         self.statusLabel.Text = u"Undone."
         self._fill_equip()
         self.recompute()
@@ -264,14 +275,14 @@ class CoffeeApp(forms.WPFWindow):
             self._apply(AR.move(self.cfg, self.sel, d))
 
     def _picked(self, inst):
-        self.sel = inst.slot if inst is not None else None
+        self.sel = inst.sel if inst is not None else None
         self._show_sel()
         self._draw()
 
     def _sel_inst(self):
         if self.st is None or self.sel is None:
             return None
-        got = [i for i in self.st.items if i.slot == self.sel]
+        got = [i for leg in self.st.legs for i in leg.items if i.sel is not None and i.sel == self.sel]
         return got[0] if got else None
 
     def _show_sel(self):
@@ -430,8 +441,13 @@ class CoffeeApp(forms.WPFWindow):
         st, cs = self.st, self.checks
         fails = [c for c in cs if c.severity == "fail"]
         warns = [c for c in cs if c.severity == "warn"]
-        self.txtHeadline.Text = u"Coffee station {0} long, {1} deep, {2} machines".format(
-            C.fmt_ft_in(st.L), C.fmt_ft_in(st.cfg.counter_d), len(st.machines))
+        self.txtHeadline.Text = u"Coffee station {0} long{3}, {1} deep, {2} machines".format(
+            C.fmt_ft_in(st.L), C.fmt_ft_in(st.cfg.counter_d), sum(len(g.machines) for g in st.legs),
+            u" with a {0} return".format(C.fmt_ft_in(R.return_length(st))) if st.ret is not None else u"")
+        self.form.say("corner", u"Straight: no return" if st.ret is None else
+                      u"{0} at the {1}: {2} of counter on the return".format(
+                          C.ELL_NAMES[st.cfg.ell].capitalize(), st.cfg.ell_at,
+                          C.fmt_ft_in(st.ret.L - sum(st.ret.corner))))
         self.txtChecks.Text = (u"{0} to fix. ".format(len(fails)) if fails else u"Every check passes. ") + (
             u"{0} to look at.".format(len(warns)) if warns else u"")
         self.txtChecks.Foreground = _brush(SEV["fail"] if fails else SEV["warn"] if warns else SEV["ok"])
@@ -457,8 +473,9 @@ class CoffeeApp(forms.WPFWindow):
             self._add(self.lbCircuits, u"      {0}, {1}, {2}, breaker {3}. {4}".format(volt, va, amps, br, note), GREY)
         prep = [u"{0}: {1}".format(C.CAB_KINDS[k], r["family"]) for k, r in sorted(self.prepared_cabs.items())]
         prep += [u"{0}: {1}".format(C.EQUIP[k].short, o["name"]) for k, o in sorted((st.cfg.own or {}).items())
-                 if st.of(k)]
-        self.txtCalcs.Text = R.report(st) + (u"\n\n" + u"\n".join(st.notes) if st.notes else u"") + (
+                 if any(g.of(k) for g in st.legs)]
+        notes = [n for g in st.legs for n in g.notes]
+        self.txtCalcs.Text = R.report(st) + (u"\n\n" + u"\n".join(notes) if notes else u"") + (
             u"\n\nYour families in place of the generated ones\n  " + u"\n  ".join(prep) if prep else u"")
         self.btnPlace.IsEnabled = not self._busy
         said = self.statusLabel.Text
@@ -628,7 +645,9 @@ def host_height(w):
 
 
 def summary(st, res, failed):
-    msg = [u"Coffee station {0} placed: {1} items, unit {2}.".format(C.fmt_ft_in(st.L), res["placed"], res["unit"])]
+    msg = [u"Coffee station {0}{3} placed: {1} items, unit {2}.".format(
+        C.fmt_ft_in(st.L), res["placed"], res["unit"], u" with a {0} return".format(
+            C.fmt_ft_in(R.return_length(st))) if st.ret is not None else u"")]
     p = res.get("pipes")
     if p:
         msg.append(u"Pipes: {0} pieces, {1} fittings, {2} joined to machines{3}.".format(
