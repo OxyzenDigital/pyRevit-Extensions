@@ -86,6 +86,9 @@ class Config(object):
         self.max_len = None                # the wall there is; None: as long as it takes
         self.order = None                  # [key] along the counter in the order a customer walks it, once it was
         #                                    arranged by hand; None: the usual order of the counts above
+        self.gaps = None                   # [inches] more than the usual gap before each item of the order and after
+        #                                    the last (one more than there are items), once one was moved by the inch
+        self.ret_gaps = None               # the same along the return
         self.own = {}                      # {key: a downloaded family in place of the generated one} (own.py)
         for k, v in kw.items():
             if not hasattr(self, k):
@@ -98,6 +101,10 @@ class Config(object):
             c.order = list(c.order)
         if c.ret_order is not None:
             c.ret_order = list(c.ret_order)
+        if c.gaps is not None:
+            c.gaps = list(c.gaps)
+        if c.ret_gaps is not None:
+            c.ret_gaps = list(c.ret_gaps)
         c.own = dict(c.own or {})
         for k, v in kw.items():
             setattr(c, k, v)
@@ -401,7 +408,7 @@ def ret_cfg(cfg, order=None):
     out = cfg.ell == "out"
     of = {"side": "left" if side_of(cfg) == "right" else "right", "corner": cfg.counter_d if out else 0.0,
           "keep": 0.0 if out else CORNER_KEEP - END, "fixed": ret_len(cfg)}
-    c = cfg.copy(ell=None, ret_order=None, max_len=None, ret_of=of, fs_anchor=None,
+    c = cfg.copy(ell=None, ret_order=None, max_len=None, ret_of=of, fs_anchor=None, gaps=cfg.ret_gaps, ret_gaps=None,
                  floor_sink=cfg.floor_sink if cfg.floor_sink in ("auto", "under", "front") else "auto")
     c.order = legs_order(cfg)[1] if order is None else list(order)
     return c
@@ -441,6 +448,29 @@ def needed_length(cfg):
     return need, L
 
 
+def spare(cfg):
+    """Where the counter that no item needs is, on one run: (gaps, grow, rest). gaps: [inches] more than the usual gap
+    before each item and after the last, as moved by the inch; grow: the slot of the clear stretch that takes what is
+    left, or None when it is shared by the two ends; rest: what is left."""
+    seq = order_of(cfg)
+    need, L = needed_length(cfg)
+    c0, c1, k0, k1 = _ends(cfg)
+    extra = L - need - c0 - c1 - k0 - k1
+    grow = ([n for n, k in enumerate(seq) if k == "condiment"] or [n for n, k in enumerate(seq) if k == "space"] or
+            [None])[0]
+    g = cfg.gaps
+    try:
+        g = [max(0.0, float(v)) for v in g] if g is not None and len(g) == len(seq) + 1 else None
+    except (TypeError, ValueError):
+        g = None
+    if g is None:
+        g = [0.0] * (len(seq) + 1)
+    tot = sum(g)
+    if tot > extra + 1e-6:                 # the run got shorter since: what was moved keeps its share
+        g = [v * max(extra, 0.0) / tot for v in g]
+    return g, grow, max(extra - sum(g), 0.0)
+
+
 def _place_counter(st):
     cfg = st.cfg
     seq = order_of(cfg)
@@ -461,11 +491,9 @@ def _place_counter(st):
             st.wall = (c0, L - c1)
             st.wall_ext = (-1, 0) if cfg.ret_of["side"] == "left" else (0, -1)
             st.front = (0.0, L)
-    extra = L - need - c0 - c1 - k0 - k1   # to the condiment space, or a clear stretch, or the two ends
-    grow = ([n for n, k in enumerate(seq) if k == "condiment"] or [n for n, k in enumerate(seq) if k == "space"] or
-            [None])[0]
+    gaps, grow, extra = spare(cfg)         # what is left: to the condiment space, a clear stretch, or the two ends
     lead = (c0 + k0) if cfg.flow != "rl" else (c1 + k1)
-    x = lead + END + (extra / 2.0 if grow is None else 0.0)
+    x = lead + END + gaps[0] + (extra / 2.0 if grow is None else 0.0)
     clear = []
     for n, key in enumerate(seq):
         eq = C.EQUIP[key]
@@ -488,7 +516,7 @@ def _place_counter(st):
                 clear[-1] = (clear[-1][0], x + w)
             else:
                 clear.append((x, x + w))
-        x += w + GAP
+        x += w + GAP + gaps[n + 1]
     st.prep = max(clear, key=lambda c: c[1] - c[0]) if clear else (0.0, 0.0)
     if cfg.flow == "rl":
         for i in st.items:

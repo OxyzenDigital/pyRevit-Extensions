@@ -15,9 +15,9 @@ clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
 
 import System
-from System.Windows import FontWeights, TextWrapping, Thickness, VerticalAlignment
+from System.Windows import FontWeights, TextWrapping, Thickness, VerticalAlignment, Visibility
 from System.Windows.Controls import Button, ComboBox, ComboBoxItem, Dock, DockPanel, ListBoxItem, TextBlock, TextBox
-from System.Windows.Input import Key, Keyboard
+from System.Windows.Input import Key, Keyboard, ModifierKeys
 
 from Autodesk.Revit.DB import BuiltInParameter, FilteredElementCollector, Line, Wall
 from Autodesk.Revit.Exceptions import OperationCanceledException
@@ -76,6 +76,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         self._load()
         self._prepared()
         self.sel, self._undo, self._filling = None, [], False
+        self._fix = None                   # (Config changes, the move to make again) behind the button of a refused move
         self.view = PV.Preview(self.cvPlan, self._picked, self)
         self._build_form()
         self.btnLeft.Click += lambda s, e: self._move(-1)
@@ -83,6 +84,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         self.btnRemove.Click += lambda s, e: self._apply(AR.remove(self.cfg, self.sel))
         self.btnAuto.Click += lambda s, e: self._apply(AR.auto(self.cfg))
         self.btnUndo.Click += self._undo_clicked
+        self.btnFix.Click += self._fix_clicked
         self.cbKind.SelectionChanged += self._kind_changed
         self.PreviewKeyDown += self._key
         self.btnKcl.Click += self._kcl
@@ -255,13 +257,35 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         k, step = s.Tag
         self._apply(AR.add(self.cfg, k) if step > 0 else AR.remove(self.cfg, key=k))
 
-    def _apply(self, r):
-        """Takes the result of an arrange function: the new order, the selection, what to say."""
-        if r.text:
-            self.statusLabel.Text = r.text
-        if not r.ok:
+    def _offer(self, fix):
+        """The button that would let a refused move through: (its text, {Config attribute: value}, the move again)."""
+        self._fix = fix
+        self.btnFix.Visibility = Visibility.Visible if fix else Visibility.Collapsed
+        if fix:
+            self.btnFix.Content = fix[0]
+
+    def _fix_clicked(self, s, e):
+        if not self._fix:
             return
-        self._undo.append((self.cfg.order, self.cfg.ret_order, self.sel))
+        _text, change, again = self._fix
+        self._offer(None)
+        for k, v in change.items():
+            setattr(self.cfg, k, v)
+        self.form.load()
+        self.recompute()
+        self._apply(again(), again)
+
+    def _apply(self, r, again=None):
+        """Takes the result of an arrange function: the new order, the selection, what to say. again: makes the same
+        move once more, for the button that lifts what refused it."""
+        self._offer(None)
+        if r.text:
+            self.say(r.text, None if r.ok else S.WARN)
+        if not r.ok:
+            if r.fix and again is not None:
+                self._offer((r.fix[0], r.fix[1], again))
+            return
+        self._undo.append((self.cfg.order, self.cfg.ret_order, self.cfg.gaps, self.cfg.ret_gaps, self.sel))
         del self._undo[:-40]
         self.cfg, self.sel = r.cfg, r.sel
         self._fill_equip()
@@ -270,14 +294,19 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
     def _undo_clicked(self, s, e):
         if not self._undo:
             return
-        self.cfg.order, self.cfg.ret_order, self.sel = self._undo.pop()
-        self.statusLabel.Text = u"Undone."
+        self.cfg.order, self.cfg.ret_order, self.cfg.gaps, self.cfg.ret_gaps, self.sel = self._undo.pop()
+        self._offer(None)
+        self.say(u"Undone.")
         self._fill_equip()
         self.recompute()
 
     def _move(self, d):
-        if self.sel is not None:
-            self._apply(AR.move(self.cfg, self.sel, d))
+        if self.sel is None:
+            return
+        sel = self.sel
+        fn = AR.nudge if (Keyboard.Modifiers & ModifierKeys.Shift) == ModifierKeys.Shift else AR.move   # Shift: 1 in
+        again = lambda: fn(self.cfg, sel, d)
+        self._apply(again(), again)
 
     def _picked(self, inst):
         self.sel = inst.sel if inst is not None else None
@@ -314,7 +343,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
                                                   if o.get("rec") else u"" if o.get("conns") else u" (no connectors)")
                             if o else u"" if not can else u"A generated family. Find the real one on KCL, then pick it")
         if on:
-            self.statusLabel.Text = AR.describe(self.st, it)
+            self.say(AR.describe(self.st, it))
 
     # -- your own families --------------------------------------------------------------------------------------------
     def _kcl(self, s, e):

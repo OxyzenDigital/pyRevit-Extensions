@@ -323,7 +323,8 @@ check(not [c for c in R.check(L.plan(L.Config())) if c.group == u"Corner" or c.t
 
 # arranging round the corner
 for at, flow in itertools.product(("start", "end"), ("lr", "rl")):
-    cfg = L.Config(ell="in", ell_at=at, flow=flow, ell_len=96.0)
+    cfg = L.Config(ell="in", ell_at=at, flow=flow, ell_len=120.0, order=["cup_tubes", "btc", "iced"],
+                   ret_order=["condiment", "lid_rack"])
     st = L.plan(cfg)
     left, rightleg = st.phys
     it = max(left.row, key=lambda i: i.x)              # the last on the left run goes right, round the corner
@@ -421,6 +422,73 @@ fsr = [c for c in ret if "floor_sink" in c.keys]
 check(fsr and R.items_of(st, fsr[0]) == [st.ret.fs], "the return's floor sink check is about the return's floor sink")
 tags = [R.tag(i) for g in st.legs for i in g.items if i.slot is not None and i.eq.mount == C.COUNTER]
 check(len(tags) == len(set(tags)), "every machine has its own tag across both runs")
+
+# ---------------------------------------------------------------------------------------------------------------------
+# A move that breaks a rule is refused, with the reason; Shift moves by the inch
+# ---------------------------------------------------------------------------------------------------------------------
+full = L.Config(ell="in", ell_len=108.0, order=["cup_tubes", "btc", "capp"], ret_order=["iced", "condiment", "lid_rack"])
+st = L.plan(full)
+it = max(st.row, key=lambda i: i.x)                    # the last on the main run, next to the corner
+r = AR.move(full, it.sel, 1)
+check(not r.ok and r.cfg is full and "return" in r.text and r.fix and r.fix[1]["ell_len"] > 108.0 and not fails(st),
+      "a machine the return has no room for stays on the main run, and the status says how long the return has to be")
+longer = full.copy(**r.fix[1])
+r2 = AR.move(longer, it.sel, 1)
+check(r2.ok and not fails(L.plan(r2.cfg)), "with the return that much longer it goes round the corner")
+walled = L.Config(max_len=L.plan(L.Config()).L, ell="in", ell_len=120.0, order=L.default_order(L.Config())[:-1],
+                  ret_order=["microwave"])
+stw = L.plan(walled)
+r = AR.move(walled, (1, 0), 1 if stw.phys[0] is stw.ret else -1)
+check(not r.ok and "wall has" in r.text, "a move that makes the counter longer than the wall is refused")
+
+plain = L.Config()
+st = L.plan(plain)
+cond = st.of("condiment")[0]
+row = st.row
+before = row[cond.slot - 1]                            # stands left of the clear stretch
+r = AR.nudge(plain, before.sel, 1)
+st1 = L.plan(r.cfg)
+moved = dict((i.sel, i.x) for i in st1.row)
+check(r.ok and abs(moved[before.sel] - before.x - 1.0) < EPS and st1.L == st.L and
+      all(abs(moved[i.sel] - i.x) < EPS for i in row if i.sel not in (before.sel, cond.sel)) and
+      not geometry(st1, "nudge"), "Shift moves an item 1 in into the clear stretch, and nothing else moves")
+r0 = AR.nudge(r.cfg, row[0].sel, -1)
+check(not r0.ok and "end of the counter" in r0.text, "an item at the end of the counter does not move off it")
+r1 = AR.nudge(plain, row[1].sel, -1)
+check(not r1.ok and "least between" in r1.text, "an item 2 in from its neighbour does not move into it")
+far = AR.nudge(plain, row[0].sel, 1)                   # the first: everything up to the clear stretch moves with it
+stf = L.plan(far.cfg)
+check(far.ok and all(abs(stf.row[k].x - row[k].x - 1.0) < EPS for k in range(cond.slot)) and
+      all(abs(stf.row[k].x - row[k].x) < EPS for k in range(cond.slot + 1, len(row))),
+      "with no room next to it, what stands between it and the clear stretch moves with it")
+back = AR.nudge(far.cfg, row[0].sel, -1)
+check(back.ok and abs(L.plan(back.cfg).row[0].x - row[0].x) < EPS and
+      [round(i.x, 3) for i in L.plan(back.cfg).row][1:cond.slot] == [round(i.x + 1.0, 3) for i in row][1:cond.slot],
+      "moved back, only it goes back: the others keep their place")
+c = plain
+for _n in range(200):
+    rr = AR.nudge(c, before.sel, 1)
+    if not rr.ok:
+        break
+    c = rr.cfg
+stc = L.plan(c)
+check(not rr.ok and not geometry(stc, "nudged to the stop") and stc.L == st.L and
+      stc.of("condiment")[0].s1 - stc.of("condiment")[0].s0 >= L._width(c, "condiment") - EPS,
+      "moved by the inch until it stops: the counter stays as long and the clear stretch keeps its least width")
+sw = AR.move(r.cfg, before.sel, -1)
+tk = AR.remove(r.cfg, before.sel)
+ad = AR.add(r.cfg, "btc")
+check(all(x.ok and not geometry(L.plan(x.cfg), "after a nudge") for x in (sw, tk, ad)) and
+      len(tk.cfg.gaps or [0] * len(tk.cfg.order) + [0]) == len(tk.cfg.order) + 1 and
+      len(ad.cfg.gaps) == len(ad.cfg.order) + 1, "changing places, taking out and adding keep what was moved by the inch")
+ell = L.Config(ell="in", ell_len=120.0, order=["cup_tubes", "btc", "iced"], ret_order=["condiment", "lid_rack", "trash"])
+ste = L.plan(ell)
+lid = ste.ret.of("lid_rack")[0]
+rn = AR.nudge(ell, lid.sel, -1 if lid.x > ste.ret.of("condiment")[0].x else 1)
+stn = L.plan(rn.cfg)
+check(rn.ok and rn.cfg.ret_gaps and not rn.cfg.gaps and abs(abs(stn.ret.of("lid_rack")[0].x - lid.x) - 1.0) < EPS and
+      [i.x for i in stn.row] == [i.x for i in ste.row], "on the return too, and the main run stays as it was")
+check(AR.auto(rn.cfg).ok and AR.auto(rn.cfg).cfg.ret_gaps is None, "Arrange for me puts back what was moved by the inch")
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII
