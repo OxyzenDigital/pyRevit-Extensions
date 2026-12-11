@@ -75,14 +75,15 @@ ARROWS = {Key.Left: ("u", -1), Key.Right: ("u", 1), Key.Up: ("v", 1), Key.Down: 
 
 
 class PlanCanvas(object):
-    def __init__(self, canvas, on_click=None, on_move=None, can_move=None, win=None, on_mark=None):
+    def __init__(self, canvas, on_click=None, on_move=None, can_move=None, win=None, on_mark=None, on_delete=None):
         """on_move(d, inch): an arrow beside the selected item (can_move(inst)) or an arrow key; d = -1 / +1 along its wall,
         inch: Shift held, 1\" instead of changing places. win: the window, for the review markers (odishared.ui.review)
-        at the items of failing and doubtful checks; on_mark(inst, check): one was clicked (else on_click(inst))."""
+        at the items of failing and doubtful checks; on_mark(inst, check): one was clicked (else on_click(inst)).
+        Keys, with the plan in focus: Delete takes the selected item out (on_delete()), Esc clears the selection."""
         self.cv = canvas
         self.on_click = on_click
         self.on_move, self.can_move = on_move, can_move
-        self.win, self.on_mark = win, on_mark
+        self.win, self.on_mark, self.on_delete = win, on_mark, on_delete
         self.marks = True                             # the review markers, when there is a window to theme them
         if on_move is not None:
             canvas.Focusable = True
@@ -133,6 +134,14 @@ class PlanCanvas(object):
         return self.on_move is not None and self.selected is not None and self.can_move(self.selected)
 
     def _key(self, s, e):
+        if e.Key == Key.Escape and self.selected is not None and self.on_click is not None:
+            e.Handled = True
+            self.on_click(None)
+            return
+        if e.Key == Key.Delete and self.selected is not None and self.on_delete is not None:
+            e.Handled = True
+            self.on_delete()
+            return
         a = ARROWS.get(e.Key)
         if a is None or not self._movable():
             return

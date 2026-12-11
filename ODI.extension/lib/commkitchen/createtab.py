@@ -98,7 +98,7 @@ class CreateTab(object):
         self._grow = None
 
         self.plan = PV.PlanCanvas(app.cvPlan, self._plan_clicked, self._move, lambda i: AR.movable(i.key), win=app,
-                                  on_mark=self._mark_clicked)
+                                  on_mark=self._mark_clicked, on_delete=self._delete_key)
         app.btnMoveLo.Click += lambda s, e: self._move(-1, False)
         app.btnMoveHi.Click += lambda s, e: self._move(1, False)
         app.btnInchLo.Click += lambda s, e: self._move(-1, True)
@@ -868,7 +868,7 @@ class CreateTab(object):
             self._chip(p, t, tip, key == (self.cfg.shape, self.cfg.hood_pos) and not AR.active(self.cfg),
                        self._alt_clicked, (key, c))
         self.app.say(u"Click an item, then its arrows (or the arrow keys) to change places; Shift moves 1\". "
-                     u"Wheel zooms, right-drag pans.")
+                     u"Delete takes it out, Esc lets it go. Wheel zooms, right-drag pans.")
 
     def _take(self, c):
         """Use a Config the engine made (a layout chip, a fix, a preset)."""
@@ -951,6 +951,13 @@ class CreateTab(object):
         self.show_selected()
         if inst is not None:
             self.w.tabSel.IsSelected = True
+
+    def _delete_key(self):
+        """Delete on the plan: Take out, where the selection panel offers it."""
+        if self.w.pnlSelBtn.Visibility == Visibility.Visible and self.w.btnSelLess.IsEnabled:
+            self._sel_count(-1)
+        else:
+            self.app.say(u"The rules place this item, so it cannot be taken out here.", SV.WARN)
 
     def _check_clicked(self, c):
         """A check's line in the Checks list: its first item is selected in the plan (nothing is placed yet)."""
