@@ -1,0 +1,115 @@
+# ADA Restroom: design basis
+
+What the ADA Restroom tool (Modeling > Restrooms) builds and checks, and why. Every value below is in
+`lib/adarestroom/catalog.py`, with the code section beside it; the checks are in `rules.py`, `layout.py` and
+`dwvmath.py`. Each rule is marked:
+
+- **Code**: the 2010 ADA Standards (ADA), the International Plumbing, Building or Mechanical Code (IPC, IBC, IMC) or
+  NFPA 72. Check the edition and the amendments your jurisdiction adopted.
+- **ODI**: a choice of this tool where the codes say nothing, kept so the rooms come out the same each time.
+
+Verify every value against the adopted local code and the manufacturers' cut sheets before issuing drawings.
+
+## 1. What it makes
+
+A single-user toilet room: one water closet, one lavatory, a urinal in a men's room, grab bars, the accessories
+and the door, laid out to pass every check below in the smallest room it can, or in a room you already have.
+Several can go side by side in a row, sharing their side walls and one drain main.
+
+In the model, as you choose (Create tab, In the model):
+
+- the fixtures and accessories (ODI families from `Restrooms.pulldown/_Resources`, or your own made the standard
+  with **Prepare Family**);
+- base walls and the door (a fresh model), or nothing of the kind when it is placed in an existing Room;
+- finish walls, floor finish and ceiling;
+- the clearances as `ODI - Clearance Zone` (the family the kitchen tools use): WC clear floor space, lavatory clear
+  floor space, the 60" turning circle;
+- reference planes, a Room per restroom;
+- the supply rough-in (cold and hot water stubs at each fixture) and the DWV network (section 5);
+- lights, switch, sensors, exhaust fan, supply grille, strobe and emergency light as chosen (section 6).
+
+Everything carries `ODI Unit ID` and `ODI Unit`, so **Select Unit** finds the whole restroom.
+
+## 2. The window
+
+One window, two tabs, under `docs/UI_STANDARD.md`:
+
+- **Create** lays out a new restroom or edits a placed one. The settings column is in the order you decide:
+  Restroom, Size, Door and corridor, Fixtures, Accessories, Walls and finishes, Plumbing, Power and light, Placement
+  in the model, In the model. The **placement steps** row sets door, WC, lavatory and urinal one by one; **Arrange for
+  me** sets them all back to Auto and finds the smallest room that passes. Click an item in the plan to move it or
+  choose its family.
+- **Check** reads a placed restroom (or any toilet room with fixtures in it) back from the model and checks it.
+  A line of the Checks list, or a marker on the plan, selects the item in Revit and zooms to it.
+
+Both tabs show one Checks list: what is to fix, then what to look at, then what is met.
+
+## 3. Placing
+
+- **In a Room**: select or pick the Room, then its corridor wall. The layout is made for the real size between the
+  walls, around the door that stands there. No base walls or Room are made; a door only when there is none. The room
+  must be a closed rectangle with its door, if any, in the corridor wall.
+- **Along a line**: no Room (Esc), or a row of several: pick a reference plane, wall or line along the corridor
+  wall and the side the restroom is on (Esc again: two points). **Reference plane** opens Revit's own tool first.
+- **Against a wall, with offsets**: pick the wall and a point near the end to measure from.
+
+Place shows the failing checks and asks "Place anyway?" before it builds a layout that fails.
+
+## 4. The checks
+
+| Topic | Rule | Source |
+|---|---|---|
+| Turning space | 60" circle, may run under the lavatory only where knee and toe space allow | ADA 304.3, 306 |
+| Door | 32" clear opening; the leaf the layout plans is the one placed | ADA 404.2.3 |
+| Door, corridor side | 48" push side (in-swing), 60" pull side (out-swing) clear in the corridor | ADA 404.2.4 |
+| Door, out-swing | open leaf may take 7" of the corridor's required width at most | IBC 1005.7.1 |
+| Door, where | opens onto the corridor; in a row, never in a shared side wall | IBC 1020 |
+| WC | centreline 16"-18" from the side wall; clearance 60" wide x 56" deep | ADA 604.2, 604.3 |
+| WC seat | 17"-19" high | ADA 604.4 |
+| Grab bars | side 42" long, from 12" max to 54" min off the rear wall; rear 36", 12" / 24" past the CL | ADA 604.5 |
+| Grab bar space | 1 1/2" to the wall, 1 1/2" below, 12" above clear of other objects | ADA 609.3 |
+| Flush control | open side, 44" max | ADA 604.6 |
+| Toilet paper | dispenser position in front of the WC | ADA 604.7 |
+| Lavatory | rim 34" max, 27" knee clearance, clear floor space 17" under it | ADA 606.3, 306 |
+| Urinal | rim 17" max, 13 1/2" deep | ADA 605.2 |
+| Mirror | reflecting surface bottom 40" max over the lavatory, 35" elsewhere | ADA 603.3 |
+| Reach | operable parts 15"-48"; 44" over a 20"-25" deep obstruction | ADA 308.2 |
+| Protruding objects | 4" max between 27" and 80" AFF | ADA 307.2 |
+| Fixture spacing | 15" CL to side wall, 30" CL to CL | IPC 405.3.1 |
+| Signage | 18"x18" clear floor space at the sign, beyond the door swing | ADA 703.4.2 |
+| Emergency light | required over 300 sf | IBC 1008.3.3 |
+| Mirror privacy | the mirror does not face the door opening (12" past the jambs) | ODI, on by default |
+| Baby station | wall above it clear to 80"; hand dryer never above, 18" to the side | ODI |
+| Light switch | 6" from the latch edge, within 18" of it | ODI |
+
+## 5. Plumbing
+
+- **Supply**: static pressure, rise and losses give the pressure at the fixtures; WSFU sizes the branches
+  (`plumbing.py`). The rough-in is cold and hot water stubs at each fixture, CW right of the centreline.
+- **DWV network** (on by default): drain main under the row with wyes, risers, vents and cleanouts, connected
+  (`dwvmath.py`, `dwv.py`):
+  - slope 1/4" per ft up to 2 1/2", 1/8" per ft from 3" (IPC 704.1);
+  - a wye and a 1/8 bend where drains turn horizontal; a sanitary tee only drain to vent (IPC 706.3);
+  - trap arm lengths and vent sizes (IPC 906, 909); cleanouts (IPC 708.1); vent run to the VTR as set.
+- The **waste-water compass** says which way the waste leaves the row; past the end of the row the main bends toward
+  it at 22.5°, 45° or 90°.
+- A floor drain, if chosen, goes where nobody walks, with a trap primer line from the lavatory's cold water.
+
+## 6. Power, light and air
+
+Light fixture, occupancy sensor (switch or ceiling), GFCI by the lavatory, exhaust fan with a supply grille at
+80 % of the exhaust so the room stays negative (IMC 403.2.1), strobe with its lens at 80"-96" AFF (NFPA 72 18.5.5),
+emergency light over the door. The power devices carry electrical connectors; circuits are left to the engineer.
+
+## 7. Limits
+
+- Single-user rooms only: multi-stall rooms (60" x 59" accessible stall, ambulatory stalls) are not made.
+- Cold and hot water are stubs at each fixture, not a connected network; DWV is connected.
+- A restroom inside a group can be checked but not updated; ungroup it first.
+
+## 8. Files and tests
+
+- `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
+  `dwvmath.py` (pure Python); `builder.py`, `dwv.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`,
+  `settings.py`, `planview.py` (window); `prepare.py` (Prepare Family).
+- Tests: `python dev_tools/verify_adarestroom.py`, `verify_clearance.py`, `verify_flow.py`.

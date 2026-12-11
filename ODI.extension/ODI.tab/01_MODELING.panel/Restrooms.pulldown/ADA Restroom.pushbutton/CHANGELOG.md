@@ -39,6 +39,11 @@
   Prepare and Use the ODI family again say how it went in the window's status line, with the details where the
   notes were, and Cancel becomes Close. Prepare is the last button.
 
+### Documentation
+- **`docs/ADARestroom/01_Design.md`**: what the tool makes, every check with its code section, placing, plumbing,
+  and the limits as they stand now. Two of the 1.0.0 known limits no longer hold: out-swing doors are checked on the
+  corridor side (ADA 404.2.4 pull side, IBC 1005.7.1), and the 3-point pick was replaced in 1.4.0.
+
 ## 1.4.0 — 2026-12-07
 
 ### Added
