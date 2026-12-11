@@ -76,6 +76,12 @@ SECTION_EXPANDER = {"box": "expBox", "doors": "expDoors", "shelving": "expShelvi
 DOOR_CHIPS = (3, 5, 8, 11, 15)
 DEPTH_CHIPS = (8.0, 10.0, 12.0)
 PRODUCT_CHIPS = ("general", "beverage", "dairy", "produce", "meat")
+LEGEND_REAL = (u"The cooler as it stands in the model: equipment, shelving, lights and pipes where they are now. Click "
+               u"an item for its properties. Change a setting to preview it.")
+LEGEND_PREVIEW = (u"Preview of the change, not in the model yet: click Update. Dashed blue: proposed unit cooler and its "
+                  u"air throw.")
+REAL_SECTION = {"evap": "refrigeration", "cu": "refrigeration", "shelf": "shelving", "light": "lighting",
+                "entry": "doors", "aisle": "box"}
 LEGEND = {False: u"Plan, seen from the sales floor. Click an item for its properties. Dashed blue: proposed unit cooler "
                  u"and its air throw.",
           True: u"The cooler as it stands in the model. Click an item to select it in Revit. Dashed purple: condensing "
@@ -185,6 +191,8 @@ class CoolerWindow(forms.WPFWindow):
         self.checking = False         # Check mode
         self.check_ids = None         # ids that find the cooler being checked
         self.reading = None           # reader.Reading
+        self.real = None              # reader.Reading of the cooler being edited: the Design tab draws it as it stands
+        self._real_pending = False
         self.check_key = None
         self._pending = self._closing = False
         self.room = None              # roomread.Read of the room the cooler goes in
@@ -230,6 +238,8 @@ class CoolerWindow(forms.WPFWindow):
         self.chkLive.Visibility = self.btnNew.Visibility
         self.recompute()
         self._pushed = (self._live_key(), self._size_key()) if edit_ids else None
+        if edit_ids and self.real is not None:
+            self.render()                           # as it stands in the model, now that the settings are known as its
 
     def _vm_changed(self, sender, args):
         self.timer.Stop()
@@ -733,7 +743,9 @@ class CoolerWindow(forms.WPFWindow):
             self.render_check()
             return
         vm, p, s = self.vm, self.plan, self.sel
-        self.planview.set_plan(p, self.sel_key)
+        shown = self._shown_plan()
+        self.planview.set_plan(shown, self.sel_key)
+        self.txtLegend.Text = LEGEND[False] if not self.edit_ids else (LEGEND_REAL if shown is not p else LEGEND_PREVIEW)
         self._render_chips()
         editing = bool(self.edit_ids)
         self.btnPlace.Content = u"Update" if editing else u"Place…"
@@ -912,8 +924,48 @@ class CoolerWindow(forms.WPFWindow):
         else:
             self.pnlFix.Visibility = Visibility.Collapsed
 
+    def _shown_plan(self):
+        """The plan the Design tab draws: a placed cooler as it stands in the model while the window's settings are
+        the model's; the designed layout for a new cooler, and as the preview of a change not yet in the model."""
+        p, r = self.plan, self.real
+        if p is None or not p.ok or r is None or not self.edit_ids or self._pushed is None:
+            return p
+        try:
+            real = r.built.plan
+            if not real.ok or self._live_key() != self._pushed[0]:
+                return p
+            real.room = p.room
+            return real
+        except Exception:
+            return p
+
+    def read_real(self, ids=None):
+        """Read the cooler being edited as it stands (call in Revit API context)."""
+        self._real_pending = False
+        self.real = None
+        try:
+            ids = [i for i in (ids or self.edit_ids or ()) if B.doc.GetElement(i) is not None]
+            ctx = B.detect_existing_cooler_selection(ids) if ids else None
+            if ctx is not None:
+                self.real = RD.read(ctx, False)
+        except Exception:
+            self.real = None
+
+    def request_real(self):
+        """One new reading of the edited cooler when Revit is idle."""
+        if self._closing or self._real_pending or self.checking or not self.edit_ids:
+            return
+        self._real_pending = True
+
+        def go():
+            B.bind(self.resources_dir)
+            self.read_real()
+            self.dispatch(self.render)
+        if not events.execute_in_revit_context(go):
+            self._real_pending = False
+
     def _render_selection(self):
-        p = self.plan
+        p = self._shown_plan() or self.plan
         it = p.item(self.sel_key) if (p is not None and self.sel_key) else None
         if it is None:
             self.txtSelName.Text = u"Walk-In Cooler"
@@ -923,9 +975,11 @@ class CoolerWindow(forms.WPFWindow):
         self.txtSelName.Text = it.label
         kinds = {"wall": u"Insulated panel", "door": u"Glass display door", "mullions": u"Door bank",
                  "entry": u"Walk-in entry door", "shelf": u"Shelving", "light": u"Light fixture",
-                 "evap": u"Unit cooler (proposed)", "aisle": u"Aisle"}
+                 "evap": u"Unit cooler (proposed)", "aisle": u"Aisle", "cu": u"Condensing unit"}
         txt = kinds.get(it.kind, u"")
-        if it.kind == "evap" and self.sel is not None and self.sel.evaporator is not None:
+        if it.extra.get("built"):
+            txt = {"evap": u"Unit cooler", "cu": u"Condensing unit on the roof"}.get(it.kind, txt) + u" · in the model"
+        elif it.kind == "evap" and self.sel is not None and self.sel.evaporator is not None:
             e = self.sel.evaporator
             txt = u"Unit cooler (proposed): {0:,.0f} Btu/h at 10 °F TD, {1} fan(s), throw {2:.0f} ft, {3}\" × " \
                   u"{4}\" × {5}\" (typ.)".format(e.btuh_10td, e.fans, float(e.throw_ft), e.w_in, e.d_in, e.h_in)
@@ -1057,10 +1111,11 @@ class CoolerWindow(forms.WPFWindow):
             return
         self.sel_key = key
         self._render_selection()
-        it = self.plan.item(key) if (self.plan is not None and key) else None
+        shown = self._shown_plan() or self.plan
+        it = shown.item(key) if (shown is not None and key) else None
         if it is None:
             return
-        name = SECTION_EXPANDER.get(it.section)
+        name = SECTION_EXPANDER.get(it.section) or SECTION_EXPANDER.get(REAL_SECTION.get(it.kind))
         exp = getattr(self, name, None) if name else None
         if exp is not None:
             exp.IsExpanded = True
@@ -1178,6 +1233,16 @@ class CoolerWindow(forms.WPFWindow):
                         doc, list(args.GetAddedElementIds()) + list(args.GetModifiedElementIds()),
                         args.GetDeletedElementIds()):
                     self.request_room()
+            except Exception:
+                pass
+        if not (self._closing or self.checking or self._busy or self._real_pending) and self.real is not None \
+                and self.edit_ids:
+            try:                                # the edited cooler was changed in Revit: draw it as it stands now
+                doc = args.GetDocument()
+                if doc.Equals(B.doc) and self.real.touched(
+                        doc, list(args.GetAddedElementIds()) + list(args.GetModifiedElementIds()),
+                        args.GetDeletedElementIds()):
+                    self.request_real()
             except Exception:
                 pass
         if self._closing or not self.checking or self._pending or self.reading is None:
@@ -1345,6 +1410,9 @@ class CoolerWindow(forms.WPFWindow):
                     note = u"The cooler's back is on the longest wall; pick another one below."
             except ValueError as ex:
                 note = u"{0}".format(ex)
+        self.real = None
+        if edit_ids:
+            self.read_real(edit_ids)
         self.dispatch(lambda: self.set_vm(vm, edit_ids, name, room, note))
 
     def _offer_share(self, doc):
@@ -1442,6 +1510,7 @@ class CoolerWindow(forms.WPFWindow):
                     return
                 result, summary = out
                 ids, drawn = self._after_build(vm, result)
+                self.read_real(ids)
                 if drawn:
                     summary += u"\n" + u"\n".join(drawn)
                 if ids and not live:

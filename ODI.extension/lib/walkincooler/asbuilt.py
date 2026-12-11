@@ -263,18 +263,25 @@ def zone_specs(found, p, vm=None):
     return out
 
 
-def drain_drop(vm, d, w):
-    """Where wing w's drain comes down; an L's is at the end of the wing unless the entry door is there."""
+def drain_drop(vm, d, w, wings=()):
+    """Where wing w's drain comes down; an L's is at the end of the wing unless the entry door is there.
+    wings: all wings of the box, to tell a floor sink behind this wing from one inside the other wing."""
     other = {"Left": "Right", "Right": "Left"}
     sink = getattr(vm, "sink", None)            # (u, v, name) of the floor sink, read from the model
-    if vm.SelectedDrainDrop.key == "sink" and sink and w.corner is None:
-        u, v = sink[0], sink[1]
-        in_box = w.t < u < w.length - w.t and w.t < v < w.depth - w.t
-        behind = v > w.depth
-        drop = RF.Drop("Left" if u < 0.5 * w.length else "Right", in_box if (in_box or behind) else not d.bt.frozen)
-        if in_box or behind:                    # no panel between the drop and the sink
-            drop.sink = (u, v)
-        return drop
+    if vm.SelectedDrainDrop.key == "sink" and sink:
+        a, b = w.to_ab(sink[0], sink[1])
+        in_box = w.t < a < w.length - w.t and w.t < b < w.depth - w.t
+        behind = b > w.depth
+        for o in wings:                         # behind this wing's back wall, yet inside the other wing
+            if o is not w and behind:
+                oa, ob = o.to_ab(sink[0], sink[1])
+                behind = not (0.0 <= oa <= o.length and 0.0 <= ob <= o.depth)
+        if in_box or behind or w.corner is None:
+            drop = RF.Drop("Left" if a < 0.5 * w.length else "Right",
+                           in_box if (in_box or behind) else not d.bt.frozen)
+            if in_box or behind:                # no panel between the drop and the sink
+                drop.sink = (a, b)
+            return drop
     away_from = w.entry if w.corner is None else (w.entry or other[w.far])
     return RF.drop_for(vm.SelectedDrainDrop.key, d.bt.frozen, away_from)
 
@@ -284,19 +291,17 @@ def _drain_findings(vm, d, w, drop):
     out = []
     if vm.SelectedDrainDrop.key == "sink":
         sink = getattr(vm, "sink", None)
-        if w.corner is not None:
-            out.append(R.Finding("drain_sink", R.WARN, u"An L-shaped box does not run its drain to a floor sink",
-                                 u"Choose the end for each wing, and connect the open end by hand.", "indirect_waste"))
-        elif not sink:
+        if not sink:
             out.append(R.Finding("drain_sink", R.WARN, u"No floor sink found for the drain",
                                  u"Pick the floor sink in the window, or choose an end of the back wall.", "indirect_waste"))
         elif drop.tail:
-            out.append(R.Finding("drain_sink", R.INFO, u"The drain runs {0:.1f} ft to {1}".format(drop.tail, sink[2]),
+            out.append(R.Finding("drain_sink", R.INFO, u"The drain{2} runs {0:.1f} ft to {1}".format(
+                drop.tail, sink[2], u" of wing {0}".format(w.i + 1) if w.corner is not None else u""),
                                  u"Its open end stops 2\" above the floor over the sink: an air gap, no direct "
                                  u"connection.", "indirect_waste"))
         else:
-            out.append(R.Finding("drain_sink", R.WARN, u"The drain stops at the {0} end: {1} is not reached".format(
-                drop.side.lower(), sink[2]),
+            out.append(R.Finding("drain_sink", R.WARN, u"The drain stops at the {0} end{2}: {1} is not reached".format(
+                drop.side.lower(), sink[2], wing_name(w)),
                 u"The sink is across a panel, or further than {0:.0f} ft of pipe at 1/4\" per ft. Run the open end to "
                 u"it by hand, or pick a nearer sink.".format(RF.TAIL_MAX), "indirect_waste"))
     if w.corner is None and drop.side in (getattr(vm, "beside", None) or {}):
@@ -413,7 +418,7 @@ def evaluate(vm, found, site, blocked=None):
         z.status = u", ".join(names) if names else u"Clear"
         if names:
             b.findings.append(R.Finding("zone_" + z.key, R.WARN, u"{0}: {1} in it".format(z.name, z.status), u"", z.code))
-    drops = [drain_drop(vm, d, w) for w in p.wings]
+    drops = [drain_drop(vm, d, w, p.wings) for w in p.wings]
     b.nets, notes = line_nets(found, p, d, drops, getattr(site, "cu_ports", None))
     p.pipes = [(n.system, n.pts[i][:2], n.pts[j][:2]) for n in b.nets for i, j, _s in n.edges
                if n.pts[i][:2] != n.pts[j][:2]]
