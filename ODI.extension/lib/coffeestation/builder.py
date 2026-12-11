@@ -148,6 +148,93 @@ def return_line(st, origin, U, V, level):
     return XYZ(p.X, p.Y, 0.0), rf.X
 
 
+def frames(st, origin, U, V, level):
+    """[(run, its Frame)]: the main run, and the return of an L."""
+    cfg = st.cfg
+    fr = Frame(origin, U, V, level, st.L)
+    off = C.FINISH_T[cfg.finish] if cfg.backing == "wall" else 0.0
+    if off:
+        fr = fr.moved(off)
+    runs = [(st, fr)]
+    if st.ret is not None:                 # the return of an L: its finished face is off the wall that meets this one
+        toward = 1.0 if (cfg.ell == "in") == (cfg.ell_at == "start") else -1.0
+        roff = C.FINISH_T[cfg.finish] if st.ret.cfg.backing == "wall" else 0.0
+        runs.append((st.ret, fr.leg(st.ret.leg, toward * roff)))
+    return runs
+
+
+SEE_LOW, SEE_HIGH = 2.0, 80.0          # inches above the floor: what stands in a customer's way
+NOT_IN_THE_WAY = ("OST_Floors", "OST_Ceilings", "OST_Roofs", "OST_Rooms", "OST_Areas", "OST_Lines", "OST_Levels",
+                  "OST_Grids", "OST_Cameras", "OST_Topography", "OST_MEPSpaces", "OST_RvtLinks", "OST_Mass",
+                  "OST_LightingFixtures", "OST_VolumeOfInterest", "OST_SectionBox", "OST_CLines", "OST_ShaftOpening",
+                  "OST_Site", "OST_Views", "OST_Viewers", "OST_Elev", "OST_IOSModelGroups", "OST_RoomSeparationLines")
+
+
+def around(doc, s, st):
+    """What stands in front of a placed station in the model: {run: [{"name", "kind", "poly", "id"}]} for
+    record.room_checks. s: one of stations(); st: its design, planned. Walls by their footprint, doors by the square
+    their leaf can sweep on either side, everything else by its box, between 2 in and 80 in above the floor. Reads
+    only."""
+    from Autodesk.Revit.DB import BoundingBoxIntersectsFilter, CategoryType, Outline
+    rec = s["rec"]
+    level = doc.GetElement(eid(rec["level"]))
+    if level is None:
+        return None
+    own = set(s["ids"])
+    z0, z1 = level.Elevation + SEE_LOW * IN, level.Elevation + SEE_HIGH * IN
+    out = {}
+    for n, (g, f) in enumerate(frames(st, XYZ(*rec["origin"]), XYZ(*rec["U"]), XYZ(*rec["V"]), level)):
+        def to(p, f=f):
+            d = p - f.o
+            return (round((d.X * f.X.X + d.Y * f.X.Y) / IN, 2), round((d.X * f.V.X + d.Y * f.V.Y) / IN, 2))
+        cs = [f.pt(x, y) for x in (g.front[0], g.front[1]) for y in (g.D, g.D + REC.PROBE)]
+        box = Outline(XYZ(min(p.X for p in cs), min(p.Y for p in cs), z0), XYZ(max(p.X for p in cs), max(p.Y for p in cs), z1))
+        seen = []
+        for e in FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(BoundingBoxIntersectsFilter(box)):
+            cat = e.Category
+            if cat is None or eid_val(e.Id) in own or e.ViewSpecific:
+                continue
+            try:
+                if cat.CategoryType != CategoryType.Model or str(cat.BuiltInCategory) in NOT_IN_THE_WAY:
+                    continue
+            except Exception:
+                continue
+            if CL.is_zone(e):
+                continue
+            bb = e.get_BoundingBox(None)
+            if bb is None or bb.Max.Z < z0 or bb.Min.Z > z1:
+                continue
+            kind, poly = "object", None
+            name = u"{0} ({1})".format(cat.Name, MK.name_of(e)) if MK.name_of(e) else cat.Name
+            c = getattr(e.Location, "Curve", None)
+            if isinstance(e, Wall) and isinstance(c, Line):
+                a, b = c.GetEndPoint(0), c.GetEndPoint(1)
+                d = (b - a).Normalize()
+                nrm = XYZ(-d.Y, d.X, 0.0) * (e.Width / 2.0)
+                poly, kind = [to(a + nrm), to(b + nrm), to(b - nrm), to(a - nrm)], "wall"
+                name = u"the wall ({0})".format(MK.name_of(e))
+            elif str(cat.BuiltInCategory) == "OST_Doors" and getattr(e, "Host", None) is not None and \
+                    getattr(e.Location, "Point", None) is not None:
+                hc = getattr(e.Host.Location, "Curve", None)
+                w = 0.0
+                for el in (e, getattr(e, "Symbol", None)):
+                    p = el.get_Parameter(BuiltInParameter.DOOR_WIDTH) if el is not None else None
+                    if p is not None and p.HasValue and p.AsDouble() > w:
+                        w = p.AsDouble()
+                if isinstance(hc, Line) and w > 0.0:
+                    d = (hc.GetEndPoint(1) - hc.GetEndPoint(0)).Normalize()
+                    nrm, o = XYZ(-d.Y, d.X, 0.0) * (w + getattr(e.Host, "Width", 0.0) / 2.0), e.Location.Point
+                    h = d * (w / 2.0)
+                    poly, kind = [to(o - h + nrm), to(o + h + nrm), to(o + h - nrm), to(o - h - nrm)], "door"
+                    name = u"the swing of a door ({0})".format(MK.name_of(e))
+            if poly is None:
+                a, b = bb.Min, bb.Max
+                poly = [to(XYZ(a.X, a.Y, 0)), to(XYZ(b.X, a.Y, 0)), to(XYZ(b.X, b.Y, 0)), to(XYZ(a.X, b.Y, 0))]
+            seen.append({"name": name, "kind": kind, "poly": [list(p) for p in poly], "id": eid_val(e.Id)})
+        out[n] = sorted(seen, key=lambda o: o["id"])
+    return out
+
+
 def default_wall(doc):
     types = [t for t in FilteredElementCollector(doc).OfClass(WallType) if t.Kind == WallKind.Basic]
 
@@ -705,9 +792,10 @@ def store_record(doc, rec):
     return ds
 
 
-def stations(doc):
-    """The coffee stations placed in the model that can be opened again: [{"uid", "name", "rec", "ids", "now"}].
-    ids: every element of the unit; now: {element id: (x, y, z) or None} of the items the record names. Reads only."""
+def stations(doc, room=False):
+    """The coffee stations placed in the model that can be opened again: [{"uid", "name", "rec", "ids", "now",
+    "seen"}]. ids: every element of the unit; now: {element id: (x, y, z) or None} of the items the record names;
+    seen: with room, what stands in front of it (around()). Reads only."""
     recs = dict((d.get("unit"), d) for _e, d in _records(doc))
     out = []
     if not recs:
@@ -720,7 +808,13 @@ def stations(doc):
         for v in REC.ids(d).values():
             e = doc.GetElement(eid(v))
             now[v] = where(e) if e is not None else None
-        out.append({"uid": u.uid, "name": u.name, "rec": d, "ids": [eid_val(i) for i in u.ids()], "now": now})
+        s = {"uid": u.uid, "name": u.name, "rec": d, "ids": [eid_val(i) for i in u.ids()], "now": now, "seen": None}
+        if room:                           # and the room around it, for Check
+            try:
+                s["seen"] = around(doc, s, L.plan(REC.config(d)))
+            except Exception:
+                s["seen"] = None
+        out.append(s)
     return out
 
 
@@ -773,15 +867,7 @@ def build(doc, st, origin, U, V, level, opts, fams, uid=None, name=None):
     res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "pipes": None, "circuits": None, "zones": 0,
            "ids": {}}
     # with a wall that is there the line is its face and the finish goes on it; a new wall stands behind the line
-    fr = Frame(origin, U, V, level, st.L)
-    off = C.FINISH_T[cfg.finish] if cfg.backing == "wall" else 0.0
-    if off:
-        fr = fr.moved(off)
-    runs = [(st, fr)]
-    if st.ret is not None:                 # the return of an L: its finished face is off the wall that meets this one
-        toward = 1.0 if (cfg.ell == "in") == (cfg.ell_at == "start") else -1.0
-        roff = C.FINISH_T[cfg.finish] if st.ret.cfg.backing == "wall" else 0.0
-        runs.append((st.ret, fr.leg(st.ret.leg, toward * roff)))
+    runs = frames(st, origin, U, V, level)
     kit = CL.get_kit(doc, notes) if opts.clearances else None
     try:
         OP.ensure_item_params(doc, doc.Application)

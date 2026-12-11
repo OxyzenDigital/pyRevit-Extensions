@@ -256,4 +256,16 @@ stands where it was placed (more than 1/2 in off counts as moved). Markers, and 
 in the drawing and in Revit. The model is read when the tab opens, on **Read again**, and whenever the window comes
 forward again. Check only reads; Edit opens the station in Create.
 
-Check does not measure the room: the clear width in front is the one the design was given.
+**Check measures the room** (`builder.around`, `record.room_checks`; group Room). For each run it reads what stands
+in the model within 8 ft in front of the counter, between 2 in and 80 in above the floor, leaving out the station's
+own parts, floors, ceilings, lights and clearance zones:
+
+- walls by their true footprint (also at an angle), doors by the square their leaf can sweep on either side of the
+  wall, everything else by its box;
+- **the clear width**: from the counter's front edge to the nearest of them, judged by the design's rule (36 in an
+  accessible route, 48 in two pass, 60 in a queue forms), and compared with the width the design was given;
+- **the clear floor spaces**: each 30 x 48 in space in front of a group of machines must have nothing standing in it.
+
+Each check has a marker at the item nearest to what is in the way, and a click selects that item and the thing in
+the way in Revit. What touches the ends of a run or stands behind its front edge is not counted. Not read: linked
+models, and the swing side of a door (both sides are taken).

@@ -15,6 +15,8 @@ from coffeestation import rules as R
 
 VERSION = 1
 MOVED = 0.5                  # inches an item may be off before it counts as moved by hand
+PROBE = 96.0                 # how far in front of the counter the room is read
+EDGE = 1.0                   # what touches the ends of a run, or its front edge, is not in front of it
 OPTS = ("pipes", "circuits", "clearances", "panel")
 
 
@@ -104,4 +106,105 @@ def compare(rec, st, now):
         u"Moved by hand in the model: " + u", ".join(u"{0} ({1})".format(i.name, C.fmt_ft_in(round(d * 2.0) / 2.0))
                                                      for i, d in moved) +
         u". Update puts it back where the design has it", [i for i, _d in moved])
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# The room around a placed station, as the model has it
+# ---------------------------------------------------------------------------------------------------------------------
+def strip_min_y(poly, xa, xb):
+    """(the least y, the x where it is) of a convex polygon [(x, y)] between x = xa and x = xb, or None when it has
+    nothing there."""
+    pts = [(x, y) for x, y in poly if xa <= x <= xb]
+    n = len(poly)
+    for k in range(n):
+        (x0, y0), (x1, y1) = poly[k], poly[(k + 1) % n]
+        for xc in (xa, xb):
+            if (x0 - xc) * (x1 - xc) < 0.0:
+                pts.append((xc, y0 + (y1 - y0) * (xc - x0) / (x1 - x0)))
+    if not pts:
+        return None
+    x, y = min(pts, key=lambda p: (p[1], p[0]))
+    return y, x
+
+
+def _reach(poly, x0, x1, y0, y1):
+    """Does a convex polygon reach into the rectangle? (Its least y between x0 and x1 is below y1, and it is not all
+    below y0.)"""
+    got = strip_min_y(poly, x0, x1)
+    if got is None or got[0] >= y1:
+        return False
+    top = strip_min_y([(x, -y) for x, y in poly], x0, x1)
+    return top is not None and -top[0] > y0
+
+
+def _near(leg, x):
+    its = leg.counter
+    return [min(its, key=lambda i: abs(i.x - x))] if its else []
+
+
+def room_checks(st, seen):
+    """Checks (group Room) of a placed station against what stands around it in the model. seen: {run (0 the main
+    run, 1 the return): [{"name", "kind": wall | door | object, "poly": [(x, y)] in that run's frame, "id"}]}, as
+    builder.around() reads it; None when the room was not read. The rules are the design's: the clear width in front
+    (rules.r_aisle) and the clear floor spaces."""
+    out = []
+    if seen is None:
+        return out
+    G = u"Room"
+
+    def add(ok, ref, text, sev, items, elems=()):
+        c = Check(ok, ref, text, sev, keys=[i.key for i in items], group=G)
+        c.items = list(items)
+        c.elements = [e for e in elems if e]             # the model elements in the way, to select in Revit
+        out.append(c)
+    for n, leg in enumerate(st.legs):
+        obs = seen.get(n, seen.get(str(n))) or []
+        D = leg.D
+        run = (u"the return" if n else u"the main run") if st.ret is not None else u"the counter"
+        f0, f1 = leg.front[0] + EDGE, leg.front[1] - EDGE
+        best = None
+        for o in obs:
+            poly = [tuple(p) for p in o["poly"]]
+            if max(y for _x, y in poly) <= D + EDGE:        # behind the front edge: the wall, what is on the counter
+                continue
+            got = strip_min_y(poly, f0, f1)
+            if got is None:
+                continue
+            clear = max(got[0] - D, 0.0)
+            if best is None or clear < best[0]:
+                best = (clear, o, got[1])
+        want = st.cfg.aisle
+        if best is None:
+            add(True, C.REFS["route"], u"Measured in the model: nothing stands within {0} in front of {1}".format(
+                C.fmt_ft_in(PROBE), run), "warn", [])
+        else:
+            a, o, x = best
+            a = round(a * 2.0) / 2.0
+            text = u"Measured in the model: {0} clear in front of {1}, to {2}".format(C.fmt_ft_in(a), run, o["name"])
+            if a < C.ADA_ROUTE - 0.01:
+                text += u": an accessible route is 36\" wide at least"
+            elif a < C.AISLE_GOOD - 0.01:
+                text += u": passable, but nobody gets by a customer at the machines. 48\" lets two pass"
+            elif a < C.AISLE_QUEUE - 0.01:
+                text += u": two can pass. 60\" lets a queue form and a wheelchair turn"
+            if abs(a - want) > 1.0:
+                text += u". The design was given {0}".format(C.fmt_ft_in(want))
+            add(a >= C.AISLE_QUEUE - 0.01, C.REFS["route"], text, "fail" if a < C.ADA_ROUTE - 0.01 else "warn",
+                _near(leg, x), [o.get("id")])
+        hit = []
+        for z in leg.zones:
+            if z.kind != "ada":
+                continue
+            for o in obs:
+                if _reach([tuple(p) for p in o["poly"]], z.x0 + EDGE, z.x1 - EDGE, z.y0 + EDGE, z.y1 - EDGE):
+                    hit.append((z, o))
+        if hit:
+            add(False, C.REFS["cfs"], u"Not clear in the model: " + u"; ".join(
+                u"{0} stands in the {1}".format(o["name"], z.name[:1].lower() + z.name[1:]) for z, o in hit[:4]) +
+                u". Each is 30\" x 48\" of clear floor", "fail", [z.of for z, _o in hit if z.of is not None],
+                [o.get("id") for _z, o in hit])
+        elif [z for z in leg.zones if z.kind == "ada"]:
+            add(True, C.REFS["cfs"], u"Measured in the model: every 30\" x 48\" clear floor space in front of {0} "
+                u"is clear".format(run), "fail", [])
     return out

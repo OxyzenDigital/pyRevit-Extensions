@@ -571,6 +571,43 @@ for ell in ("in", "out"):
     check(not fails(there) and not fails(none) and not fails(both), ell + "side corner: none of this fails a check")
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Check measures the room: the true clear width, and the clear floor spaces, from what stands in the model
+# ---------------------------------------------------------------------------------------------------------------------
+def rect(x0, x1, y0, y1):
+    return [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+
+
+check(REC.strip_min_y(rect(10, 20, 50, 60), 0, 100) == (50, 10) and REC.strip_min_y(rect(10, 20, 50, 60), 30, 100) is None
+      and abs(REC.strip_min_y([[0, 100], [100, 0], [110, 10], [10, 110]], 0, 50)[0] - 50.0) < EPS,
+      "the nearest point of a footprint within a stretch of counter, also of a wall at an angle")
+st = L.plan(L.Config())
+D = st.D
+check(REC.room_checks(st, None) == [], "a room that was not read gives no checks")
+rc = REC.room_checks(st, {0: []})
+check(len(rc) == 2 and all(c.ok for c in rc) and "nothing stands within" in rc[0].text,
+      "an empty room: nothing in front, every clear floor space clear")
+wall = {"name": "the wall (Generic)", "kind": "wall", "poly": rect(-50, 400, D + 40, D + 45), "id": 7}
+rc = REC.room_checks(st, {0: [wall]})
+check(not rc[0].ok and rc[0].severity == "warn" and "3'-4\" clear" in rc[0].text and "design was given 5'-0\"" in rc[0].text
+      and rc[0].elements == [7] and rc[1].ok,
+      "a wall 40 in in front: the measured width, against the design's; the clear floor spaces are still clear")
+rc = REC.room_checks(st, {0: [dict(wall, poly=rect(-50, 400, D + 20, D + 25))]})
+check(rc[0].severity == "fail" and "accessible route" in rc[0].text and not rc[1].ok and rc[1].severity == "fail" and
+      rc[1].items and rc[1].elements, "20 in measured fails as the design's rule does, and the clear floor spaces with it")
+shelf = {"name": "Casework (Shelf)", "kind": "object", "poly": rect(100, 130, D + 70, D + 90), "id": 9}
+rc = REC.room_checks(st, {0: [shelf]})
+check(rc[0].ok and "5'-10\" clear" in rc[0].text and rc[1].ok and
+      abs(R.items_of(st, rc[0])[0].x - 100) < 20, "a shelf 70 in away: met, measured to it, marked at the item nearest")
+side = {"name": "the wall (side)", "kind": "wall", "poly": rect(st.L, st.L + 5, -10, 200), "id": 3}
+behind = {"name": "the wall (behind)", "kind": "wall", "poly": rect(-10, st.L + 10, -5, 0), "id": 4}
+check(all(c.ok for c in REC.room_checks(st, {0: [side, behind]})),
+      "the wall at the end of the counter and the wall behind it are not in front of it")
+ell = L.plan(L.Config(ell="in"))
+rc = REC.room_checks(ell, {"0": [], "1": [dict(shelf, poly=rect(20, 40, ell.ret.D + 20, ell.ret.D + 40))]})
+check(len(rc) >= 3 and [c for c in rc if not c.ok and "the return" in c.text and all(i.leg == 1 for i in c.items)],
+      "on an L each run is measured on its own, and what is in the way of the return is marked on the return")
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII
 # ---------------------------------------------------------------------------------------------------------------------
 pkg = os.path.join(LIB_DIR, "coffeestation")

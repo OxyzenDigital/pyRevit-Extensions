@@ -193,7 +193,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         """Check reads the model: when its tab opens, on Read again, and whenever the window comes forward."""
         if self.mode != "check" or self.busy or self._closing:
             return
-        self.run_in_revit(lambda: B.stations(HOST_APP.doc), self._read_done,
+        self.run_in_revit(lambda: B.stations(HOST_APP.doc, room=True), self._read_done,
                           u"Reading the model..." if say else None)
 
     def _read_done(self, res, err):
@@ -203,8 +203,9 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         if self.mode != "check":
             return
         res = res or []
-        same = json.dumps([(s["uid"], s["name"], s["rec"], sorted(s["now"].items())) for s in res], sort_keys=True) == \
-            json.dumps([(s["uid"], s["name"], s["rec"], sorted(s["now"].items())) for s in self.found], sort_keys=True)
+        key = lambda ss: json.dumps([(s["uid"], s["name"], s["rec"], sorted(s["now"].items()),
+                                      sorted((s.get("seen") or {}).items())) for s in ss], sort_keys=True)
+        same = key(res) == key(self.found)
         if same and self.found:
             return
         keep = self.ck["uid"] if self.ck else None
@@ -617,7 +618,8 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             self.st = L.plan(self.cfg)
             self.checks = R.check(self.st)
             if self.mode == "check" and self.ck is not None:        # and against the model as it is now
-                self.checks = REC.compare(self.ck["rec"], self.st, self.ck["now"]) + self.checks
+                self.checks = (REC.compare(self.ck["rec"], self.st, self.ck["now"]) +
+                               REC.room_checks(self.st, self.ck.get("seen")) + self.checks)
         except Exception:
             self.st, self.checks = None, []
             self.txtHeadline.Text = u"This cannot be laid out"
@@ -644,6 +646,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             self._picked(got[0])
         self.say(c.text, S.of(c))
         ids = [e for i in its for e in self.placed.get(R.tag(i), ())]
+        ids += [B.eid(v) for v in getattr(c, "elements", ())]         # what stands in the way, in the model
         if ids and not self.busy:
             self.run_in_revit(lambda: UR.show(HOST_APP.uidoc, ids), lambda r, err: None)
 
