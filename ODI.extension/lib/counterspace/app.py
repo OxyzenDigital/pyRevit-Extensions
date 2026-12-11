@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Counter Space: one modeless window, in the ODI look (odishared.ui: theme, form, checks, review markers, the bridge
 to Revit). Properties on the left (the store, the counter, the back bar, food and drive-through, the floor, the
-model), the elevation and plan in the middle, the checks, schedule and numbers on the right. Every change plans the
+model), the elevation and plan in the middle, the checks, schedule, circuits and numbers on the right. Every change plans the
 space again; nothing is in the model until Place. A piece of the front counter is clicked and moved with the arrows
 (counterspace.arrange). Placing asks for the line of the wall behind (odishared.placing) unless one was picked.
 What happened is said in the status bar and the Numbers tab, not in a dialog. (Revit / IronPython.)"""
@@ -53,6 +53,7 @@ NO_SEL = u"Click a piece of the front counter to move it"
 class ModelOpts(object):
     def __init__(self):
         self.clearances = True
+        self.circuits, self.panel = True, 0        # panel: element id, 0 for none (not kept: of one model)
 
 
 def _grey(tb):
@@ -101,7 +102,7 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
                 if hasattr(self.cfg, k) and k not in KEEP:
                     setattr(self.cfg, k, v)
             for k, v in d.get("opts", {}).items():
-                if hasattr(self.opts, k):
+                if hasattr(self.opts, k) and k != "panel":
                     setattr(self.opts, k, v)
         except Exception:
             pass
@@ -115,6 +116,13 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
             pass
 
     # -- form ---------------------------------------------------------------------------------------------------------
+    def _panels(self):
+        try:
+            from commkitchen import elecbuild as EB
+            return [(0, u"None: assign them in Revit")] + [(i, n) for n, i in EB.panels(HOST_APP.doc)]
+        except Exception:
+            return [(0, u"None: assign them in Revit")]
+
     def _build_form(self):
         f = self.form = FM.Form(self, self.pnlForm, self._changed)
 
@@ -179,6 +187,10 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
               lo=90.0, hi=240.0)
         f.check(opt, "clearances", u"Draw the clearance zones", u"As model elements, listed in the 'ODI Clearances' "
                                                                 u"schedule")
+        f.check(opt, "circuits", u"Make the circuits", u"One dedicated 120 V 20 A circuit for each register and "
+                                                       u"machine, from its receptacle (NEC 210.23)")
+        f.combo(opt, "panel", u"Panel", self._panels(), u"The circuits go on this panel. None: they are made and "
+                                                        u"left for you to assign")
 
     def _size(self):
         """With 'size for this store' ticked, the store's format sets the counts and the clearances."""
@@ -323,6 +335,11 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
             self._add(self.lbItems, u"{0}   {1}".format(name, size), bold=bool(note))
             if note:
                 self._add(self.lbItems, u"      " + note, True)
+        self.lbCircuits.Items.Clear()
+        for c in R.circuits(sp):
+            num, label, volt, va, amps, br, note = c.row()
+            self._add(self.lbCircuits, u"{0}   {1}".format(num, label), bold=True)
+            self._add(self.lbCircuits, u"      {0}, {1}, {2}, breaker {3}. {4}".format(volt, va, amps, br, note), True)
         self.txtCalcs.Text = R.report(sp) + (u"\n\n" + u"\n".join(sp.notes) if sp.notes else u"") + (
             u"\n\nPlaced last\n" + u"\n\n".join(self.last) if self.last else u"")
         self.btnPlace.IsEnabled = not self.busy
@@ -400,7 +417,9 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         with forms.ProgressBar(title=u"Counter space families ({value} of {max_value})") as pb:
             fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, sp,
                                              lambda i, n, name: pb.update_progress(i + 1, n))
-        res = B.build(doc, sp, origin, U, V, level, B.Options(clearances=self.opts.clearances), fams)
+        o = self.opts
+        res = B.build(doc, sp, origin, U, V, level,
+                      B.Options(clearances=o.clearances, circuits=o.circuits, panel_id=o.panel or None), fams)
         msg = summary(sp, res, failed)
         self.placed, self.last = res.get("ids", {}), msg
 
@@ -453,6 +472,10 @@ def wall_at(doc, level, base):
 
 def summary(sp, res, failed):
     msg = [u"Counter space {0} placed: {1} pieces, unit {2}.".format(C.fmt_ft_in(sp.L), res["placed"], res["unit"])]
+    c = res.get("circuits")
+    if c:
+        msg.append(u"Circuits: {0} made, {1} on a panel{2}.".format(
+            c["made"], c["on_panel"], u"" if c["on_panel"] else u" (pick a panel, or assign them in Revit)"))
     if res.get("zones"):
         msg.append(u"{0} clearance zones (in the 'ODI Clearances' schedule).".format(res["zones"]))
     if failed:

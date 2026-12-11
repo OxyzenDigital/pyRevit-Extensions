@@ -12,11 +12,14 @@ customer's left to their right, y out from that face toward the customers, z abo
     clearances (optional)    the cashiers' aisle, the customers' floor, the clear floor spaces (odishared.clearance)
     unit                     ODI Unit ID 'CT-...' on all of it (the Select Unit and Remove Unit buttons)
 
-Not made: circuits, data, the hand sink's pipes, the opening for a drive-through window.
+Circuits (optional): one power circuit per register and machine, on the panel picked.
+Not made: data, the hand sink's pipes, the opening for a drive-through window.
 """
 
 import math
 import uuid
+
+import System
 
 from Autodesk.Revit.DB import (
     BuiltInCategory,
@@ -61,6 +64,8 @@ class Options(object):
     def __init__(self, **kw):
         self.wall_type_id = None        # the new wall's type (None: an interior partition)
         self.clearances = True
+        self.circuits = True            # one power circuit per receptacle
+        self.panel_id = None            # the panel they go on (None: assign them in Revit)
         for k, v in kw.items():
             setattr(self, k, v)
 
@@ -178,7 +183,7 @@ def _set(elem, name, value, unit=None):
         pass
 
 
-def _place_all(doc, sp, fr, fams, res):
+def _place_all(doc, sp, fr, fams, res, by_part):
     cfg = sp.cfg
     notes = res["notes"]
     made = []
@@ -213,6 +218,7 @@ def _place_all(doc, sp, fr, fams, res):
         inst = put(F.part_name(p), x, y, p.z0, p.key, p.face)
         if inst is None:
             continue
+        by_part[id(p)] = inst
         load = p.item if p.powered else (p.of.item if p.key == "recept" and p.of is not None else None)
         if load is not None:
             _set(inst, KFS.P_POLES, 1)
@@ -221,6 +227,78 @@ def _place_all(doc, sp, fr, fams, res):
             _set(inst, KFS.P_BREAKER, u"20 A 1P")
     doc.Regenerate()
     return made
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Circuits
+# ---------------------------------------------------------------------------------------------------------------------
+def build_circuits(doc, sp, by_part, panel_id, notes):
+    """One power circuit per rules.circuits(sp), from its receptacle; on the panel when one is given. Returns
+    {"made", "on_panel", "failed"}."""
+    from System.Collections.Generic import List
+    from Autodesk.Revit.DB import ElementId
+    from Autodesk.Revit.DB.Electrical import ElectricalSystem, ElectricalSystemType
+    from commkitchen import elecbuild as EB
+    from counterspace import rules as R
+    panel = None
+    if panel_id:
+        try:
+            panel = doc.GetElement(ElementId(System.Int64(panel_id)))
+        except Exception:
+            panel = doc.GetElement(ElementId(int(panel_id)))
+    stats = {"made": 0, "on_panel": 0, "failed": 0}
+    todo = []
+    for c in R.circuits(sp):
+        els = [by_part.get(id(m)) for m in c.members]
+        els = [e for e in els if e is not None and EB.has_power(e)]
+        for e in els:
+            _set(e, KFS.P_POLES, int(c.poles))
+            _set(e, KFS.P_VOLT, c.volts, UnitTypeId.Volts)
+            _set(e, KFS.P_VA, c.va / len(els), UnitTypeId.VoltAmperes)
+            _set(e, KFS.P_BREAKER, u"{0} A {1}P".format(max(c.breaker, 20), c.poles))
+        if els:
+            todo.append((c, els))
+        else:
+            stats["failed"] += 1
+            notes.append(u"{0}: no receptacle with a power connector, so no circuit".format(c.label))
+    doc.Regenerate()
+    refused = {}
+    for c, els in todo:
+        try:
+            s = ElectricalSystem.Create(doc, List[ElementId]([e.Id for e in els]), ElectricalSystemType.PowerCircuit)
+        except Exception as ex:
+            s = None
+            notes.append(u"{0}: circuit not made ({1})".format(c.label, str(ex).split(u"\n")[0][:90]))
+        if s is None:
+            stats["failed"] += 1
+            continue
+        stats["made"] += 1
+        p = s.get_Parameter(BuiltInParameter.RBS_ELEC_CIRCUIT_NAME)
+        if p is not None and not p.IsReadOnly:
+            p.Set(c.label)
+        if panel is not None:
+            try:
+                s.SelectPanel(panel)
+                stats["on_panel"] += 1
+            except Exception as ex:
+                refused.setdefault(str(ex).split("\n")[0][:110], []).append(c.label)
+        p = s.get_Parameter(BuiltInParameter.RBS_ELEC_CIRCUIT_RATING_PARAM)
+        if p is not None and not p.IsReadOnly:
+            try:
+                p.Set(UnitUtils.ConvertToInternalUnits(float(max(c.breaker, 20)), UnitTypeId.Amperes))
+            except Exception:
+                pass
+        num = u""
+        try:
+            if s.BaseEquipment is not None:
+                num = u"{0}-{1}".format(s.PanelName, s.CircuitNumber)
+        except Exception:
+            pass
+        for e in els:
+            _set(e, KFS.P_CIRCUIT, num or u"(no panel)")
+    for why, vs in refused.items():
+        notes.append(u"{0} circuit(s) not taken by the panel: {1}".format(len(vs), why))
+    return stats
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -243,7 +321,7 @@ def build(doc, sp, origin, U, V, level, opts, fams):
     """Place the space. origin, U, V: odishared.placing's frame of the wall line, sp.L long. Returns a result dict."""
     cfg = sp.cfg
     notes = []
-    res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "zones": 0, "ids": {}}   # ids: {key: [ElementId]}
+    res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "zones": 0, "ids": {}, "circuits": None}   # ids: {key: [ElementId]}
     fr = Frame(origin, U, V, level, sp.L)
     kit = CL.get_kit(doc, notes) if opts.clearances else None
     try:
@@ -266,8 +344,20 @@ def build(doc, sp, origin, U, V, level, opts, fams):
 
         t = Transaction(doc, "Counter space casework and equipment")
         t.Start()
-        made += _place_all(doc, sp, fr, fams, res)
+        by_part = {}
+        made += _place_all(doc, sp, fr, fams, res, by_part)
         t.Commit()
+
+        if getattr(opts, "circuits", False) and sp.of("recept"):
+            t = Transaction(doc, "Counter space circuits")
+            t.Start()
+            try:
+                res["circuits"] = build_circuits(doc, sp, by_part, getattr(opts, "panel_id", None), notes)
+                t.Commit()
+            except Exception as ex:
+                if t.HasStarted() and not t.HasEnded():
+                    t.RollBack()
+                notes.append(u"Circuits not made: {0}".format(str(ex).split(u"\n")[0][:120]))
 
         t = Transaction(doc, "Counter space unit")
         t.Start()

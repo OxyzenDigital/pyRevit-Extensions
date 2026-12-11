@@ -6,6 +6,7 @@ References are to the 2010 ADA Standards, the FDA Food Code 2022, 21 CFR 1140 an
 your AHJ and health department adopted. A reference of 'Practice' is what stores commonly do, not a code.
 """
 
+from commkitchen import elec as E
 from commkitchen.rules import Check
 from counterspace import catalog as C
 from counterspace import layout as L
@@ -30,8 +31,20 @@ def tobacco_facings(sp):
 
 
 def circuits(sp):
-    """[(label, VA, amps)]: one dedicated 120 V 20 A circuit per register and machine."""
-    return [(p.name, p.item.kw * 1000.0, p.item.kw * 1000.0 / VOLTS) for p in sorted(sp.powered, key=lambda p: p.x)]
+    """[commkitchen.elec.Circuit]: one dedicated 120 V circuit per register and machine, on its own receptacle,
+    numbered as they would fill a panel."""
+    out = []
+    for r in sorted(sp.of("recept"), key=lambda r: r.x):
+        p = r.of
+        if p is None or not p.powered:
+            continue
+        c = E.Circuit(p.name, int(VOLTS), 1, p.item.kw * 1000.0, "plug", [r],
+                      u"NEMA {0}, dedicated".format(E.NEMA[(120, 20)]), cooking=p.key == "food_case")
+        c.item = p
+        c.breaker = max(c.breaker, 20)     # a 5-20R is on a 20 A breaker
+        out.append(c)
+    E.number(out)
+    return out
 
 
 def calcs(sp):
@@ -43,7 +56,7 @@ def calcs(sp):
             "novelty_len": sum(b.w for b in sp.bays_of("novelty")),
             "bins": C.bin_columns(cfg.lottery_bins) * C.BIN_TIERS if cfg.lottery_bins > 0 else 0,
             "showcase_len": sum(b.w for b in sp.bases if b.kind == "showcase"),
-            "va": sum(c[1] for c in cs), "circuits": len(cs)}
+            "va": sum(c.va for c in cs), "circuits": len(cs)}
 
 
 def report(sp):
@@ -292,7 +305,7 @@ def r_power(sp):
     cs = circuits(sp)
     return [Check(True, C.REFS["circuit"], u"{0} dedicated 120 V 20 A circuits, {1:.1f} kVA connected: every register "
                   u"and machine on its own, the receptacle in the counter's back under the top".format(
-                      len(cs), sum(c[1] for c in cs) / 1000.0), "info", group=u"Power"),
+                      len(cs), sum(c.va for c in cs) / 1000.0), "info", group=u"Power"),
             Check(True, u"Practice", u"Two data drops at each register and one at the lottery terminal; conduit in "
                   u"the slab to the counter before the floor is poured", "info", group=u"Power")]
 

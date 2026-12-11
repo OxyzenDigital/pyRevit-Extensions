@@ -220,6 +220,10 @@ w = dte.of("dt_window")[0]
 check(w.face == "+x" and w.x1 <= 0.0 and dte.cfg.ya < w.y < dte.cfg.yc and not dte.of("end_panel"),
       "drive-through at the end: the window is in the end wall, at the aisle; no end panel")
 check(len(dte.of("dt_pos")) == 1 and len(R.circuits(dte)) == len(R.circuits(a)) + 1, "drive-through: its own register and circuit")
+cs_ = R.circuits(L.plan(L.sized(L.Config(store_sf=3400.0, food="service", drive="back"))))
+check(all(c.volts == 120 and c.poles == 1 and c.breaker == 20 and len(c.members) == 1 and c.members[0].key == "recept" and c.members[0].of is c.item for c in cs_), "circuits: each 120 V 1-pole on a 20 A breaker, from the receptacle of what it feeds")
+check(sorted(s for c in cs_ for s in c.slots) == list(range(1, len(cs_) + 1)) and len(cs_) == 6, "circuits: numbered as they fill a panel, one space each")
+check(all(c.amps * 1.25 <= 20.0 for c in cs_), "circuits: no load over 80 % of its breaker")
 dtl = L.plan(L.Config(auto=False, drive="end", gate_end="left"))
 check(dtl.of("dt_window")[0].face == "-x" and dtl.of("dt_window")[0].x0 >= dtl.L - EPS, "drive-through at the end, mirrored: at the right end")
 

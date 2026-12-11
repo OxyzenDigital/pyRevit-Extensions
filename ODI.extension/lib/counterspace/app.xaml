@@ -21,7 +21,7 @@
                 <Button x:Name="btnPick" Content="Pick line…" Margin="0,0,6,0"
                         ToolTip="Pick the reference plane, wall or line behind the back bar (Esc: pick two points instead, kept as a reference plane), then the side the customers stand on. On a wall the counter space takes its face; with no wall there a new one is drawn."/>
                 <Button x:Name="btnPlace" Content="Place…" MinWidth="110" Style="{DynamicResource Primary}"
-                        ToolTip="Places the counter space in the model: the back bar and its shelving, the front counter with its showcases and tops, registers, lottery, displays, outlets and the clearance zones. One undo step."/>
+                        ToolTip="Places the counter space in the model: the back bar and its shelving, the front counter with its showcases and tops, registers, lottery, displays, outlets, circuits and the clearance zones. One undo step."/>
             </StackPanel>
         </Grid>
         <Border DockPanel.Dock="Bottom" Margin="0,6,0,0" Style="{DynamicResource StatusBar}">
@@ -86,6 +86,9 @@
                     </TabItem>
                     <TabItem Header="Schedule">
                         <ScrollViewer VerticalScrollBarVisibility="Auto"><ListBox x:Name="lbItems"/></ScrollViewer>
+                    </TabItem>
+                    <TabItem Header="Circuits">
+                        <ScrollViewer VerticalScrollBarVisibility="Auto"><ListBox x:Name="lbCircuits"/></ScrollViewer>
                     </TabItem>
                     <TabItem Header="Numbers">
                         <ScrollViewer VerticalScrollBarVisibility="Auto">

@@ -163,12 +163,15 @@ register (Code: NEC 210.23; Practice for the registers, isolated ground where th
 is in the counter's back, 18 in above the floor. Two data drops at each register, one at the lottery terminal:
 conduit in the slab before the floor is poured.
 
-Receptacles are placed with their volts and load set. Circuits are **not** made: assign them in Revit.
+Receptacles are placed with their volts and load set. With "Make the circuits" ticked, Place makes one power
+circuit from each receptacle, named after what it feeds, and puts it on the panel picked under "In the model".
+With no panel picked the circuits are made and left for you to assign in Revit. The Circuits tab lists them as
+they would fill a panel.
 
 ## 9. Arranging by hand, and the window
 
 The window follows `docs/UI_STANDARD.md` and is built with `lib/odishared/ui`: properties on the left, the
-elevation and plan in the middle, Checks, Schedule and Numbers on the right. What happened is said in the status
+elevation and plan in the middle, Checks, Schedule, Circuits and Numbers on the right. What happened is said in the status
 bar and under "Placed last" in the Numbers tab; the only dialog is "Place it anyway?" when a check is to fix.
 
 The front counter is made of **blocks**, and a block moves as one (`lib/counterspace/arrange.py`):
@@ -201,4 +204,4 @@ zooms to the placed elements in Revit.
 - Where the lottery terminal and dispensers go is set by the state lottery's retailer agreement.
 - Security glazing at the counter (ADA 904.6 then asks for a way to talk through it), cameras, height strips and
   the alarm are the owner's and the insurer's.
-- Circuits, data, the hand sink's piping and the drive-through opening are not modeled.
+- Data, the hand sink's piping and the drive-through opening are not modeled.
