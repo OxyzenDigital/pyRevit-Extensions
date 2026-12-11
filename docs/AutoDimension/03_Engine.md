@@ -704,3 +704,31 @@ Blank project (12" x 24" pattern, room 20' x 12', floor ending mid-room): wall t
 first 24" joint 1'-10 3/4", floor edge 7'-9 1/2" from the far wall - all real dimensions. Level 01 finish plan
 preview (edges only - measuring the pattern needs throw-away dimensions, not made in the project): 6 tile
 floors, 6 edge strings.
+
+## 21. Linked models (`revit_io.LinkedElem`)
+
+Grids, walls, doors and windows, structural columns and framing, and any family a rule reads from a loaded Revit
+link the view shows are dimensioned like the host's own. A hidden or unloaded link is skipped.
+
+- **Which elements.** Revit's host-view-plus-link collector. Where it finds nothing (a view Revit has not drawn
+  yet), the link's elements inside the view's crop and view range are used instead. Linked grids are datums:
+  all of them are read. A linked grid on the same line as a host grid (copy / monitor) is left to the host's.
+- **Ids.** A linked element's id is `(k + 1) * 10^12 + its id in the link` (link k in the view). Strings,
+  rows and planned references use that id. `revit_io.element(doc, id)` finds the element from it.
+- **Geometry and references.** Points, directions and boxes are moved into host coordinates with the link's
+  transform. Every reference is the link's own one made a link reference (`CreateLinkReference`). A linked
+  grid needs its line's reference (`<link ref>:0:LINEAR`): its plain `Reference(grid)` cannot hold a host
+  dimension. Wall core faces are `{UniqueId}:-9999:{idx}` read in the link, then made a link reference.
+- **Phases.** A linked element is judged in the link's phase with the view's phase name (Revit's default phase
+  mapping). With no such phase, it counts as new.
+- **Not from links:** curtain walls (their mullions and grids), casework, tile floors, panels and hand-picked
+  strings. Linked grid ends are not moved to make room for strings; they belong to the link.
+
+Core face index, host and linked walls: Revit numbers only the layer boundaries its geometry keeps. A rainscreen
+wall's outer layers have none, so the index worked out from the layer list can miss. The worked-out index is
+tried first, then every other boundary, each checked with a throw-away dimension, once per wall type and side.
+
+Blank project with Snowdon Towers Structural linked (Structural rules): 15 linked grids, 4 grid chains, 4
+overalls, 2 off-grid column strings, all on linked references. With Snowdon Towers Architectural (Architectural
+rules): 191 linked walls, 28 openings, 88 strings, none failed. Core faces found for every wall type except the
+soffit beam wraps.

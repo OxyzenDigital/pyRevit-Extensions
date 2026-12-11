@@ -64,6 +64,215 @@ def view_z(view):
 
 
 # ---------------------------------------------------------------------------
+# Linked models (03_Engine.md section 21)
+# ---------------------------------------------------------------------------
+# Grids, walls, doors, windows, structure and other families in a loaded Revit link the view shows are read like the
+# host's own. Each is wrapped in a LinkedElem: its id is made unique (link k: (k + 1) * LINK_BASE + its id in the link),
+# its points, directions and box are in host coordinates and its references are link references a host dimension
+# can hold (Reference.CreateLinkReference).
+LINK_BASE = 10 ** 12
+_LINKED = {}        # synthetic id -> LinkedElem
+_LINK_K = {}        # link instance id -> k
+
+
+class _LinkedId(object):
+    def __init__(self, v):
+        self.Value = self.IntegerValue = v
+
+
+class LinkedElem(object):
+    """A linked model's element as the host sees it. Anything not overridden is the linked element's own."""
+
+    def __init__(self, li, elem, k=None):
+        if k is None:
+            k = _LINK_K.setdefault(eid(li.Id), len(_LINK_K))
+        self.link, self.elem, self.k = li, elem, k
+        self.tf = li.GetTotalTransform()
+        self.Id = _LinkedId((k + 1) * LINK_BASE + eid(elem.Id))
+        _LINKED[self.Id.Value] = self
+
+    def __getattr__(self, name):
+        return getattr(self.elem, name)
+
+    def ref(self, r):
+        return r.CreateLinkReference(self.link) if r is not None else None
+
+    def GetReferences(self, t):
+        return [self.ref(r) for r in self.elem.GetReferences(t)]
+
+    def GetTransform(self):
+        return self.tf.Multiply(self.elem.GetTransform())
+
+    def point(self, p):
+        return self.tf.OfPoint(p)
+
+    def vector(self, v):
+        return self.tf.OfVector(v)
+
+    @property
+    def Host(self):
+        h = getattr(self.elem, "Host", None)
+        return LinkedElem(self.link, h, self.k) if h is not None else None
+
+    @property
+    def Orientation(self):
+        return self.tf.OfVector(self.elem.Orientation)
+
+    def curve(self):
+        """Its location curve (a grid's line) in host coordinates, or None."""
+        c = self.elem.Curve if isinstance(self.elem, Grid) else getattr(self.elem.Location, "Curve", None)
+        return c.CreateTransformed(self.tf) if c is not None else None
+
+    def get_Geometry(self, opt):
+        """Its geometry moved into host coordinates (points only: the faces keep the link's own references; use
+        ref() on them). The options' view, a host view, cannot apply to the link and is dropped."""
+        from Autodesk.Revit.DB import Options
+        o = Options()
+        o.ComputeReferences = opt.ComputeReferences
+        o.IncludeNonVisibleObjects = opt.IncludeNonVisibleObjects
+        try:
+            o.DetailLevel = opt.DetailLevel
+        except Exception:
+            pass
+        g = self.elem.get_Geometry(o)
+        return g.GetTransformed(self.tf) if g is not None else None
+
+    def get_BoundingBox(self, view):
+        from Autodesk.Revit.DB import BoundingBoxXYZ
+        bb = self.elem.get_BoundingBox(None)
+        if bb is None:
+            return None
+        pts = [self.tf.OfPoint(XYZ(x, y, z)) for x in (bb.Min.X, bb.Max.X) for y in (bb.Min.Y, bb.Max.Y)
+               for z in (bb.Min.Z, bb.Max.Z)]
+        out = BoundingBoxXYZ()
+        out.Min = XYZ(min(p.X for p in pts), min(p.Y for p in pts), min(p.Z for p in pts))
+        out.Max = XYZ(max(p.X for p in pts), max(p.Y for p in pts), max(p.Z for p in pts))
+        return out
+
+
+def is_linked(e):
+    return isinstance(e, LinkedElem)
+
+
+def real(e):
+    """The Revit element itself (a linked one unwrapped)."""
+    return e.elem if isinstance(e, LinkedElem) else e
+
+
+def element(doc, i):
+    """The element with this id: a host element, or a linked one read in this run."""
+    return _LINKED.get(i) or doc.GetElement(to_id(i))
+
+
+def view_links(doc, view):
+    """The loaded Revit links the view shows: [RevitLinkInstance]."""
+    from Autodesk.Revit.DB import RevitLinkInstance
+    out = []
+    try:
+        lc = doc.Settings.Categories.get_Item(BuiltInCategory.OST_RvtLinks)
+        if lc is not None and view.GetCategoryHidden(lc.Id):
+            return out
+    except Exception:
+        pass
+    for li in FilteredElementCollector(doc, view.Id).OfClass(RevitLinkInstance):
+        try:
+            if li.GetLinkDocument() is None or li.IsHidden(view):
+                continue
+        except Exception:
+            continue
+        _LINK_K.setdefault(eid(li.Id), len(_LINK_K))
+        out.append(li)
+    return out
+
+
+def _view_outline(doc, view, li):
+    """The view's plan extent and depth (crop and view range) as a BoundingBoxIntersectsFilter in the link's
+    coordinates, or None when the view has no level."""
+    from Autodesk.Revit.DB import BoundingBoxIntersectsFilter, Outline, PlanViewPlane
+    lvl = view.GenLevel
+    if lvl is None:
+        return None
+    z = lvl.Elevation
+    lo, hi = z - 4.0, z + 10.0
+    try:
+        vr = view.GetViewRange()
+        top = doc.GetElement(vr.GetLevelId(PlanViewPlane.TopClipPlane))
+        bot = doc.GetElement(vr.GetLevelId(PlanViewPlane.ViewDepthPlane))
+        if top is not None:
+            hi = top.Elevation + vr.GetOffset(PlanViewPlane.TopClipPlane)
+        if bot is not None:
+            lo = bot.Elevation + vr.GetOffset(PlanViewPlane.ViewDepthPlane)
+    except Exception:
+        pass
+    big = 1.0e6
+    x0, y0, x1, y1 = -big, -big, big, big
+    if view.CropBoxActive:
+        cb = view.CropBox
+        pts = [cb.Transform.OfPoint(XYZ(x, y, 0)) for x in (cb.Min.X, cb.Max.X) for y in (cb.Min.Y, cb.Max.Y)]
+        x0, y0 = min(p.X for p in pts), min(p.Y for p in pts)
+        x1, y1 = max(p.X for p in pts), max(p.Y for p in pts)
+    inv = li.GetTotalTransform().Inverse
+    pts = [inv.OfPoint(XYZ(x, y, zz)) for x in (x0, x1) for y in (y0, y1) for zz in (min(lo, hi), max(lo, hi))]
+    ol = Outline(XYZ(min(p.X for p in pts), min(p.Y for p in pts), min(p.Z for p in pts)),
+                 XYZ(max(p.X for p in pts), max(p.Y for p in pts), max(p.Z for p in pts)))
+    return BoundingBoxIntersectsFilter(ol)
+
+
+def link_collector(doc, view, li):
+    """A collector of the link's elements the view shows. Revit's own (host view + link) collector first; where it
+    finds nothing (a view Revit has not drawn yet), the link's elements within the view's crop and range."""
+    try:
+        col = FilteredElementCollector(doc, view.Id, li.Id)
+        if col.WhereElementIsNotElementType().GetElementCount():
+            return FilteredElementCollector(doc, view.Id, li.Id)
+    except Exception:
+        pass
+    flt = _view_outline(doc, view, li)
+    col = FilteredElementCollector(li.GetLinkDocument())
+    return col.WherePasses(flt) if flt is not None else col
+
+
+def linked_in_view(doc, view, cls=None, bic=None):
+    """[LinkedElem] of the given class / category in the links the view shows."""
+    out = []
+    for li in view_links(doc, view):
+        col = link_collector(doc, view, li)
+        if bic is not None:
+            col = col.OfCategory(bic)
+        col = col.WhereElementIsNotElementType()
+        if cls is not None:
+            col = col.OfClass(cls)
+        out += [LinkedElem(li, e) for e in col]
+    return out
+
+
+def linked_grids(doc, view):
+    """[LinkedElem] of the grids of the links the view shows. Grids are datums: all of them, not only those in the
+    view's range."""
+    out = []
+    for li in view_links(doc, view):
+        out += [LinkedElem(li, g) for g in FilteredElementCollector(li.GetLinkDocument()).OfClass(Grid)]
+    return out
+
+
+def _same_line(a0, a1, b0, b1, tol=1.0 / 96):
+    """Do the two plan segments lie on one line (within tol)?"""
+    u = PL.unit((a1[0] - a0[0], a1[1] - a0[1]))
+    v = PL.unit((b1[0] - b0[0], b1[1] - b0[1]))
+    if not PL.parallel(u, v, 1e-3):
+        return False
+    return abs(u[0] * (b0[1] - a0[1]) - u[1] * (b0[0] - a0[0])) < tol
+
+
+def grid_reference(doc, g):
+    """A grid's reference for a host dimension. A linked grid's plain Reference cannot hold one; its line's can."""
+    if isinstance(g, LinkedElem):
+        s = g.ref(Reference(g.elem)).ConvertToStableRepresentation(doc)
+        return Reference.ParseFromStableRepresentation(doc, s + u":0:LINEAR")
+    return Reference(g)
+
+
+# ---------------------------------------------------------------------------
 # Read
 # ---------------------------------------------------------------------------
 def read_grids(doc, view):
@@ -87,6 +296,19 @@ def read_grids(doc, view):
         gl = PL.GridLine(eid(g.Id), (p0.X, p0.Y), (p1.X, p1.Y), b0, b1, g.Name)
         out.append(gl)
         by_id[gl.id] = g
+    # linked grids, unless the host has the same grid (copy / monitor)
+    for g in linked_grids(doc, view):
+        crv = g.curve()
+        if not isinstance(crv, Line):
+            skipped += 1
+            continue
+        p0, p1 = crv.GetEndPoint(0), crv.GetEndPoint(1)
+        if any(_same_line(h.p0, h.p1, (p0.X, p0.Y), (p1.X, p1.Y)) for h in out if not getattr(h, "linked", False)):
+            continue
+        gl = PL.GridLine(g.Id.Value, (p0.X, p0.Y), (p1.X, p1.Y), True, True, g.Name)
+        gl.linked = True
+        out.append(gl)
+        by_id[gl.id] = g
     return out, by_id, skipped
 
 
@@ -97,8 +319,9 @@ def read_items(doc, view, categories):
         bic = getattr(BuiltInCategory, name, None)
         if bic is None:
             continue
-        col = (FilteredElementCollector(doc, view.Id).OfCategory(bic)
-               .WhereElementIsNotElementType().OfClass(FamilyInstance))
+        col = list(FilteredElementCollector(doc, view.Id).OfCategory(bic)
+                   .WhereElementIsNotElementType().OfClass(FamilyInstance))
+        col += linked_in_view(doc, view, FamilyInstance, bic)
         for inst in col:
             if not is_new(inst, view):
                 continue                        # existing to remain / demolished: not set out here
@@ -293,7 +516,7 @@ def elements_box(doc, view, ids):
     fr = view_frame(view)
     bs = []
     for i in ids:
-        e = doc.GetElement(to_id(i))
+        e = element(doc, i)
         b = box2d(fr, e.get_BoundingBox(view)) if e is not None else None
         if b is not None:
             bs.append(b)
@@ -469,7 +692,7 @@ def item_planes(items, by_id):
     n = 0
     for it in items:
         e = by_id.get(it.id)
-        if not isinstance(e, FamilyInstance):
+        if not isinstance(real(e), FamilyInstance):
             continue
         miss = tuple(k for k, t in (("LR", FamilyInstanceReferenceType.CenterLeftRight),
                                     ("FB", FamilyInstanceReferenceType.CenterFrontBack))
@@ -526,7 +749,9 @@ def face_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64, frame=None):
     from Autodesk.Revit.DB import GeometryInstance, Options, PlanarFace, Solid
     opt = Options()
     opt.ComputeReferences = True
-    opt.View = view
+    lk = inst if isinstance(inst, LinkedElem) else None
+    if lk is None:
+        opt.View = view
     best = []
 
     def walk(geo):
@@ -537,12 +762,13 @@ def face_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64, frame=None):
                 for f in o.Faces:
                     if not isinstance(f, PlanarFace) or f.Reference is None:
                         continue
-                    if abs(f.FaceNormal.DotProduct(N)) < 0.999:
+                    fn = lk.vector(f.FaceNormal) if lk else f.FaceNormal
+                    if abs(fn.DotProduct(N)) < 0.999:
                         continue
-                    d = abs(_pos(frame, f.Origin, nrm) - pos)
+                    d = abs(_pos(frame, lk.point(f.Origin) if lk else f.Origin, nrm) - pos)
                     if d <= tol:
-                        best.append((d, -f.Area, f.Reference))
-    walk(inst.get_Geometry(opt))
+                        best.append((d, -f.Area, lk.ref(f.Reference) if lk else f.Reference))
+    walk((lk.elem if lk else inst).get_Geometry(opt))
     best.sort(key=lambda b: (b[0], b[1]))
     return best[0][2] if best else None
 
@@ -638,7 +864,7 @@ def _reference(ref, grids, items, walls=None):
         g = grids[ref[1]]
         if hasattr(g, "GetPlaneReference"):     # a level (elevations and sections)
             return g.GetPlaneReference()
-        return Reference(g)
+        return grid_reference(g.Document if not isinstance(g, LinkedElem) else g.link.Document, g)
     if ref[0] in ("wall", "edge", "panel", "cw"):
         return (walls or {}).get((ref[1], ref[2]))
     inst = items[ref[1]]
@@ -838,10 +1064,11 @@ def model_obstacles(doc, view):
     fixtures, furniture, equipment, casework, doors and their swings, windows, stairs and columns in the view."""
     out = []
     fr = view_frame(view)
-    for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+    for w in list(FilteredElementCollector(doc, view.Id).OfClass(Wall)) + (
+            linked_in_view(doc, view, Wall) if fr is None else []):
         if fr is not None:
             break               # an elevation shows walls face on: they are the background, not obstacles
-        crv = getattr(w.Location, "Curve", None)
+        crv = w.curve() if is_linked(w) else getattr(w.Location, "Curve", None)
         if not isinstance(crv, Line):
             continue
         p, q, half = crv.GetEndPoint(0), crv.GetEndPoint(1), w.Width / 2.0
@@ -850,7 +1077,8 @@ def model_obstacles(doc, view):
             continue            # at an angle: its bounding box would cover the room it crosses
         out.append((min(p.X, q.X) - half, min(p.Y, q.Y) - half, max(p.X, q.X) + half, max(p.Y, q.Y) + half))
     for bic in MODEL_OBSTACLES:
-        for e in FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType():
+        for e in (list(FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()) +
+                  (linked_in_view(doc, view, bic=bic) if fr is None else [])):
             try:
                 bb = e.get_BoundingBox(view)
             except Exception:
@@ -1005,19 +1233,41 @@ def _layer_cuts(cs):
 
 
 def _side_face(wall, side):
-    refs = list(HostObjectUtils.GetSideFaces(wall, side))
+    """(Reference, its position along the wall's Orientation) of the wall's finish face on that side, or
+    (None, None). A linked wall's: a link reference, in host coordinates."""
+    w = real(wall)
+    refs = list(HostObjectUtils.GetSideFaces(w, side))
     if not refs:
         return None, None
-    face = wall.GetGeometryObjectFromReference(refs[0])
-    return refs[0], face if isinstance(face, PlanarFace) else None
+    face = w.GetGeometryObjectFromReference(refs[0])
+    if not isinstance(face, PlanarFace):
+        return refs[0], None
+    org = wall.point(face.Origin) if isinstance(wall, LinkedElem) else face.Origin
+    o = wall.Orientation
+    ref = wall.ref(refs[0]) if isinstance(wall, LinkedElem) else refs[0]
+    return ref, org.X * o.X + org.Y * o.Y
+
+
+def _core_ref(doc, wall, idx):
+    """A wall's layer boundary face idx (2, 3, ...): "{UniqueId}:-9999:{idx}" read in the wall's own document
+    (a linked wall's then made a link reference)."""
+    s = u"{0}:-9999:{1}".format(wall.UniqueId, idx)
+    if isinstance(wall, LinkedElem):
+        try:
+            return wall.ref(Reference.ParseFromStableRepresentation(wall.Document, s))
+        except Exception:
+            return None
+    return Reference.ParseFromStableRepresentation(doc, s)
 
 
 def _check_core_ref(doc, view, wall, ext_ref, core_ref, off, o, z):
     """Throw-away dimension from the exterior face to the candidate core face: must read `off`."""
-    loc = wall.Location.Curve
+    loc = wall.curve() if isinstance(wall, LinkedElem) else wall.Location.Curve
     m = loc.Evaluate(0.5, True)
     a = XYZ(m.X - o[0] * 5, m.Y - o[1] * 5, z)
     b = XYZ(m.X + o[0] * 5, m.Y + o[1] * 5, z)
+    if core_ref is None:
+        return False
     arr = ReferenceArray()
     arr.Append(ext_ref)
     arr.Append(core_ref)
@@ -1057,8 +1307,9 @@ def _end_faces(w, p0, p1, near_ft=0.15):
     t0, t1 = p0[0] * u[0] + p0[1] * u[1], p1[0] * u[0] + p1[1] * u[1]
     opt = Options()
     opt.ComputeReferences = True
+    lk = w if isinstance(w, LinkedElem) else None
     try:
-        geo = w.get_Geometry(opt)
+        geo = real(w).get_Geometry(opt)
     except Exception:
         return {}
     found = {}
@@ -1071,13 +1322,14 @@ def _end_faces(w, p0, p1, near_ft=0.15):
                 for f in o.Faces:
                     if not isinstance(f, PlanarFace) or f.Reference is None:
                         continue
-                    nv = f.FaceNormal
+                    nv = lk.vector(f.FaceNormal) if lk else f.FaceNormal
                     if abs(nv.X * u[0] + nv.Y * u[1]) < 0.999:
                         continue
-                    pos = f.Origin.X * u[0] + f.Origin.Y * u[1]
+                    org = lk.point(f.Origin) if lk else f.Origin
+                    pos = org.X * u[0] + org.Y * u[1]
                     for k, t in (("end0", t0), ("end1", t1)):
                         if abs(pos - t) <= near_ft and (k not in found or abs(pos - t) < abs(found[k][0] - t)):
-                            found[k] = (pos, f.Reference)
+                            found[k] = (pos, lk.ref(f.Reference) if lk else f.Reference)
     try:
         walk(geo)
     except Exception:
@@ -1093,7 +1345,8 @@ def read_walls(doc, view, z, datum_param=None):
     pwalls, refs, notes = [], {}, []
     checked, noted = {}, set()
     curved = 0
-    for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+    n_linked = 0
+    for w in list(FilteredElementCollector(doc, view.Id).OfClass(Wall)) + linked_in_view(doc, view, Wall):
         wt = w.WallType
         if wt.Kind != WallKind.Basic:
             continue
@@ -1101,13 +1354,13 @@ def read_walls(doc, view, z, datum_param=None):
         if not isinstance(loc, LocationCurve) or not isinstance(loc.Curve, Line):
             curved += 1
             continue
-        ext_ref, ext_face = _side_face(w, ShellLayerType.Exterior)
-        int_ref, int_face = _side_face(w, ShellLayerType.Interior)
-        if ext_face is None or int_face is None:
+        lk = isinstance(w, LinkedElem)
+        ext_ref, outer = _side_face(w, ShellLayerType.Exterior)
+        int_ref, inner = _side_face(w, ShellLayerType.Interior)
+        if outer is None or inner is None:
             continue
+        n_linked += lk
         o = (w.Orientation.X, w.Orientation.Y)
-        outer = ext_face.Origin.X * o[0] + ext_face.Origin.Y * o[1]
-        inner = int_face.Origin.X * o[0] + int_face.Origin.Y * o[1]
         faces = {"ext": outer, "int": inner}
         wid = eid(w.Id)
         refs[(wid, "ext")] = ext_ref
@@ -1121,17 +1374,19 @@ def read_walls(doc, view, z, datum_param=None):
             elif off >= total - CORE_TOL:
                 ref, off = int_ref, outer - inner
             else:
-                key = (eid(wt.Id), name)
-                idx = None
-                for i, b in enumerate(cuts):
-                    if abs(b - off) < CORE_TOL:
-                        idx = 2 + i
-                if idx is not None and checked.get(key) is not False:
-                    cand = Reference.ParseFromStableRepresentation(doc, u"{0}:-9999:{1}".format(w.UniqueId, idx))
-                    if key not in checked:
-                        checked[key] = _check_core_ref(doc, view, w, ext_ref, cand, off, o, z)
-                    if checked[key]:
-                        ref = cand
+                key = (eid(wt.Id), name, w.k if lk else None)
+                if key not in checked:
+                    # the face index worked out from the layers first; Revit numbers only the boundaries its
+                    # geometry keeps (a rainscreen's merged layers have none), so then the others, each checked
+                    order = [2 + i for i, b in enumerate(cuts) if abs(b - off) < CORE_TOL]
+                    order += [j for j in range(2, 3 + len(cuts)) if j not in order]
+                    checked[key] = False
+                    for j in order:
+                        if _check_core_ref(doc, view, w, ext_ref, _core_ref(doc, w, j), off, o, z):
+                            checked[key] = j
+                            break
+                if checked[key] is not False:
+                    ref = _core_ref(doc, w, checked[key])
                 if ref is None:
                     if key not in noted:
                         noted.add(key)
@@ -1140,7 +1395,7 @@ def read_walls(doc, view, z, datum_param=None):
                     ref, off = (ext_ref, 0.0) if name == "core_ext" else (int_ref, outer - inner)
             faces[name] = outer - off
             refs[(wid, name)] = ref
-        c = loc.Curve
+        c = w.curve() if lk else loc.Curve
         p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
         prm = w.get_Parameter(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT)
         structural = bool(prm and prm.AsInteger() == 1)
@@ -1153,6 +1408,8 @@ def read_walls(doc, view, z, datum_param=None):
                                datum=_yes(w, datum_param), phase=wall_phase(w, view), ends=ends))
     if curved:
         notes.append(u"curved walls skipped: {0}".format(curved))
+    if n_linked:
+        notes.append(u"walls from linked models: {0}".format(n_linked))
     return pwalls, refs, notes
 
 
@@ -1199,13 +1456,14 @@ def read_openings(doc, view, wall_ids):
     """Doors and windows hosted in the given walls -> (Openings, {id: instance})."""
     out, by_id = [], {}
     for bic in (BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows):
-        col = (FilteredElementCollector(doc, view.Id).OfCategory(bic)
-               .WhereElementIsNotElementType().OfClass(FamilyInstance))
+        col = list(FilteredElementCollector(doc, view.Id).OfCategory(bic)
+                   .WhereElementIsNotElementType().OfClass(FamilyInstance))
+        col += linked_in_view(doc, view, FamilyInstance, bic)
         for inst in col:
             host = inst.Host
             if host is None or eid(host.Id) not in wall_ids or not isinstance(inst.Location, LocationPoint):
                 continue
-            p = inst.Location.Point
+            p = inst.point(inst.Location.Point) if is_linked(inst) else inst.Location.Point
             width = 0.0
             for bip in (BuiltInParameter.DOOR_WIDTH, BuiltInParameter.WINDOW_WIDTH,
                         BuiltInParameter.FAMILY_WIDTH_PARAM, BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM):
@@ -1474,14 +1732,15 @@ def read_wall_openings(doc, view):
     point by their width, doors and panels set in a curtain wall by their extent along the wall."""
     out, by_id = [], {}
     for bic in (BuiltInCategory.OST_Doors, BuiltInCategory.OST_Windows):
-        for inst in (FilteredElementCollector(doc, view.Id).OfCategory(bic)
-                     .WhereElementIsNotElementType().OfClass(FamilyInstance)):
+        for inst in (list(FilteredElementCollector(doc, view.Id).OfCategory(bic)
+                          .WhereElementIsNotElementType().OfClass(FamilyInstance)) +
+                     linked_in_view(doc, view, FamilyInstance, bic)):
             host = inst.Host
-            if host is None or not isinstance(host, Wall):
+            if host is None or not isinstance(real(host), Wall):
                 continue
             try:
                 curtain = host.WallType.Kind == WallKind.Curtain
-                hc = host.Location.Curve
+                hc = host.curve() if is_linked(host) else host.Location.Curve
                 if not isinstance(hc, Line):
                     continue
             except Exception:
@@ -1489,7 +1748,7 @@ def read_wall_openings(doc, view):
             d = hc.Direction
             dv = (d.X, d.Y)
             if isinstance(inst.Location, LocationPoint) and not curtain:
-                p = inst.Location.Point
+                p = inst.point(inst.Location.Point) if is_linked(inst) else inst.Location.Point
                 width = 0.0
                 for bip in (BuiltInParameter.DOOR_WIDTH, BuiltInParameter.WINDOW_WIDTH,
                             BuiltInParameter.FAMILY_WIDTH_PARAM, BuiltInParameter.FAMILY_ROUGH_WIDTH_PARAM):
@@ -1524,8 +1783,8 @@ def make_grid_room(view, grid_by_id, need):
     moved = 0
     for gid, (side, t) in need.items():
         g = grid_by_id.get(gid)
-        if g is None:
-            continue
+        if g is None or is_linked(g):
+            continue                # a linked grid's ends are the link's: they cannot move from here
         try:
             for end in (DatumEnds.End0, DatumEnds.End1):
                 if g.GetDatumExtentTypeInView(end, view) != DatumExtentType.ViewSpecific:
@@ -2002,7 +2261,26 @@ def _face_refs(doc, inst, axis, ax=u"f"):
                     continue
             found.append((pos, ref))
 
-    geom = inst.get_Geometry(opts)
+    if isinstance(inst, LinkedElem):
+        # a linked family: its instance geometry's faces, as link references (the symbol-face form below is the
+        # host's own)
+        lk = inst
+
+        def lfaces(geo):
+            for g in geo or []:
+                if isinstance(g, GeometryInstance):
+                    lfaces(g.GetInstanceGeometry())
+                elif isinstance(g, Solid) and g.Faces.Size:
+                    for f in g.Faces:
+                        if not isinstance(f, PlanarFace) or f.Reference is None:
+                            continue
+                        if abs(abs(lk.vector(f.FaceNormal).DotProduct(a)) - 1.0) > 1e-3:
+                            continue
+                        found.append((lk.point(f.Origin).DotProduct(a), lk.ref(f.Reference)))
+        lfaces(lk.elem.get_Geometry(opts))
+        geom = None
+    else:
+        geom = inst.get_Geometry(opts)
     for g in geom or []:
         if isinstance(g, Solid) and g.Faces.Size:
             faces(g, None, False)
@@ -2030,7 +2308,8 @@ def _anchor(fams, axis, grid_by_id):
     for f in fams:
         if PL.parallel(f.n, axis, 1e-3) and f.rows:
             g = f.rows[0][1]
-            return Reference(grid_by_id[g.id]), PL.dot(g.p0, axis)
+            e = grid_by_id[g.id]
+            return grid_reference(e.link.Document if is_linked(e) else e.Document, e), PL.dot(g.p0, axis)
     return None
 
 
@@ -2145,10 +2424,18 @@ def is_new(elem, view):
 
 
 def wall_phase(elem, view):
-    """"new", "existing" (to remain) or "demolished" in the view's phase (03_Engine.md section 0.2)."""
+    """"new", "existing" (to remain) or "demolished" in the view's phase (03_Engine.md section 0.2). A linked
+    element is judged in the link's phase of the same name (the default phase mapping)."""
     try:
         pid = view.get_Parameter(BuiltInParameter.VIEW_PHASE).AsElementId()
-        st = elem.GetPhaseStatus(pid)
+        if isinstance(elem, LinkedElem):
+            name = view.Document.GetElement(pid).Name
+            from Autodesk.Revit.DB import Phase
+            ph = [p for p in FilteredElementCollector(elem.Document).OfClass(Phase) if p.Name == name]
+            if not ph:
+                return "new"
+            pid = ph[0].Id
+        st = real(elem).GetPhaseStatus(pid)
     except Exception:
         return "new"
     if st == ElementOnPhaseStatus.Existing:
