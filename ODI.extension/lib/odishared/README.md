@@ -2,6 +2,13 @@
 
 Pieces any ODI tool can reuse. Nothing here depends on a particular tool.
 
+## UI kit (`ui/`)
+
+The window every tool shares (`docs/UI_STANDARD.md`): `ui.theme.apply(win)` for the look, light or dark as Revit;
+`ui.form.Form` for the settings column (with `anchor` rows); `ui.severity` and `ui.checks` for the Checks list;
+`ui.review` for markers on the preview and select-and-zoom in Revit; `ui.window` for one modeless window per tool and
+work sent to Revit. Offline check: `dev_tools/verify_ui.py`.
+
 ## Identification parameters (`params.py`)
 
 Instance project parameters, bound to the model categories in `item_categories()`

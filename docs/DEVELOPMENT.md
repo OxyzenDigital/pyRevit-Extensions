@@ -36,7 +36,8 @@ ribbon always runs finished work.
 
 | Part | What it is | Offline checks |
 |---|---|---|
-| `lib/odishared` | units, clearances, family kit, DWV fittings, DFU tables, flow, sleeves, shared parameters (see its `README.md`) | `verify_units.py`, `verify_clearance.py`, `verify_flow.py` |
+| `lib/odishared` | units, clearances, family kit, DWV fittings, DFU tables, flow, sleeves, shared parameters, placing (see its `README.md`) | `verify_units.py`, `verify_clearance.py`, `verify_flow.py` |
+| `lib/odishared/ui` | the UI kit every tool window uses: theme and styles, settings form, severity, Checks list, review markers, window bridge (`docs/UI_STANDARD.md`) | `verify_ui.py` |
 | `lib/odi_theme.py`, `startup.py` | window theme, extension start-up | - |
 | Buttons on `odishared` | Clearances, Remove Unit, Select Unit, MEP > Pipe Sleeves | as above |
 | `dev_tools/validate_bindings.py` | checks every tool's WPF (XAML) bindings | itself |

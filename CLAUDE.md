@@ -31,6 +31,11 @@ the work on to the tool sessions, named `pyRevit: <Tool>`.
   making it. Anything beyond that in a message still needs the user's OK.
 - **Finding the coordinator:** `list_sessions`, by its title.
 
+## Tool windows
+
+Every tool window follows `docs/UI_STANDARD.md` and is built with `lib/odishared/ui` (theme, form, checks,
+review markers, window bridge): the same layout, words and way of working in every tool.
+
 ## Revit testing
 
 - Tests that change a model run in a new blank project, closed without saving. Roll back any open transaction

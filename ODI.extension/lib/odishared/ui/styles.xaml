@@ -1,0 +1,173 @@
+<!-- The styles every ODI tool window uses: Coffee Station's "Revit look" (grey chrome, a white Properties palette with
+     grey category bars and label | value rows, a blue Primary button), with every colour a DynamicResource so the
+     window follows Revit's light or dark theme. odishared.ui.theme.apply(win) merges this file into the window and
+     sets the Kit* brushes; a window keeps no style block of its own. -->
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+
+    <Style x:Key="Headline" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="17"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Hint" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitTextLight}"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="Margin" Value="0,2,0,0"/>
+    </Style>
+    <Style x:Key="Label" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="Margin" Value="0,0,6,0"/>
+    </Style>
+    <Style x:Key="Group" TargetType="TextBlock">
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="Margin" Value="0,8,0,2"/>
+    </Style>
+    <Style x:Key="SelName" TargetType="TextBlock">
+        <Setter Property="FontSize" Value="13"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="SelText" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+    </Style>
+    <Style x:Key="Row" TargetType="Border">
+        <Setter Property="BorderBrush" Value="{DynamicResource KitRowLine}"/>
+        <Setter Property="BorderThickness" Value="0,0,0,1"/>
+        <Setter Property="Padding" Value="8,3,6,3"/>
+        <Setter Property="Background" Value="{DynamicResource KitPanel}"/>
+    </Style>
+    <Style x:Key="RowLabel" TargetType="TextBlock">
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="VerticalAlignment" Value="Center"/>
+        <Setter Property="TextWrapping" Value="Wrap"/>
+        <Setter Property="Margin" Value="0,0,8,0"/>
+    </Style>
+    <Style x:Key="Cat" TargetType="Expander">
+        <Setter Property="IsExpanded" Value="True"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Expander">
+                    <DockPanel>
+                        <ToggleButton DockPanel.Dock="Top" Focusable="False" Cursor="Hand" Content="{TemplateBinding Header}"
+                                      IsChecked="{Binding IsExpanded, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
+                            <ToggleButton.Template>
+                                <ControlTemplate TargetType="ToggleButton">
+                                    <Border Background="{DynamicResource KitCat}" BorderBrush="{DynamicResource KitCatLine}"
+                                            BorderThickness="0,0,0,1" Padding="4,3">
+                                        <DockPanel>
+                                            <TextBlock x:Name="arr" Text="&#x25BE;" Width="14" FontSize="11" VerticalAlignment="Center"
+                                                       Foreground="{DynamicResource KitTextLight}"/>
+                                            <ContentPresenter TextBlock.FontWeight="SemiBold" VerticalAlignment="Center"
+                                                              TextBlock.Foreground="{DynamicResource KitText}"/>
+                                        </DockPanel>
+                                    </Border>
+                                    <ControlTemplate.Triggers>
+                                        <Trigger Property="IsChecked" Value="False">
+                                            <Setter TargetName="arr" Property="Text" Value="&#x25B8;"/>
+                                        </Trigger>
+                                    </ControlTemplate.Triggers>
+                                </ControlTemplate>
+                            </ToggleButton.Template>
+                        </ToggleButton>
+                        <ContentPresenter x:Name="body"/>
+                    </DockPanel>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="IsExpanded" Value="False">
+                            <Setter TargetName="body" Property="Visibility" Value="Collapsed"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style x:Key="Chip" TargetType="Button">
+        <Setter Property="Padding" Value="8,2"/>
+        <Setter Property="Margin" Value="0,0,4,3"/>
+        <Setter Property="Background" Value="{DynamicResource KitPanel}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+    </Style>
+    <Style x:Key="Primary" TargetType="Button">
+        <Setter Property="Background" Value="{DynamicResource KitPrimary}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitPrimaryLine}"/>
+        <Setter Property="Foreground" Value="#FFFFFF"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="Padding" Value="14,4"/>
+    </Style>
+    <Style x:Key="Tool" TargetType="Button">
+        <Setter Property="Padding" Value="7,0"/>
+        <Setter Property="Margin" Value="0,0,2,0"/>
+        <Setter Property="Background" Value="{DynamicResource KitButton}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="MinWidth" Value="24"/>
+    </Style>
+    <Style x:Key="PalTitle" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource KitPalTitle}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
+        <Setter Property="BorderThickness" Value="0,0,0,1"/>
+        <Setter Property="Padding" Value="8,4"/>
+    </Style>
+    <Style x:Key="TypeBox" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource KitPanel}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
+        <Setter Property="BorderThickness" Value="0,0,0,1"/>
+        <Setter Property="Padding" Value="8,6"/>
+    </Style>
+    <Style x:Key="RibbonCaption" TargetType="TextBlock">
+        <Setter Property="HorizontalAlignment" Value="Center"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitTextLight}"/>
+        <Setter Property="FontSize" Value="11"/>
+        <Setter Property="Margin" Value="0,1,0,1"/>
+    </Style>
+    <Style x:Key="StatusBar" TargetType="Border">
+        <Setter Property="Background" Value="{DynamicResource KitChrome}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
+        <Setter Property="BorderThickness" Value="0,1,0,0"/>
+        <Setter Property="Padding" Value="8,3"/>
+    </Style>
+
+    <!-- the plain controls (text colour comes from the window's Foreground, which theme.apply sets: a TextBlock
+         style here would also reach the text inside buttons) -->
+    <Style TargetType="RadioButton">
+        <Setter Property="Margin" Value="0,1,12,1"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+    </Style>
+    <Style TargetType="CheckBox">
+        <Setter Property="Margin" Value="0,1,0,1"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+    </Style>
+    <Style TargetType="ComboBox">
+        <Setter Property="Margin" Value="0,1,0,1"/>
+        <Setter Property="DisplayMemberPath" Value="Label"/>
+    </Style>
+    <Style TargetType="TextBox">
+        <Setter Property="Padding" Value="3,1"/>
+        <Setter Property="Background" Value="{DynamicResource KitField}"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitFieldLine}"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+    </Style>
+    <Style TargetType="Button">
+        <Setter Property="Padding" Value="10,3"/>
+        <Setter Property="Background" Value="{DynamicResource KitButton}"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitFieldLine}"/>
+    </Style>
+    <Style TargetType="ListBox">
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Background" Value="Transparent"/>
+        <Setter Property="Padding" Value="4,2"/>
+        <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled"/>
+    </Style>
+</ResourceDictionary>
