@@ -118,6 +118,30 @@ def report(st):
 # ---------------------------------------------------------------------------------------------------------------------
 # Rules
 # ---------------------------------------------------------------------------------------------------------------------
+def tag(i):
+    """What names one placed item across both runs: (run, kind, its number among its kind)."""
+    return (i.leg, i.key, i.n)
+
+
+def _on(c, items):
+    """The check is about these placed items, and no others of their kind."""
+    c.items = list(items)
+    return c
+
+
+def items_of(st, c):
+    """The placed items a check is about, on the run it is about (c.items, or c.keys on run c.leg)."""
+    its = getattr(c, "items", None)
+    if its is not None:
+        return list(its)
+    keys = set(getattr(c, "keys", ()) or ())
+    if not keys or st is None:
+        return []
+    leg = getattr(c, "leg", None)
+    legs = st.legs if leg is None else st.legs[leg:leg + 1]
+    return [i for g in legs for i in g.items if i.key in keys]
+
+
 def r_length(st):
     cfg = st.cfg
     out = []
@@ -128,10 +152,10 @@ def r_length(st):
             u"shorten the condiment space".format(C.fmt_ft_in(st.L - cfg.max_len))), group=u"Layout"))
     deep = [i for i in st.counter if i.front > cfg.counter_d + 0.01]
     need = max([i.front for i in deep] or [0.0])
-    out.append(Check(not deep, u"Layout", u"Every machine stands on the {0} deep top".format(C.fmt_ft_in(cfg.counter_d))
-                     if not deep else u"{0}: deeper than a {1} top, make it {2} deep".format(
-                         u", ".join(sorted(set(i.label for i in deep))), C.fmt_ft_in(cfg.counter_d),
-                         C.fmt_ft_in(L._up(need + 1.0, 6.0))), keys=[i.key for i in deep], group=u"Layout"))
+    out.append(_on(Check(not deep, u"Layout", u"Every machine stands on the {0} deep top".format(
+        C.fmt_ft_in(cfg.counter_d)) if not deep else u"{0}: deeper than a {1} top, make it {2} deep".format(
+            u", ".join(sorted(set(i.label for i in deep))), C.fmt_ft_in(cfg.counter_d),
+            C.fmt_ft_in(L._up(need + 1.0, 6.0))), keys=[i.key for i in deep], group=u"Layout"), deep))
     clear = st.prep[1] - st.prep[0]
     out.append(Check(clear >= 24.0, u"Practice", u"{0} of clear counter to set a cup down, pour and lid it".format(
         C.fmt_ft_in(clear)) + (u"" if clear >= 24.0 else u": 24\" or more keeps two customers moving"), "warn",
@@ -162,15 +186,16 @@ def r_reach(st):
             far.append((i, depth))
         elif h > limit + 0.01:
             high.append((i, h, limit))
-    out.append(Check(not far, C.REFS["reach"], u"Everything a customer uses is within 24\" of the counter's edge"
-                     if not far else u"Over 24\" in from the edge: " + u", ".join(
-                         u"{0} ({1:.0f}\")".format(i.name, d) for i, d in far), keys=[i.key for i, _d in far],
-                     group=u"Accessibility"))
+    out.append(_on(Check(not far, C.REFS["reach"], u"Everything a customer uses is within 24\" of the counter's edge"
+                         if not far else u"Over 24\" in from the edge: " + u", ".join(
+                             u"{0} ({1:.0f}\")".format(i.name, d) for i, d in far), keys=[i.key for i, _d in far],
+                         group=u"Accessibility"), [i for i, _d in far]))
     out.append(Check(not high, C.REFS["reach"], u"Every dispensing point is within reach height (48\", 46\" over a deep "
                      u"counter)" if not high else u"Dispensing points above reach: " + u", ".join(
                          u"{0} at {1:.0f}\" (limit {2:.0f}\")".format(i.name, h, m) for i, h, m in high) +
                      u". Choose machines with low controls, or give each kind of drink one machine within reach",
                      "warn", keys=[i.key for i, _h, _m in high], group=u"Accessibility"))
+    _on(out[-1], [i for i, _h, _m in high])
     return out
 
 
@@ -265,11 +290,13 @@ def r_drain(st):
                      u"least, falling 1/4\" per ft all the way" if not low else
                      u"Too long to keep falling to the floor sink: " + u", ".join(n.of.name for n in low) +
                      u". Move the floor sink nearer", keys=[n.of.key for n in low], group=u"Drainage"))
+    _on(out[-1], [n.of for n in low])
     long_ = [n for n in nets if n.horizontal > C.INDIRECT_TRAP_H or n.developed > C.INDIRECT_TRAP_DEV]
     if long_:
         out.append(Check(False, u"IPC 802.3 (2021: 802.2)", u"{0} of {1} lines are over 30\" horizontal or 54\" in all: "
                          u"each gets a trap at the machine".format(len(long_), len(nets)), "info",
                          keys=[n.of.key for n in long_], group=u"Drainage"))
+        _on(out[-1], [n.of for n in long_])
     out.append(Check(True, u"IPC 709.4, 1002.1", u"Each floor sink: {0} outlet, trapped and vented; {1:g} DFU in all".format(
         C.fmt_pipe(C.FS_DRAIN), max(drain_dfu(st), C.FS_DFU * len(sinks))), "info", keys=["floor_sink"], group=u"Drainage"))
     return out
@@ -351,6 +378,7 @@ def r_corner(st):
         u"a machine to the main run (click it, then the arrow toward the corner)".format(
             C.fmt_ft_in(return_length(st)), C.fmt_ft_in(cfg.ell_len)),
         keys=[] if fits else [i.key for i in r.counter], group=G))
+    _on(out[-1], [] if fits else r.counter)
     if abs(return_length(st) - cfg.ell_len) > 0.01 and fits:
         out.append(Check(True, u"Layout", u"You asked for a {0} return: it comes to {1}, the cabinets go by 6\" and the "
                          u"least is {2} of counter".format(C.fmt_ft_in(cfg.ell_len), C.fmt_ft_in(return_length(st)),
@@ -360,6 +388,7 @@ def r_corner(st):
         u"Nothing stands in the corner, where no one reaches: a closed blind corner cabinet is below it" if inside else
         u"The corner square of the top is kept clear, open on two sides; the cabinet below it is closed") if not bad
         else u"In the corner: " + u", ".join(i.name for i in bad), keys=[i.key for i in bad], group=G))
+    _on(out[-1], bad)
     if inside:
         near = []
         for leg, side in ((st, L.side_of(cfg)), (r, r.cfg.ret_of["side"])):
@@ -371,6 +400,7 @@ def r_corner(st):
                              L.CORNER_KEEP) if not near else u"Closer than {0:g}\" to the inside corner: ".format(
                                  L.CORNER_KEEP) + u", ".join(u"{0} ({1:.0f}\")".format(i.name, d) for i, d in near),
                          "warn", keys=[i.key for i, _d in near], group=G))
+        _on(out[-1], [i for i, _d in near])
         b = st.beside
         ok = b is not None and b.kind in ("doors", "utility")
         out.append(Check(True, u"Practice", u"The blind corner is reached through the {0} beside it".format(
@@ -406,6 +436,7 @@ def _return_checks(r):
     out = [c for c in r_length(r) if c.group == u"Layout" and c.ref == u"Layout"][-1:]      # machines on the top
     out += r_reach(r)[1:] + r_water(r)[:1] + r_drain(r)
     for c in out:
+        c.leg = 1
         c.text = u"Return: " + c.text[:1].lower() + c.text[1:] if not c.text[:2].isupper() else u"Return: " + c.text
     return out
 
@@ -417,6 +448,8 @@ def check(st):
     out = []
     for r in RULES:
         out += r(st)
+    for c in out:
+        c.leg = 0                          # the run a check's keys are on; the corner's checks name their items
     if st.ret is not None:
         out += r_corner(st) + _return_checks(st.ret)
     return out

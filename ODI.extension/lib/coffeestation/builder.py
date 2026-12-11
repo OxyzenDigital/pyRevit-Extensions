@@ -666,9 +666,9 @@ def build(doc, st, origin, U, V, level, opts, fams):
             insts, got = _place_all(doc, g, f, fams, res)
             made += insts
             by_item.update(got)
-            for i in g.items:                  # {key: [element ids]}: the window zooms to them
+            for i in g.items:                  # {rules.tag: [element ids]}: the window zooms to them
                 if id(i) in got:
-                    res["ids"].setdefault(i.key, []).append(got[id(i)].Id)
+                    res["ids"].setdefault(R.tag(i), []).append(got[id(i)].Id)
         t.Commit()
 
         if opts.pipes and any(g.nets for g, _f in runs):

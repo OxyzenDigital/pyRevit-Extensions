@@ -405,6 +405,24 @@ check(len(far.drains()) == 6 and bool(low) == any(n.low < n.air_gap - EPS for n 
       "lines too long to keep falling to a far floor sink are reported")
 
 # ---------------------------------------------------------------------------------------------------------------------
+# Checks know their run: a click on one selects the item it is about, not its twin on the other run
+# ---------------------------------------------------------------------------------------------------------------------
+st = L.plan(L.Config(ell="in", ell_len=60.0, order=["cup_tubes", "btc", "iced", "condiment", "lid_rack"],
+                     ret_order=["btc", "btc", "frozen"]))
+cs = R.check(st)
+short = [c for c in cs if c.severity == "fail" and "lengthen it" in c.text]
+check(len(short) == 1 and R.items_of(st, short[0]) and all(i.leg == 1 for i in R.items_of(st, short[0])),
+      "the check on a return that is too short names the items on the return only")
+ret = [c for c in cs if c.text.startswith("Return: ")]
+check(ret and all(i.leg == 1 for c in ret for i in R.items_of(st, c)), "every check of the return is about items on it")
+main = [c for c in cs if getattr(c, "leg", None) == 0 and c.keys]
+check(main and all(i.leg == 0 for c in main for i in R.items_of(st, c)), "every check of the main run is about items on it")
+fsr = [c for c in ret if "floor_sink" in c.keys]
+check(fsr and R.items_of(st, fsr[0]) == [st.ret.fs], "the return's floor sink check is about the return's floor sink")
+tags = [R.tag(i) for g in st.legs for i in g.items if i.slot is not None and i.eq.mount == C.COUNTER]
+check(len(tags) == len(set(tags)), "every machine has its own tag across both runs")
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII
 # ---------------------------------------------------------------------------------------------------------------------
 pkg = os.path.join(LIB_DIR, "coffeestation")

@@ -68,7 +68,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         self.resources_dir = resources_dir
         self._closing = False
         self.bridge(status=self.statusLabel, busy_buttons=[self.btnPlace, self.btnPick, self.btnPlane])
-        self.placed, self.last = {}, []    # {key: [element ids]} and the summary of the station placed last
+        self.placed, self.last = {}, []    # {rules.tag: [element ids]} and the summary of the station placed last
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
         self.cfg, self.opts = L.Config(), ModelOpts()
         self.base, self.base_note = None, u""
@@ -425,18 +425,19 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         bad = set()
         for c in self.checks:
             if c.severity == "fail":
-                bad |= set(c.keys)
+                bad |= set(id(i) for i in R.items_of(self.st, c))
         self.view.show(self.st, bad, bool(self.chkPipes.IsChecked), self.sel, bool(self.chkZones.IsChecked),
                        self.checks if self.chkMarks.IsChecked else ())
 
     def _show_check(self, c):
-        """A click on a check's line: its first item is selected in the drawing, and in Revit when it was placed."""
-        keys = [k for k in (c.keys or ())]
-        got = [i for leg in self.st.legs for i in leg.items if i.key in keys and i.sel is not None] if self.st else []
+        """A click on a check's line: its first item, on the run the check is about, is selected in the drawing, and
+        its items are selected in Revit when they were placed from here."""
+        its = R.items_of(self.st, c)
+        got = [i for i in its if i.sel is not None]
         if got:
             self._picked(got[0])
         self.say(c.text, S.of(c))
-        ids = [i for k in keys for i in self.placed.get(k, ())]
+        ids = [e for i in its for e in self.placed.get(R.tag(i), ())]
         if ids and not self.busy:
             self.run_in_revit(lambda: UR.show(HOST_APP.uidoc, ids), lambda r, err: None)
 

@@ -16,6 +16,7 @@ from System.Windows.Media import Color as WColor
 from System.Windows.Shapes import Line as WLine, Rectangle
 
 from coffeestation import catalog as C
+from coffeestation import rules as R
 from odishared.ui import review, theme
 from odishared.ui import severity as S
 
@@ -41,7 +42,7 @@ class Preview(object):
         self.st, self.bad, self.pipes = None, set(), True
         self.zones, self.checks = True, ()         # layers: clear floor; the checks that get a marker at their items
         self.ink, self.grey = INK, GREY            # what is drawn on the canvas itself follows the theme
-        self.spots = {}                            # {key: [(x, y, Inst)]}: where each kind's items are in the elevation
+        self.spots = {}                            # {id(Inst): (x, y)}: where each item's marker goes in the elevation
         self.sel = None                    # the selected item's place (layout.Inst.sel)
         self.picked = picked               # picked(inst or None): an item of the counter's row was clicked
         canvas.SizeChanged += lambda s, e: self.draw()
@@ -58,13 +59,15 @@ class Preview(object):
         for c in sorted(self.checks, key=S.rank):
             if S.of(c) not in (S.FAIL, S.WARN):
                 continue
-            for key in sorted(set(getattr(c, "keys", ()) or ())):
-                for x, y, inst in self.spots.get(key, ()):
-                    k = n.get(id(inst), 0)
-                    n[id(inst)] = k + 1
-                    m = review.marker(self.win, S.of(c), tip=u"{0}\n{1}".format(c.text, c.ref),
-                                      on_click=(lambda i=inst: self.picked(i)) if self.picked is not None else None)
-                    review.put(self.cv, m, x + k * (review.SIZE + 2.0), y)
+            for inst in R.items_of(self.st, c):          # on the run the check is about
+                if id(inst) not in self.spots:
+                    continue
+                x, y = self.spots[id(inst)]
+                k = n.get(id(inst), 0)
+                n[id(inst)] = k + 1
+                m = review.marker(self.win, S.of(c), tip=u"{0}\n{1}".format(c.text, c.ref),
+                                  on_click=(lambda i=inst: self.picked(i)) if self.picked is not None else None)
+                review.put(self.cv, m, x + k * (review.SIZE + 2.0), y)
 
     def _off(self, s, e):
         if e.OriginalSource is self.cv and self.picked is not None:
@@ -82,7 +85,7 @@ class Preview(object):
         """(stroke, thickness) of an item's outline."""
         if i.sel is not None and i.sel == self.sel:
             return SEL, 2.6
-        if i.key in self.bad:
+        if id(i) in self.bad:
             return RED, 2.0
         return i.eq.rgb, 1.2
 
@@ -240,10 +243,9 @@ class Preview(object):
                     self._line(ex(a[0]), ez(a[2]), ex(b[0]), ez(b[2]), NET[n.system], 1.4)
         for i in st.items:
             m = i.eq.mount
-            red = i.key in self.bad
+            red = id(i) in self.bad
             if m in (C.COUNTER, C.INCOUNTER, C.FLOORSINK):         # where a check's marker goes: its top corner
-                self.spots.setdefault(i.key, []).append(
-                    (ex(i.x0) + 9.0, (ez(i.z + i.h) + 9.0) if m == C.COUNTER else ez(i.z) - 2.0, i))
+                self.spots[id(i)] = (ex(i.x0) + 9.0, (ez(i.z + i.h) + 9.0) if m == C.COUNTER else ez(i.z) - 2.0)
             if m == C.FLOORSINK:
                 self._rect(ex(i.x0), ez(0) + 1.0, ex(i.x1), ez(-8.0), light(i.eq.rgb), RED if red else i.eq.rgb, 1.2)
             elif m == C.UNDER:
@@ -302,7 +304,7 @@ class Preview(object):
                     line(a[0], a[1], b[0], b[1], NET[n.system], 1.2)
         for i in st.items:
             m = i.eq.mount
-            red = i.key in self.bad
+            red = id(i) in self.bad
             if m == C.ABOVE:
                 rect(i.x0, i.y, i.x1, i.front, None, (161, 98, 7), 0.8, (3, 2))
             elif m == C.WALL:
