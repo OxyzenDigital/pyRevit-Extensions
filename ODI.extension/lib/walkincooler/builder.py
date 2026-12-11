@@ -1201,6 +1201,8 @@ def plan_keep(members, sigs, cooler_id, want=None):
 # ---------------------------------------------------------------------------------------------------------------------
 SHARABLE = {"LEFT_WALL": "Left", "RIGHT_WALL": "Right", "BACK_WALL": "Back"}
 BESIDE_GAP_FT = 0.25            # panels this close face to face stand against each other
+BESIDE_IN_FT = 1.5              # a panel standing this far inside the other unit is still that unit's neighbour
+ANCHOR_MAX_FT = 3.0             # a unit is brought to the panel it shares from no further than this
 
 
 def live_shared(vm):
@@ -1224,8 +1226,13 @@ def _beside(a, b):
     if abs(d.DotProduct(cb.Direction)) < 0.995:
         return False
     n = XYZ(-d.Y, d.X, 0.0)
-    off = abs((cb.GetEndPoint(0) - ca.GetEndPoint(0)).DotProduct(n))
-    if off > 0.5 * (a.Width + b.Width) + BESIDE_GAP_FT:
+    gap = cb.GetEndPoint(0) - ca.GetEndPoint(0)
+    off = abs(gap.DotProduct(n))
+    try:                                # one box has grown into the other: its panel is past the neighbour's
+        inside = gap.DotProduct(a.Orientation) < -1e-6 or gap.DotProduct(b.Orientation) > 1e-6
+    except Exception:
+        inside = False
+    if off > (BESIDE_IN_FT if inside else 0.5 * (a.Width + b.Width) + BESIDE_GAP_FT):
         return False
     sa = sorted((ca.GetEndPoint(k) - ca.GetEndPoint(0)).DotProduct(d) for k in (0, 1))
     sb = sorted((cb.GetEndPoint(k) - ca.GetEndPoint(0)).DotProduct(d) for k in (0, 1))
@@ -1272,6 +1279,95 @@ def neighbours(ctx):
                     out.append({"side": SHARABLE[role], "role": role, "mine": w, "theirs": el, "their_id": oid,
                                 "their_name": PM.get_text(el, PM.UNIT_NAME) or u"another unit", "shared": None})
     return out
+
+
+def sync_sharing(vm, ctx):
+    """The panels a placed unit shares are what is stored with it, not what a window opened earlier remembers:
+    a panel shared since (from the Check tab, or by the unit beside it) is not built again by that window."""
+    try:
+        d = json.loads(read_design(ctx) or "{}")
+    except Exception:
+        return
+    vm.shared, vm.serves = dict(d.get("Shared") or {}), dict(d.get("Serves") or {})
+
+
+def _shared_face(other_id, along, pt):
+    """(panel, its centre line's distance from pt along `along`) of the neighbour's panel across `along`, nearest pt."""
+    best = None
+    for e in tagged_elements(other_id) if other_id else []:
+        if not isinstance(e, Wall) or e.CurtainGrid is not None or _parse_cooler_tag(e)[1] not in SHARABLE:
+            continue
+        c = e.Location.Curve
+        if abs(c.Direction.DotProduct(along)) > 0.1:
+            continue
+        d = (c.Evaluate(0.5, True) - pt).DotProduct(along)
+        if best is None or abs(d) < abs(best[1]):
+            best = (e, d)
+    return best
+
+
+def anchor_to_shared(vm, ctx, door_n):
+    """A unit that shares a panel stands against that panel: when its size changes it grows away from the unit beside
+    it, never into it. Sets ctx["box_origin"] so the shared side stays at the neighbour's panel."""
+    shared = live_shared(vm)
+    if not shared or SH.is_l(vm) or ctx.get("box_origin") is None:
+        return
+    base = ctx.setdefault("anchor_from", ctx["box_origin"])
+    rv, bv = ctx["right_vec"], ctx["back_vec"]
+    dims = compute_cooler_dims(vm, door_n, estimate_door_frame_mullions(vm.SelectedDoorSize.width_ft,
+                                                                        vm.SelectedDoorSize.height_ft))
+    ext_w, ext_d = dims["ext_w"], dims["ext_d"]
+    du = dv = 0.0
+    if "LEFT_WALL" in shared:
+        hit = _shared_face(shared["LEFT_WALL"], rv, base + bv * (0.5 * ext_d))
+        if hit and abs(hit[1] + 0.5 * hit[0].Width) <= ANCHOR_MAX_FT:
+            du = hit[1] + 0.5 * hit[0].Width
+    elif "RIGHT_WALL" in shared:
+        hit = None
+        for guess in (ctx.get("old_clear_w"), None):               # near where the unit ended, else where it will
+            w = (guess + 2.0 * (ctx.get("old_panel_t") or 0.0)) if guess else ext_w
+            hit = _shared_face(shared["RIGHT_WALL"], rv, base + rv * w + bv * (0.5 * ext_d))
+            if hit and abs(hit[1] - 0.5 * hit[0].Width) <= ANCHOR_MAX_FT:      # from where it ended to that panel
+                du = (w + hit[1] - 0.5 * hit[0].Width) - ext_w
+                break
+    if "BACK_WALL" in shared:
+        hit = _shared_face(shared["BACK_WALL"], bv, base + rv * (0.5 * ext_w) + bv * ext_d)
+        if hit and abs(hit[1] - 0.5 * hit[0].Width) <= ANCHOR_MAX_FT:
+            dv = hit[1] - 0.5 * hit[0].Width
+    if abs(du) < 1e-6 and abs(dv) < 1e-6:
+        ctx["box_origin"] = base
+        return
+    ctx.setdefault("old_origin", base)
+    ctx["box_origin"] = base + rv * du + bv * dv
+
+
+def unit_door_wall(cooler_id):
+    """The door wall (wing 1's) of the unit with this id, or None."""
+    for e in tagged_elements(cooler_id):
+        if isinstance(e, Wall) and e.CurtainGrid is not None and not wing_of(e):
+            return e
+    return None
+
+
+def share_beside(cooler_id):
+    """After a unit is built: where one of its panels stands against (or in) a panel of the unit beside it, that
+    unit's panel serves both and this unit's is taken away. Not when this unit's panel is the thicker one: then the
+    other unit has to give way, which the Check tab offers. Returns what was done, as lines of text."""
+    said = []
+    for _try in range(3):
+        wall = unit_door_wall(cooler_id)
+        if wall is None:
+            break
+        ctx = detect_existing_cooler_selection([wall.Id])
+        todo = [n for n in neighbours(ctx) if n["shared"] is None and n["theirs"].Width >= n["mine"].Width - 1e-6
+                and not wing_of(n["theirs"])]
+        if not todo:
+            break
+        try:
+            said.append(share_walls(todo[0]["theirs"], todo[0]["mine"]))
+        except ValueError:
+            break
+    return said
 
 
 def _edit_design(wall, change):
@@ -4486,6 +4582,9 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None):
         forms.alert("No Level found in the project.")
         return None
 
+    if existing_ctx is not None:
+        sync_sharing(vm, existing_ctx)
+
     relocation_status = "None detected"
     if relocation_notes:
         keep_opt = "Keep doors where they are"
@@ -4536,6 +4635,8 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None):
         origin = origin_for(vm.get_parsed_door_count())
 
     def frame_for(n):
+        if existing_ctx is not None and at is None:
+            anchor_to_shared(vm, existing_ctx, n)
         return resolve_cooler_frame(vm, origin_for(n) if origin_for else origin, level, right_vec, back_vec, existing_ctx)
     door_n = vm.get_parsed_door_count() if at is not None else resolve_door_count_fit(vm, frame_for, level, existing_ctx)
     if door_n is None:

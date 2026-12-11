@@ -280,6 +280,7 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - **Coolers made before the door frame** keep their type (`ODI - Cooler Doors W" x H"`, the door width as spacing,
   2 1/2 in mullions) and are read as they are; Update gives them the frame, which makes the bank 0.89 in wider per
   door and 2.38 in higher.
+- **Units side by side share one panel.** After Place or Update, a side or back panel that stands against, on top of, or up to 18" inside a panel of the unit beside it (cooler, freezer or beer cave) is taken away and that unit's panel serves both, so no panel is counted twice. The thicker panel stays: when this unit's is the thicker one, the Check tab offers the share instead. What is shared is stored with the unit and read again on every Update, so a window opened earlier cannot bring the panel back. A unit that shares a panel is anchored at it and grows or shrinks on its other side.
 - **Lights and unit cooler:** the light row stops 2 ft 6 in short of the end wall a unit cooler hangs on.
 - **Pipes drawn again:** the fittings Revit adds by itself at a joint or a connection are deleted with the old pipes,
   so the new ones connect to the equipment again.

@@ -438,13 +438,24 @@ class CoolerWindow(forms.WPFWindow):
             B.store_design(json.dumps(settings), result.get("group_id"), wall)
         except Exception:
             pass
+        said = []
+        if wall is not None:                            # a panel of the unit beside it serves both
+            try:
+                cid = B._parse_cooler_tag(wall)[0]
+                said = B.share_beside(cid)
+                if said:
+                    wall = B.unit_door_wall(cid)
+                    B.sync_sharing(vm, B.detect_existing_cooler_selection([wall.Id]))
+            except Exception as ex:
+                said.append(u"The panel between the two units could not be shared: {0}".format(ex))
+                wall = wall if wall.IsValidObject else None
         ids, drawn = ([wall.Id] if wall is not None else None), []
         if ids:
             try:
                 drawn = RD.sync(RD.read(B.detect_existing_cooler_selection(ids), False))
             except Exception as ex:
                 drawn = [u"Pipes and clearances could not be drawn: {0}".format(ex)]
-        return ids, drawn
+        return ids, said + drawn
 
     # -- engine ---------------------------------------------------------------------------------------
     def recompute(self):
