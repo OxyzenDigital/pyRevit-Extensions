@@ -1460,7 +1460,16 @@ def add_k_ext(P, cfg, W, D):
         if P.high_ok(it) and near(it):
             P.insts.append(it)
             return it
-    if P.door is None or P.door.opening:
+    if P.door is None:
+        return None
+    if P.door.opening:                        # the way in is an open side: outside a built wall, at that end
+        for wall, a in [x for x in spots if cfg.side(x[0]) == "wall"]:
+            it = make("k_ext", wall, a, W, D, cfg, source="exterior")
+            if near(it):
+                P.notes.append(u"Class K extinguisher on the outside of the {0} wall, by the open side you leave "
+                               u"through: no free wall inside.".format(wall))
+                P.insts.append(it)
+                return it
         return None
     d = P.door
     it = make("k_ext", d.wall, d.lo - 12.0 if d.lo - 12.0 > S.span(d.wall, W, D)[0] + 6.0 else d.hi + 24.0, W, D, cfg, source="exterior")
@@ -2075,6 +2084,9 @@ def fits(sc):
     return not sc.failures
 
 
+SHALLOW_SPAN, SHALLOW_STEP = 72, 12            # in: depths tried above the shallowest when the deepest does not fit
+
+
 def _min_d(cfg, W, lo, hi, stats, hint=None):
     """Smallest D in [lo, hi] (2" steps) where everything fits; None if hi does not fit.
     `hint`: the answer for a neighbouring width - tried first, so a step of W usually costs two packs."""
@@ -2099,8 +2111,15 @@ def _min_d(cfg, W, lo, hi, stats, hint=None):
                 hi = h - 2                     # fits: search below
             else:
                 lo = h                         # does not fit: search above
-    if not ok(hi):
+    if not ok(hi) and not stats.get("shallow"):
         return None
+    if not ok(hi):
+        # deeper is not always easier: across a wide aisle a hand sink can be out of reach (20 ft) where a shallower
+        # room still fits. Try a few depths from the shallow end before giving this width up.
+        near = [D for D in range(lo, min(hi, lo + SHALLOW_SPAN) + 1, SHALLOW_STEP) if D < hi]
+        hi = next((D for D in near if ok(D)), None)
+        if hi is None:
+            return None
     step = 2                                   # the answer is usually just under hi: gallop down first
     while hi - step >= lo:
         if not ok(hi - step):
@@ -2117,10 +2136,11 @@ def _min_d(cfg, W, lo, hi, stats, hint=None):
     return lo if ok(lo) else hi
 
 
-def optimize(cfg, max_w=480.0, max_d=420.0, cap=None):
+def optimize(cfg, max_w=480.0, max_d=420.0, cap=None, shallow=False):
     """Smallest W x D that fits (fixed cfg.W / cfg.D honoured; sides within cfg.max_ratio); cap: only one with less than
-    that many square inches. Returns (W, D, evals) or None and evals."""
-    stats = {"n": 0}
+    that many square inches. shallow: where the deepest room of a width does not fit, try shallower ones too (a long
+    galley: across a deep room the hand sinks are out of reach). Returns (W, D, evals) or None and evals."""
+    stats = {"n": 0, "shallow": shallow}
     hot_d = max([C.EQUIP[k].d for k in hot_keys(cfg)] or [30.0])
     d_lo = float(cfg.D) if cfg.D else hot_d + cfg.aisle
     d_hi = float(cfg.D) if cfg.D else max_d
@@ -2247,13 +2267,16 @@ def _search(cfg):
         sc = pack(best, cfg.W, cfg.D)
         return sc, {"ok": fits(sc), "evals": n, "why": {}, "door_pos": best.door_pos}
     best = None
-    for c in tries:
-        got, k = optimize(c, cap=best[0] if best else None)
-        n += k
-        if got is not None:
-            a = area(c, *got) * (1.04 if by_hood(c, *got) else 1.0)
-            if best is None or a < best[0] - 1e-6:
-                best = (a, c, got)
+    for shallow in (False, True):              # the shallow rooms only when nothing else fits
+        for c in tries:
+            got, k = optimize(c, cap=best[0] if best else None, shallow=shallow)
+            n += k
+            if got is not None:
+                a = area(c, *got) * (1.04 if by_hood(c, *got) else 1.0)
+                if best is None or a < best[0] - 1e-6:
+                    best = (a, c, got)
+        if best is not None:
+            break
     if best is None:
         sc = pack(tries[0], float(cfg.W or 480.0), float(cfg.D or 420.0))
         return sc, {"ok": False, "evals": n, "why": {}}

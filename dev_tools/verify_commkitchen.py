@@ -308,6 +308,20 @@ def test_files():
                 check(ok, "parses: " + os.path.relpath(os.path.join(root, n), PULL_DIR))
 
 
+def test_long_galley():
+    """The largest cook line with both ends open: deeper rooms put the hand sinks out of reach, so the search tries
+    shallower ones; the Class K extinguisher goes outside a built wall by the open end when the walls are full."""
+    from commkitchen import choices as CH
+    k = dict(CH.PRESETS[-1][2])
+    k["sides"] = {"left": "open", "right": "open"}
+    sc, info = L.plan(L.Config(**k))
+    check(info.get("ok"), "galley grill: a room is found ({0:.1f} x {1:.1f} ft)".format(sc.W / 12.0, sc.D / 12.0))
+    check(sc.W <= 360.0 and sc.D <= 180.0, "galley grill: long and narrow, not the 40 x 35 ft fallback")
+    check(not fails(R.run(sc)), "galley grill: nothing to fix {0}".format([c.text[:60] for c in fails(R.run(sc))]))
+    ks = sc.of("k_ext")
+    check(len(ks) == 1 and sc.cfg.side(ks[0].wall) == "wall", "galley grill: the Class K extinguisher is on a built wall")
+
+
 def test_window():
     """The window follows the ODI UI standard (docs/UI_STANDARD.md): every control the Python uses is in app.xaml; no
     style block and no colours in it (odishared.ui.theme); the kit's form, checks and bridge; the standard's words."""
@@ -895,6 +909,7 @@ if __name__ == "__main__":
     test_famspecs()
     test_files()
     test_window()
+    test_long_galley()
     if "--png" in sys.argv:
         render("default", sc, R.run(sc))
         render("fixed_16x14", fx, R.run(fx))
