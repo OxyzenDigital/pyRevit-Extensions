@@ -34,6 +34,9 @@ SYSTEMS = ("Pipe", "Duct", "FlexPipe", "FlexDuct", "Conduit", "CableTray")      
 
 TAGS = (("ODI_COOLER_ID=", u"WIC-"), ("ODI_RESTROOM_ID=", u"RR-"))
 SCHEMA = "b1c0a7d2-5e3f-4c88-9a41-6d27e0f35b90"        # the ID stored in what cannot carry the parameter
+# the records the tools store in their elements (a JSON text in a "Data" field), read here without the tools
+RESTROOM_RECORD = "3d6c1f0e-8a52-4b7e-9e43-0b6d2a51c7a4"   # a restroom's planes and frame: {"id", "role", ...}
+COOLER_DESIGN = "6f0c3e2a-8b1d-4c57-9a4e-2d7b5c1e9f31"      # a cooler's design; its calculation view: {"calc", "drawn"}
 NAMES = {u"WIC": u"Walk-In Cooler", u"RR": u"ADA Restroom", u"CK": u"Commercial Kitchen"}
 PLANES = ((re.compile(r"^ODI Cooler Roof Reference - (\w+)"), u"WIC-"), (re.compile(r"^ODI Cooler (\w+) - "), u"WIC-"),
           (re.compile(r"^RR (?!host)(\w+) - "), u"RR-"))
@@ -151,6 +154,22 @@ def _stored(e):
     return (ent.Get[System.String]("Unit") or None) if ent is not None and ent.IsValid() else None
 
 
+def record(e, guid):
+    """The dict a tool stored in the element under its schema `guid` (a JSON text in "Data"), or None."""
+    import json
+    import System
+    from Autodesk.Revit.DB.ExtensibleStorage import Schema
+    try:
+        sc = Schema.Lookup(System.Guid(guid))
+        ent = e.GetEntity(sc) if sc is not None and e is not None else None
+        if ent is None or not ent.IsValid():
+            return None
+        d = json.loads(ent.Get[System.String]("Data") or u"")
+        return d if isinstance(d, dict) else None
+    except Exception:
+        return None
+
+
 def mark(e, uid, name):
     """Make an element part of a unit: the parameters, or the ID stored in it when it cannot carry them."""
     import System
@@ -169,8 +188,7 @@ def of(e):
     if isinstance(e, ReferencePlane):
         uid = _stored(e) or from_plane(e.Name)
         if uid is None:                                  # a copied restroom's planes lose their names, not their record
-            from adarestroom import track
-            rid = track.parse_tag(e)[0]
+            rid = (record(e, RESTROOM_RECORD) or {}).get("id")
             uid = u"RR-{0}".format(rid) if rid and rid != "host" else None
         return uid
     uid = P.get_text(e, P.UNIT_ID)

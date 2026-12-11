@@ -48,17 +48,20 @@ def _groups(doc, ids):
 
 
 def _calc_views(doc, units):
-    """A cooler's calculation view (its drafting view of the load calculation)."""
+    """A cooler's calculation view (its drafting view of the load calculation): the one whose record names the
+    cooler and holds elements drawn in it (a duplicated view carries the original's list, none of them its own)."""
+    from Autodesk.Revit.DB import FilteredElementCollector, ViewDrafting
+    want = set(u.uid[4:] for u in units if u.uid.startswith(u"WIC-"))
     out = []
-    try:
-        from walkincooler import calcview
-    except Exception:
+    if not want:
         return out
-    for u in units:
-        if u.uid.startswith(u"WIC-"):
-            v, _els = calcview.find_view(doc, u.uid[4:])
-            if v is not None:
+    for v in FilteredElementCollector(doc).OfClass(ViewDrafting):
+        data = U.record(v, U.COOLER_DESIGN) or {}
+        if data.get("calc") in want:
+            els = [doc.GetElement(x) for x in data.get("drawn", [])]
+            if any(e is not None and e.OwnerViewId == v.Id for e in els):
                 out.append(v.Id)
+                want.discard(data.get("calc"))
     return out
 
 

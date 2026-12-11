@@ -86,6 +86,7 @@ from pyrevit import forms, HOST_APP
 
 from odishared import params as PM
 from odishared import placing
+from odishared import units as U
 
 from walkincooler import camshelving_family
 from walkincooler import catalog as CAT
@@ -4704,7 +4705,7 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None):
 # Design settings stored with a placed cooler (extensible storage): on the group type when grouped, else on the
 # display-door curtain wall. JSON of CoolerAppViewModel.settings().
 # ---------------------------------------------------------------------------------------------------------------------
-DESIGN_SCHEMA_GUID = "6f0c3e2a-8b1d-4c57-9a4e-2d7b5c1e9f31"
+DESIGN_SCHEMA_GUID = U.COOLER_DESIGN             # odishared.units reads it too (Remove Unit: the calculation view)
 
 
 def _design_schema():

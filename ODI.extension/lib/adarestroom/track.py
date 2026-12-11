@@ -20,10 +20,11 @@ from Autodesk.Revit.DB.ExtensibleStorage import AccessLevel, Entity, Schema, Sch
 
 from adarestroom import editmath as EM
 from odishared import params as P
+from odishared import units as U
 
 SOURCE = u"ADA Restroom"
 TAG_KEY = "ODI_RESTROOM_ID"          # Comments tag of restrooms placed before the parameters
-SCHEMA_GUID = System.Guid("3d6c1f0e-8a52-4b7e-9e43-0b6d2a51c7a4")
+SCHEMA_GUID = System.Guid(U.RESTROOM_RECORD)      # odishared.units reads it too (a copied restroom's planes)
 FRAME_U, FRAME_V = "frame_u", "frame_v"
 EXTRA_CATS = ("OST_Walls", "OST_Floors", "OST_Ceilings", "OST_PipeCurves", "OST_PipeFitting", "OST_Rooms")
 PARAMS = [P.RESTROOM_ID, P.ITEM_KEY, P.ITEM_SOURCE]
