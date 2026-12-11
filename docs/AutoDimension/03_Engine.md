@@ -38,7 +38,7 @@ A dimension only ever runs from a more stable rung to a less stable one, never t
 | 3 | Partitions | Set out from 0-2 |
 | 4 | Openings (doors, windows) | Live in a wall; located along their host |
 | 5 | Fixed equipment, fixtures | Set after the walls, against finished surfaces |
-| 6 | Furniture, loose FF&E | Movable; placed by the layout drawing, not dimensioned |
+| 6 | Furniture, loose FF&E | On a furniture plan: rows / arrays and large free-standing pieces are set out; single movable pieces (carts, bins, stools, chairs, anything on casters, small pieces) are placed by the layout, not dimensioned (section 10.1). On every other plan: not dimensioned |
 
 ### 0.2 Construction order decides the face
 
@@ -171,7 +171,7 @@ Comparing two themes on the same plan is a matter of switching the theme and rea
 | View purpose from the plan type and name: construction, enlarged, furniture, finish, demolition, RCP (`rules.view_purpose`) | Yes |
 | New walls to the office face (`RuleSet.wall_face`, "core" default; "finish" is an option); existing walls always to the finish face. Decided 2026-12-09: keep core faces as the ODI default, even though the venue sheets measure to finish faces | Yes |
 | Existing walls to remain are datums from the start, never targets; demolished walls are left out | Yes |
-| Furniture rung: fixed furniture (furniture systems) only in furniture plans; loose furniture never | Yes |
+| Furniture rung: only in furniture plans. Furniture systems, rows / arrays and large pieces are set out; single movable pieces never (section 10.1) | Yes |
 | Furniture plans: walls are datums (built already), grids cost more than wall faces (hidden behind the finishes) | Yes |
 | Dimension once, in the largest-scale view on a sheet that shows it (`lean.deferred`, `RuleSet.defer_to_enlarged`) | Yes |
 | RCP: no wall or item strings | Yes (the ceiling set-out rule itself is not built) |
@@ -298,6 +298,49 @@ existing dimensions by purpose; a value check after Apply.
 - Furniture and finish plans measure from an exterior wall's inside face (both faces offered, as partitions do).
   The countertop's first string measured from the outside face (1'-0 3/4", the wall's thickness); with the inside
   faces it sits tight against both walls of its corner and needs no dimension, as a drafter would leave it.
+
+### 10.1 Finished for furniture plans (2026-12-11)
+
+The user's decisions of 2026-12-11, and the gaps the hand-dimensioned plan showed.
+
+- **Loose furniture** (`lean.why_not`, `LOOSE_RE`, `LARGE_FT`). On a furniture plan the engine sets out repeated
+  layouts (rows, arrays) and large free-standing pieces (4 ft or more). A single movable piece is left to the
+  layout: carts, trolleys, dollies, bins, stools, chairs, anything on casters, trash and recycling, and any single
+  piece of furniture under 4 ft. Other plan types are unchanged.
+- **Row spacing** stays under the dimension: `n @ 10'-0" O.C.` below the first segment, not a text note, and it
+  is still left off when a note in the view already gives the spacing.
+- **Clear aisles** (`planner.aisle_dims`, rule `lean_aisles`, "Clear aisles" in the window). A CLEAR dimension
+  across each walkway between two things that face each other in a room, face to face: chair back to chair back
+  between seating (an array's outline is the extent of its solids, `revit_io.item_extents`), equipment face to
+  equipment face in kitchens and storage rooms. One per walkway, at its narrowest; equal aisles between the same
+  kinds of thing once, with TYP. A gap under 1'-6" or over 25' is not an aisle; nothing is measured across
+  something standing in the way, across rooms, or across an element turned off the project axes. A clear width is
+  written only to a flat face exactly at the element's edge (`Dim.exact`): never to a face near by, which would
+  overstate it. Not covered: the aisle between a piece and a wall (the set-out strings give it).
+- **Existing dimensions that are not this plan's** (`lean.off_purpose`, `revit_io.dim_kinds`,
+  `assist_io.off_purpose` / `remove_dimension`). A dimension in the view that touches no furniture or equipment
+  (overall lengths, door locations, wall jogs, grids) is flagged: a "To look at" line and a review marker. Picking
+  it zooms Revit to it and shows **Remove this dimension** (one undo). The tool never removes one by itself. CLEAR
+  widths and dimensions whose references cannot be read are left alone.
+- **Values checked after Apply** (`planner.value_errors`, `revit_io.wrong_values`, in `app.write_plan`). Each
+  placed string is read back and compared with the planned positions (`Dim.at_u`) to 1/32" (more where the
+  reference was taken near, not at, the planned place). A string that reads something else is deleted in the same
+  transaction and reported with both values. This is the guard against the nested-array references of lesson 3.
+- **What was left out, and why** (`lean.left_out`, `left_out_lines`): the report groups what the plan did not
+  dimension by reason and kind: set out on which enlarged sheet, on the plumbing drawings, ceiling-mounted, an
+  accessory, movable, no wall to measure from.
+- **References near the planned place** (`revit_io.NEAR_FT`, 3"): an item whose own centre plane or face lies
+  within 3" of where the plan measures it (a desk under an overhanging top, a base cabinet whose centre plane is
+  off the middle of its box) is dimensioned at that plane; the value check allows for the difference. Never for
+  clear widths.
+- **Flush valves**: a water closet or urinal named "Flush Valve" is a fixture; the word VALVE alone no longer
+  sends it to the plumbing drawings.
+- **Staggered rows** already got one dimension per row type; `verify_autodim.py` now tests it.
+
+Checked in Revit 2027 in blank projects closed without saving (nine default families; a flagged wall-to-wall
+string removed by `remove_dimension`; counters facing each other CLEAR 4'-11"). Not yet checked: these on the
+office's Level 02 and enlarged furniture and kitchen plans (read-only runs, when that project is open), and the
+window's new lines and button on screen.
 
 ## 11. Openings by edge, and dimension text placement (2026-12-10)
 
