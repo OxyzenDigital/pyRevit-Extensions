@@ -33,13 +33,7 @@ from Autodesk.Revit.DB.ExtensibleStorage import SchemaBuilder, Schema, Entity, A
 from System import Guid, Double
 from pyrevit import forms, revit, script
 
-# Try to import UIThemeManager (Revit 2024+)
-try:
-    from Autodesk.Revit.UI import UIThemeManager, UITheme
-    HAS_THEME = True
-except ImportError:
-    HAS_THEME = False
-from System.Windows.Media import Colors, SolidColorBrush, Color as WpfColor
+from odishared.ui import theme
 from System.Windows.Input import Key
 from System.Windows import Visibility
 
@@ -134,7 +128,15 @@ class BatchLogger(object):
         self._infos.append(str(msg))
 
     def show(self, title="Grading Report"):
+        """The result goes to the window's status line (it opens again after each action); the full log goes to
+        the output window only when something failed."""
         if not self._errors and not self._infos:
+            return
+        if self._errors:
+            _set_result(self._errors[0], "fail")
+        else:
+            last = self._infos[-1]
+            _set_result(last, "warn" if last.lower().startswith(("no ", "warning")) else "ok")
             return
 
         out = script.get_output()
@@ -148,6 +150,16 @@ class BatchLogger(object):
             out.print_html('<strong>--- INFO ---</strong>')
             for i in self._infos:
                 out.print_html('<div style="color:gray;">{}</div>'.format(i))
+
+_LAST_RESULT = []
+
+
+def _set_result(text, sev):
+    """What the last action did, for the window's status line when it opens again."""
+    text = u" ".join(u"{0}".format(text).split())
+    del _LAST_RESULT[:]
+    _LAST_RESULT.append((text, sev))
+
 
 class SilentErrorPreprocessor(IFailuresPreprocessor):
     def PreprocessFailures(self, failuresAccessor):
@@ -348,31 +360,36 @@ class GradingWindow(forms.WPFWindow):
             if self.state.win_left > 0: self.Left = self.state.win_left
         except: pass
         
-        self.apply_revit_theme()
+        theme.apply(self)
+        self._is_dark = theme.is_dark(self)
         self.bind_ui()
         self.setup_events()
+        if _LAST_RESULT:                                  # what the last action did, until something else is said
+            self.set_status(*_LAST_RESULT.pop())
 
-    _STATUS_COLORS = {
-        "idle":      ((100, 100, 100), (120, 120, 120)),
-        "info":      ((100, 100, 100), (120, 120, 120)),
-        "success":   (( 16, 124,  16), ( 16, 124,  16)),
-        "error":     ((197,  15,  31), (197,  15,  31)),
-        "selecting": ((255, 140,   0), (180, 100,   0)),
-        "busy":      ((  0, 120, 215), (  0, 100, 200)),
-    }
+    # the tool's own levels, as odishared.ui.severity (None: plain text)
+    _LEVEL_SEV = {"success": "ok", "error": "fail", "ok": "ok", "fail": "fail", "warn": "warn", "info": None}
 
     def set_status(self, msg, level="info"):
         try:
-            dot_rgb, txt_rgb = self._STATUS_COLORS.get(level, self._STATUS_COLORS["info"])
-            dot_brush = SolidColorBrush(WpfColor.FromRgb(*dot_rgb))
-            txt_brush = SolidColorBrush(WpfColor.FromRgb(*txt_rgb))
-
-            self.Lb_Status.Content    = msg
-            self.Lb_Status.Foreground = txt_brush
-
-            self.Dot_Status.Fill = dot_brush
-            self.Tb_StatusHeader.Text = msg if len(msg) <= 46 else msg[:43] + "..."
+            self.Lb_Status.Text = msg
+            sev = self._LEVEL_SEV.get(level)
+            if sev is None:
+                self.Lb_Status.ClearValue(self.Lb_Status.ForegroundProperty)
+            else:
+                self.Lb_Status.Foreground = theme.sev_brush(sev, self._is_dark)
         except: pass
+
+    def _mark(self, dot, label, text):
+        """A picked input: its dot in the Met colour and its name; else a grey dot and 'Not picked'."""
+        if text:
+            dot.Fill = theme.sev_brush("ok", False)
+            label.Text = text
+            label.ClearValue(label.ForegroundProperty)
+        else:
+            dot.SetResourceReference(dot.FillProperty, "KitLine")
+            label.Text = "Not picked"
+            label.SetResourceReference(label.ForegroundProperty, "KitTextLight")
 
     def refresh_ui(self):
         # 1. Fill TextBoxes (Internal -> Display)
@@ -402,54 +419,16 @@ class GradingWindow(forms.WPFWindow):
             self.Rb_MatchStakes.IsChecked = True
             self.Tb_Slope.IsEnabled = False
 
-        # 3. Selection indicator rows — dot colour + label text + row background
-        dot_set   = SolidColorBrush(WpfColor.FromRgb( 16, 124,  16))
-        dot_unset = SolidColorBrush(WpfColor.FromRgb(170, 170, 170))
-        bg_set    = SolidColorBrush(WpfColor.FromRgb(240, 255, 240))
-        bg_unset  = SolidColorBrush(WpfColor.FromRgb(248, 248, 248))
+        # 3. What is picked
+        self._mark(self.Dot_StartStake, self.Lb_StartStake,
+                   get_element_label(self.state.start_stake) if self.state.start_stake else None)
+        self._mark(self.Dot_EndStake, self.Lb_EndStake,
+                   get_element_label(self.state.end_stake) if self.state.end_stake else None)
+        lines = self.state.grading_lines
+        self._mark(self.Dot_Line, self.Lb_Line,
+                   None if not lines else get_element_label(lines[0]) if len(lines) == 1
+                   else "{} curves".format(len(lines)))
 
-        if getattr(self, "_is_dark", False):
-            dot_set   = SolidColorBrush(WpfColor.FromRgb(100, 220, 100))
-            dot_unset = SolidColorBrush(WpfColor.FromRgb( 90,  90,  90))
-            bg_set    = SolidColorBrush(WpfColor.FromRgb( 35,  55,  35))
-            bg_unset  = SolidColorBrush(WpfColor.FromRgb( 45,  52,  64))
-
-        if self.state.start_stake:
-            self.Dot_StartStake.Fill    = dot_set
-            self.Row_StartStake.Background = bg_set
-            self.Lb_StartStake.Text     = get_element_label(self.state.start_stake)
-            self.Lb_StartStake.Foreground = self.FindResource("TextBrush")
-        else:
-            self.Dot_StartStake.Fill    = dot_unset
-            self.Row_StartStake.Background = bg_unset
-            self.Lb_StartStake.Text     = "[None selected]"
-            self.Lb_StartStake.Foreground = self.FindResource("TextLightBrush")
-
-        if self.state.end_stake:
-            self.Dot_EndStake.Fill      = dot_set
-            self.Row_EndStake.Background = bg_set
-            self.Lb_EndStake.Text       = get_element_label(self.state.end_stake)
-            self.Lb_EndStake.Foreground = self.FindResource("TextBrush")
-        else:
-            self.Dot_EndStake.Fill      = dot_unset
-            self.Row_EndStake.Background = bg_unset
-            self.Lb_EndStake.Text       = "[None selected]"
-            self.Lb_EndStake.Foreground = self.FindResource("TextLightBrush")
-
-        if self.state.grading_lines:
-            self.Dot_Line.Fill          = dot_set
-            self.Row_Line.Background    = bg_set
-            if len(self.state.grading_lines) == 1:
-                self.Lb_Line.Text       = get_element_label(self.state.grading_lines[0])
-            else:
-                self.Lb_Line.Text       = "{} curves selected".format(len(self.state.grading_lines))
-            self.Lb_Line.Foreground = self.FindResource("TextBrush")
-        else:
-            self.Dot_Line.Fill          = dot_unset
-            self.Row_Line.Background    = bg_unset
-            self.Lb_Line.Text           = "[None selected]"
-            self.Lb_Line.Foreground = self.FindResource("TextLightBrush")
-            
         # 4. Calculated Slope
         slope_info = "Slope: -"
         if self.state.start_stake and self.state.end_stake:
@@ -525,34 +504,6 @@ class GradingWindow(forms.WPFWindow):
             except: pass
         self.refresh_ui()
 
-    def apply_revit_theme(self):
-        """Detects Revit theme and updates window resources if Dark."""
-        self._is_dark = False
-        if HAS_THEME:
-            try:
-                self._is_dark = (UIThemeManager.CurrentTheme == UITheme.Dark)
-            except: pass
-        
-        if self._is_dark:
-            res = self.Resources
-            res["WindowBrush"]        = SolidColorBrush(WpfColor.FromRgb( 45,  52,  64))
-            res["ControlBrush"]       = SolidColorBrush(WpfColor.FromRgb( 35,  41,  51))
-            res["TextBrush"]          = SolidColorBrush(WpfColor.FromRgb(240, 240, 240))
-            res["TextLightBrush"]     = SolidColorBrush(WpfColor.FromRgb(160, 165, 175))
-            res["AccentBrush"]        = SolidColorBrush(WpfColor.FromRgb(  0, 120, 215))
-            res["HeaderTextBrush"] = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-            res["HeaderSubTextBrush"] = SolidColorBrush(WpfColor.FromRgb(180, 210, 240))
-            res["BorderBrush"]        = SolidColorBrush(WpfColor.FromRgb( 75,  85, 100))
-            res["StatusReadyBrush"]   = SolidColorBrush(WpfColor.FromRgb( 90, 210,  90))
-            res["StatusErrorBrush"]   = SolidColorBrush(WpfColor.FromRgb(240, 100, 100))
-            res["ButtonBrush"]        = SolidColorBrush(WpfColor.FromRgb( 60,  68,  82))
-            res["HoverBrush"]         = SolidColorBrush(WpfColor.FromRgb( 70,  85, 105))
-            res["PressedBrush"]       = SolidColorBrush(WpfColor.FromRgb(  0,  80, 160))
-            res["RowUnsetBrush"]      = SolidColorBrush(WpfColor.FromRgb( 45,  52,  64))
-            res["RowSetBrush"]        = SolidColorBrush(WpfColor.FromRgb( 30,  55,  35))
-            res["DotUnsetBrush"]      = SolidColorBrush(WpfColor.FromRgb( 90,  90,  90))
-            res["DotSetBrush"]        = SolidColorBrush(WpfColor.FromRgb( 90, 200,  90))
-
     def setup_events(self):
         self.Btn_SelectStakes.Click += self.a_stakes
         self.Btn_SelectLine.Click += self.a_line
@@ -570,8 +521,6 @@ class GradingWindow(forms.WPFWindow):
         self.Rb_MatchStakes.Checked += self.mode_changed
         self.Rb_UseSlope.Checked += self.mode_changed
         
-        # Custom Window Events
-        self.HeaderDrag.MouseLeftButtonDown += self.drag_window
         self.Btn_WinClose.Click += self._on_close_btn
         
         # Validation Events
@@ -584,10 +533,6 @@ class GradingWindow(forms.WPFWindow):
         for tb in tbs:
             tb.LostFocus += self.format_textbox
             tb.KeyDown += self.format_textbox
-
-    def drag_window(self, sender, args):
-        try: self.DragMove()
-        except: pass
 
     def _on_close_btn(self, sender, args):
         try:
@@ -609,11 +554,10 @@ class GradingWindow(forms.WPFWindow):
                 # Format back to display string (e.g. 50' - 6")
                 sender.Text = UnitHelper.to_formatted_string(val)
                 if hasattr(sender, "BorderBrush"):
-                    default_color = WpfColor.FromRgb(75, 85, 100) if getattr(self, "_is_dark", False) else WpfColor.FromRgb(171, 173, 179)
-                    sender.BorderBrush = SolidColorBrush(default_color)
+                    sender.ClearValue(sender.BorderBrushProperty)
         except:
             if hasattr(sender, "BorderBrush"):
-                sender.BorderBrush = SolidColorBrush(Colors.Red)
+                sender.BorderBrush = theme.sev_brush("fail", getattr(self, "_is_dark", False))
         self.validate_ui()
 
     def validate_ui(self, sender=None, args=None):
@@ -632,11 +576,11 @@ class GradingWindow(forms.WPFWindow):
             
             msg = None
             
-            if w <= 0: msg = "Width must be > 0"
-            elif f < 0: msg = "Falloff cannot be negative"
-            elif g < 0.1: msg = "Grid must be >= 0.1 ft"
-            elif g > w: msg = "Grid > Width (Path skipped!)"
-            elif f > 0 and g > f: msg = "Grid > Falloff (Jagged!)"
+            if w <= 0: msg = "The path width must be more than 0."
+            elif f < 0: msg = "The falloff distance cannot be negative."
+            elif g < 0.1: msg = "The grid resolution must be at least 0.1 ft."
+            elif g > w: msg = "The grid resolution is larger than the path width: the path would be skipped."
+            elif f > 0 and g > f: msg = "The grid resolution is larger than the falloff: the edge would be jagged."
             
             if msg:
                 self.set_status(msg, "error")
@@ -645,17 +589,18 @@ class GradingWindow(forms.WPFWindow):
                 return False
 
             if self.state.ready:
-                self.set_status("Ready — click Sculpt Terrain or Run Edging.", "success")
+                self.set_status("Ready: Sculpt terrain, or Run edging.", "info")
                 self.Btn_Run.IsEnabled = True
                 self.Btn_Edging.IsEnabled = True
             else:
-                self.set_status("Select required inputs (Stakes + Line).", "idle")
+                self.set_status("Pick the stakes and the line." if self.state.mode != "slope"
+                                else "Pick the start stake and the line.", "info")
                 self.Btn_Run.IsEnabled = False
                 self.Btn_Edging.IsEnabled = False
             return True
                 
         except:
-            self.set_status("Invalid Number Format", "error")
+            self.set_status("A value is not a number or a length.", "error")
             self.Btn_Run.IsEnabled = False
             self.Btn_Edging.IsEnabled = False
             return False
@@ -2288,7 +2233,8 @@ def perform_smooth_region(state):
         raw_topo = doc.GetElement(ref_topo)
         toposolid = resolve_toposolid_host(doc, raw_topo)
         if not isinstance(toposolid, Toposolid):
-            forms.alert("First selection must be a Toposolid.", exitscript=True)
+            _set_result("The first pick must be a toposolid.", "fail")
+            return
     except:
         return # Cancelled
         
