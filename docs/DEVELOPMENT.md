@@ -60,6 +60,7 @@ Start the work in its own worktree, next to the main checkout:
 
 ```powershell
 cd "C:\Users\radhi\OneDrive\03_PROFESSIONAL\OXYZEN Digital\Digital\GitHub\pyRevit-Extensions"
+git config core.longpaths true      # once: some _Resources paths pass the 260-character limit
 git fetch origin
 git worktree add ..\pyRevit-Extensions.worktrees\auto-dimension -b tool/auto-dimension origin/main
 ```
@@ -129,8 +130,9 @@ a real project only reads it.
 
 ## 7. The coordinator session: taking turns
 
-One Claude session, **General fixes (all tools)**, is the coordinator. The tool sessions each work on their own
-branch; the coordinator is the only session that touches `main` and the shared code, and the sessions take
+One Claude session, **pyRevit Orchestrator**, is the coordinator. The user gives it the work, and it passes the
+work on to the tool sessions, each named `pyRevit: <Tool>` (`pyRevit: Walk-In Cooler`). The tool sessions each
+work on their own branch; the coordinator is the only session that touches `main` and the shared code, and the sessions take
 turns through it. Find its session id with `list_sessions`, by that title.
 
 **The coordinator:**

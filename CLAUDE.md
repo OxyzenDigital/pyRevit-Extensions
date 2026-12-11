@@ -18,9 +18,10 @@ the first commit of a session.
 - **Finishing:** commit on your branch, run the tool's `dev_tools/verify_*.py`, then message the coordinator
   `ready: tool/<key> @ <commit>`. Only the coordinator merges to `main` and pushes.
 
-## Coordinator: the "General fixes (all tools)" session
+## Coordinator: the "pyRevit Orchestrator" session
 
-This is the user's standing rule (`docs/DEVELOPMENT.md` section 7).
+This is the user's standing rule (`docs/DEVELOPMENT.md` section 7). The user talks to the orchestrator; it passes
+the work on to the tool sessions, named `pyRevit: <Tool>`.
 
 - **The coordinator** owns `main`, the merge queue and shared code. It merges branches one at a time when the
   user asks for a sync. It tells every tool session when `main` moves, and it hands common work to the tool
