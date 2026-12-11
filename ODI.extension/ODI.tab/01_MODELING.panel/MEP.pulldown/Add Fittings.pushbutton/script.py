@@ -26,7 +26,6 @@ clr.AddReference('System.Drawing')
 import System
 import System.Windows
 from System.Windows import SystemParameters
-from System.Windows.Media import BrushConverter
 from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs
 from System.Windows.Input import ICommand
 from System.Collections.Generic import List
@@ -38,12 +37,13 @@ from System.Windows.Media.Imaging import BitmapSizeOptions
 # --- IMPORTS ---
 import Autodesk.Revit.DB as DB
 from Autodesk.Revit.DB import (
-    Transaction, ElementId, BuiltInCategory, FilteredElementCollector,
+    Transaction, TransactionGroup, ElementId, BuiltInCategory, FilteredElementCollector,
     FamilySymbol, XYZ, ConnectorProfileType, ElementTransformUtils,
     BuiltInParameter, PartType
 )
 from Autodesk.Revit.UI.Selection import ObjectType, ISelectionFilter
 from pyrevit import forms, revit, script, HOST_APP
+from odishared.ui import theme
 
 doc = revit.doc
 uidoc = revit.uidoc
@@ -54,14 +54,21 @@ log_buffer = []
 def log_section(title):
     log_buffer.append("\n### {}".format(title))
 
+_log_problems = []
+
+
 def log_item(key, value):
     log_buffer.append("- **{}:** {}".format(key, value))
+    text = u"{0} {1}".format(key, value)
+    if "Error" in text or "Failed" in text or "Warning" in text:
+        _log_problems.append(text)
 
 def log_point(name, point):
     log_buffer.append("- **{}:** ({:.4f}, {:.4f}, {:.4f})".format(name, point.X, point.Y, point.Z))
 
 def show_log():
-    if not log_buffer: return
+    """The step-by-step log, in the output window only when something went wrong (the status line says the rest)."""
+    if not log_buffer or not _log_problems: return
     output = script.get_output()
     output.close_others()
     for msg in log_buffer:
@@ -306,7 +313,7 @@ class AddFittingViewModel(ViewModelBase):
         self._rotation_increments = ["15", "30", "45", "90", "180"]
         self._selected_increment = "90"
         self._last_placed_ids = []
-        self._status_message = "Ready"
+        self._status_message = "Choose a fitting, then Add fitting."
         self._is_fitting_added = False
         self._initial_zoom_corners = None
         self._capture_initial_zoom()
@@ -337,13 +344,22 @@ class AddFittingViewModel(ViewModelBase):
     def SelectedIncrement(self, value):
         self._selected_increment = value
         self.OnPropertyChanged("SelectedIncrement")
+        self.OnPropertyChanged("MainButtonText")
 
     @property
     def StatusMessage(self): return self._status_message
     @StatusMessage.setter
     def StatusMessage(self, value):
-        self._status_message = value
+        self.say(value)
+
+    def say(self, text, sev=None):
+        """The status line; sev colours it (odishared.ui.severity)."""
+        self._status_message = text
         self.OnPropertyChanged("StatusMessage")
+        try:
+            self.view.colour_status(sev)
+        except Exception:
+            pass
 
     @property
     def IsSelectionEnabled(self): return not self._is_fitting_added
@@ -353,7 +369,7 @@ class AddFittingViewModel(ViewModelBase):
 
     @property
     def MainButtonText(self):
-        return "Rotate" if self._is_fitting_added else "Add Fitting"
+        return u"Rotate {0}\u00b0".format(self._selected_increment) if self._is_fitting_added else "Add fitting"
 
     def main_action(self, parameter):
         if self._is_fitting_added:
@@ -401,19 +417,22 @@ class AddFittingViewModel(ViewModelBase):
     def add_fitting(self, parameter):
         if not self._selected_fitting: return
         
-        # Activate Symbol if needed
-        if not self._selected_fitting.Symbol.IsActive:
-            t_act = Transaction(doc, "Activate Symbol")
-            t_act.Start()
-            self._selected_fitting.Symbol.Activate()
-            doc.Regenerate()
-            t_act.Commit()
-
+        tg = TransactionGroup(doc, "Add Pipe Fitting")         # one undo step: activating the type and placing
+        tg.Start()
         try:
+            if not self._selected_fitting.Symbol.IsActive:
+                t_act = Transaction(doc, "Activate Symbol")
+                t_act.Start()
+                self._selected_fitting.Symbol.Activate()
+                doc.Regenerate()
+                t_act.Commit()
             new_ids = perform_add_fitting(self.selection_data, self._selected_fitting.Symbol)
+            tg.Assimilate()
             if new_ids:
                 self._last_placed_ids = new_ids
-                self.StatusMessage = "Added {} fitting(s). Ready to adjust.".format(len(new_ids))
+                n = len(new_ids)
+                self.say(u"Added {0} fitting{1}. Rotate it if it faces the wrong way.".format(
+                    n, u"" if n == 1 else u"s"), "ok")
                 # Zoom to the new fittings immediately
                 uidoc.ShowElements(List[ElementId](new_ids))
                 
@@ -424,10 +443,11 @@ class AddFittingViewModel(ViewModelBase):
                 self.OnPropertyChanged("MainButtonText")
                 self.MainActionCommand.RaiseCanExecuteChanged()
             else:
-                self.StatusMessage = "No fittings added."
+                self.say(u"No fitting was added: no open end takes it. The output window has the details.", "warn")
         except Exception as e:
-            forms.alert("Error adding fitting: {}".format(e))
-            self.StatusMessage = "Error occurred."
+            if tg.HasStarted():
+                tg.RollBack()
+            self.say(u"The fitting was not added: {0}".format(e), "fail")
 
     def rotate_fitting(self, parameter):
         if not self._last_placed_ids: return
@@ -467,7 +487,7 @@ class AddFittingViewModel(ViewModelBase):
         t.Commit()
         
         uidoc.ShowElements(List[ElementId](self._last_placed_ids))
-        self.StatusMessage = "Rotated {}° and Zoomed.".format(inc)
+        self.say(u"Rotated {0:g}\u00b0.".format(inc))
 
     def close_window(self, parameter):
         self._restore_initial_zoom()
@@ -490,9 +510,9 @@ class AddFittingWindow(forms.WPFWindow):
         self.has_point = selection_data.get('ref_point') is not None
         
         if self.has_point:
-             self.Tb_SelectionInfo.Text = "Mode: Smart Insert (Closest End)"
+             self.Tb_SelectionInfo.Text = "At the open end nearest the point you picked."
         else:
-             self.Tb_SelectionInfo.Text = "Mode: Auto (Connect All Open Ends)"
+             self.Tb_SelectionInfo.Text = "At every open end of the selected pipes."
 
         # Hide explicit placement options for simplicity as per request
         self.Rb_NearestEnd.Visibility = System.Windows.Visibility.Collapsed
@@ -501,8 +521,15 @@ class AddFittingWindow(forms.WPFWindow):
         # Position Window (30% from Top-Left)
         self.set_window_position()
 
+        theme.apply(self)
         self.bind_events()
-        self.apply_revit_theme()
+
+    def colour_status(self, sev):
+        st = self.Tb_Status
+        if sev is None:
+            st.ClearValue(st.ForegroundProperty)
+        else:
+            st.Foreground = theme.sev_brush(sev, theme.is_dark(self))
 
     def on_tree_selection_changed(self, sender, args):
         """Handle TreeView selection manually since binding SelectedItem is complex."""
@@ -521,47 +548,9 @@ class AddFittingWindow(forms.WPFWindow):
         except:
             pass
             
-    def apply_revit_theme(self):
-        # Simple detection for Dark Theme (Revit 2024+)
-        is_dark = False
-        try:
-            # Check if running in Revit 2024 or later and if UITheme is Dark
-            if int(HOST_APP.version) >= 2024:
-                from Autodesk.Revit.UI import UIThemeManager, UITheme
-                if UIThemeManager.CurrentTheme == UITheme.Dark:
-                    is_dark = True
-        except:
-            pass
-            
-        if is_dark:
-            # Dark Slate Theme (Matching System Browser)
-            self.set_resource_color("WindowBrush", "#282a2f")
-            self.set_resource_color("ControlBrush", "#374151")
-            self.set_resource_color("TextBrush", "#FFFFFF")
-            self.set_resource_color("TextLightBrush", "#9CA3AF")
-            self.set_resource_color("BorderBrush", "#4B5563")
-            self.set_resource_color("ButtonBrush", "#374151")
-            self.set_resource_color("HoverBrush", "#4B5563")
-            self.set_resource_color("SelectionBrush", "#4B5563")
-            self.set_resource_color("SelectionBorderBrush", "#60A5FA")
-            self.set_resource_color("AccentBrush", "#60A5FA")
-
-    def set_resource_color(self, key, hex_color):
-        try:
-            converter = BrushConverter()
-            brush = converter.ConvertFromString(hex_color)
-            self.Resources[key] = brush
-        except:
-            pass
-
     def bind_events(self):
-        # Only View-specific events (Drag) remain in code-behind
-        self.HeaderDrag.MouseLeftButtonDown += self.drag_window
         self.FittingTree.SelectedItemChanged += self.on_tree_selection_changed
 
-    def drag_window(self, sender, args):
-        try: self.DragMove()
-        except: pass
 
 # ==========================================
 # 3. LOGIC
