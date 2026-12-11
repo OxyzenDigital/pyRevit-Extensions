@@ -249,7 +249,7 @@ def _advice(c):
     other_is_mech = _cat_in(c.other, (BuiltInCategory.OST_MechanicalEquipment,))
     if c.group == SHELF:
         return (u"Recommended: take out the shelving unit that stands in it; the others stay.",
-                (u"Remove that shelving", {"clash_fix": "remove_shelf", "ids": c.own}))
+                (u"Take out that shelving", {"clash_fix": "remove_shelf", "ids": c.own}))
     if c.group == CU:
         if other_is_mech:
             return (u"Recommended: move the condensing unit to the nearest clear spot over the box.",

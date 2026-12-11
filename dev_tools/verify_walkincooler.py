@@ -298,8 +298,26 @@ def test_sources():
     root = ET.parse(xaml).getroot()
     names = set(el.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name") for el in root.iter())
     app_src = io.open(os.path.join(LIB_DIR, "walkincooler", "app.py"), encoding="utf-8").read()
-    for n in sorted(set(re.findall(r"self\.((?:txt|btn|pnl|sp|exp|cv|sv)[A-Z]\w*)", app_src))):
+    for n in sorted(set(re.findall(r"self\.((?:txt|btn|pnl|sp|exp|cv|sv|tab|bd|gs|col|chk|cb|cap)[A-Z]\w*|tabs|statusLabel)\\b", app_src))):
         check(n in names, "app.xaml has " + n)
+    # docs/UI_STANDARD.md: the look is odishared.ui's, the tabs are Create and Check
+    xsrc = io.open(xaml, encoding="utf-8").read()
+    check("<Style" not in xsrc, "app.xaml: no styles of its own")
+    check(not re.search(r'"#[0-9A-Fa-f]{3,8}"', xsrc), "app.xaml: no colours of its own")
+    check(not re.findall(r"\{StaticResource (?!Show\})", xsrc), "app.xaml: styles and brushes are DynamicResource")
+    tabs = [el.get("Header", "").strip() for el in root.iter() if el.tag.endswith("}TabItem")]
+    check(tabs[:2] == ["Create", "Check"], "tabs named Create and Check")
+    for mod in ("app.py", "planview.py"):
+        msrc = io.open(os.path.join(LIB_DIR, "walkincooler", mod), encoding="utf-8").read()
+        check("FromArgb" not in msrc and "FromRgb" not in msrc, mod + ": brushes come from odishared.ui.theme")
+    check("UT.apply(self)" in app_src, "the window takes the kit's theme")
+    check(not re.search(r'"#[0-9A-Fa-f]{6}"', app_src), "app.py: no colours of its own")
+    for word in (u"Place\u2026", u"Update", u"Pick room or line\u2026", u"Reference plane"):
+        check(word in xsrc or word in app_src, u"standard word: " + word)
+    f = R.Finding("k", R.PASS, u"Title", u"detail", None)
+    from odishared.ui import severity as SV
+    check(SV.of(f) == SV.OK and f.text == u"Title" and SV.of(R.Finding("k", R.FAIL, u"t")) == SV.FAIL,
+          "a finding is a check of the UI kit")
     btn = os.path.join(REPO_ROOT, "ODI.extension", "ODI.tab", "01_MODELING.panel", "Coolers.pulldown",
                        "Cooler Doors.pushbutton", "script.py")
     bsrc = io.open(btn, encoding="utf-8").read()

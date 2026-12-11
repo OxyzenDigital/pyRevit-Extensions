@@ -29,6 +29,16 @@ class Finding(object):
         self.ref = C.REFS.get(ref_key, ref_key or u"")
         self.fix = fix            # (label, {name: value}) or None
         self.alt = alt            # the other choice, the same way (leave it as it is)
+        self.keys = ()            # plan items it is about (layout item keys): markers on the preview
+
+    @property
+    def severity(self):
+        """For odishared.ui.severity: fail / warn / pass / info, as the status."""
+        return self.status
+
+    @property
+    def text(self):
+        return self.title
 
     def __repr__(self):
         return "<Finding {0} {1}>".format(self.status, self.key)

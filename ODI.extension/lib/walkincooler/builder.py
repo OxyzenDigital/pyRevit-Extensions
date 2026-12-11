@@ -4571,11 +4571,12 @@ def line_frame(vm, b, walls=()):
     return right, back, origin_for
 
 
-def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None):
+def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None, base=None):
     """Place a new cooler (the user draws the line of its back wall) or update existing_ctx in place.
     at: (front-left exterior corner, right, back, level) worked out from the room it stands in (roomread.py).
     redo: roles to make again as designed even when nothing of their design changed, where the user moved them
     included (one of CATEGORIES, or ALL_REDO); everything else is treated as on any Update.
+    base: the placing.Base of the back wall when its line was picked before (Pick room or line...).
 
     Returns (result dict, summary text), or None when the user cancelled."""
     level = at[3] if at is not None else get_active_level(doc.ActiveView)
@@ -4626,7 +4627,7 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None):
         back_vec = existing_ctx["back_vec"]
         origin = existing_ctx["door_start_pt"]
     else:
-        b = pick_line(vm)
+        b = base or pick_line(vm)
         if b is None:
             return None
         right_vec, back_vec, origin_for = line_frame(vm, b, placing.straight_walls(doc, level.Id))

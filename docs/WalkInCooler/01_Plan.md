@@ -21,6 +21,18 @@ Tool today: `ODI.tab/01_MODELING.panel/Coolers.pulldown/Cooler Doors.pushbutton`
 
 ---
 
+## 0. The window (docs/UI_STANDARD.md)
+
+The window follows the ODI standard and takes its look from `lib/odishared/ui`: no styles or colours of its own, so it
+follows Revit's light or dark theme.
+
+- **Tabs** named Create and Check. One plan and one Checks list serve both; Check hides the settings column.
+- **Left:** the settings (Room, Box, Doors, Shelving, Lighting and power, Refrigeration, Electrical service).
+- **Right:** Checks (to fix, to look at, then "Met, and for the drawings"; a check offers its fixes as buttons, and the
+  failing ones that can be fixed are repeated on top under "How to pass") and Numbers (refrigeration, load calculation,
+  panel order, electrical, Export CSV, Calculation view; for a placed cooler what is installed and "make again").
+- **Words:** Place… / Update, Pick room or line…, Reference plane, Take out.
+
 ## 1. What we take from the ADA Restroom window
 
 | ADA Restroom (lib/adarestroom) | Walk-In Cooler equivalent |
@@ -203,9 +215,12 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - The window follows the model; the placed cooler changes only on Update. Its walls are not room bounding.
 
 ### Where the cooler goes (same steps as the other ODI layout tools, `odishared/placing.py`)
-- **A room** selected when the window opens is used at once, with its longest wall as the reference. *Pick room* asks for both.
-- **No room:** in a floor plan, pick one end of the **back wall**, a second point along it (both with Revit's snaps), then
-  the side the cooler is on. The glass doors face away from the line.
+- **A room** selected when the window opens is used at once, with its longest wall as the reference. *Pick room or
+  line…* asks for both.
+- **No room:** in a floor plan, pick the **reference plane, wall or line** of the back wall (Esc: two points instead, kept
+  as a reference plane "ODI walk-in cooler line"), then the side the cooler is on. The glass doors face away from the
+  line. *Pick room or line…* takes the line before Place when Esc is pressed at the room; without it, Place asks for it.
+  *Reference plane* opens Revit's own tool to draw the line first, with every snap.
 - On a wall, the cooler keeps the same gap to the wall's face as in a room. Away from walls, its back is on the line.
 - When fewer doors are offered because it does not fit, the cooler keeps the end where the line started.
 

@@ -1,10 +1,16 @@
 # -*- coding: utf-8 -*-
 """Walk-In Cooler: one modeless window (same concept as the ADA Restroom window).
 
+The window follows docs/UI_STANDARD.md and takes its look from odishared.ui (theme, checks, severity): no styles or
+colours of its own.
+
+  Tabs       Create lays out a new cooler or changes the placed one that is selected; Check reads a placed one.
   Chips      box type, display-door count, clear depth, product: one click re-plans the cooler.
+  Settings   on the left, Revit-style Properties: Room, Box, Doors, Shelving, Lighting and power, Refrigeration,
+             Electrical service. Every change re-runs the engine (loadcalc, electrical, rules) and the plan.
   Plan       the box as it will be built, seen from the sales floor; click an item for its properties.
-  Palette    Revit-style Properties: Box, Doors, Shelving, Lighting and power, Refrigeration, Load calculation,
-             Electrical, Code checks. Every change re-runs the engine (loadcalc, electrical, rules) and the plan.
+  Results    on the right: Checks (to fix, to look at, met; a failing check offers its fixes) and Numbers
+             (refrigeration, load calculation, panel order, electrical; for a placed cooler what is installed).
   Check      the placed cooler read back from the model (reader.py): its items where they stand, the equipment
              installed, code checks, pipes and clearances; it follows the selection and every change in Revit.
   Room       a picked Room and its reference wall (roomread.py, roomfit.py): the cooler is fitted to it with the space
@@ -12,8 +18,8 @@
   Units      a placed cooler is never a Revit group: its parts carry ODI Unit ID (Select unit selects them all), a
              copy becomes a unit of its own, parts the user moved stay on Update and deleted ones are made again.
              While a placed cooler is edited, changes that leave its size alone go to the model at once.
-  Place      builds in the room, or along a line the user draws for the back wall (odishared/placing.py), and groups the
-             cooler; with a placed cooler selected when the window opens (or right after placing), the button updates that
+  Place      builds in the room, or along the line of the back wall (odishared/placing.py: a reference plane, wall
+             or line, picked with Pick room or line... or asked for on Place), and groups the cooler; with a placed cooler selected when the window opens (or right after placing), the button updates that
              cooler in place. With a room selected when the window opens, the cooler is fitted to it.
 
 Revit work (picks, transactions, reading the selection) runs in Revit's API context (execute_in_revit_context).
@@ -33,11 +39,9 @@ import System
 from System import Action, TimeSpan
 from System.Collections.Generic import List
 from System.Windows import FontWeights, TextWrapping, Thickness, Visibility
-from System.Windows.Controls import Border, Button, Grid, ColumnDefinition, StackPanel, TextBlock
+from System.Windows.Controls import Button, Grid, ColumnDefinition, StackPanel, TextBlock
 from System.Windows.Controls import Orientation
 from System.Windows import GridLength, GridUnitType
-from System.Windows.Media import SolidColorBrush
-from System.Windows.Media import Color as WColor
 from System.Windows.Threading import DispatcherTimer
 
 from Autodesk.Revit.DB import ElementId, TransactionGroup
@@ -67,10 +71,12 @@ from walkincooler import shape as SH
 from walkincooler import clash as CX
 from walkincooler import rules as R
 from walkincooler.viewmodel import format_feet_inches
+from odishared import placing
+from odishared.ui import checks as UC
+from odishared.ui import severity as SV
+from odishared.ui import theme as UT
 
 ENVVAR_KEY = "ODI_WALKIN_COOLER_WINDOW"
-STATUS_COLORS = {R.FAIL: "#B91C1C", R.WARN: "#B45309", R.INFO: "#1F6FD1", R.PASS: "#15803D"}
-STATUS_TEXT = {R.FAIL: u"Fix", R.WARN: u"Warning", R.INFO: u"Note", R.PASS: u"OK"}
 SECTION_EXPANDER = {"box": "expBox", "doors": "expDoors", "shelving": "expShelving", "lighting": "expLighting",
                     "refrigeration": "expRefrig"}
 DOOR_CHIPS = (3, 5, 8, 11, 15)
@@ -80,6 +86,8 @@ LEGEND_REAL = (u"The cooler as it stands in the model: equipment, shelving, ligh
                u"an item for its properties. Change a setting to preview it.")
 LEGEND_PREVIEW = (u"Preview of the change, not in the model yet: click Update. Dashed blue: proposed unit cooler and its "
                   u"air throw.")
+NO_ROOM = u"No room picked: Place… asks for the line of the back wall and the cooler's side of it."
+LINE_PICKED = u"The line of the back wall is picked: Place… builds the cooler on it."
 REAL_SECTION = {"evap": "refrigeration", "cu": "refrigeration", "shelf": "shelving", "light": "lighting",
                 "entry": "doors", "aisle": "box"}
 LEGEND = {False: u"Plan, seen from the sales floor. Click an item for its properties. Dashed blue: proposed unit cooler "
@@ -95,15 +103,11 @@ MODEL_FIX_KEYS = ("add_missing", "share", "enter", "turn_lights", "reset_moves",
 SIZE_KEYS = ("Shape", "Turn", "DoorsFace", "EntryEnd", "DoorCount", "DoorCount2", "ClearDepthFt", "ClearDepth2Ft")
 
 
-def brush(hexstr):
-    h = hexstr.lstrip("#")
-    return SolidColorBrush(WColor.FromArgb(255, int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
-
-
-def _tb(text, color="#1E1E1E", bold=False, size=None, margin=None, wrap=True):
+def _tb(text, color="KitText", bold=False, size=None, margin=None, wrap=True):
+    """A line of text in a kit brush (KitText, KitTextLight, KitFail...): it follows the theme."""
     t = TextBlock()
     t.Text = text
-    t.Foreground = brush(color)
+    t.SetResourceReference(TextBlock.ForegroundProperty, color)
     if bold:
         t.FontWeight = FontWeights.SemiBold
     if size:
@@ -123,8 +127,8 @@ def _kv(label, value, bold=False):
     c1.Width = GridLength.Auto
     g.ColumnDefinitions.Add(c0)
     g.ColumnDefinitions.Add(c1)
-    a = _tb(label, "#3C3C3C", bold)
-    b = _tb(value, "#1E1E1E", bold, wrap=False)
+    a = _tb(label, "KitText", bold)
+    b = _tb(value, "KitText", bold, wrap=False)
     b.Margin = Thickness(8, 0, 0, 0)
     Grid.SetColumn(b, 1)
     g.Children.Add(a)
@@ -176,6 +180,7 @@ class CoolerWindow(forms.WPFWindow):
     def __init__(self, resources_dir):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"),
                                  handle_esc=False, set_owner=True)
+        UT.apply(self)
         self.resources_dir = resources_dir
         self.vm = None
         self.edit_ids = None          # ids that select the cooler being edited (group, else door wall)
@@ -196,6 +201,8 @@ class CoolerWindow(forms.WPFWindow):
         self.check_key = None
         self._pending = self._closing = False
         self.room = None              # roomread.Read of the room the cooler goes in
+        self.line_base = None         # placing.Base of the back wall, picked before Place (no room)
+        self._form_w = None           # width of the settings column, kept while Check hides it
         self.fit = None               # roomfit.Fit of the design in it
         self._auto = None             # (doors, depth) last set by "Largest that fits"
         self._offers = (None, [])     # (what they were worked out for, roomfit.options)
@@ -212,21 +219,21 @@ class CoolerWindow(forms.WPFWindow):
         self.btnNew.Click += self._new_clicked
         self.btnSelect.Click += self._select_clicked
         self.btnSync.Click += self._sync_clicked
-        self.btnPickRoom.Click += self._pick_room_clicked
+        self.btnPick.Click += self._pick_room_clicked
+        self.btnPlane.Click += self._plane_clicked
         self.btnPickSink.Click += self._pick_sink_clicked
         self.btnClearRoom.Click += lambda s, e: self.set_room(None)
         self.cbRef.SelectionChanged += self._ref_picked
         self.btnCsv.Click += lambda s, e: self._calc_clicked(self._save_csv)
         self.btnCalc.Click += lambda s, e: self._calc_clicked(self._draw_calc)
-        self.rbDesign.Checked += lambda s, e: self.set_mode(False)
-        self.rbCheck.Checked += lambda s, e: self.set_mode(True)
+        self.tabs.SelectionChanged += self._tab_changed
         self.Closed += self._on_closed
         self._build_chips()
 
     # -- view model ---------------------------------------------------------------------------------
     def set_vm(self, vm, edit_ids=None, edit_name=None, room=None, room_note=None):
         self.vm = vm
-        self.room, self.fit, self._auto = room, None, None
+        self.room, self.fit, self._auto, self.line_base = room, None, None, None
         self._show_room(room_note)
         self.edit_ids = edit_ids
         self.edit_name = edit_name
@@ -312,7 +319,7 @@ class CoolerWindow(forms.WPFWindow):
 
     def _render_redo(self):
         """Check tab: one button per part of the design, to make that part again as designed and nothing else."""
-        self.spBuilt.Children.Add(_tb(u"Make again as designed, one part at a time:", "#3C3C3C", size=11,
+        self.spBuilt.Children.Add(_tb(u"Make again as designed, one part at a time:", "KitTextLight", size=11,
                                       margin=(0, 8, 0, 0)))
         from System.Windows.Controls import WrapPanel
         wp = WrapPanel()
@@ -387,7 +394,7 @@ class CoolerWindow(forms.WPFWindow):
                               u"No clear place for the light in its row: move it by hand.")
                 elif fix.get("clash_fix") == "remove_shelf":
                     n = CX.remove_shelving(ctx, fix["ids"])
-                    self._say(u"Removed {0} shelving unit{1}.".format(n, u"" if n == 1 else u"s"))
+                    self._say(u"Took out {0} shelving unit{1}.".format(n, u"" if n == 1 else u"s"))
                 elif fix.get("clash_fix") == "drain_other":
                     label = CX.other_drain_end(ctx, r.vm)
                     RD.sync(RD.read(RD.find(self.check_ids), False))
@@ -491,7 +498,7 @@ class CoolerWindow(forms.WPFWindow):
             self.render()
         except Exception:
             self.txtChecks.Text = u"Could not compute the design:\n" + traceback.format_exc()
-            self.txtChecks.Foreground = brush("#B91C1C")
+            self.txtChecks.SetResourceReference(TextBlock.ForegroundProperty, "KitFail")
 
     # -- room -----------------------------------------------------------------------------------------
     def _fit_room(self):
@@ -561,9 +568,9 @@ class CoolerWindow(forms.WPFWindow):
             return
         offers = self._room_offers()
         if not offers and self.vm.IsL:
-            self.spOptions.Children.Add(_tb(u"No larger cooler found within code.", "#3C3C3C"))
+            self.spOptions.Children.Add(_tb(u"No larger cooler found within code.", "KitText"))
         if offers:
-            self.spOptions.Children.Add(_tb(u"Ways to a larger cooler, within code", "#1E1E1E", True))
+            self.spOptions.Children.Add(_tb(u"Ways to a larger cooler, within code", "KitText", True))
             for f in offers:
                 self.spOptions.Children.Add(self._finding_row(f))
 
@@ -580,9 +587,8 @@ class CoolerWindow(forms.WPFWindow):
             self.cbRef.Items.Clear()
             show = Visibility.Visible if rd is not None else Visibility.Collapsed
             self.spRoom.Visibility = self.btnClearRoom.Visibility = show
-            self.btnPickRoom.Content = u"Pick another room…" if rd is not None else u"Pick room…"
             if rd is None:
-                self.txtRoom.Text = note or u"No room picked: Place asks for the line of the back wall and the cooler's side of it."
+                self.txtRoom.Text = note or NO_ROOM
                 return
             sp = rd.space
             self._refs = [i for i, e in enumerate(sp.edges) if e.solid]
@@ -601,7 +607,7 @@ class CoolerWindow(forms.WPFWindow):
 
     def set_room(self, rd, note=None):
         """Design in this room (None: in no room)."""
-        self.room, self._auto = rd, None
+        self.room, self._auto, self.line_base = rd, None, None
         if rd is None or self.vm.room_ref is None:
             self.vm.FitRoom = True
         if rd is None:
@@ -676,7 +682,11 @@ class CoolerWindow(forms.WPFWindow):
             if self._doc_key(doc) != self.doc_key:
                 self.route()
             try:
-                room, wall, other = RR.pick(self.vm.IsL)
+                got = RR.pick(self.vm.IsL)
+                if got is None:                         # Esc at the room: the line of the back wall instead
+                    self._pick_line()
+                    return
+                room, wall, other = got
                 rd = RR.read(room, wall, self._own_ids())
                 corner = None
                 if other is not None:
@@ -698,6 +708,34 @@ class CoolerWindow(forms.WPFWindow):
                 self.set_room(rd)
             self.dispatch(use)
             self.vm.room_ref = RR.reference(rd)
+        self.run_in_revit(go)
+
+    def _pick_line(self):
+        """Pick room or line..., no room: the line of the back wall, kept for Place (Revit API context)."""
+        if self.edit_ids:
+            self._say(u"No room picked. A placed cooler stays where it stands.")
+            return
+        base = B.pick_line(self.vm)
+        if base is None:
+            self._say(u"No room and no line picked.")
+            return
+
+        def use():
+            self.set_room(None, LINE_PICKED)
+            self.line_base = base
+            self.vm.StatusText = LINE_PICKED
+        self.dispatch(use)
+
+    def _plane_clicked(self, sender, args):
+        """Reference plane: Revit's own tool, to draw the line of the back wall with every snap."""
+        def go():
+            B.bind(self.resources_dir)
+            if placing.start_reference_plane(HOST_APP.uiapp):
+                self._say(u"Draw the reference plane along the cooler's back wall (Revit's snaps and alignment work), "
+                          u"press Esc twice, then Pick room or line…, press Esc at the room and pick the plane.")
+            else:
+                self._say(u"Revit cannot open the Reference Plane tool now: open a floor plan and finish the command "
+                          u"in progress.")
         self.run_in_revit(go)
 
     def request_room(self):
@@ -754,12 +792,12 @@ class CoolerWindow(forms.WPFWindow):
         if not p.ok or s is None:
             self.txtHeadline.Text = u"Walk-In Cooler"
             self.txtChecks.Text = valid or p.message
-            self.txtChecks.Foreground = brush("#B91C1C")
+            self.txtChecks.SetResourceReference(TextBlock.ForegroundProperty, "KitFail")
             return
         head = u"{0} · {1} doors · {2} clear · {3}".format(
             vm.SelectedBoxType.Label, _doors(p), p.size_text(format_feet_inches), _btuh(s.load.required_btuh))
         if editing:
-            head = u"Editing {0}: {1}".format(self.edit_name or u"cooler", head)
+            head = u"{0}: {1}".format(self.edit_name or u"Placed cooler", head)
         self.txtHeadline.Text = head
         self._render_summary(self.findings, valid)
         self._render_refrigeration()
@@ -771,25 +809,15 @@ class CoolerWindow(forms.WPFWindow):
         self._render_room()
 
     def _render_summary(self, findings, valid=u""):
-        n = R.summary(findings)
-        parts = []
+        """The line under the headline: what is left to do (odishared.ui.severity), in the colour of the worst."""
         left = len([f for f in findings if getattr(f, "left", False)])
-        if valid:
-            parts.append(valid)
-        elif self.checking and not n[R.FAIL] and not n[R.WARN]:
-            parts.append(u"Correct")
+        parts = [valid] if valid else []
+        parts.append(SV.headline(findings))
         if left:
-            parts.append(u"{0} left by choice".format(left))
-        if n[R.FAIL]:
-            parts.append(u"{0} to fix".format(n[R.FAIL]))
-        if n[R.WARN]:
-            parts.append(u"{0} warning{1}".format(n[R.WARN], u"s" if n[R.WARN] != 1 else u""))
-        parts.append(u"{0} checks pass".format(n[R.PASS]))
-        if n[R.INFO]:
-            parts.append(u"{0} notes".format(n[R.INFO]))
-        self.txtChecks.Text = u"  ·  ".join(parts)
-        self.txtChecks.Foreground = brush(STATUS_COLORS[R.FAIL] if (valid or n[R.FAIL]) else
-                                          (STATUS_COLORS[R.WARN] if n[R.WARN] else STATUS_COLORS[R.PASS]))
+            parts.append(u"{0} left by choice.".format(left))
+        self.txtChecks.Text = u" ".join(parts)
+        worst = SV.FAIL if valid else SV.worst([f for f in findings if SV.of(f) != SV.INFO])
+        self.txtChecks.Foreground = UT.sev_brush(worst if findings or valid else SV.INFO, UT.is_dark(self))
 
     def _render_refrigeration(self):
         sp, s, d = self.spRefResult, self.sel, self.design
@@ -807,9 +835,9 @@ class CoolerWindow(forms.WPFWindow):
             sp.Children.Add(_kv(u"  at {0:.0f} °F SST / {1:.0f} °F".format(s.sst_f, s.ambient_f),
                                 _btuh(s.cu_btuh)))
         sp.Children.Add(_tb(u"Equipment data is typical (catalog placeholder), not a manufacturer's nameplate.",
-                            "#6B6B6B", size=11, margin=(0, 4, 0, 0)))
+                            "KitTextLight", size=11, margin=(0, 4, 0, 0)))
         if not ok:
-            sp.Children.Add(_tb(u" ".join(s.notes) or u"Equipment short of the load.", "#B91C1C",
+            sp.Children.Add(_tb(u" ".join(s.notes) or u"Equipment short of the load.", "KitFail",
                                 margin=(0, 4, 0, 0)))
 
     def _render_panels(self):
@@ -819,13 +847,13 @@ class CoolerWindow(forms.WPFWindow):
         for std, title in ((True, u"Standard panels"), (False, u"Cut to size")):
             rows = [p for p in pieces if p.standard == std]
             if rows:
-                sp.Children.Add(_tb(title, "#3C3C3C", True, margin=(0, 6, 0, 1)))
+                sp.Children.Add(_tb(title, "KitText", True, margin=(0, 6, 0, 1)))
             for p in rows:
                 sp.Children.Add(_kv(u"{0}, {1}".format(p.kind, PN.size_text(p)), u"{0}".format(p.qty)))
         if pieces:
             sp.Children.Add(_kv(u"Total", u"{0} standard + {1} cut".format(*PN.totals(pieces)), True))
             sp.Children.Add(_tb(u"46\" panels with 23\" and 11 1/2\" fillers and 12\" corner panels. Width x length; "
-                                u"check against your panel maker's modules before ordering.", "#6B6B6B", size=11))
+                                u"check against your panel maker's modules before ordering.", "KitTextLight", size=11))
 
     def _render_load(self):
         sp, s = self.spLoad, self.sel
@@ -836,13 +864,13 @@ class CoolerWindow(forms.WPFWindow):
             lines = [l for l in s.load.lines if l.group == g]
             if not lines:
                 continue
-            sp.Children.Add(_tb(title, "#3C3C3C", True, margin=(0, 6, 0, 1)))
+            sp.Children.Add(_tb(title, "KitText", True, margin=(0, 6, 0, 1)))
             for l in lines:
                 sp.Children.Add(_kv(u"{0}".format(l.label), u"{0:,.0f}".format(l.btu_day)))
                 if l.note:
-                    sp.Children.Add(_tb(u"   " + l.note, "#6B6B6B", size=11))
+                    sp.Children.Add(_tb(u"   " + l.note, "KitTextLight", size=11))
         ld = s.load
-        sp.Children.Add(_tb(u"Btu per 24 h", "#6B6B6B", size=11, margin=(0, 6, 0, 0)))
+        sp.Children.Add(_tb(u"Btu per 24 h", "KitTextLight", size=11, margin=(0, 6, 0, 0)))
         sp.Children.Add(_kv(u"Subtotal", u"{0:,.0f}".format(ld.subtotal)))
         sp.Children.Add(_kv(u"Safety {0:.0f} %".format(100.0 * self.design.safety), u"{0:,.0f}".format(ld.safety_btu)))
         sp.Children.Add(_kv(u"Total", u"{0:,.0f}".format(ld.total_day), True))
@@ -851,76 +879,70 @@ class CoolerWindow(forms.WPFWindow):
                                                           u"s" if self.design.display_doors != 1 else u""),
                             _btuh(ld.doors_btuh)))
         sp.Children.Add(_kv(u"Required", _btuh(ld.required_btuh), True))
-        sp.Children.Add(_tb(C.REFS["load_method"], "#6B6B6B", size=11, margin=(0, 4, 0, 0)))
+        sp.Children.Add(_tb(C.REFS["load_method"], "KitTextLight", size=11, margin=(0, 4, 0, 0)))
 
     def _render_electrical(self):
         sp, el = self.spElec, self.elec
         sp.Children.Clear()
         for c in el.circuits:
-            sp.Children.Add(_tb(c.label, "#1E1E1E", True, margin=(0, 5, 0, 0)))
+            sp.Children.Add(_tb(c.label, "KitText", True, margin=(0, 5, 0, 0)))
             sp.Children.Add(_tb(u"{0:.0f} V {1}P · {2:,.0f} VA · {3:.1f} A · {4} A breaker · {5}".format(
-                c.volts, c.poles, c.va, c.amps, c.breaker, C.fmt_awg(c.conductor)), "#3C3C3C"))
+                c.volts, c.poles, c.va, c.amps, c.breaker, C.fmt_awg(c.conductor)), "KitText"))
             for it in c.items:
                 sp.Children.Add(_tb(u"   {0}{1}".format(it.label, (u" — " + it.note) if it.note else u""),
-                                    "#6B6B6B", size=11))
+                                    "KitTextLight", size=11))
             if c.note:
-                sp.Children.Add(_tb(u"   " + c.note, "#6B6B6B", size=11))
-        sp.Children.Add(_tb(u"Connected load", "#3C3C3C", True, margin=(0, 8, 0, 0)))
+                sp.Children.Add(_tb(u"   " + c.note, "KitTextLight", size=11))
+        sp.Children.Add(_tb(u"Connected load", "KitText", True, margin=(0, 8, 0, 0)))
         for k, va in sorted(el.va_by_voltage().items()):
             sp.Children.Add(_kv(k, u"{0:,.0f} VA".format(va)))
-        sp.Children.Add(_tb(u"Place / Update creates the circuits in the model.", "#6B6B6B", size=11,
+        sp.Children.Add(_tb(u"Place / Update creates the circuits in the model.", "KitTextLight", size=11,
                             margin=(0, 4, 0, 0)))
 
     def _finding_row(self, f, with_fix=True):
-        b = Border()
-        b.BorderBrush = brush("#E4E4E4")
-        b.BorderThickness = Thickness(0, 0, 0, 1)
-        b.Padding = Thickness(2, 4, 2, 4)
-        st = StackPanel()
-        head = StackPanel()
-        head.Orientation = Orientation.Horizontal
-        tag = _tb(STATUS_TEXT[f.status], "#FFFFFF", True, size=10, wrap=False)
-        tagb = Border()
-        tagb.Background = brush(STATUS_COLORS[f.status])
-        tagb.Padding = Thickness(4, 0, 4, 0)
-        tagb.Margin = Thickness(0, 1, 6, 0)
-        tagb.Child = tag
-        head.Children.Add(tagb)
-        st.Children.Add(head)
-        st.Children.Add(_tb(f.title, "#1E1E1E", f.status in (R.FAIL, R.WARN), margin=(0, 2, 0, 0)))
-        if f.detail:
-            st.Children.Add(_tb(f.detail, "#3C3C3C", size=11))
-        if f.ref:
-            st.Children.Add(_tb(f.ref, "#6B6B6B", size=10))
+        """One check as the kit draws it (mark, text, detail, reference), and under it the buttons of its fixes:
+        the standard's "How to pass". with_fix: True, or the fix keys allowed (Check: those that change the model)."""
+        b = UC.line(self, f)
         row = StackPanel()
         row.Orientation = Orientation.Horizontal
+        row.Margin = Thickness(16, 0, 0, 2)
         allowed = FIX_KEYS if with_fix is True else (with_fix or ())
         for choice in (f.fix, getattr(f, "alt", None), getattr(f, "show", None)):
             if choice is None or not any(k in allowed for k in choice[1]):
                 continue
             btn = Button()
             btn.Content = choice[0]
-            btn.Margin = Thickness(0, 4, 6, 0)
+            btn.Margin = Thickness(0, 3, 6, 0)
             btn.Padding = Thickness(6, 1, 6, 1)
             btn.Click += lambda s, e, fx=choice[1]: self.apply_fix(fx)
             row.Children.Add(btn)
         if row.Children.Count:
-            st.Children.Add(row)
-        b.Child = st
+            b.Child.Children.Add(row)
+        b.Tag = row.Children.Count
         return b
 
-    def _render_checks(self):
+    def _fill_checks(self, findings, with_fix=True):
+        """The Checks list: to fix, to look at, then what is met (the order and divider of odishared.ui.checks)."""
         sp = self.spChecks
         sp.Children.Clear()
-        for f in self.findings:
-            sp.Children.Add(self._finding_row(f))
-        fails = [f for f in self.findings if f.status == R.FAIL]
+        divided = False
+        for f in UC.ordered(findings):
+            if SV.of(f) in (SV.OK, SV.INFO) and not divided:
+                sp.Children.Add(_tb(UC.MET, "KitTextLight", margin=(2, 8, 2, 2)))
+                divided = True
+            sp.Children.Add(self._finding_row(f, with_fix))
+
+    def _render_checks(self):
+        self._fill_checks(self.findings)
+        rows = [self._finding_row(f) for f in self.findings if f.status == R.FAIL]
+        rows = [b for b in rows if b.Tag]                      # the failing checks the tool can fix
         self.spFixes.Children.Clear()
-        if fails:
+        if rows:
             self.pnlFix.Visibility = Visibility.Visible
-            self.txtFixHead.Text = u"{0} check{1} to fix".format(len(fails), u"s" if len(fails) != 1 else u"")
-            for f in fails:
-                self.spFixes.Children.Add(self._finding_row(f))
+            self.txtFixHead.Text = u"How to pass  ({0} to fix)".format(
+                len([f for f in self.findings if f.status == R.FAIL]))
+            for b in rows:
+                self.spFixes.Children.Add(b)
         else:
             self.pnlFix.Visibility = Visibility.Collapsed
 
@@ -1025,12 +1047,14 @@ class CoolerWindow(forms.WPFWindow):
 
     def _render_chips(self):
         self.capDoors.Text = u"Display doors, wing 1" if self.vm is not None and self.vm.IsL else u"Display doors"
-        on, off = brush("#CCE8FF"), brush("#FFFFFF")
         for b, is_on in self._chips:
             try:
-                b.Background = on if (self.vm is not None and is_on()) else off
+                on = self.vm is not None and is_on()
             except Exception:
-                b.Background = off
+                on = False
+            b.SetResourceReference(Button.BorderBrushProperty, "KitPrimary" if on else "KitLine")
+            b.BorderThickness = Thickness(2 if on else 1)
+            b.FontWeight = FontWeights.SemiBold if on else FontWeights.Normal
 
     # -- fixes ----------------------------------------------------------------------------------------
     def apply_fix(self, fix):
@@ -1125,16 +1149,31 @@ class CoolerWindow(forms.WPFWindow):
                 pass
 
     # -- check mode -----------------------------------------------------------------------------------
+    def _tab_changed(self, sender, args):
+        if args.OriginalSource is self.tabs:
+            self.set_mode(self.tabs.SelectedItem is self.tabCheck)
+
     def set_mode(self, checking):
+        """Create or Check: the tabs choose what the one plan and the one Checks list show."""
         if checking == self.checking:
             return
         self.checking = checking
         show, hide = Visibility.Visible, Visibility.Collapsed
-        for el in (self.bdChips, self.svPalette, self.btnPlace):
+        want = self.tabCheck if checking else self.tabCreate
+        if self.tabs.SelectedItem is not want:
+            self.tabs.SelectedItem = want
+        for el in (self.bdChips, self.bdForm, self.gsForm, self.btnPlace, self.btnPick, self.btnPlane, self.spNumbers):
             el.Visibility = hide if checking else show
-        for el in (self.bdCheck, self.svCheck):
-            el.Visibility = show if checking else hide
+        self.spBuiltBox.Visibility = show if checking else hide
+        col, gap = self.FindName("colForm"), self.FindName("colFormGap")
+        if checking:                                           # the plan takes the settings column
+            self._form_w = col.Width
+            col.Width = gap.Width = GridLength(0)
+        else:
+            col.Width = self._form_w or GridLength(340)
+            gap.Width = GridLength(8)
         self.btnNew.Visibility = show if (self.edit_ids and not checking) else hide
+        self.chkLive.Visibility = self.btnNew.Visibility
         self.txtLegend.Text = LEGEND[checking]
         self.render()
         if checking:
@@ -1144,13 +1183,13 @@ class CoolerWindow(forms.WPFWindow):
         r = self.reading
         self.pnlFix.Visibility = Visibility.Collapsed
         self.spBuilt.Children.Clear()
-        self.spBuiltChecks.Children.Clear()
+        self.spChecks.Children.Clear()
         self.btnSync.Visibility = Visibility.Visible if r is not None else Visibility.Collapsed
         if r is None or not r.built.plan.ok:
             p = LY.Plan()
             p.message = r.built.plan.message if r is not None else u"Select a placed cooler, or anything in it."
             self.planview.set_plan(p)
-            self.txtHeadline.Text = u"Walk-In Cooler check"
+            self.txtHeadline.Text = u"Walk-In Cooler"
             self.txtChecks.Text = self.txtSelKind.Text = u""
             self.txtSelName.Text = p.message
             return
@@ -1171,12 +1210,11 @@ class CoolerWindow(forms.WPFWindow):
             add(_kv(u"Condensing unit installed", _btuh(s.cu_btuh)))
         add(_kv(u"Narrowest aisle", u"{0:.0f}\"".format(p.aisle_in)))
         for t in RD.pipe_text(b):
-            add(_tb(t[0].upper() + t[1:], "#3C3C3C"))
+            add(_tb(t[0].upper() + t[1:], "KitText"))
         due = r.due(RD.LINE_ROLE) or r.due(RD.ZONE_ROLE)
         self.btnSync.IsEnabled = bool(due) and not self._busy
         self._render_redo()
-        for f in b.findings:
-            self.spBuiltChecks.Children.Add(self._finding_row(f, with_fix=MODEL_FIX_KEYS))
+        self._fill_checks(b.findings, MODEL_FIX_KEYS)
 
     def _check_clicked(self, key):
         self.check_key = key
@@ -1504,7 +1542,8 @@ class CoolerWindow(forms.WPFWindow):
                         return
                 elif ctx is None:
                     vm.room_ref = None
-                out = B.place(vm, ctx, notes, at)
+                base = self.line_base if (ctx is None and at is None) else None
+                out = B.place(vm, ctx, notes, at, base=base)
                 if out is None:
                     self.dispatch(lambda: setattr(vm, "StatusText", u"Cancelled."))
                     return
@@ -1531,6 +1570,9 @@ class CoolerWindow(forms.WPFWindow):
                 name = result.get("group_name")
 
                 def done():
+                    self.line_base = None
+                    if self.room is None:
+                        self.txtRoom.Text = NO_ROOM
                     self._pushed = pushed
                     self.edit_ids, self.edit_name = ids, name
                     self.check_ids = ids

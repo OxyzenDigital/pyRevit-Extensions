@@ -12,19 +12,26 @@ clr.AddReference("WindowsBase")
 
 from System.Windows import Thickness
 from System.Windows.Controls import Canvas, TextBlock
-from System.Windows.Media import DoubleCollection, SolidColorBrush
-from System.Windows.Media import Color as WColor
-from System.Windows.Shapes import Line, Rectangle
+from System.Windows.Media import DoubleCollection
+from System.Windows.Shapes import Line, Rectangle, Shape
 
 from walkincooler.viewmodel import format_feet_inches
+from odishared.ui import theme as UT
 
 MARGIN = 36.0
 MARGIN_L = 56.0                  # an L has dimensions on every side
 
 
 def _brush(hexstr, a=255):
-    h = hexstr.lstrip("#")
-    return SolidColorBrush(WColor.FromArgb(a, int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)))
+    return UT.brush(hexstr, a)
+
+
+def _paint(el, prop, color):
+    """A drawing colour ("#RRGGBB"), or a kit brush by name ("KitText"): text and dimension lines follow the theme."""
+    if color.startswith("Kit"):
+        el.SetResourceReference(prop, color)
+    else:
+        el.SetValue(prop, _brush(color))
 
 
 STYLE = {   # kind: (fill, stroke, stroke width, dashed)
@@ -41,7 +48,7 @@ STYLE = {   # kind: (fill, stroke, stroke width, dashed)
 }
 SELECT = "#F28C28"
 ROOM_SIDES = {   # style: (color, width, dashed, tip)
-    "ref": ("#1F2933", 6.0, False, u"Reference wall: it stays"),
+    "ref": ("KitText", 6.0, False, u"Reference wall: it stays"),
     "wall": ("#6B7280", 4.0, False, u"Room wall. Click it to make it the reference."),
     "open": ("#6B7280", 1.5, True, u"Open side (room separation line)"),
     "moved": ("#B45309", 4.0, True, u"Where this wall goes when the cooler is placed"),
@@ -94,7 +101,7 @@ class PlanCanvas(object):
         p = self.plan
         if p is None or not p.ok or cv.ActualWidth < 20:
             if p is not None and p.message:
-                self._text(p.message, 12, 12, "#6B6B6B", 12)
+                self._text(p.message, 12, 12, "KitTextLight", 12)
             return
         self._fit()
         if p.room:
@@ -195,16 +202,16 @@ class PlanCanvas(object):
         tb = TextBlock()
         tb.Text = txt
         tb.FontSize = size
-        tb.Foreground = _brush(color)
+        _paint(tb, TextBlock.ForegroundProperty, color)
         Canvas.SetLeft(tb, x)
         Canvas.SetTop(tb, y)
         self.cv.Children.Add(tb)
         return tb
 
-    def _line(self, x1, y1, x2, y2, color="#6B6B6B", width=1.0):
+    def _line(self, x1, y1, x2, y2, color="KitTextLight", width=1.0):
         ln = Line()
         ln.X1, ln.Y1, ln.X2, ln.Y2 = x1, y1, x2, y2
-        ln.Stroke = _brush(color)
+        _paint(ln, Shape.StrokeProperty, color)
         ln.StrokeThickness = width
         self.cv.Children.Add(ln)
         return ln
@@ -217,12 +224,12 @@ class PlanCanvas(object):
             self._line(x0, at, x1, at)
             for x in (x0, x1):
                 self._line(x, at - 4, x, at + 4)
-            self._text(text, min(x0, x1) + 4, at + (1 if off > 0 else -17), "#3C3C3C")
+            self._text(text, min(x0, x1) + 4, at + (1 if off > 0 else -17), "KitText")
         else:
             self._line(at, y0, at, y1)
             for y in (y0, y1):
                 self._line(at - 4, y, at + 4, y)
-            self._text(text, at + 4 if off > 0 else max(2, at - 46), (y0 + y1) / 2.0 - 8, "#3C3C3C")
+            self._text(text, at + 4 if off > 0 else max(2, at - 46), (y0 + y1) / 2.0 - 8, "KitText")
 
     def _dims_l(self, p):
         """Overall lengths along the outer sides, depths at the ends, and what each wing is."""
@@ -262,12 +269,12 @@ class PlanCanvas(object):
         self._line(xa, y - 4, xa, y + 4)
         self._line(xb, y - 4, xb, y + 4)
         self._text(format_feet_inches(p.ext_w) + u"  exterior  ·  " + format_feet_inches(p.clear_w) + u" clear",
-                   xa + 4, y + 1, "#3C3C3C")
+                   xa + 4, y + 1, "KitText")
         x = xa - 14
         self._line(x, ya, x, yb)
         self._line(x - 4, ya, x + 4, ya)
         self._line(x - 4, yb, x + 4, yb)
-        tb = self._text(format_feet_inches(p.ext_d), max(2, x - 46), (ya + yb) / 2.0 - 8, "#3C3C3C")
+        tb = self._text(format_feet_inches(p.ext_d), max(2, x - 46), (ya + yb) / 2.0 - 8, "KitText")
         tb.Margin = Thickness(0)
         self._text(u"Display doors (sales floor)", xa, yb + 30, "#2F5F8A", 11)
 

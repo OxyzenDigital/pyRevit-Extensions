@@ -11,6 +11,7 @@ Call in Revit's API context after builder.bind(). (Revit / IronPython.)"""
 
 import math
 
+from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.DB import (
     BoundingBoxIntersectsFilter,
     BuiltInCategory,
@@ -85,12 +86,17 @@ class _Only(ISelectionFilter):
 
 def pick(second=False):
     """(Room, reference wall, wall of wing 2 or None) picked in the model; a Room (or its tag) already selected is taken as it is.
-    second: the cooler is an L, ask for the wall of wing 2 too."""
+    second: the cooler is an L, ask for the wall of wing 2 too. None: Esc at the room, to pick the line of the back
+    wall instead (Esc at a wall raises OperationCanceledException)."""
     doc, sel, n = B.doc, B.uidoc.Selection, "3" if second else "2"
     room = placing.selected_room(B.uidoc)
     if room is None:
-        with forms.WarningBar(title="1/" + n + "  Pick the ROOM (or its tag) the cooler goes in"):
-            room = doc.GetElement(sel.PickObject(ObjectType.Element, _Only(Room, RoomTag), "Pick the room").ElementId)
+        with forms.WarningBar(title="1/" + n + "  Pick the ROOM (or its tag) the cooler goes in  -  Esc: pick the line of "
+                                    "its back wall instead"):
+            try:
+                room = doc.GetElement(sel.PickObject(ObjectType.Element, _Only(Room, RoomTag), "Pick the room").ElementId)
+            except OperationCanceledException:
+                return None
         if isinstance(room, RoomTag):
             room = room.Room
     with forms.WarningBar(title="2/" + n + "  Pick the REFERENCE WALL: it stays, and the cooler's back stands against it"):
