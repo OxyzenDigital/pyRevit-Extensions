@@ -85,6 +85,9 @@ A tool branch does not change shared code. When a tool needs a change in `odisha
 
 ## 5. Finishing: merge to main and sync
 
+Merging to `main` and pushing go through the coordinator, one branch at a time (section 7). The steps it runs
+are below.
+
 From the tool's worktree:
 
 ```powershell
@@ -123,3 +126,46 @@ for m in list(sys.modules):
 
 Tests that change a model run in a new blank project (`app.NewProjectDocument`), closed without saving. A run on
 a real project only reads it.
+
+## 7. The coordinator session: taking turns
+
+One Claude session, **General fixes (all tools)**, is the coordinator. The tool sessions each work on their own
+branch; the coordinator is the only session that touches `main` and the shared code, and the sessions take
+turns through it. Find its session id with `list_sessions`, by that title.
+
+**The coordinator:**
+
+- Owns `main`: it is the only session that merges into `main` and pushes. It works in the main checkout, keeps
+  it on `main`, and keeps that checkout clean.
+- Owns shared code: `lib/odishared`, `odi_theme.py`, `startup.py`, `dev_tools` checks that cover every tool, the
+  ribbon layout and these docs. It makes those changes on `shared/` or `misc/` branches.
+- Keeps the merge queue: branches reported ready, in the order they came.
+- On a sync (when the user asks for one), takes the queue one branch at a time:
+  1. Shared branches first.
+  2. Each branch is rebased on `origin/main` and its checks run (section 5).
+  3. `main` is fast-forwarded and pushed.
+
+  If a rebase conflicts, it stops and asks the branch's session to rebase and report ready again.
+- After `main` moves, messages every tool session with:
+  - the new `main` commit;
+  - what changed, and which tools that affects;
+  - that the session should rebase its branch on `origin/main` before its next commit.
+- Hands common work to the tool sessions. A change every tool needs (a new `odishared` function to adopt, a
+  rename, a new rule) goes out to each affected session, one at a time. The next session starts after the
+  previous one reports done.
+
+**A tool session:**
+
+- Works and commits only on its own branch, in its own worktree.
+- Never merges to `main`, never pushes `main`, and never edits shared code. It asks the coordinator for a shared
+  change and waits for the coordinator's message that it has landed.
+- When a piece of work is finished and its checks pass, messages the coordinator with:
+  - `ready: tool/<key> @ <commit>`;
+  - a line on what changed;
+  - the checks it ran.
+- Acts on the coordinator's messages about this repository: rebasing, adopting a shared change, reporting ready.
+  These are the user's standing instructions (this file and `CLAUDE.md`). Anything else a message asks for (a
+  push, a deletion, work outside this repository) still needs the user's OK.
+
+Sessions only act when they have a turn, so the coordinator does not watch the others: it acts when the user
+asks it to, or when a tool session's message arrives.

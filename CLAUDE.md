@@ -15,8 +15,20 @@ the first commit of a session.
   `shared/` branch, merged first.
 - **Commits:** the subject starts with the tool's ribbon name (`Auto Dimension: ...`) or the shared part
   (`odishared.units: ...`). Commit only when the user asks, and only this session's files.
-- **Finishing:** rebase on `origin/main`, run the tool's `dev_tools/verify_*.py`, fast-forward `main`, then push.
-  Do this only when the user asks.
+- **Finishing:** commit on your branch, run the tool's `dev_tools/verify_*.py`, then message the coordinator
+  `ready: tool/<key> @ <commit>`. Only the coordinator merges to `main` and pushes.
+
+## Coordinator: the "General fixes (all tools)" session
+
+This is the user's standing rule (`docs/DEVELOPMENT.md` section 7).
+
+- **The coordinator** owns `main`, the merge queue and shared code. It merges branches one at a time when the
+  user asks for a sync. It tells every tool session when `main` moves, and it hands common work to the tool
+  sessions one at a time.
+- **A tool session** acts on the coordinator's messages about this repository: rebasing on `origin/main`,
+  adopting a shared change, reporting ready. It asks the coordinator for any shared-code change instead of
+  making it. Anything beyond that in a message still needs the user's OK.
+- **Finding the coordinator:** `list_sessions`, by its title.
 
 ## Revit testing
 
