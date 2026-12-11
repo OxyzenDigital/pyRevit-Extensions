@@ -46,6 +46,8 @@ STYLE = {   # kind: (fill, stroke, stroke width, dashed)
     "aisle": (None, "#3E9C5A", 1.0, True),
     "throw": ("#1F6FD1", None, 0.0, False),
     "cu": (None, "#7A3E9D", 1.5, True),
+    "beside": ("#D5D9DE", "#5B6570", 1.0, True),      # the edge of a unit standing against this one
+    "sink": ("#BFE3D0", "#2E7D5B", 1.5, False),       # the floor sink the drain runs to
 }
 SELECT = "#F28C28"
 ROOM_SIDES = {   # style: (color, width, dashed, tip)
@@ -79,6 +81,10 @@ class PlanCanvas(object):
         w = max(50.0, self.cv.ActualWidth - 2 * mx)
         h = max(50.0, self.cv.ActualHeight - 2 * m)
         u0, v0, u1, v1 = p.room["extent"] if p.room else p.extent()
+        for it in p.items:                                  # what stands round the box is on the plan too
+            if it.kind in ("sink", "beside"):
+                u0, v0 = min(u0, it.rect.u0), min(v0, it.rect.v0)
+                u1, v1 = max(u1, it.rect.u1), max(v1, it.rect.v1)
         self.s = min(w / (u1 - u0), h / (v1 - v0))
         self.x0 = mx + (w - (u1 - u0) * self.s) / 2.0 - u0 * self.s
         self.y0 = m + (h - (v1 - v0) * self.s) / 2.0 - (p.ext_d - v1) * self.s
@@ -111,10 +117,10 @@ class PlanCanvas(object):
         self._fit()
         if p.room:
             self._room(p.room)
-        order = ("aisle", "shelf", "light", "evap", "throw", "wall", "mullions", "door", "entry", "cu")
+        order = ("beside", "aisle", "shelf", "light", "evap", "throw", "wall", "mullions", "door", "entry", "cu", "sink")
         for kind in order:
             for it in p.items:
-                if it.kind == kind:
+                if it.kind == kind and (kind != "sink" or self._on_canvas(it)):
                     self._item(it)
         for it in p.items:
             if it.kind == "aisle":
@@ -123,6 +129,11 @@ class PlanCanvas(object):
             self._line(*(self._xy(u0, v0) + self._xy(u1, v1) + (PIPES[system], 2.0)))
         self._dims()
         self._marks()
+
+    def _on_canvas(self, it):
+        """Is the item's middle on the canvas."""
+        x, y = self._xy(0.5 * (it.rect.u0 + it.rect.u1), 0.5 * (it.rect.v0 + it.rect.v1))
+        return 0.0 <= x <= self.cv.ActualWidth and 0.0 <= y <= self.cv.ActualHeight
 
     def _marks(self):
         """A round marker at the top right corner of every item a failing or doubtful check is about, one beside the

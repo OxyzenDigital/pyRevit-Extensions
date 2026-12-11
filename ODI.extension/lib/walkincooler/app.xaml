@@ -143,7 +143,7 @@
                             <CheckBox x:Name="chkMarks" DockPanel.Dock="Right" Content="Check markers" IsChecked="True" Margin="12,1,0,1" VerticalAlignment="Top"
                                       ToolTip="A round marker at every item a check is about: red to fix, amber to look at. Click one to select the item; in Check, Revit selects it and zooms to it."/>
                             <TextBlock x:Name="txtLegend" Foreground="{DynamicResource KitTextLight}" TextWrapping="Wrap"
-                                       Text="Plan, seen from the sales floor. Click an item for its properties. Dashed blue: proposed unit cooler and its air throw."/>
+                                       Text="Plan, seen from the sales floor. Click an item for its properties. Dashed blue: proposed unit cooler and its air throw. Placed cooler: green square, the floor sink of the drain; grey dashed edge, a unit standing beside it."/>
                         </DockPanel>
                     </Border>
                     <Border ClipToBounds="True" Background="{DynamicResource KitCanvas}">

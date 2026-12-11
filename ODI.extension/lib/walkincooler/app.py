@@ -85,7 +85,7 @@ ENVVAR_KEY = "ODI_WALKIN_COOLER_WINDOW"
 MARK_KINDS = {"aisle": "aisle", "front_space": "aisle", "entry_space": "entry", "closer": "entry",
               "safety_release": "entry", "entrapment_alarm": "entry", "glass": "door", "heated_frame": "door",
               "evap_fit": "evap", "evap_clear": "evap", "fans": "evap", "condensate": "evap", "drain_drop": "evap",
-              "drain_sink": "evap", "drain_beside": "evap", "lighting": "light", "light_eff": "light",
+              "drain_sink": "sink", "drain_beside": "beside", "lighting": "light", "light_eff": "light",
               "egress_light": "light", "off_floor": "shelf", "roof_edge": "cu", "roof_ref": "cu", "roof_access": "cu",
               "roof_moved": "cu", "intake": "cu", "service_rcpt": "cu", "disconnect": "cu", "cu_circuit": "cu",
               "cu_breaker": "cu"}
@@ -978,7 +978,11 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
                 keys = []
             if not keys:
                 kind = MARK_KINDS.get(f.key) or ("aisle" if f.key.startswith("zone_") else None)
+                if f.key.startswith("beside_"):
+                    kind = "beside"
                 keys = [it.key for it in plan.items if it.kind == kind][:1] if kind else []
+                if not keys and kind in ("sink", "beside"):            # not on this plan: at the unit cooler
+                    keys = [it.key for it in plan.items if it.kind == "evap"][:1]
             f.keys = tuple(k for i, k in enumerate(keys) if k not in keys[:i])
             if SV.of(f) in (SV.FAIL, SV.WARN):
                 tip = u"{0}\n{1}".format(f.title, f.detail) if f.detail else f.title
@@ -1074,7 +1078,8 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         self.txtSelName.Text = it.label
         kinds = {"wall": u"Insulated panel", "door": u"Glass display door", "mullions": u"Door bank",
                  "entry": u"Walk-in entry door", "shelf": u"Shelving", "light": u"Light fixture",
-                 "evap": u"Unit cooler (proposed)", "aisle": u"Aisle", "cu": u"Condensing unit"}
+                 "evap": u"Unit cooler (proposed)", "aisle": u"Aisle", "cu": u"Condensing unit",
+                 "sink": u"Floor sink", "beside": u"Unit beside this one"}
         txt = kinds.get(it.kind, u"")
         if it.extra.get("built"):
             txt = {"evap": u"Unit cooler", "cu": u"Condensing unit on the roof"}.get(it.kind, txt) + u" · in the model"

@@ -340,6 +340,17 @@ def test_sources():
     check("UW.Bridge" in app_src and "UW.launch(" in app_src, "one window per tool through odishared.ui.window")
     check("UR.marker(" in io.open(os.path.join(LIB_DIR, "walkincooler", "planview.py"), encoding="utf-8").read()
           and "UR.show(" in app_src, "review markers on the plan, zoom in Revit")
+    # the placed cooler's plan shows the unit standing beside it and the floor sink of its drain
+    from walkincooler import asbuilt as AB0
+    vmb = VM.CoolerAppViewModel()
+    vmb.beside, vmb.beside_names, vmb.sink = {"Left": "x"}, {"Left": u"Freezer 2"}, (3.0, 14.0, u"Floor Sink")
+    pb = AB0.built_plan(vmb, [])
+    bes, snk = pb.item("beside:Left"), pb.item("sink")
+    check(bes is not None and bes.rect.u1 <= 1e-6 and u"Freezer 2" in bes.label, "built plan: the unit beside, outside the left wall")
+    check(snk is not None and snk.rect.contains(3.0, 14.0), "built plan: the floor sink where it is")
+    check(AB0.built_plan(VM.CoolerAppViewModel(), []).item("sink") is None, "built plan: no sink without one")
+    vmb.sink = (3.0, 60.0, u"Floor Sink")
+    check(AB0.built_plan(vmb, []).item("sink") is None, "built plan: a far floor sink does not shrink the plan")
     f = R.Finding("k", R.PASS, u"Title", u"detail", None)
     from odishared.ui import severity as SV
     check(SV.of(f) == SV.OK and f.text == u"Title" and SV.of(R.Finding("k", R.FAIL, u"t")) == SV.FAIL,

@@ -116,6 +116,11 @@ def narrowest_aisle(front, back, t, ext_d):
     return min(gaps)
 
 
+BESIDE_FT = 0.75                # how much of a unit standing beside this one the plan shows
+SINK_NEAR_FT = 8.0              # a floor sink up to this far from the box is on the plan
+SINK_FT = 0.5                   # half the square the plan draws for the floor sink
+
+
 def built_plan(vm, found):
     """layout.Plan with the box and doors of the settings read back (vm) and the items where they stand."""
     p = LY.plan_from(vm)
@@ -136,6 +141,20 @@ def built_plan(vm, found):
                 r = w.rect_uv(LY.Rect(u0, q.v0, u0 + w.t, q.v1))
             p.items.append(LY.Item("id:{0}".format(f.id), kind, r, f.label, ids=[f.id], built=True))
     p.lights = [(0.5 * (f.rect.u0 + f.rect.u1), 0.5 * (f.rect.v0 + f.rect.v1)) for f in found if f.role == "CEIL_LIGHT"]
+    # what stands round the unit and its checks talk about: the units against it, the floor sink of its drain
+    w0, names = p.wings[0], getattr(vm, "beside_names", None) or {}
+    strips = {"Left": LY.Rect(-BESIDE_FT, 0.0, 0.0, w0.depth), "Right": LY.Rect(w0.length, 0.0, w0.length + BESIDE_FT, w0.depth),
+              "Back": LY.Rect(0.0, w0.depth, w0.length, w0.depth + BESIDE_FT)}
+    for side in sorted(getattr(vm, "beside", None) or {}):
+        if side in strips:
+            p.items.append(LY.Item("beside:" + side, "beside", w0.rect_uv(strips[side]),
+                                   u"{0} stands here".format(names.get(side) or u"Another unit"), "box", side=side))
+    sink = getattr(vm, "sink", None)
+    u0, v0, u1, v1 = p.extent()
+    if sink and u0 - SINK_NEAR_FT <= sink[0] <= u1 + SINK_NEAR_FT and v0 - SINK_NEAR_FT <= sink[1] <= v1 + SINK_NEAR_FT:
+        u, v = sink[0], sink[1]             # further away it would shrink the plan: the check says how far it is
+        p.items.append(LY.Item("sink", "sink", LY.Rect(u - SINK_FT, v - SINK_FT, u + SINK_FT, v + SINK_FT),
+                               u"{0}: the drain runs to it".format(sink[2] or u"Floor sink"), "refrigeration"))
     for w in p.wings:
         mine = in_wing(w, found)
         front, back = [f for f in mine if f.role == "DOOR_SHELF"], [f for f in mine if f.role == "SHELVING"]

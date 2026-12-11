@@ -413,6 +413,7 @@ def read(ctx, check=True):
                 r.found.append(f)
     r.beside = B.neighbours(ctx)
     r.vm.beside = dict((n["side"], n["their_id"]) for n in r.beside)
+    r.vm.beside_names = dict((n["side"], n["their_name"]) for n in r.beside)
     r.vm.sink = _sink(r)
     r.built = AB.evaluate(r.vm, r.found, _site(r), _blocked(r, cooler_vals))
     b, fr = r.built, r.frame
