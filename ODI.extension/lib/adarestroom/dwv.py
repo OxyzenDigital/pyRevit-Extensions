@@ -25,7 +25,6 @@ from Autodesk.Revit.DB import (
     BuiltInCategory,
     BuiltInParameter,
     ElementId,
-    ElementTransformUtils,
     FamilyInstance,
     FilteredElementCollector,
     Line,
@@ -39,6 +38,7 @@ from adarestroom import builder as B
 from adarestroom import catalog as C
 from adarestroom import dwvmath as D
 from adarestroom import fittings as FT
+from odishared.dwvfit import orient as _orient
 from odishared import flow as F
 
 IN = B.IN
@@ -400,36 +400,6 @@ def gather(doc, row, ceiling_h=96.0):
 # ---------------------------------------------------------------------------
 # Placing
 # ---------------------------------------------------------------------------
-def _orient(doc, inst, origin, x, y):
-    """Rotate inst about origin so its X / Y axes point along x / y (XYZ, orthonormal)."""
-    z = x.CrossProduct(y)
-    for _ in range(3):
-        tr = inst.GetTransform()
-        cb = (tr.BasisX, tr.BasisY, tr.BasisZ)
-        db = (x, y, z)
-        M = [[sum(_c(db[k], i) * _c(cb[k], j) for k in range(3)) for j in range(3)] for i in range(3)]
-        tr_ = M[0][0] + M[1][1] + M[2][2]
-        ang = math.acos(max(-1.0, min(1.0, (tr_ - 1.0) / 2.0)))
-        if ang < 1e-7:
-            return
-        if abs(ang - math.pi) < 1e-4:
-            ax = [math.sqrt(max(0.0, (M[i][i] + 1.0) / 2.0)) for i in range(3)]
-            k = ax.index(max(ax))
-            for i in range(3):
-                if i != k:
-                    ax[i] = math.copysign(ax[i], M[k][i] + M[i][k])
-        else:
-            s = 2.0 * math.sin(ang)
-            ax = [(M[2][1] - M[1][2]) / s, (M[0][2] - M[2][0]) / s, (M[1][0] - M[0][1]) / s]
-        axis = XYZ(ax[0], ax[1], ax[2]).Normalize()
-        ElementTransformUtils.RotateElement(doc, inst.Id, Line.CreateBound(origin, origin.Add(axis)), ang)
-        doc.Regenerate()
-
-
-def _c(v, i):
-    return (v.X, v.Y, v.Z)[i]
-
-
 def _connectors(elem):
     try:
         cm = elem.MEPModel.ConnectorManager

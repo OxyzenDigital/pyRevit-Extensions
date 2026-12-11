@@ -49,7 +49,7 @@ GAS_TYPE = "ODI - CK Gas - Black Steel"
 GAS_SYSTEM = "ODI - CK Natural Gas"
 CEILING_TYPE = "ODI - CK Ceiling - ACT 2x4 vinyl-faced washable"
 DRAINS = ("grease", "san", "indirect")
-WYE_NAME = "ODI - Wye - DWV"                       # the ADA restroom's 45 degree wye (adarestroom.fittings), shared
+WYE_NAME = "ODI - Wye - DWV"                       # the shared 45 degree wye (odishared.dwvfit)
 COMBO_FAMILY = "Wye Combination"                  # e.g. "Wye Combination with 8th Bend - PVC - Sch 40 - DWV"
 LONG_SWEEP_FAMILY = "Long Sweep"                  # e.g. "Bend Long Sweep - PVC - Sch 40 - DWV"
 GRID_LONG_IN = 48.0
@@ -452,20 +452,20 @@ def dwv_fittings(doc):
 
 def ensure_wye(doc):
     """Load the ODI wye before the MEP transaction: from the ADA restroom's _Resources when there (read only), else
-    built by adarestroom.fittings in the temp folder. Outside a transaction. Returns a note, or None."""
+    built by odishared.dwvfit in the temp folder. Outside a transaction. Returns a note, or None."""
     import os
     try:
-        from adarestroom import families as AF, fittings as AFT
+        from odishared import dwvfit as DF, famkit as FK
     except Exception as ex:
         return u"45 degree wyes not available ({0}): branches get sanitary tees".format(ex)
     try:
-        if AF.find_family(doc, WYE_NAME) is None:
+        if FK.find_family(doc, WYE_NAME) is None:
             here = os.path.dirname(os.path.abspath(__file__))
             rfa = os.path.join(here, "..", "..", "ODI.tab", "01_MODELING.panel", "Restrooms.pulldown", "_Resources",
                                WYE_NAME + ".rfa")
             if os.path.isfile(rfa):
-                AF._load_rfa(doc, os.path.normpath(rfa))
-        AFT.ensure_wye(doc, doc.Application, None)
+                FK.load_rfa(doc, os.path.normpath(rfa))
+        DF.ensure_wye(doc, doc.Application, None)
         return None
     except Exception as ex:
         return u"45 degree wye not loaded ({0}): branches get sanitary tees".format(ex)
@@ -489,7 +489,7 @@ def _wye(doc, sym, cs, es, dirs, run_up, run_dn, br):
     """The ODI wye at a 45 degree branch: its run along the flow (inlet upstream, outlet downstream), its branch back
     toward the inlet; the three pipes cut back to its connectors and joined."""
     from Autodesk.Revit.DB.Structure import StructuralType
-    from adarestroom import dwv as AD
+    from odishared.dwvfit import orient
     p = cs[run_up].Origin
     x = dirs[run_dn].Normalize()
     d = dirs[br]
@@ -502,7 +502,7 @@ def _wye(doc, sym, cs, es, dirs, run_up, run_dn, br):
         if q is not None and not q.IsReadOnly:
             q.Set(v * IN)
     doc.Regenerate()
-    AD._orient(doc, inst, p, x, y)
+    orient(doc, inst, p, x, y)
     wc = connectors(inst)
     for i in (run_up, run_dn, br):
         want = p.Add(dirs[i].Multiply(0.4))       # toward that pipe

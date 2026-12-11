@@ -3,12 +3,16 @@
 template, materials, family parameters, extrusion ranges, loading a family over the one in the project, and finding
 a family and its first type. Lengths in inches. (Revit / IronPython.)"""
 
+import math
 import os
 import re
 
 from Autodesk.Revit.DB import (
+    Arc,
     BuiltInParameter,
     Color,
+    CurveArray,
+    CurveArrArray,
     Family,
     FilteredElementCollector,
     GroupTypeId,
@@ -22,6 +26,8 @@ from Autodesk.Revit.DB import (
 )
 
 IN = 1.0 / 12.0
+VERSION_PARAM = "ODI Family Version"
+GENERATED_MAKER = "ODI Generic"     # Manufacturer of generated families; anything else counts as the user's
 
 _templates = {}          # template folder -> path: the folder tree is searched once a session
 
@@ -94,6 +100,21 @@ def set_param_value(fm, p, kind, value):
             float(value), UnitTypeId.Volts if kind == "volt" else UnitTypeId.VoltAmperes))
     else:
         fm.Set(p, value if value is not None else "")
+
+
+def circle_loop(center, r, xdir, ydir):
+    """A full circle as two arcs (a closed CurveArray)."""
+    arr = CurveArray()
+    arr.Append(Arc.Create(center, r, 0.0, math.pi, xdir, ydir))
+    arr.Append(Arc.Create(center, r, math.pi, 2.0 * math.pi, xdir, ydir))
+    return arr
+
+
+def profile(loop):
+    """One loop as an extrusion profile."""
+    prof = CurveArrArray()
+    prof.Append(loop)
+    return prof
 
 
 def set_extrusion_range(ext, z0, z1):

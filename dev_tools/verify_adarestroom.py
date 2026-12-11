@@ -436,7 +436,7 @@ def test_dwv():
     check(any(c.ref == "IPC 704.1" and not c.ok for c in flat["checks"]), "1/8in/ft on a 2in main fails")
     # wye-geometry formulas match the generated family
     check(abs(DW.wye_l1(3.0) - 3.8) < 1e-9 and abs(DW.wye_l2(3.0) - 2.3) < 1e-9, "wye laying lengths match family")
-    fsrc = open(os.path.join(LIB_DIR, "adarestroom", "fittings.py"), encoding="utf-8").read()
+    fsrc = open(os.path.join(LIB_DIR, "odishared", "dwvfit.py"), encoding="utf-8").read()   # the shared wye
     check('"Nominal Diameter * 1.1 + 0.5\\""' in fsrc and '"Nominal Diameter * 0.6 + 0.5\\""' in fsrc
           and '"Nominal Diameter * 1.3 + 0.5\\""' in fsrc, "family formulas are the ones dwvmath mirrors")
 
