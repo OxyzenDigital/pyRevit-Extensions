@@ -16,9 +16,7 @@ References (IPC 2021):
 import math
 
 from adarestroom.catalog import fmt_pipe
-
-# IPC Table 710.1(2): horizontal fixture branch, max DFU per size (inches)
-BRANCH_DFU = [(1.25, 1), (1.5, 3), (2.0, 6), (2.5, 12), (3.0, 20), (4.0, 160), (5.0, 360), (6.0, 620)]
+from odishared.dfu import BRANCH_DFU, half_size, size_for  # noqa: F401  (IPC 710.1(2), 906.2)
 
 # IPC Table E103.3(3): demand gpm vs WSFU
 DEMAND_TANK = [(0, 0.0), (1, 3.0), (2, 5.0), (3, 6.5), (4, 8.0), (5, 9.4), (6, 10.7), (7, 11.8), (8, 12.8),
@@ -70,19 +68,12 @@ def velocity(gpm, nom):
 
 
 def branch_size(total_dfu, min_size):
-    for size, cap in BRANCH_DFU:
-        if size >= min_size and total_dfu <= cap:
-            return size
-    return BRANCH_DFU[-1][0]
+    return size_for(BRANCH_DFU, total_dfu, min_size=min_size)
 
 
 def vent_size(drain):
     """IPC 906.2: individual vent at least half the drain diameter, 1-1/4" min."""
-    half = drain / 2.0
-    for s in (1.25, 1.5, 2.0, 2.5, 3.0, 4.0):
-        if s >= half - 1e-9:
-            return s
-    return 4.0
+    return half_size(drain)
 
 
 class FixtureLoad(object):

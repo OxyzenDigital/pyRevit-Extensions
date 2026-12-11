@@ -17,53 +17,13 @@ import math
 
 from commkitchen import catalog as C
 from commkitchen import sprites as S
+from odishared.dfu import (  # noqa: F401  (the IPC tables and sizing, shared: odishared/dfu.py)
+    BRANCH_DFU, CWV_DFU, DRAIN_DFU, NOMINAL, capacity, dfu_of, size_for, vent_size,
+)
 
 FS_LINES = 4                 # indirect lines a 12"x12" half-grate floor sink takes (open half, air gaps apart)
 FS_REACH = 24.0              # in: bowl outlet to its floor sink centre, in plan (short indirect pipe)
 FS_OUTLET = 3.0              # floor sink outlet / trap (the ODI family and P-trap)
-NOMINAL = (1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0)
-
-# IPC Table 710.1(2): horizontal fixture branch, max DFU by size
-BRANCH_DFU = ((1.25, 1), (1.5, 3), (2.0, 6), (2.5, 12), (3.0, 20), (4.0, 160), (5.0, 360), (6.0, 620), (8.0, 1400))
-# IPC Table 710.1(1): building drain / sewer at 1/4" per ft, max DFU by size
-DRAIN_DFU = ((2.0, 24), (2.5, 31), (3.0, 42), (4.0, 216), (5.0, 480), (6.0, 840), (8.0, 1920))
-# IPC Table 915.2.2: combination waste and vent pipe, (size, DFU to a horizontal branch, DFU to the building drain)
-CWV_DFU = ((2.5, 6, 26), (3.0, 12, 31), (4.0, 20, 50), (5.0, 160, 250), (6.0, 360, 575))
-
-
-def size_for(table, dfu, col=1):
-    """Smallest size in `table` that carries `dfu` (the largest when none does)."""
-    for row in table:
-        if dfu <= row[col] + 1e-9:
-            return row[0]
-    return table[-1][0]
-
-
-def capacity(table, size, col=1):
-    """DFU a size carries in `table` (0 below the table's smallest)."""
-    got = 0
-    for row in table:
-        if row[0] <= size + 1e-9:
-            got = row[col]
-    return got
-
-
-def vent_size(drain_req, length_ft=0.0):
-    """IPC 906.2: half the required drain diameter, 1-1/4" min; one size up past 40 ft developed length."""
-    half = max(drain_req / 2.0, 1.25)
-    v = next((n for n in NOMINAL if n >= half - 1e-9), NOMINAL[-1])
-    if length_ft > 40.0:
-        v = next((n for n in NOMINAL if n > v + 1e-9), v)
-    return v
-
-
-def dfu_of(text, default):
-    """The DFU an ODI DFU text gives ("2", "2 DFU"), else default."""
-    try:
-        v = float(u"{0}".format(text).replace(u"DFU", u"").strip())
-        return v if v >= 0.0 else default
-    except Exception:
-        return default
 
 
 def eq_dfu(eq):

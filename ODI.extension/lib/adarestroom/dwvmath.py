@@ -22,6 +22,10 @@ Scheme (IPC 2024; section numbers unchanged from 2021):
 
 import math
 
+from odishared.dfu import (  # noqa: F401  (IPC 710.1(2), 906.1, 906.2: odishared/dfu.py)
+    BRANCH_DFU, VENT_TABLE, half_size, size_for, vent_size_906,
+)
+
 C45 = math.cos(math.radians(45.0))
 
 # IPC Table 704.1: minimum slope of horizontal drainage pipe (inch per foot)
@@ -30,26 +34,8 @@ SLOPE_MIN = [(2.5, 0.25), (6.0, 0.125), (99.0, 0.0625)]
 # IPC Table 909.1: maximum distance of fixture trap from vent (trap arm), inches
 TRAP_ARM = [(1.25, 60.0), (1.5, 72.0), (2.0, 96.0), (3.0, 144.0), (4.0, 192.0)]
 
-# IPC Table 710.1(2): horizontal fixture branch, max DFU per size
-BRANCH_DFU = [(1.5, 3), (2.0, 6), (2.5, 12), (3.0, 20), (4.0, 160), (5.0, 360), (6.0, 620)]
 MAX_WC_ON_3IN = 2                   # design rule: not more than two water closets on a 3" branch
 
-# IPC Table 906.1: (soil / waste stack size, max DFU, {vent size: max developed length ft})
-VENT_TABLE = [
-    (1.5, 8, {1.25: 50, 1.5: 150}),
-    (1.5, 10, {1.25: 30, 1.5: 100}),
-    (2.0, 12, {1.25: 30, 1.5: 75, 2.0: 200}),
-    (2.0, 20, {1.25: 26, 1.5: 50, 2.0: 150}),
-    (2.5, 42, {1.5: 30, 2.0: 100, 2.5: 300}),
-    (3.0, 10, {1.5: 42, 2.0: 150, 2.5: 360, 3.0: 1040}),
-    (3.0, 21, {1.5: 32, 2.0: 110, 2.5: 270, 3.0: 810}),
-    (3.0, 53, {1.5: 27, 2.0: 94, 2.5: 230, 3.0: 680}),
-    (3.0, 102, {1.5: 25, 2.0: 86, 2.5: 210, 3.0: 620}),
-    (4.0, 43, {2.0: 35, 2.5: 85, 3.0: 250, 4.0: 980}),
-    (4.0, 140, {2.0: 27, 2.5: 65, 3.0: 200, 4.0: 750}),
-    (4.0, 320, {2.0: 23, 2.5: 55, 3.0: 170, 4.0: 640}),
-    (4.0, 540, {2.0: 21, 2.5: 50, 3.0: 150, 4.0: 580}),
-]
 PIPE_SIZES = [1.25, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0]
 
 
@@ -79,38 +65,12 @@ def trap_arm_max(size):
 
 
 def main_size(dfu, wcs, min_size=2.0):
-    size = None
-    for s, cap in BRANCH_DFU:
-        if s >= min_size - 1e-9 and dfu <= cap:
-            size = s
-            break
-    size = size or BRANCH_DFU[-1][0]
+    size = size_for(BRANCH_DFU, dfu, min_size=min_size)
     if wcs:
         size = max(size, 3.0)
     if wcs > MAX_WC_ON_3IN:
         size = max(size, 4.0)
     return size
-
-
-def half_size(drain):
-    """IPC 906.2: vent not less than one-half the drain served, 1-1/4" min."""
-    for s in PIPE_SIZES:
-        if s >= drain / 2.0 - 1e-9 and s >= 1.25:
-            return s
-    return PIPE_SIZES[-1]
-
-
-def vent_size_906(drain, dfu, length_ft):
-    """Smallest vent (Table 906.1) for a stack `drain` with `dfu` and developed length; None if beyond."""
-    rows = [r for r in VENT_TABLE if r[0] >= drain - 1e-9 and dfu <= r[1]]
-    rows.sort(key=lambda r: (r[0], r[1]))
-    if not rows:
-        return None
-    lens = rows[0][2]
-    for v in sorted(lens):
-        if v >= half_size(drain) - 1e-9 and lens[v] >= length_ft - 1e-9:
-            return v
-    return None
 
 
 # ---------------------------------------------------------------------------
