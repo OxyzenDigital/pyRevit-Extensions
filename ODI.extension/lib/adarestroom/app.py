@@ -46,8 +46,10 @@ from adarestroom import roomscene as RS
 from adarestroom import sprites as SP
 from adarestroom import standards as ST
 from odishared.ui import checks as UC
+from odishared.ui import review as RV
 from odishared.ui import severity as SV
 from odishared.ui import theme as UT
+from odishared.ui import window as UW
 
 ENVVAR_KEY = "ODI_ADA_RESTROOM_WINDOW"
 NAMES = {"wc": u"Water closet", "lav": u"Lavatory", "urinal": u"Urinal", "floor_drain": u"Floor drain"}
@@ -87,11 +89,12 @@ class _Opt(object):
         self.Key, self.Label, self.symbol = key, label, symbol
 
 
-class RestroomApp(forms.WPFWindow):
+class RestroomApp(forms.WPFWindow, UW.Bridge):
     def __init__(self, resources_dir):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"),
                                  handle_esc=False, set_owner=True)
         UT.apply(self)
+        self.bridge(status=self.statusLabel, busy_buttons=[self.btnEditLayout, self.btnSelectWhole, self.btnReconnect])
         self._closing = False
         self._pending = False
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
@@ -105,7 +108,8 @@ class RestroomApp(forms.WPFWindow):
         self._filling = False
 
         PV.refresh_view(HOST_APP.doc)          # plans are drawn as this view shows the model
-        self.plan = PV.PlanCanvas(self.cvCheck, self._plan_clicked)
+        self.plan = PV.PlanCanvas(self.cvCheck, self._plan_clicked, win=self, on_mark=self._mark_clicked)
+        self.chkCkMarks.Click += self._marks_toggled
         self.btnRefresh.Click += lambda s, e: self.request_refresh()
         self.btnCkFit.Click += lambda s, e: self.plan.zoom_fit()
         self.btnCkZoomIn.Click += lambda s, e: self.plan.zoom_by(1.25)
@@ -163,15 +167,6 @@ class RestroomApp(forms.WPFWindow):
             script.save_config()
         except Exception:
             pass
-
-    def run_in_revit(self, fn):
-        """Run fn in Revit's API context (picks, transactions). False when it could not be queued."""
-        def safe():
-            try:
-                fn()
-            except Exception:
-                forms.alert(u"ADA Restroom:\n\n" + traceback.format_exc())
-        return bool(events.execute_in_revit_context(safe))
 
     def after_build(self, res):
         """After Place / Update (API context): show the new room in the Check tab when there is one."""
@@ -314,13 +309,14 @@ class RestroomApp(forms.WPFWindow):
 
     # -- UI events -----------------------------------------------------------------------------
     def _dispatch(self, fn):
+        """fn on the window's thread: at once when already there (the bridge's dispatch queues it)."""
         if self._closing:
             return
         try:
             if self.Dispatcher.CheckAccess():
                 fn()
             else:
-                self.Dispatcher.BeginInvoke(System.Action(fn))
+                self.dispatch(fn)
         except Exception:
             pass
 
@@ -383,7 +379,24 @@ class RestroomApp(forms.WPFWindow):
     def _check_picked(self, check):
         ids = self.check_ids(check)
         if ids:
-            self._select_in_revit(ids)
+            self._show_in_revit(ids)
+
+    def _mark_clicked(self, sid, check):
+        ids = self.check_ids(check) if sid == "door" else [sid]
+        if ids and not isinstance(ids[0], (str, type(u""))):
+            self._show_in_revit(ids)
+
+    def _marks_toggled(self, sender, args):
+        self.plan.marks = bool(self.chkCkMarks.IsChecked)
+        self.plan.draw()
+
+    def _show_in_revit(self, ids):
+        """Select the items in Revit and zoom the view to them (odishared.ui.review)."""
+        ids = [i for i in ids if i is not None]
+        self.selected = set(ids)
+        self.focus = ids[0] if ids else None
+        self.show_selected()
+        events.execute_in_revit_context(lambda: RV.show(HOST_APP.uidoc, [_eid(i) for i in ids]))
 
     def _plan_clicked(self, sel_id):
         rr = self.rr
@@ -418,9 +431,8 @@ class RestroomApp(forms.WPFWindow):
                 return
             ids, notes = E.whole(doc, info, infos)
             HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](ids))
-            txt = u"{0} elements selected. ".format(len(ids)) + u" ".join(notes)
-            self._dispatch(lambda: setattr(self.statusLabel, "Text", txt))
-        self.run_in_revit(go)
+            return u"{0} elements selected. ".format(len(ids)) + u" ".join(notes)
+        self.run_in_revit(go, lambda txt, err: self.say(err or txt or u"", SV.FAIL if err else None))
 
     def _reconnect(self, sender, args):
         """Join the fixtures to the pipes that meet them; offer to rebuild the drains for those that do not."""
@@ -433,7 +445,7 @@ class RestroomApp(forms.WPFWindow):
             infos = E.all_infos(doc, self.create.level)
             info = E.find(doc, mine, infos)
             if info is None:
-                return
+                return u"The restroom's frame can't be read back: nothing to reconnect."
             t = Transaction(doc, u"ODI Restroom - reconnect pipes")
             t.Start()
             n, left = DWV.reconnect(doc, DWV.fixtures_of(doc, info))
@@ -455,8 +467,14 @@ class RestroomApp(forms.WPFWindow):
                 txt += u" No drain pipe meets: {0}.".format(u", ".join(drains))
             if water:
                 txt += u" {0} water connection(s) have no pipe in line: Edit layout > Update draws them again.".format(len(water))
-            forms.alert(txt, title="Reconnect pipes", warn_icon=False)
-        self.run_in_revit(go)
+            return txt
+
+        def done(txt, err):
+            if err:
+                self.say(u"Reconnect pipes: " + err, SV.FAIL)
+            else:
+                self.say(txt, SV.WARN if (u"No drain" in txt or u"Not connected" in txt or u"no pipe" in txt) else SV.OK)
+        self.run_in_revit(go, done, u"Reconnecting pipes…")
 
     def _on_closed(self, sender, args):
         self._closing = True
@@ -617,9 +635,7 @@ class RestroomApp(forms.WPFWindow):
                 notes = []
                 for slot, rec, mine, _all in PF.swappable(doc, [e.Id]):
                     PF.swap_placed(doc, slot, o.symbol, rec, mine, notes)
-                if notes:
-                    forms.alert(u"\n".join(notes))
-                return
+                return u" ".join(notes) or u"Swapped to {0}.".format(o.Label)
             t = Transaction(doc, u"ODI Restroom - swap {0}".format(o.Label))
             t.Start()
             try:
@@ -627,11 +643,14 @@ class RestroomApp(forms.WPFWindow):
                     o.symbol.Activate()
                 e.ChangeTypeId(o.symbol.Id)
                 if t.Commit() != TransactionStatus.Committed:
-                    forms.alert(u"Revit refused the swap to {0}.".format(o.Label))
+                    raise Exception(u"Revit refused the swap to {0}.".format(o.Label))
             except Exception:
-                t.RollBack()
-                forms.alert(u"Could not swap to {0}:\n\n{1}".format(o.Label, traceback.format_exc()))
-        self.run_in_revit(go)
+                if t.GetStatus() == TransactionStatus.Started:
+                    t.RollBack()
+                raise
+            return u"Swapped to {0}.".format(o.Label)
+        self.run_in_revit(go, lambda txt, err: self.say(
+            u"Could not swap: " + err if err else txt or u"", SV.FAIL if err else None))
 
     # -- display ---------------------------------------------------------------------------------
     def _set_status(self, text):
@@ -767,21 +786,23 @@ class RestroomApp(forms.WPFWindow):
 
 
 def launch(resources_dir):
-    """Ribbon button entry: open the window (or bring it up) on the tab that fits the selection."""
-    if forms.activate_open_window(ENVVAR_KEY):
-        win = script.get_envvar(ENVVAR_KEY)
-        if win is not None:
-            try:
-                win.route()
-            except Exception:
-                pass
+    """Ribbon button entry: open the window (or bring it up, odishared.ui.window.launch) on the tab that fits the
+    selection."""
+    made = []
+
+    def make():
+        win = RestroomApp(resources_dir)
+        events.handle("doc-changed")(win.on_doc_changed)
+        events.handle("view-activated", "doc-closed")(win.on_context_changed)
+        if not HOST_APP.is_older_than(2023):
+            events.handle("selection-changed")(win.on_selection_changed)
+        win.route(first=True)
+        made.append(win)
         return win
-    win = RestroomApp(resources_dir)
-    script.set_envvar(ENVVAR_KEY, win)
-    events.handle("doc-changed")(win.on_doc_changed)
-    events.handle("view-activated", "doc-closed")(win.on_context_changed)
-    if not HOST_APP.is_older_than(2023):
-        events.handle("selection-changed")(win.on_selection_changed)
-    win.route(first=True)
-    win.show(modal=False)
+    win = UW.launch(ENVVAR_KEY, make)
+    if win is not None and not made:
+        try:
+            win.route()
+        except Exception:
+            pass
     return win

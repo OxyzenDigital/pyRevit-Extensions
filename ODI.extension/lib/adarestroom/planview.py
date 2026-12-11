@@ -6,7 +6,8 @@ corridor: the door wall at the bottom, the corridor below it. The drain is drawn
 flows (flowdraw). Every item
 is drawn and labelled from its sprite (a rules Scene, built from the model or from a planned layout), with
 its clearances dashed. Selected items and their clearances are highlighted; anything a failing check is
-about is outlined red. The canvas only draws - clicks are handed back to the tab. (WPF / IronPython.)"""
+about is outlined red, and gets a review marker (odishared.ui.review) in its corner: red to fix, amber to look at.
+The canvas only draws - clicks are handed back to the tab. (WPF / IronPython.)"""
 
 import math
 
@@ -28,6 +29,8 @@ from adarestroom import layout as L
 from adarestroom import sprites as SP
 from odishared import flow as FL
 from odishared import flowdraw as FD
+from odishared.ui import review as RV
+from odishared.ui import severity as SV
 
 SHORT = {"wc": u"WC", "lav": u"LAV", "urinal": u"UR", "grab_side": u"GB", "grab_rear": u"GB", "grab_vert": u"GB",
          "tp": u"TP", "seat_cover": u"SC", "napkin": u"ND", "mirror": u"MIR", "soap": u"SOAP", "towel": u"PT",
@@ -116,13 +119,17 @@ ZOOM_MIN, ZOOM_MAX = 0.5, 12.0
 
 class PlanCanvas(object):
     """Draws a PlanData on a WPF Canvas. on_click(sel_id) is called when an item / the door is clicked.
+    win: the window, for the review markers at the items of failing and doubtful checks; on_mark(sel_id, check):
+    one was clicked (else on_click(sel_id)). marks: draw them.
 
     Zoom with the mouse wheel (about the cursor), pan by dragging with the right or middle button,
     zoom_fit() / zoom_by() for toolbar buttons; double-click empty space to fit."""
 
-    def __init__(self, canvas, on_click=None):
+    def __init__(self, canvas, on_click=None, win=None, on_mark=None):
         self.cv = canvas
         self.on_click = on_click
+        self.win, self.on_mark = win, on_mark
+        self.marks = True
         self.data = None
         self.selected = set()          # selection ids
         self.zoom = 1.0
@@ -208,6 +215,43 @@ class PlanCanvas(object):
         if sender.Tag is not None and self.on_click is not None:
             self.on_click(sender.Tag)
             args.Handled = True
+
+    def _marks(self, d, P):
+        """A round marker (odishared.ui.review) in the corner of every item a failing or doubtful check is about, one
+        beside the other when there are more; the tooltip says what is wrong. A click selects the item."""
+        sc = d.scene
+        n = {}
+        for c in sorted(d.checks, key=SV.rank):
+            sev = SV.of(c)
+            if sev not in (SV.FAIL, SV.WARN):
+                continue
+            for key in sorted(set(getattr(c, "keys", None) or ())):
+                spots = []
+                if key == "door" and sc.door is not None:
+                    hu, hv = sc.door["hinge"]
+                    spots.append(("door", P(hu, hv)))
+                for it in sc.insts:
+                    if it.key == key and it.body is not None and not it.other:
+                        b = it.body
+                        pts = [P(u, v) for u in (b[0], b[2]) for v in (b[1], b[3])]
+                        spots.append((d.sel_id(it), Point(max(p.X for p in pts), min(p.Y for p in pts))))
+                for sid, q in spots:
+                    k = n.get(sid, 0)
+                    n[sid] = k + 1
+                    tip = u"{0}\n{1}".format(c.text, c.ref) if getattr(c, "ref", None) else c.text
+                    m = RV.marker(self.win, sev, tip=tip, on_click=lambda i=sid, c=c: self._mark_hit(i, c))
+                    m.MouseLeftButtonDown += self._swallow          # not a click on the empty plan
+                    RV.put(self.cv, m, q.X - k * (RV.SIZE + 2.0), q.Y)
+
+    @staticmethod
+    def _swallow(s, e):
+        e.Handled = True
+
+    def _mark_hit(self, sid, check):
+        if self.on_mark is not None:
+            self.on_mark(sid, check)
+        elif self.on_click is not None:
+            self.on_click(sid)
 
     def draw(self):
         cv = self.cv
@@ -515,6 +559,10 @@ class PlanCanvas(object):
             dim(a, b, u'{0:g}"'.format(round(abs(inst.along - end), 1)))
             break
 
+        # -- review markers: one per failing / doubtful check at each item it is about ---------------------
+        if self.marks and self.win is not None:
+            self._marks(d, P)
+
         # -- waste water -------------------------------------------------------------------------------
         if d.drain:
             FD.draw(cv, [[P(u, v) for u, v in r] for r in d.drain.get("runs") or ()],
@@ -523,7 +571,7 @@ class PlanCanvas(object):
         # -- legend ------------------------------------------------------------------------------------
         y = cv.ActualHeight - 16.0
         x = 8.0
-        legend = [(u"- - clearance", (59, 130, 246)), (u"red = fails a check", RED), (u"orange = selected", SEL)]
+        legend = [(u"- - clearance", (59, 130, 246)), (u"red = to fix", RED), (u"orange = selected", SEL)]
         if d.ghosts:
             legend.append((u"grey dashed = left out", (148, 163, 184)))
         legend.append((u"click an item or a wall" if d.walls else u"click an item to select it", FAINT_INK))

@@ -110,6 +110,8 @@
                                         <Button x:Name="btnFit" Content="Zoom to fit" Style="{DynamicResource Tool}"/>
                                         <Button x:Name="btnZoomIn" Content="+" Style="{DynamicResource Tool}" ToolTip="Zoom in (or mouse wheel)"/>
                                         <Button x:Name="btnZoomOut" Content="−" Style="{DynamicResource Tool}" ToolTip="Zoom out (or mouse wheel)"/>
+                                        <CheckBox x:Name="chkMarks" Content="Check markers" IsChecked="True" Margin="16,1,0,1"
+                                                  ToolTip="A round marker at every item a check is about: red to fix, amber to look at. Click one to select the item."/>
                                     </StackPanel>
                                 </Border>
                                 <Border ClipToBounds="True" Background="{DynamicResource KitCanvas}">
@@ -432,6 +434,11 @@
                                                         </StackPanel>
                                                     </StackPanel>
                                                 </Expander>
+                                                <Expander x:Name="expPlaced" Header="Placed last" Style="{DynamicResource Cat}" Visibility="Collapsed">
+                                                    <Border Style="{DynamicResource Row}">
+                                                        <TextBlock x:Name="txtPlaced" TextWrapping="Wrap"/>
+                                                    </Border>
+                                                </Expander>
                                                 <Expander x:Name="expNotes" Header="Plumbing and MEP notes" Style="{DynamicResource Cat}" IsExpanded="False">
                                                     <StackPanel>
                                                         <ListBox x:Name="lbPlumbing" MaxHeight="220"/>
@@ -640,6 +647,8 @@
                                         <Button x:Name="btnCkFit" Content="Zoom to fit" Style="{DynamicResource Tool}"/>
                                         <Button x:Name="btnCkZoomIn" Content="+" Style="{DynamicResource Tool}" ToolTip="Zoom in (or mouse wheel)"/>
                                         <Button x:Name="btnCkZoomOut" Content="−" Style="{DynamicResource Tool}" ToolTip="Zoom out (or mouse wheel)"/>
+                                        <CheckBox x:Name="chkCkMarks" Content="Check markers" IsChecked="True" Margin="16,1,0,1"
+                                                  ToolTip="A round marker at every item a check is about: red to fix, amber to look at. Click one to select the item in Revit and zoom to it."/>
                                     </StackPanel>
                                 </Border>
                                 <Border ClipToBounds="True" Background="{DynamicResource KitCanvas}">

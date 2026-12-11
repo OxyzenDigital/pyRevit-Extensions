@@ -590,6 +590,14 @@ def test_window():
                  u'Header="  Check  "'):
         check(word in xaml, "app.xaml says " + word)
     check(xaml.index(u'x:Name="tabCreate"') < xaml.index(u'x:Name="tabCheck"'), "Create is the first tab")
+    check("UW.Bridge" in src and "UW.launch(" in src and "def run_in_revit" not in src,
+          "launch, run_in_revit and dispatch come from odishared.ui.window")
+    pv = io.open(os.path.join(lib, "planview.py"), encoding="utf-8").read()
+    check("RV.marker(" in pv and "RV.show(" in src and "chkMarks" in xaml and "chkCkMarks" in xaml,
+          "review markers on both plans; Check zooms to the item in Revit")
+    check("TaskDialog" not in src and src.count("forms.alert(") == 2,
+          "results in the window: only the two confirmations (Place anyway, rebuild the drains) are dialogs")
+    check("expPlaced" in xaml and "_show_placed(" in src, "the result of Place / Update shows under Placed last")
 
 
 if __name__ == "__main__":

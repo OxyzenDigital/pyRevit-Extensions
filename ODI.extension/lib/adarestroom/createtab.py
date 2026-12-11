@@ -30,7 +30,6 @@ from Autodesk.Revit.DB import (
     XYZ,
 )
 from Autodesk.Revit.Exceptions import OperationCanceledException
-from Autodesk.Revit.UI import TaskDialog
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 
 from pyrevit import forms, script, HOST_APP
@@ -226,7 +225,7 @@ class CreateTab(object):
             "btnWallFree", "lbWallItems", "rbPlaceWall", "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom",
             "txtPickRoom", "gridPlaceWall", "tbOffAlong", "tbOffDepth",
             "expItems", "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtStepDoor", "txtStepWc",
-            "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest", "btnPlane"))
+            "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest", "btnPlane", "expPlaced", "txtPlaced"))
         c = self.c
         c["cbWC"].ItemsSource = C.WATER_CLOSETS
         c["cbWcCl"].ItemsSource = WC_CL_OPTS
@@ -280,10 +279,12 @@ class CreateTab(object):
         self._sym_cache = {}
         self.fam_sel = {}
         self.space = None             # an existing room to place in (roomscene.read_space)
+        self._space_why = None        # why the room picked cannot be used
         self._fam_rows_key = None
         self.fam_combos = {}
 
-        self.plan = PV.PlanCanvas(c["cvPlan"], self._plan_clicked)
+        self.plan = PV.PlanCanvas(c["cvPlan"], self._plan_clicked, win=app, on_mark=lambda sid, ch: self.select(sid))
+        app.chkMarks.Click += self._marks_toggled
         self.flow_world = None        # the way the waste water goes, in the model (flow.py); None: Auto
         self.line_base = None         # a line picked before Place (placing.Base)
         self.compass = CP.Compass(c["pnlFlow"], self._flow_changed)
@@ -411,8 +412,9 @@ class CreateTab(object):
         infos = E.all_infos(doc, level)
         info = E.find(doc, eid, infos)
         if info is None:
-            forms.alert(u"The position of this restroom can't be read back: its frame markers and its back / side "
-                        u"finish walls are gone. The Check tab still checks it.")
+            self._dispatch(lambda: self.app.say(
+                u"The position of this restroom can't be read back: its frame markers and its back / side finish walls "
+                u"are gone. The Check tab still checks it.", SV.WARN))
             return False
         shared = E.shared_wall_doors(doc, info, infos)
         try:
@@ -788,7 +790,7 @@ class CreateTab(object):
         if self._busy:
             return
         self._busy = True
-        self.c["statusLabel"].Text = u"Pick the room in Revit…"
+        self.app.say(u"Pick the room in Revit…")
         if not self.app.run_in_revit(self._pick_room_in_revit):
             self._done(u"Revit is busy - try again.")
 
@@ -797,7 +799,7 @@ class CreateTab(object):
         if self._busy:
             return
         self._busy = True
-        self.c["statusLabel"].Text = u"Opening Revit's Reference Plane tool…"
+        self.app.say(u"Opening Revit's Reference Plane tool…")
 
         def go():
             if placing.start_reference_plane(HOST_APP.uiapp):
@@ -808,6 +810,10 @@ class CreateTab(object):
             self._done(msg)
         if not self.app.run_in_revit(go):
             self._done(u"Revit is busy - try again.")
+
+    def _marks_toggled(self, sender, args):
+        self.plan.marks = bool(self.app.chkMarks.IsChecked)
+        self.plan.draw()
 
     def _check_picked(self, check):
         """A line of the Checks list: select its first item in the plan."""
@@ -822,6 +828,7 @@ class CreateTab(object):
         """The room and its corridor wall; Esc at the room, or a row: a line along the corridor wall instead."""
         PV.refresh_view(HOST_APP.doc)
         ok, line = False, False
+        self._space_why = None
         try:
             room, wall = (None, None) if self.in_row() else pick_space(HOST_APP.uidoc)
             if room is None:
@@ -836,11 +843,14 @@ class CreateTab(object):
                     self.line_base = None
         except OperationCanceledException:
             ok = False
-        except Exception:
+        except Exception as ex:
             ok = False
-            forms.alert(u"Could not pick the room. Use a floor plan.\n\n" + traceback.format_exc())
+            self._space_why = u"Could not pick the room: {0}. Use a floor plan.".format(ex)
         self._done(u"Along that line: check the layout, then Place." if line else
-                   u"Check the layout, then Place." if ok else u"Nothing picked. Place asks again, or for a line.")
+                   u"Check the layout, then Place." if ok else
+                   (self._space_why or u"Nothing picked. Place asks again, or for a line."),
+                   None if ok or not self._space_why else SV.FAIL)
+        self._space_why = None
         self._dispatch(self._sync_enabled)
         if ok:
             self.recompute()
@@ -907,7 +917,7 @@ class CreateTab(object):
         try:
             sp = RS.read_space(HOST_APP.doc, room, wall)
         except ValueError as ex:
-            forms.alert(u"{0}".format(ex))
+            self._space_why = u"{0}".format(ex)             # said in the status bar by the caller
             return False
         if self.space is None or self.space["room"] != sp["room"]:
             self.pick, self.user_pins = None, {}
@@ -1069,7 +1079,7 @@ class CreateTab(object):
         gen = self._gen
         self._computing = True
         self.c["btnPlace"].IsEnabled = False
-        self.c["statusLabel"].Text = u"Computing layout…"
+        self.app.say(u"Computing layout…")
 
         def work():
             try:
@@ -1320,16 +1330,17 @@ class CreateTab(object):
                     u"Size change from the placed room: {0:+.1f}\" x {1:+.1f}\". {2}".format(
                         dw, dd, u"Walls past the room move to suit." if self.chk("chkMoveWalls") else
                         u"Walls stay where they are - check the room still fits."), amber))
-        c["statusLabel"].Text = (u"Ready. Set the placement steps above, then click any item or wall to adjust it."
+        self.app.say((u"Ready. Set the placement steps above, then click any item or wall to adjust it."
                                  if lay.passed else
-                                 u"{0} to fix (red in the plan) - see How to pass, or place it for study.".format(len(fails)))
+                                 u"{0} to fix (red in the plan) - see How to pass, or place it for study.".format(len(fails))),
+                     None if lay.passed else SV.FAIL)
         if res.get("new_off"):
             off, saved = res["new_off"]
-            c["statusLabel"].Text = u"Hinge side offset set to {0} so the baby station folds behind the door{1}.".format(
-                C.fmt_ft_in(off), u": {0:.1f} sf smaller".format(saved) if saved and saved > 0.05 else u"")
+            self.app.say(u"Hinge side offset set to {0} so the baby station folds behind the door{1}.".format(
+                C.fmt_ft_in(off), u": {0:.1f} sf smaller".format(saved) if saved and saved > 0.05 else u""))
         if res.get("no_match"):
-            c["statusLabel"].Text = (u"No layout keeps all four steps - showing the best without them. Set a step "
-                                     u"back to Auto.")
+            self.app.say((u"No layout keeps all four steps - showing the best without them. Set a step "
+                                     u"back to Auto."))
         self._draw()
 
     def _show_steps(self):
@@ -1454,7 +1465,7 @@ class CreateTab(object):
             self.pick = tuple(val)
         else:
             return
-        self.c["statusLabel"].Text = u"Applied: " + f["label"]
+        self.app.say(u"Applied: " + f["label"])
         self.recompute()
 
     def _theme_clicked(self, sender, args):
@@ -1807,7 +1818,7 @@ class CreateTab(object):
             return
         v = self.parse_length(self.c["tbWallDim"].Text)
         if v is None or v < 30.0:
-            self.c["statusLabel"].Text = u"Type a size of 2'-6\" or more."
+            self.app.say(u"Type a size of 2'-6\" or more.")
             return
         lay = self.layout
         vw = view_walls(lay, self.hand())["canon"].get(self.sel_key[5:])
@@ -1855,7 +1866,7 @@ class CreateTab(object):
             self.c["chkFitSpace"].IsChecked = False
         finally:
             self._filling = False
-        self.c["statusLabel"].Text = u"Finding the smallest room that passes…"
+        self.app.say(u"Finding the smallest room that passes…")
         self._changed(sender, args)             # clears _try_off: set it after
         off = C.ACC["baby"].proj + C.LEAF_HANDLE_GAP
         if self.acc_boxes["baby"].IsChecked and self.swing() != "out" and \
@@ -1901,7 +1912,7 @@ class CreateTab(object):
             return
         self._busy = True
         self.c["btnPlace"].IsEnabled = False
-        self.c["statusLabel"].Text = u"Working in Revit…"
+        self.app.say(u"Working in Revit…")
         if self.edit is not None:
             ok = self.app.run_in_revit(self._update_in_revit)
         else:
@@ -1910,13 +1921,27 @@ class CreateTab(object):
         if not ok:
             self._done(u"Revit is busy - try again.")
 
-    def _done(self, status=None):
+    def _done(self, status=None, sev=None):
+        """Back from Revit: Place usable again, and the outcome in the status bar (sev colours it)."""
         def go():
             self._busy = False
             self.c["btnPlace"].IsEnabled = self.layout is not None or (self.edit is None and self.chk("rbPlaceRoom"))
             if status:
-                self.c["statusLabel"].Text = status
+                self.app.say(status, sev)
         self._dispatch(go)
+
+    def _failed(self, what):
+        """An error that stops Place / Update: the status bar says so, the details go under Placed last."""
+        tb = traceback.format_exc()
+        self._dispatch(lambda: self._show_placed([what, u"", tb]))
+        self._done(what + u" The details are under Placed last.", SV.FAIL)
+
+    def _show_placed(self, lines):
+        """The result of the last Place / Update in the window (Placed last), not in a dialog."""
+        c = self.c
+        c["txtPlaced"].Text = NL.join(lines)
+        c["expPlaced"].Visibility = Visibility.Visible
+        c["expPlaced"].IsExpanded = True
 
     def _save_last(self):
         try:
@@ -1931,8 +1956,7 @@ class CreateTab(object):
             doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
             by_wall = self.chk("rbPlaceWall")
             if not by_wall and getattr(doc.ActiveView, "GenLevel", None) is None:
-                forms.alert(u"Open a floor plan to place the restroom.")
-                return self._done(u"Not placed: open a floor plan.")
+                return self._done(u"Not placed: open a floor plan to place the restroom.", SV.FAIL)
             if self._computing or self.layout is None:
                 self._plan_now()
             lay = self.layout
@@ -1943,8 +1967,7 @@ class CreateTab(object):
                 return self._done(u"Not placed.")
             level = get_level(doc)
             if level is None:
-                forms.alert(u"No Level found in the project.")
-                return self._done(u"Not placed.")
+                return self._done(u"Not placed: there is no Level in the project.", SV.FAIL)
             count = max(1, int(_f(self.c["tbCount"].Text, 1)))
             opts = _options(self, count)
             t_in = opts.wall_finish.thickness
@@ -1962,11 +1985,10 @@ class CreateTab(object):
             except OperationCanceledException:
                 return self._done(u"Placing cancelled.")
             except ValueError as ex:
-                forms.alert(u"{0}".format(ex))
-                return self._done(u"Not placed.")
-            except Exception:
-                forms.alert(u"Could not pick points in this view. Use a floor plan.\n\n" + traceback.format_exc())
-                return self._done(u"Not placed.")
+                return self._done(u"Not placed: {0}".format(ex), SV.FAIL)
+            except Exception as ex:
+                return self._done(u"Not placed: could not pick points in this view ({0}). Use a floor plan.".format(ex),
+                                  SV.FAIL)
             if frame is None:
                 return self._done(u"Not placed.")
             fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
@@ -1974,17 +1996,15 @@ class CreateTab(object):
                 res = B.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams, self.calc,
                               settings=self.save_store())
             except Exception:
-                forms.alert(u"Failed to build the restroom:\n\n" + traceback.format_exc())
-                return self._done(u"Not placed.")
+                return self._failed(u"Not placed: building the restroom failed.")
             dwv_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir)
-            _summary(self, lay, opts, fam_notes, res, [
+            more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed {0} restroom(s): ODI Restroom ID {1}".format(count, u", ".join(res["rids"]))], dwv_lines)
             self._done(u"Placed {0}. It is open in the Check tab when you want to review it.".format(
-                res["name"]))
+                res["name"]) + more, SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
         except Exception:
-            forms.alert(u"Place failed:\n\n" + traceback.format_exc())
-            self._done(u"Not placed.")
+            self._failed(u"Not placed: something went wrong.")
 
     def _place_in_room(self):
         """Place in an existing room: pick it (or read it again), lay it out, build (Revit API context). No room: along
@@ -2003,10 +2023,11 @@ class CreateTab(object):
             else:
                 was = dict(self.space)
                 room, wall = doc.GetElement(was["room"]), doc.GetElement(was["wall"])
+            self._space_why = None
             if room is None or wall is None or not self._read_space(room, wall):
                 self.space = None
                 self._dispatch(self._sync_enabled)
-                return self._done(u"Not placed: pick the room again.")
+                return self._done(u"Not placed: " + (self._space_why or u"pick the room again."), SV.FAIL)
             sp = self.space
             if picked or self._computing or self.layout is None or not same_space(was, sp):
                 self._plan_now()
@@ -2024,15 +2045,15 @@ class CreateTab(object):
             fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
             res = build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), sp)
             dwv_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir)
-            _summary(self, lay, opts, fam_notes, res, [
+            more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed in {0}: ODI Restroom ID {1}".format(sp["name"], res["rid"])], dwv_lines)
             self.space = None
             self._dispatch(self._sync_enabled)
-            self._done(u"Placed in {0}. It is open in the Check tab when you want to review it.".format(sp["name"]))
+            self._done(u"Placed in {0}. It is open in the Check tab when you want to review it.".format(sp["name"]) + more,
+                       SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
         except Exception:
-            forms.alert(u"Place failed:\n\n" + traceback.format_exc())
-            self._done(u"Not placed.")
+            self._failed(u"Not placed: something went wrong.")
 
     def _update_in_revit(self):
         """Update the edited restroom (Revit API context)."""
@@ -2052,18 +2073,16 @@ class CreateTab(object):
                                door_symbol=opts.door_symbol if (info.settings or {}).get("chkBaseWalls") else None,
                                keep=keep, own=self.reading.mine if self.reading is not None else ())
             except Exception:
-                forms.alert(u"Failed to update the restroom:\n\n" + traceback.format_exc())
-                return self._done(u"Not updated.")
+                return self._failed(u"Not updated: updating the restroom failed.")
             dwv_lines = _run_dwv(doc, self, res["restrooms"], old_rids, resources_dir=self.resources_dir)
-            _summary(self, lay, opts, fam_notes, res, [
+            more = _summary(self, lay, opts, fam_notes, res, [
                 u"Updated: {0}  ({1} restroom(s))".format(res["name"], len(res["restrooms"]))], dwv_lines)
             self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(
-                res["name"]))
+                res["name"]) + more, SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
             self.start_edit(res["restrooms"][0])          # keep editing what stands there now
         except Exception:
-            forms.alert(u"Update failed:\n\n" + traceback.format_exc())
-            self._done(u"Not updated.")
+            self._failed(u"Not updated: something went wrong.")
 
     def save_store(self):
         st = {}
@@ -2263,8 +2282,7 @@ def pick_frame_wall(doc, uidoc, lay, hand, t_in, count, pitch_in, off_along, off
     wall = doc.GetElement(ref.ElementId)
     crv = getattr(wall.Location, "Curve", None)
     if crv is None or crv.GetType().Name != "Line":
-        forms.alert(u"Pick a straight wall.")
-        return None
+        raise ValueError(u"pick a straight wall.")
     with forms.WarningBar(title="2/2  Pick a point on the ROOM SIDE of the wall, near the end to measure from"):
         c = sel.PickPoint("Pick a point on the room side, near the end to measure from")
     return frame_on_wall(wall, c, lay, hand, t_in, count, pitch_in, off_along, off_depth)
@@ -2403,7 +2421,9 @@ def _summary(win, lay, opts, fam_notes, res, head, extra=None):
     if res["notes"]:
         lines += [u"", u"Notes:"] + res["notes"]
     lines += extra or []
-    TaskDialog.Show("ADA Restroom", NL.join(lines))
+    win._dispatch(lambda: win._show_placed(lines))
+    bad = [x for x in (extra or []) if x.strip().lower().startswith((u"not connected", u"dwv network failed"))]
+    return u"  " + SV.headline(lay.checks) + (u" Drains: see Placed last." if bad else u"")
 
 
 def _confirm_failures(lay, verb):

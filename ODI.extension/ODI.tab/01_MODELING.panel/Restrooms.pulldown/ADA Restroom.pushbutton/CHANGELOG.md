@@ -23,6 +23,13 @@
   what is met under a grey line, each with its code section under it. The headline says "2 to fix. 1 to look at."
   or "Every check is met." Click a line to select its item: in the plan on Create, in Revit on Check.
 - **Smallest passing room** is now **Arrange for me**, as in the other tools.
+- **Check markers** on both plans: a round marker at every item a check is about, red to fix, amber to look at; its
+  tooltip says what is wrong. Click one to select the item: on Check it is selected in Revit and the view zooms to it,
+  as a click on a line of the Checks list does. **Check markers** in the bar under the plan turns them off.
+- **Results stay in the window.** What was placed or updated (size, checks, plumbing, families, drains) shows under
+  **Placed last** instead of a dialog, and the status bar says how it went; so do Reconnect pipes, Select whole
+  restroom, a family swap, and a place that cannot go ahead (no floor plan, no level, a room that cannot be used).
+  Dialogs are left only for "Place anyway?" and "Rebuild the drains?".
 
 ## 1.4.0 — 2026-12-07
 
