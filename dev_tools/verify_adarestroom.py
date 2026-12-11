@@ -5,6 +5,7 @@ Run:  python dev_tools/verify_adarestroom.py
 """
 
 import ast
+import io
 import re
 import shutil
 import os
@@ -547,7 +548,7 @@ def test_button_files():
               "cbSelWall", "tbSelOff", "chkSelInclude", "rbPlaceWall", "tbOffAlong", "tbOffDepth",
               "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtRoomHead", "btnSmallest", "tbHingeOff", "txtHingeNote",
               "chkSizeLock", "chkKeepMine", "cvPlan", "btnPlace", "tbCorridorW", "tabs", "tabCheck", "tabCreate",
-              "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom", "txtPickRoom", "btnSelectWhole", "btnReconnect", "lbChanged", "expChanged", "cvCheck", "cbCkSwap", "cbSelFam"):
+              "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom", "btnPlane", "pnlChecks", "pnlCkChecks", "txtPickRoom", "btnSelectWhole", "btnReconnect", "lbChanged", "expChanged", "cvCheck", "cbCkSwap", "cbSelFam"):
         check(n in names, "xaml has " + n)
     check(len(names) == len([1 for el in ET.parse(xaml).iter()
                              if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name")]),
@@ -568,6 +569,27 @@ def test_button_files():
                 "overlay.py", "planview.py", "createtab.py", "app.py", "prepare.py", "standards.py"):
         ast.parse(open(os.path.join(LIB_DIR, "adarestroom", mod), encoding="utf-8").read())
         check(True, mod + " parses")
+
+
+
+def test_window():
+    """The window follows the ODI UI standard (docs/UI_STANDARD.md): no style block and no colours of its own
+    (odishared.ui.theme), the kit's checks list and severity words, Create and Check tabs, the standard's words."""
+    lib = os.path.join(LIB_DIR, "adarestroom")
+    xaml = io.open(os.path.join(lib, "app.xaml"), encoding="utf-8").read()
+    src = u"".join(io.open(os.path.join(lib, n), encoding="utf-8").read() for n in ("app.py", "createtab.py"))
+    check("Window.Resources" not in xaml and "StaticResource" not in xaml, "no style block of its own in app.xaml")
+    check(not re.search(r'"#[0-9A-Fa-f]{6}"', xaml), "no colours in app.xaml: Kit* brushes only")
+    check("FromArgb" not in src and "FromRgb" not in src and "def brush(" not in src, "no colours of its own in the Python")
+    check("UT.apply(self)" in src and "UC.fill(" in src and "SV.headline(" in src,
+          "the window takes the kit's theme, checks list and headline")
+    for old in (u"Check room", u"Create new", u"Smallest passing room", u"Pick room and wall", u"checks pass",
+                u"check(s) fail"):
+        check(old not in xaml and old not in src, "the standard's words: no " + old)
+    for word in (u"Arrange for me", u"Pick room or line", u"Reference plane", u'Header="  Create  "',
+                 u'Header="  Check  "'):
+        check(word in xaml, "app.xaml says " + word)
+    check(xaml.index(u'x:Name="tabCreate"') < xaml.index(u'x:Name="tabCheck"'), "Create is the first tab")
 
 
 if __name__ == "__main__":
@@ -591,6 +613,7 @@ if __name__ == "__main__":
     test_existing_room()
     test_standards()
     test_button_files()
+    test_window()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

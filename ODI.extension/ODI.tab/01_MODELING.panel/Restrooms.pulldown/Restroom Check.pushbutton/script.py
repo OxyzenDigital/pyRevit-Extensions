@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """Restroom Check: live ADA check of the selected room (modeless).
 
-Opens the ADA Restroom window on its Check room tab when a room (or anything in it) is selected: the room
+Opens the ADA Restroom window on its Check tab when a room (or anything in it) is selected: the room
 read straight from the model, its items recognized, their clearances drawn (in the window and in the Revit
 views) and the ADA rules run; it follows every change you make in Revit. With nothing selected the window
-opens on Create new - the same window as the ADA Restroom button."""
+opens on Create - the same window as the ADA Restroom button."""
 
 __title__ = "Restroom\nCheck"
 __author__ = "Oxyzen Digital Inc"

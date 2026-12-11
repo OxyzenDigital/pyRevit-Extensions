@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""The "Create new" tab of the ADA Restroom window: a staged, rules-based layout for a new single-user
+"""The Create tab of the ADA Restroom window: a staged, rules-based layout for a new single-user
 restroom (or a placed one being edited), drawn with the same plan as the Check tab, and placed / updated in
 the model from Revit's API context. (Revit / IronPython.)"""
 
@@ -17,8 +17,6 @@ from System.Threading import Thread, ThreadStart
 from System.Windows import Thickness
 from System.Windows import FontWeights, GridLength, TextWrapping, VerticalAlignment, Visibility
 from System.Windows.Controls import Button, CheckBox, ColumnDefinition, ComboBox, Grid, TextBlock
-from System.Windows.Media import SolidColorBrush
-from System.Windows.Media import Color as WColor
 from System.Windows.Threading import DispatcherTimer
 
 from Autodesk.Revit.DB import (
@@ -55,6 +53,9 @@ from adarestroom import standards as ST
 from odishared import placing
 from odishared import compass as CP
 from odishared import flow as FL
+from odishared.ui import checks as UC
+from odishared.ui import severity as SV
+from odishared.ui import theme as UT
 
 import copy
 
@@ -126,10 +127,6 @@ def _f(text, default):
         return default
 
 
-def brush(r, g, b, a=255):
-    return SolidColorBrush(WColor.FromArgb(a, r, g, b))
-
-
 # ---------------------------------------------------------------------------
 # Window
 # ---------------------------------------------------------------------------
@@ -164,12 +161,10 @@ STEP_URINAL = [("none", u"None"), ("auto", u"Auto")] + _STEP_WALLS
 STEP_COMBOS = (("cbStepDoor", STEP_DOOR, "door"), ("cbStepWc", STEP_WC, "wc"), ("cbStepLav", STEP_LAV, "lav"),
                ("cbStepUrinal", STEP_URINAL, "urinal"))
 BASIC_ACC = ("mirror", "soap", "towel", "switch", "sign", "gfci", "hook")
-CHIP_ON = (219, 234, 254)
-CHIP_ON_EDGE = (59, 130, 246)
 
 
 class CreateTab(object):
-    """Drives the Create new tab of the ADA Restroom window (`app`, a RestroomApp). The controls live in the
+    """Drives the Create tab of the ADA Restroom window (`app`, a RestroomApp). The controls live in the
     app's XAML; this class fills them, recomputes the layout off the UI thread, draws it and places it."""
 
     def __init__(self, app, doc, resources_dir):
@@ -194,7 +189,7 @@ class CreateTab(object):
         self.calc = None
         self.res = None
         self.alts = []
-        self._try_off = ()                  # hinge side offsets 'Smallest passing room' also tries
+        self._try_off = ()                  # hinge side offsets 'Arrange for me' also tries
         self.pick = None
         self.sel_key = None                 # item key / "door" / "wall:<canonical wall>" selected in the plan
         self.user_pins = {}                 # key -> {vwall, off, w, d, z0, z1}: items the user placed
@@ -221,17 +216,17 @@ class CreateTab(object):
             "chkPipes", "tbPsi", "tbElev", "tbLoss", "chkDwv", "gridDwv", "pnlFlow", "cbDwvOutlet", "tbInvert", "cbDwvSlope",
             "tbVentRun", "cbDwvPipeType",
             "txtHeadline", "txtSub", "cvPlan", "lbWhy", "pnlTarget", "lbTarget", "txtChecks", "expChecks",
-            "lbChecks", "lbPlumbing", "lbNotes", "statusLabel", "btnCancel", "btnPlace",
+            "pnlChecks", "lbPlumbing", "lbNotes", "statusLabel", "btnCancel", "btnPlace",
             "editPanel", "txtEditInfo", "chkSizeLock", "chkKeepMine", "chkAllCopies", "chkMoveWalls", "btnNewInstead",
             "pnlSel", "txtSelName", "txtSelKind", "txtSelDims", "txtSelZones", "pnlSelFam", "cbSelFam",
-            "lbSelChecks", "pnlThemes", "pnlPresets", "btnRoomSettings", "pnlRoom", "chkSelInclude",
+            "pnlSelChecks", "pnlThemes", "pnlPresets", "btnRoomSettings", "pnlRoom", "chkSelInclude",
             "pnlSelPlace", "cbSelWall", "txtSelOffFrom", "tbSelOff", "btnSelReset", "pnlSelDrop", "cbSelDrop",
             "txtSelHint", "pnlWall", "txtWallInfo", "pnlFix", "txtFixHead", "spFixes",
             "btnFit", "btnZoomIn", "btnZoomOut", "txtWallDim", "tbWallDim",
             "btnWallFree", "lbWallItems", "rbPlaceWall", "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom",
             "txtPickRoom", "gridPlaceWall", "tbOffAlong", "tbOffDepth",
             "expItems", "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtStepDoor", "txtStepWc",
-            "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest"))
+            "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest", "btnPlane"))
         c = self.c
         c["cbWC"].ItemsSource = C.WATER_CLOSETS
         c["cbWcCl"].ItemsSource = WC_CL_OPTS
@@ -320,6 +315,7 @@ class CreateTab(object):
         for k in ("rbPlaceWall", "rbPlaceRoom"):
             c[k].Checked += self._place_mode
         c["btnPickRoom"].Click += self._pick_room
+        c["btnPlane"].Click += self._plane
         for name, _o, _k in STEP_COMBOS:
             c[name].SelectionChanged += self._step_changed
         self._build_presets()
@@ -402,7 +398,7 @@ class CreateTab(object):
         self.select(None)
         c["editPanel"].Visibility = Visibility.Collapsed
         c["btnPlace"].Content = u"Place…"
-        self.app.tabCreate.Header = u"  Create new  "
+        self.app.tabCreate.Header = u"  Create  "
         for k in EDIT_LOCKED:
             c[k].IsEnabled = True
         self._sync_enabled()
@@ -416,7 +412,7 @@ class CreateTab(object):
         info = E.find(doc, eid, infos)
         if info is None:
             forms.alert(u"The position of this restroom can't be read back: its frame markers and its back / side "
-                        u"finish walls are gone. Check room still checks it.")
+                        u"finish walls are gone. The Check tab still checks it.")
             return False
         shared = E.shared_wall_doors(doc, info, infos)
         try:
@@ -701,6 +697,7 @@ class CreateTab(object):
         c["pnlPlaceRoom"].Visibility = Visibility.Visible if self.chk("rbPlaceRoom") and self.edit is None else \
             Visibility.Collapsed
         c["gridPlaceWall"].Visibility = Visibility.Visible if by_wall else Visibility.Collapsed
+        c["btnPickRoom"].IsEnabled = c["btnPlane"].IsEnabled = self.edit is None and not by_wall
         sp = self.space                             # the room that is there sets the size, its door the door
         c["chkFitSpace"].IsEnabled = sp is None
         if self.edit is None:
@@ -794,6 +791,32 @@ class CreateTab(object):
         self.c["statusLabel"].Text = u"Pick the room in Revit…"
         if not self.app.run_in_revit(self._pick_room_in_revit):
             self._done(u"Revit is busy - try again.")
+
+    def _plane(self, sender, args):
+        """Reference plane: Revit's own tool, to draw the corridor wall's line with its snaps; then Pick room or line."""
+        if self._busy:
+            return
+        self._busy = True
+        self.c["statusLabel"].Text = u"Opening Revit's Reference Plane tool…"
+
+        def go():
+            if placing.start_reference_plane(HOST_APP.uiapp):
+                msg = (u"Draw the reference plane along the corridor wall (Revit's snaps and alignment work), press Esc "
+                       u"twice, then Pick room or line... and pick it.")
+            else:
+                msg = u"Revit cannot open the Reference Plane tool now: open a floor plan and finish the command in progress."
+            self._done(msg)
+        if not self.app.run_in_revit(go):
+            self._done(u"Revit is busy - try again.")
+
+    def _check_picked(self, check):
+        """A line of the Checks list: select its first item in the plan."""
+        data = self.plan.data
+        have = set(i.key for i in data.scene.insts) | {"door"} if data is not None else set()
+        for k in getattr(check, "keys", None) or ():
+            if k in have:
+                self.select(k)
+                return
 
     def _pick_room_in_revit(self):
         """The room and its corridor wall; Esc at the room, or a row: a line along the corridor wall instead."""
@@ -1201,14 +1224,23 @@ class CreateTab(object):
         tb.Text = text
         tb.TextWrapping = TextWrapping.Wrap
         tb.MaxWidth = 296
-        tb.Foreground = color if color is not None else self.w.FindResource("TextBrush")
+        if color is None:
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "KitText")
+        elif color == "grey":
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
+        elif isinstance(color, str):                    # a severity
+            tb.Foreground = UT.sev_brush(color, UT.is_dark(self.w))
+        else:
+            tb.Foreground = color
         if bold:
             tb.FontWeight = FontWeights.SemiBold
         return tb
 
     def _show(self):
         lay, c, res = self.layout, self.c, self.res
-        green, red, amber, grey = brush(22, 163, 74), brush(220, 38, 38), brush(217, 119, 6), brush(107, 114, 128)
+        dark = UT.is_dark(self.w)
+        green, red, amber = (UT.sev_brush(x, dark) for x in (SV.OK, SV.FAIL, SV.WARN))
+        grey = self.w.FindResource("KitTextLight")
         along, deep = L.user_dims(lay)
         c["txtHeadline"].Text = u"{0}{1} along the corridor x {2} deep  ·  {3:.1f} sf".format(
             u"Edit: " if self.edit is not None else u"", C.fmt_ft_in(along), C.fmt_ft_in(deep), lay.area_sf)
@@ -1250,18 +1282,10 @@ class CreateTab(object):
                 self._filling = False
 
         fails, warns = lay.failures, lay.warnings
-        if not fails:
-            c["txtChecks"].Text = u"✓ {0} checks pass{1}".format(
-                len([x for x in lay.checks if x.ok]), u", {0} warning(s)".format(len(warns)) if warns else u"")
-            c["txtChecks"].Foreground = green
-        else:
-            c["txtChecks"].Text = u"✗ {0} check(s) fail: {1}".format(len(fails), fails[0].text)
-            c["txtChecks"].Foreground = red
+        c["txtChecks"].Text = SV.headline(lay.checks) + (u"  " + fails[0].text if fails else u"")
+        c["txtChecks"].Foreground = UT.sev_brush(SV.worst(lay.checks), dark)
         c["expChecks"].IsExpanded = bool(fails or warns)
-        c["lbChecks"].Items.Clear()
-        for ch in sorted(lay.checks, key=lambda x: {"fail": 0, "warn": 1, "ok": 2}[x.severity]):
-            col = green if ch.ok else (amber if ch.severity == "warn" else red)
-            c["lbChecks"].Items.Add(self._line(ch.Display, col))
+        UC.fill(self.w, c["pnlChecks"], lay.checks, on_pick=self._check_picked)
 
         # Door swing note (step 1): why the door swings the way it does
         blocks = L.corridor_blocks(lay.cfg, "out")
@@ -1274,7 +1298,7 @@ class CreateTab(object):
             else:
                 note += u" Out-swing is not possible here: " + blocks[0].text
         elif lay.swing == "out":
-            note = u"Swings out." + (u" Corridor violation: " + blocks[0].text if blocks else u" Corridor checks pass.")
+            note = u"Swings out." + (u" Corridor violation: " + blocks[0].text if blocks else u" The corridor checks are met.")
         else:
             note = u"Swings in."
         c["txtSwingNote"].Text = note
@@ -1298,7 +1322,7 @@ class CreateTab(object):
                         u"Walls stay where they are - check the room still fits."), amber))
         c["statusLabel"].Text = (u"Ready. Set the placement steps above, then click any item or wall to adjust it."
                                  if lay.passed else
-                                 u"{0} check(s) fail (red in the plan) - see How to pass, or place it for study.".format(len(fails)))
+                                 u"{0} to fix (red in the plan) - see How to pass, or place it for study.".format(len(fails)))
         if res.get("new_off"):
             off, saved = res["new_off"]
             c["statusLabel"].Text = u"Hinge side offset set to {0} so the baby station folds behind the door{1}.".format(
@@ -1332,9 +1356,9 @@ class CreateTab(object):
         b.ToolTip = tip
         b.Tag = tag
         b.Style = self.w.FindResource("Chip")
-        if on:
-            b.Background = brush(*CHIP_ON)
-            b.BorderBrush = brush(*CHIP_ON_EDGE)
+        if on:                                          # the layout in use
+            b.SetResourceReference(Button.BorderBrushProperty, "KitPrimary")
+            b.BorderThickness = Thickness(2)
             b.FontWeight = FontWeights.SemiBold
         b.Click += handler
         panel.Children.Add(b)
@@ -1375,18 +1399,18 @@ class CreateTab(object):
         c["txtFixHead"].Text = u"How to pass  ({0} check{1} fail{2})".format(n, u"" if n == 1 else u"s",
                                                                           u"s" if n == 1 else u"")
         for x in lay.failures[:3]:
-            sp.Children.Add(self._line(u"\u2717 " + x.text, brush(185, 28, 28)))
+            sp.Children.Add(self._line(SV.mark(SV.FAIL) + u" " + x.text, SV.FAIL))
         if not fixes:
             sp.Children.Add(self._line(u"No single change makes it pass here: free the size (Dimensions), pick "
-                                       u"another layout above, or leave something out.", brush(107, 114, 128)))
+                                       u"another layout above, or leave something out.", "grey"))
             return
-        sp.Children.Add(self._line(u"Tested fixes (click to apply):", brush(55, 65, 81), True))
+        sp.Children.Add(self._line(u"Tested fixes (click to apply):", None, True))
         for f in fixes:
             b = Button()
             b.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Stretch
             b.Margin = Thickness(0, 2, 0, 0)
             b.Padding = Thickness(6, 3, 6, 3)
-            b.Background = brush(255, 255, 255)
+            b.SetResourceReference(Button.BackgroundProperty, "KitPanel")
             tb = TextBlock()
             tb.TextWrapping = TextWrapping.Wrap
             tb.Text = f["label"]
@@ -1395,7 +1419,7 @@ class CreateTab(object):
             sub.TextWrapping = TextWrapping.Wrap
             sub.Text = f["detail"]
             sub.FontSize = 11
-            sub.Foreground = brush(22, 163, 74) if f["left"] == 0 else brush(180, 83, 9)
+            sub.Foreground = UT.sev_brush(SV.OK if f["left"] == 0 else SV.WARN, UT.is_dark(self.w))
             st = System.Windows.Controls.StackPanel()
             st.Children.Add(tb)
             st.Children.Add(sub)
@@ -1469,8 +1493,8 @@ class CreateTab(object):
         if all(cb.IsChecked or not cb.IsEnabled for k, cb in self.acc_boxes.items()):
             on.add("full")
         for k, b in self.preset_btns.items():
-            b.Background = brush(*CHIP_ON) if k in on else brush(255, 255, 255)
-            b.BorderBrush = brush(*CHIP_ON_EDGE) if k in on else brush(203, 213, 225)
+            b.SetResourceReference(Button.BorderBrushProperty, "KitPrimary" if k in on else "KitLine")
+            b.BorderThickness = Thickness(2 if k in on else 1)
             b.FontWeight = FontWeights.SemiBold if k in on else FontWeights.Normal
 
     def _preset_clicked(self, sender, args):
@@ -1543,7 +1567,7 @@ class CreateTab(object):
         c = self.c
         key = self.sel_key
         lay = self.layout
-        c["lbSelChecks"].Items.Clear()
+        c["pnlSelChecks"].Children.Clear()
         if key is None or lay is None or data is None:
             self._panel(None)
             return
@@ -1557,7 +1581,6 @@ class CreateTab(object):
             self._item_controls(key)
         finally:
             self._filling = False
-        green, red, amber = brush(22, 163, 74), brush(220, 38, 38), brush(217, 119, 6)
         ghost = None
         if key == "door":
             d = lay.door
@@ -1610,11 +1633,9 @@ class CreateTab(object):
             c["cbSelFam"].ItemsSource = [C.Option("n/a", u"Placed with its host (no family choice)")]
             c["cbSelFam"].SelectedIndex = 0
             c["pnlSelFam"].IsEnabled = False
-        for x in sorted(mine, key=lambda y: {"fail": 0, "warn": 1, "ok": 2}[y.severity]):
-            col = green if x.ok else (amber if x.severity == "warn" else red)
-            c["lbSelChecks"].Items.Add(self._line(x.Display, col))
+        UC.fill(self.w, c["pnlSelChecks"], mine)
         if not mine and ghost is None:
-            c["lbSelChecks"].Items.Add(self._line(u"No rule for this item.", brush(107, 114, 128)))
+            c["pnlSelChecks"].Children.Add(self._line(u"No rule for this item.", "grey"))
 
     # -- context panel: which one shows ------------------------------------------------------------
     def _panel(self, which):
@@ -1777,7 +1798,7 @@ class CreateTab(object):
                 tb.Tag = it.key
                 lb.Items.Add(tb)
             if lb.Items.Count == 0:
-                lb.Items.Add(self._line(u"Nothing on this wall.", brush(107, 114, 128)))
+                lb.Items.Add(self._line(u"Nothing on this wall.", "grey"))
         finally:
             self._filling = False
 
@@ -1958,7 +1979,7 @@ class CreateTab(object):
             dwv_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir)
             _summary(self, lay, opts, fam_notes, res, [
                 u"Placed {0} restroom(s): ODI Restroom ID {1}".format(count, u", ".join(res["rids"]))], dwv_lines)
-            self._done(u"Placed {0}. It is open in the Check room tab when you want to review it.".format(
+            self._done(u"Placed {0}. It is open in the Check tab when you want to review it.".format(
                 res["name"]))
             self.app.after_build(res)
         except Exception:
@@ -2007,7 +2028,7 @@ class CreateTab(object):
                 u"Placed in {0}: ODI Restroom ID {1}".format(sp["name"], res["rid"])], dwv_lines)
             self.space = None
             self._dispatch(self._sync_enabled)
-            self._done(u"Placed in {0}. It is open in the Check room tab when you want to review it.".format(sp["name"]))
+            self._done(u"Placed in {0}. It is open in the Check tab when you want to review it.".format(sp["name"]))
             self.app.after_build(res)
         except Exception:
             forms.alert(u"Place failed:\n\n" + traceback.format_exc())
@@ -2036,7 +2057,7 @@ class CreateTab(object):
             dwv_lines = _run_dwv(doc, self, res["restrooms"], old_rids, resources_dir=self.resources_dir)
             _summary(self, lay, opts, fam_notes, res, [
                 u"Updated: {0}  ({1} restroom(s))".format(res["name"], len(res["restrooms"]))], dwv_lines)
-            self._done(u"Updated {0}. It is open in the Check room tab when you want to review it.".format(
+            self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(
                 res["name"]))
             self.app.after_build(res)
             self.start_edit(res["restrooms"][0])          # keep editing what stands there now
@@ -2085,7 +2106,7 @@ TEXT_KEYS = ("tbCorridorW", "tbHingeOff", "tbCount", "tbPartition", "tbPsi", "tb
 EDIT_LOCKED = ("tbCount", "chkMirror", "chkBaseWalls", "cbBaseWall", "chkRoom", "rbWcLeft", "rbWcRight",
                "cbStepDoor", "cbStepWc")
 # Controls of the context panel / placement: they act themselves, they don't just recompute.
-CONTEXT_CONTROLS = ("lbChecks", "lbPlumbing", "lbNotes", "cbSelFam", "lbSelChecks", "chkSelInclude", "cbSelWall",
+CONTEXT_CONTROLS = ("pnlChecks", "lbPlumbing", "lbNotes", "cbSelFam", "pnlSelChecks", "chkSelInclude", "cbSelWall",
                     "tbSelOff", "cbSelDrop", "tbWallDim", "lbWallItems", "rbPlaceWall", "tbOffAlong",
                     "tbOffDepth", "pnlThemes", "pnlPresets", "cbStepDoor", "cbStepWc", "cbStepLav",
                     "cbStepUrinal")

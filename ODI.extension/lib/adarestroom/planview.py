@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""One plan drawing for both tabs of the Restroom window (Check room / Create new).
+"""One plan drawing for both tabs of the Restroom window (Create / Check).
 
 The room is drawn as the Revit view shows it once it is known where it stands (as_in_view), else as seen from the
 corridor: the door wall at the bottom, the corridor below it. The drain is drawn with arrows the way the waste water

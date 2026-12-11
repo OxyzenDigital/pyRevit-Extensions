@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 """ADA Restroom: design, place, edit and check single-user ADA restrooms (unisex / men / women).
 
-Opens the ADA Restroom window (modeless). Nothing selected: the Create new tab - the smallest compliant
-layout, placed with three picks. A room selected (or anything in it): the Check room tab - the room as it
-is in the model, its clearances and ADA checks, live. A placed restroom with no room: edit it."""
+Opens the ADA Restroom window (modeless). Nothing selected: the Create tab - the smallest compliant
+layout, placed with three picks. A room selected (or anything in it): the Check tab - the room as it
+is in the model, its clearances and ADA checks, live. A placed restroom with no room: edit it in Create."""
 
 __title__ = "ADA\nRestroom"
 __author__ = "Oxyzen Digital Inc"

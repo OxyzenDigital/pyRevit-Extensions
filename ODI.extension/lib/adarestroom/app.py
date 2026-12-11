@@ -1,14 +1,13 @@
 # -*- coding: utf-8 -*-
-"""ADA Restroom: one modeless window with two tabs.
+"""ADA Restroom: one modeless window with two tabs, on the shared UI kit (odishared.ui, docs/UI_STANDARD.md).
 
-  Check room  the room you select, read straight from the model: its items recognized as sprites, their
-              clearances, the ADA checks; follows every change you make in Revit. Select an item (here or in
-              Revit) to see it and its clearances highlighted, its checks, and swap its family / type.
-  Create new  the layout engine for a new single-user restroom (or a placed one, to edit), placed in Revit.
+  Create  the layout engine for a new single-user restroom (or a placed one, to edit), placed in Revit.
+  Check   the room you select, read straight from the model: its items recognized as sprites, their
+          clearances, the ADA checks; follows every change you make in Revit. Select an item (here or in
+          Revit) to see it and its clearances highlighted, its checks, and swap its family / type.
 
 Both ribbon buttons (ADA Restroom, Restroom Check) open this window; what is selected decides the tab: a room
-(or anything in one) opens Check room, a placed restroom with no room opens it for editing, nothing
-opens Create new. The model is the only state of the Check tab: Revit events mark the room dirty and it is read
+(or anything in one) opens Check, a placed restroom with no room opens Create to edit it, nothing opens Create. The model is the only state of the Check tab: Revit events mark the room dirty and it is read
 again in Revit's API context (execute_in_revit_context). (Revit / IronPython.)"""
 
 import os
@@ -23,8 +22,6 @@ import System
 from System.Collections.Generic import List
 from System.Windows import FontWeights, TextWrapping, Visibility
 from System.Windows.Controls import TextBlock
-from System.Windows.Media import SolidColorBrush
-from System.Windows.Media import Color as WColor
 
 from Autodesk.Revit.DB import ElementId, FamilyInstance, FamilySymbol, FilteredElementCollector, Transaction, \
     TransactionStatus
@@ -48,6 +45,9 @@ from adarestroom import roommodel as RM
 from adarestroom import roomscene as RS
 from adarestroom import sprites as SP
 from adarestroom import standards as ST
+from odishared.ui import checks as UC
+from odishared.ui import severity as SV
+from odishared.ui import theme as UT
 
 ENVVAR_KEY = "ODI_ADA_RESTROOM_WINDOW"
 NAMES = {"wc": u"Water closet", "lav": u"Lavatory", "urinal": u"Urinal", "floor_drain": u"Floor drain"}
@@ -55,10 +55,6 @@ KINDS = {SP.FIXTURE: u"Plumbing fixture", SP.ACCESSORY: u"Accessory", SP.BAR: u"
          SP.EXTERIOR: u"Outside the room", SP.CEILING: u"Ceiling device", SP.FLOOR: u"Floor"}
 DOOR_REFS = ("ADA 404", "ADA 603.2.3", "IBC 1020", "IBC 1005")
 CHECK_WALL_T = 6.0          # inches of wall drawn around a room read from the model
-
-
-def brush(r, g, b, a=255):
-    return SolidColorBrush(WColor.FromArgb(a, r, g, b))
 
 
 def _eid(i):
@@ -95,6 +91,7 @@ class RestroomApp(forms.WPFWindow):
     def __init__(self, resources_dir):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"),
                                  handle_esc=False, set_owner=True)
+        UT.apply(self)
         self._closing = False
         self._pending = False
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
@@ -133,7 +130,7 @@ class RestroomApp(forms.WPFWindow):
     def route(self, first=False):
         """Open the tab that fits what is selected in Revit (call in Revit API context).
 
-        A selected room opens Check room, a selected placed restroom opens it for editing. With nothing
+        A selected room opens Check, a selected placed restroom opens it for editing. With nothing
         relevant selected the window stays as you left it: the tab you were on, with its work (`first`:
         the tab used last time)."""
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
@@ -184,7 +181,7 @@ class RestroomApp(forms.WPFWindow):
         if not rooms:
             return
         self.selected = set()
-        self.load(rooms[0])                 # ready in Check room; the window stays on this tab
+        self.load(rooms[0])                 # ready in Check; the window stays on this tab
 
     # -- Revit side ------------------------------------------------------------------------------
     def cfg_kw(self):
@@ -371,6 +368,23 @@ class RestroomApp(forms.WPFWindow):
         if ids:
             self._select_in_revit(ids)
 
+    def check_ids(self, check):
+        """Element ids (int) of the items a check is about, in the room read from the model."""
+        rr = self.rr
+        if rr is None or not rr.ok:
+            return []
+        keys = set(getattr(check, "keys", None) or ())
+        out = [i.elem_id for i in rr.scene.insts if i.key in keys and i.elem_id is not None]
+        if "door" in keys and rr.door_id is not None:
+            out.append(rr.door_id)
+        out += [f.elem_id for f in rr.unknown if f.name in keys]
+        return out
+
+    def _check_picked(self, check):
+        ids = self.check_ids(check)
+        if ids:
+            self._select_in_revit(ids)
+
     def _plan_clicked(self, sel_id):
         rr = self.rr
         if rr is None:
@@ -405,7 +419,7 @@ class RestroomApp(forms.WPFWindow):
             ids, notes = E.whole(doc, info, infos)
             HOST_APP.uidoc.Selection.SetElementIds(List[ElementId](ids))
             txt = u"{0} elements selected. ".format(len(ids)) + u" ".join(notes)
-            self._dispatch(lambda: setattr(self.txtStatus, "Text", txt))
+            self._dispatch(lambda: setattr(self.statusLabel, "Text", txt))
         self.run_in_revit(go)
 
     def _reconnect(self, sender, args):
@@ -493,7 +507,7 @@ class RestroomApp(forms.WPFWindow):
     def show_selected(self):
         rr = self.rr
         self.plan.select(self._plan_ids())
-        self.lbCkSel.Items.Clear()
+        self.pnlCkSelChecks.Children.Clear()
         self.pnlCkSwap.Visibility = Visibility.Collapsed
         if rr is None or not rr.ok or self.focus is None:
             self.pnlCkSel.Visibility = Visibility.Collapsed
@@ -504,7 +518,6 @@ class RestroomApp(forms.WPFWindow):
             self.pnlCkSel.Visibility = Visibility.Collapsed
             return
         self.pnlCkSel.Visibility = Visibility.Visible
-        green, red, amber = brush(22, 163, 74), brush(220, 38, 38), brush(217, 119, 6)
         more = len(self.selected) - 1
         sc = rr.scene
         if unk:
@@ -537,11 +550,9 @@ class RestroomApp(forms.WPFWindow):
             zones = [z.label for z in inst.spr.zones]
             self.txtCkZones.Text = (u"Clearance: " + u"; ".join(zones)) if zones else u"No clearance of its own."
             mine = [c for c in rr.checks if key in (c.keys or ()) or c.zone == key]
-        for c in sorted(mine, key=lambda x: {"fail": 0, "warn": 1, "ok": 2}[x.severity]):
-            col = green if c.ok else (amber if c.severity == "warn" else red)
-            self.lbCkSel.Items.Add(self._line(c.Display, col))
+        UC.fill(self, self.pnlCkSelChecks, mine)
         if not mine and not unk:
-            self.lbCkSel.Items.Add(self._line(u"No rule for this item.", brush(107, 114, 128)))
+            self.pnlCkSelChecks.Children.Add(self._line(u"No rule for this item.", "grey"))
         self._fill_swap()
 
     # -- swap the selected element's family / type -------------------------------------------------
@@ -626,7 +637,8 @@ class RestroomApp(forms.WPFWindow):
     def _set_status(self, text):
         self.txtRoom.Text = u"No room"
         self.txtStatus.Text = text
-        self.lbCkChecks.Items.Clear()
+        self.pnlCkChecks.Children.Clear()
+        self.txtCkChecks.Text = u"Checks"
         self.lbCkItems.Items.Clear()
         self.lbUnknown.Items.Clear()
         self.lbChanged.Items.Clear()
@@ -638,7 +650,12 @@ class RestroomApp(forms.WPFWindow):
         tb.Text = text
         tb.TextWrapping = TextWrapping.Wrap
         tb.MaxWidth = 296
-        tb.Foreground = color if color is not None else self.FindResource("TextBrush")
+        if color is None:
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "KitText")
+        elif color == "grey":
+            tb.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
+        else:                                           # a severity
+            tb.Foreground = UT.sev_brush(color, UT.is_dark(self))
         tb.Tag = tag
         if bold:
             tb.FontWeight = FontWeights.SemiBold
@@ -688,7 +705,6 @@ class RestroomApp(forms.WPFWindow):
         rr = self.rr
         if rr is None:
             return
-        green, red, amber = brush(22, 163, 74), brush(220, 38, 38), brush(217, 119, 6)
         if not rr.ok:
             self._set_status(rr.message)
             self.txtRoom.Text = rr.name or u"Room"
@@ -697,13 +713,8 @@ class RestroomApp(forms.WPFWindow):
         along, deep = (rr.W, rr.D) if dw in ("front", "back") else (rr.D, rr.W)
         self.txtRoom.Text = u"{0}   ·   {1} along the corridor x {2} deep   ·   {3:.1f} sf".format(
             rr.name, C.fmt_ft_in(along), C.fmt_ft_in(deep), rr.W * rr.D / 144.0)
-        fails = [c for c in rr.checks if not c.ok and c.severity == "fail"]
-        warns = [c for c in rr.checks if not c.ok and c.severity == "warn"]
-        if fails:
-            st = u"✗ {0} check(s) fail: {1}".format(len(fails), fails[0].text)
-        else:
-            st = u"✓ {0} checks pass{1}".format(len([c for c in rr.checks if c.ok]),
-                                               u", {0} warning(s)".format(len(warns)) if warns else u"")
+        fails = [c for c in rr.checks if SV.of(c) == SV.FAIL]
+        st = SV.headline(rr.checks) + (u"  " + fails[0].text if fails else u"")
         if rr.message:
             st += u"\n" + rr.message
         if rr.scene.door is None:
@@ -717,18 +728,15 @@ class RestroomApp(forms.WPFWindow):
         else:
             self.txtCorridorHow.Text = u"blank = measure"
         self.txtStatus.Text = st
-        self.txtStatus.Foreground = red if fails else green
-        self.txtCkChecks.Text = u"Checks  ({0} fail, {1} warning)".format(len(fails), len(warns))
+        self.txtStatus.Foreground = UT.sev_brush(SV.worst(rr.checks), UT.is_dark(self))
+        self.txtCkChecks.Text = SV.headline(rr.checks)
         show = Visibility.Visible if self.restroom is not None else Visibility.Collapsed
         self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnReconnect.Visibility = show
         self.expChanged.Visibility = show
 
         self._filling = True
         try:
-            self.lbCkChecks.Items.Clear()
-            for ch in sorted(rr.checks, key=lambda x: {"fail": 0, "warn": 1, "ok": 2}[x.severity]):
-                col = green if ch.ok else (amber if ch.severity == "warn" else red)
-                self.lbCkChecks.Items.Add(self._line(ch.Display, col))
+            UC.fill(self, self.pnlCkChecks, rr.checks, on_pick=self._check_picked)
             self.lbCkItems.Items.Clear()
             bad = PV.failing(rr.checks)[0]
             for inst in sorted([i for i in rr.scene.insts if not i.other], key=lambda i: (i.kind != SP.FIXTURE, i.key)):
@@ -736,7 +744,7 @@ class RestroomApp(forms.WPFWindow):
                 how = u"" if f is None or f.source == "tag" else u"  (by name)"
                 self.lbCkItems.Items.Add(self._line(u"{0}{1}  -  {2}{3}".format(
                     u"✗ " if inst.key in bad else u"", role_name(inst.key), f.label if f is not None else u"", how),
-                    red if inst.key in bad else None, inst.elem_id))
+                    SV.FAIL if inst.key in bad else None, inst.elem_id))
             self.lbChanged.Items.Clear()
             for key, what, eid in rr.changes:
                 self.lbChanged.Items.Add(self._line(u"{0}: {1}".format(role_name(key), what) if key else what,
@@ -750,7 +758,7 @@ class RestroomApp(forms.WPFWindow):
                 u"Placed by an earlier version: nothing was noted to compare with. Update it once to start.")
             self.lbUnknown.Items.Clear()
             for f in rr.unknown:
-                self.lbUnknown.Items.Add(self._line(u"{0}: {1}".format(f.category, f.label), amber, f.elem_id))
+                self.lbUnknown.Items.Add(self._line(u"{0}: {1}".format(f.category, f.label), SV.WARN, f.elem_id))
             self.txtUnknown.Text = u"Not recognized ({0})".format(len(rr.unknown)) if rr.unknown else u"None."
         finally:
             self._filling = False

@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """A placed restroom as it stands now: what you changed, and whether it still passes.
 
-read() measures it the way Check room does - the real walls, the real door, everything standing in the room,
+read() measures it the way the Check tab does - the real walls, the real door, everything standing in the room,
 whoever placed it. review() runs the rules on that and sorts your changes: items you changed that still pass are
 pinned (an update plans around them and keeps them), the others are put back. Elements of your own are never
 deleted: one that stands in for an item (your lavatory) is used as that item, anything else is an obstacle the

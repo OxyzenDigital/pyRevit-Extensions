@@ -527,8 +527,8 @@ def _offer_swap(doc, uidoc, resources_dir):
     notes, done = [], 0
     for slot, rec, mine, al in found:
         done += swap_to_standard(doc, resources_dir, slot, rec, al if pick == every else mine, notes)
-    forms.alert(u"\n".join([u"Swapped: {0}. Pipes that meet it stay connected; for others use Reconnect pipes in Check "
-                            u"room, which also shows whether the room still passes.".format(done)] + sorted(set(notes))), title="Prepare Family", warn_icon=False)
+    forms.alert(u"\n".join([u"Swapped: {0}. Pipes that meet it stay connected; for others use Reconnect pipes on the "
+                            u"Check tab of ADA Restroom, which also shows whether the room still passes.".format(done)] + sorted(set(notes))), title="Prepare Family", warn_icon=False)
     return True
 
 
@@ -779,7 +779,7 @@ def run(resources_dir):
             notes = []
             n = swap_placed(doc, slot, new, win.rec, placed_items(doc, slot), notes)
             lines += [u"", u"Swapped in placed restrooms: {0}. Pipes that meet it stay connected; for others use Reconnect "
-                           u"pipes in Check room, which also shows whether they still pass.".format(n)] + sorted(set(notes))
+                           u"pipes on the Check tab of ADA Restroom, which also shows whether they still pass.".format(n)] + sorted(set(notes))
         forms.alert(u"\n".join(lines), title="Prepare Family", warn_icon=False)
     except Exception:
         forms.alert(u"Could not prepare {0}:\n\n{1}".format(sym.FamilyName, traceback.format_exc()))

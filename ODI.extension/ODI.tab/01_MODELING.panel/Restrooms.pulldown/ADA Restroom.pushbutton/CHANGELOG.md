@@ -11,8 +11,18 @@
 - **The plan as Revit shows it.** Once it is known where the restroom stands (a room picked, a line drawn, or a
   restroom being edited), both tabs draw it turned as in the active Revit view, with the drain and arrows showing
   where the waste water flows. Until then it is drawn from the corridor, as before, and says so.
-- **Pick room and wall, or a line…** Press Esc at the room (or set a row of several) to draw the corridor wall's line
-  now; Place then builds along it.
+- **Pick room or line…** Press Esc at the room (or set a row of several) to pick the corridor wall's line now
+  (a reference plane, wall or line; Esc again: two points); Place then builds along it. **Reference plane** opens
+  Revit's own tool to draw that line with its snaps first.
+
+### Changed
+- **The window follows the ODI UI standard** (`docs/UI_STANDARD.md`), like Commercial Kitchen and Coffee Station: the
+  same look, light or dark as Revit, and the same words. The tabs are **Create** (first) and **Check** (were Create
+  new / Check room); one status bar under both.
+- **One Checks list** in both tabs and in the selection's panel: what is to fix first, then what to look at, then
+  what is met under a grey line, each with its code section under it. The headline says "2 to fix. 1 to look at."
+  or "Every check is met." Click a line to select its item: in the plan on Create, in Revit on Check.
+- **Smallest passing room** is now **Arrange for me**, as in the other tools.
 
 ## 1.4.0 — 2026-12-07
 
