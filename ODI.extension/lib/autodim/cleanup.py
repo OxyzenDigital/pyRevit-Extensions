@@ -30,10 +30,7 @@ from autodim import tidy_io as TI
 from autodim import textfit as TF
 from autodim import revit_io as IO
 
-try:
-    import odi_theme
-except Exception:
-    odi_theme = None
+from odishared.ui import theme as UT
 
 _bc = BrushConverter()
 COLORS = {
@@ -119,20 +116,20 @@ def _labels(data):
     return out
 
 BODY = u"""
-    <Grid Background="{DynamicResource WindowBrush}">
+    <Grid Background="{DynamicResource KitChrome}">
         <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
         <Grid.ColumnDefinitions><ColumnDefinition Width="260"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
-        <Border Grid.Row="0" Grid.ColumnSpan="2" Background="{DynamicResource ToolbarBrush}"
-                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,8">
+        <Border Grid.Row="0" Grid.ColumnSpan="2" Background="{DynamicResource KitChrome}"
+                BorderBrush="{DynamicResource KitLine}" BorderThickness="0,0,0,1" Padding="12,8">
             <StackPanel Orientation="Horizontal">
                 <TextBlock x:Name="view_title" FontSize="15" FontWeight="SemiBold"/>
-                <TextBlock x:Name="view_sub" Margin="12,3,0,0" Foreground="{DynamicResource TextLightBrush}"/>
+                <TextBlock x:Name="view_sub" Margin="12,3,0,0" Foreground="{DynamicResource KitTextLight}"/>
             </StackPanel>
         </Border>
-        <Border Grid.Row="1" Grid.Column="0" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,1,0">
+        <Border Grid.Row="1" Grid.Column="0" BorderBrush="{DynamicResource KitLine}" BorderThickness="0,0,1,0">
             <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,0,12,12">
                 <StackPanel>
-                    <TextBlock Style="{StaticResource Header}" Text="Clean up"/>
+                    <TextBlock Style="{DynamicResource Group}" Text="Clean up"/>
                     <CheckBox x:Name="do_space" Content="Space parallel dimension strings" IsChecked="True" Margin="0,2"/>
                     <StackPanel Orientation="Horizontal" Margin="20,2,0,4">
                         <TextBlock Text="Spacing on paper:" VerticalAlignment="Center" Margin="0,0,6,0"/>
@@ -141,12 +138,12 @@ BODY = u"""
                     <CheckBox x:Name="do_text" Content="Dimension text clear" IsChecked="True" Margin="0,2"/>
                     <CheckBox x:Name="do_annots" Content="Tags and text notes clear" IsChecked="True" Margin="0,2"/>
                     <CheckBox x:Name="only_sel" Content="Only the selected elements" IsChecked="False" Margin="0,8,0,2"/>
-                    <TextBlock Style="{StaticResource Header}" Text="Align"/>
-                    <TextBlock x:Name="align_hint" Style="{StaticResource Hint}" TextWrapping="Wrap"
+                    <TextBlock Style="{DynamicResource Group}" Text="Align"/>
+                    <TextBlock x:Name="align_hint" Style="{DynamicResource Hint}" TextWrapping="Wrap"
                                Text="Ctrl+click dimension strings on the preview (the first is the line the others join), then Align."/>
                     <Button x:Name="align_btn" Content="Align strings" Margin="0,4,0,0" IsEnabled="False"
                             ToolTip="Move the picked parallel strings onto the first one's line (one undo). Strings over the same stretch are refused."/>
-                    <TextBlock Style="{StaticResource Header}" Text="Room and door numbers"/>
+                    <TextBlock Style="{DynamicResource Group}" Text="Room and door numbers"/>
                     <ComboBox x:Name="num_mode" Margin="0,2"
                               ToolTip="Along the street: the corridor takes the level's base number, rooms on the left of its walk odd, on the right even. Keep: rooms keep their numbers and the doors follow them."/>
                     <StackPanel Orientation="Horizontal" Margin="0,4,0,2">
@@ -156,38 +153,38 @@ BODY = u"""
                     </StackPanel>
                     <CheckBox x:Name="num_existing" Content="Existing doors too" IsChecked="False" Margin="0,2"
                               ToolTip="Off: doors built before the view's phase keep their marks."/>
-                    <TextBlock x:Name="num_hint" Style="{StaticResource Hint}" TextWrapping="Wrap"/>
+                    <TextBlock x:Name="num_hint" Style="{DynamicResource Hint}" TextWrapping="Wrap"/>
                     <Button x:Name="num_btn" Content="Apply numbers" Margin="0,4,0,4" IsEnabled="False"
                             ToolTip="Set the room numbers and door marks listed below (one undo)."/>
-                    <ListBox x:Name="num_list" MaxHeight="200" Background="{DynamicResource ControlBrush}"
-                             BorderBrush="{DynamicResource BorderBrush}" Foreground="{DynamicResource TextBrush}"
+                    <ListBox x:Name="num_list" MaxHeight="200" Background="{DynamicResource KitPanel}"
+                             BorderBrush="{DynamicResource KitLine}" Foreground="{DynamicResource KitText}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
-                    <TextBlock Style="{StaticResource Header}" Text="Result"/>
-                    <TextBlock x:Name="summary" Style="{StaticResource Hint}"/>
-                    <TextBlock Style="{StaticResource Header}" Text="To fix - click one to see it in Revit"/>
+                    <TextBlock Style="{DynamicResource Group}" Text="Result"/>
+                    <TextBlock x:Name="summary" Style="{DynamicResource Hint}"/>
+                    <TextBlock Style="{DynamicResource Group}" Text="To fix - click one to see it in Revit"/>
                     <Button x:Name="add_tags_btn" Content="Add the missing tags" Margin="0,0,0,6"
                             ToolTip="Tag the untagged elements the tag rules ask for (as Auto Dimension's Tags tab), each placed clear of the others. One undo."/>
-                    <ListBox x:Name="moves_list" MaxHeight="260" Background="{DynamicResource ControlBrush}"
-                             BorderBrush="{DynamicResource BorderBrush}" Foreground="{DynamicResource TextBrush}"
+                    <ListBox x:Name="moves_list" MaxHeight="260" Background="{DynamicResource KitPanel}"
+                             BorderBrush="{DynamicResource KitLine}" Foreground="{DynamicResource KitText}"
                              ScrollViewer.HorizontalScrollBarVisibility="Disabled"/>
-                    <TextBlock Style="{StaticResource Header}" Text="Legend"/>
+                    <TextBlock Style="{DynamicResource Group}" Text="Legend"/>
                     <StackPanel x:Name="legend_panel"/>
-                    <TextBlock Style="{StaticResource Header}" Text="Rules"/>
-                    <TextBlock Style="{StaticResource Hint}" Text="Pinned elements never move.&#x0a;Strings over the same stretch are stacked out from what they measure, nearest one first.&#x0a;Text goes clear of other text and lines, and of walls and fixtures where a spot allows.&#x0a;A tag moved far from its element gets a leader.&#x0a;Wheel: zoom. Drag empty space: pan.&#x0a;Click an item: Revit zooms to it and selects it (a tag with the element it tags).&#x0a;Drag an item: move it in Revit; Clean Up then leaves it there.&#x0a;The window follows the active view; on a sheet, select a viewport."/>
+                    <TextBlock Style="{DynamicResource Group}" Text="Rules"/>
+                    <TextBlock Style="{DynamicResource Hint}" Text="Pinned elements never move.&#x0a;Strings over the same stretch are stacked out from what they measure, nearest one first.&#x0a;Text goes clear of other text and lines, and of walls and fixtures where a spot allows.&#x0a;A tag moved far from its element gets a leader.&#x0a;Wheel: zoom. Drag empty space: pan.&#x0a;Click an item: Revit zooms to it and selects it (a tag with the element it tags).&#x0a;Drag an item: move it in Revit; Clean Up then leaves it there.&#x0a;The window follows the active view; on a sheet, select a viewport."/>
                 </StackPanel>
             </ScrollViewer>
         </Border>
-        <Border x:Name="host" Grid.Row="1" Grid.Column="1" ClipToBounds="True" Background="{DynamicResource ControlBrush}">
+        <Border x:Name="host" Grid.Row="1" Grid.Column="1" ClipToBounds="True" Background="{DynamicResource KitCanvas}">
             <Canvas x:Name="world"/>
         </Border>
-        <Border Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource FooterBrush}"
-                BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,1,0,0" Padding="12,8">
+        <Border Grid.Row="2" Grid.ColumnSpan="2" Background="{DynamicResource KitChrome}"
+                BorderBrush="{DynamicResource KitLine}" BorderThickness="0,1,0,0" Padding="12,8">
             <DockPanel>
                 <StackPanel DockPanel.Dock="Right" Orientation="Horizontal">
                     <Button x:Name="refresh_btn" Content="Refresh" Margin="0,0,8,0"
                             ToolTip="Read the active view again (after editing it, or to work on another view)"/>
                     <Button x:Name="cancel_btn" Content="Close" Margin="0,0,8,0"/>
-                    <Button x:Name="apply_btn" Content="Apply" Style="{StaticResource PrimaryButtonStyle}" MinWidth="110"/>
+                    <Button x:Name="apply_btn" Content="Apply" Style="{DynamicResource Primary}" MinWidth="110"/>
                 </StackPanel>
                 <TextBlock x:Name="status_text" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
             </DockPanel>
@@ -459,12 +456,7 @@ class CleanupWindow(forms.WPFWindow):
         self.res = None
         self.opts = {}
         self.dark = False
-        if odi_theme is not None:
-            try:
-                self.dark = bool(odi_theme.resolve_is_dark(u"Auto"))
-                odi_theme.apply_window_theme(self, self.dark)
-            except Exception:
-                pass
+        self.dark = bool(UT.apply(self))     # the ODI look (docs/UI_STANDARD.md); the canvas keeps COLORS
         self.s, self.tx, self.ty = 1.0, 0.0, 0.0
         self.drag = None
         self._titles()

@@ -6,7 +6,7 @@ Everything is one transaction, so one undo takes it all back, and dimensions alr
 are not doubled when the tool runs again.
 """
 
-from pyrevit import forms, revit
+from pyrevit import forms, revit, script
 
 from autodim import planner as PL
 from autodim import revit_io as IO
@@ -102,7 +102,9 @@ def run(shift_click=False):
         lines.append(u"Not built yet: " + u", ".join(r.label for r in planned))
     if rep["failed"]:
         lines += [u"", u"Could not place {0}:".format(len(rep["failed"]))] + rep["failed"][:10]
-    forms.alert(u"\n".join(lines), title=u"Auto Dimension")
+    out = script.get_output()          # the result goes in pyRevit's output, not a dialog (docs/UI_STANDARD.md)
+    out.set_title(u"Auto Dimension")
+    print(u"\n".join(lines))
 
 
 def dimension_view(doc, view, rs, picked, tier, skip=(), theme=None, add=(), hand=()):

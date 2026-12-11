@@ -21,6 +21,7 @@ from System.Windows.Media import (BrushConverter, DoubleCollection, LineGeometry
                                   PathFigure, PathGeometry, PenLineCap, PolyLineSegment, EllipseGeometry,
                                   GeometryGroup, Brushes)
 from System.Windows.Shapes import Path, Ellipse, Rectangle
+from System.Windows.Documents import LineBreak, Run
 
 from pyrevit import forms, script, HOST_APP
 from pyrevit.revit import events
@@ -28,10 +29,8 @@ from pyrevit.revit import events
 from autodim import rules as R
 from autodim import scene as S
 
-try:
-    import odi_theme
-except Exception:
-    odi_theme = None
+from odishared.ui import severity as SV
+from odishared.ui import theme as UT
 
 ENVVAR_KEY = "ODI_AUTODIM_ASSISTANT"
 WINDOW_POS_KEY = "ODI_AutoDimAssistant"
@@ -73,10 +72,20 @@ PALETTE = {
         "wall_old": ("#4B5563", "#374151"),
     },
 }
+# the four status slots take their colours from odishared.ui.severity (one meaning in every ODI window); the
+# fill keeps each slot's own transparency
+SEV_SLOT = {"ok": SV.OK, "warn": SV.WARN, "bad": SV.FAIL, "far": SV.INFO}
+for _dark in (False, True):
+    for _slot, _sev in SEV_SLOT.items():
+        _h = SV.hex_(_sev, _dark)
+        PALETTE[_dark][_slot] = (_h, u"#" + PALETTE[_dark][_slot][1][1:3] + _h[1:])
+COVER_SEV = {"missing": SV.FAIL, "partial": SV.WARN, "covered": SV.OK}
+
 LEGEND = [("ext", u"Exterior strings"), ("grid", u"Grid strings"), ("inner", u"Interior / CLEAR / callout"),
           ("item", u"Items to grid (centers)"), ("equip", u"Equipment edges"), ("dim_old", u"Existing dimensions"),
-          ("skip", u"Left out"), ("alt", u"Alternative (click to add)"), ("ok", u"Item located both ways"), ("far", u"Item located in another view"), ("warn", u"Item located one way"),
-          ("bad", u"Item not located"), ("wall_datum", u"Datum wall"), ("wall_old", u"Existing wall"), ("circ", u"Circulation")]
+          ("skip", u"Left out"), ("alt", u"Alternative (click to add)"), ("ok", u"Met: item located both ways"),
+          ("far", u"Note: item located in another view"), ("warn", u"To look at: item located one way"),
+          ("bad", u"To fix: item not located"), ("wall_datum", u"Datum wall"), ("wall_old", u"Existing wall"), ("circ", u"Circulation")]
 LAYER_BOX = {"base": "show_base", "emphasis": "show_emph", "purpose": "show_cover", "limits": "show_limits"}
 
 _bc = BrushConverter()
@@ -186,9 +195,43 @@ class AssistantWindow(forms.WPFWindow):
 
     # ------------------------------------------------------------------ setup
     def _theme(self):
-        if odi_theme is not None:
-            self.dark = bool(odi_theme.resolve_is_dark(u"Auto"))
-            odi_theme.apply_window_theme(self, self.dark)
+        self.dark = bool(UT.apply(self))      # the ODI look (docs/UI_STANDARD.md); the canvas keeps PALETTE
+
+    def _sum(self, sevs, rest):
+        """The summary over the list: the headline (ui.severity), coloured by the worst, then the details."""
+        tb = self.cover_sum
+        tb.Inlines.Clear()
+        head = Run(SV.headline(sevs))
+        head.Foreground = UT.sev_brush(SV.worst(sevs), self.dark)
+        head.FontWeight = FontWeights.SemiBold
+        tb.Inlines.Add(head)
+        if rest:
+            tb.Inlines.Add(LineBreak())
+            tb.Inlines.Add(Run(rest))
+
+    def _row(self, sev, label, detail, width=240):
+        """A line of the list: a dot in the severity's colour, the item, and its status word with what is needed."""
+        li = ListBoxItem()
+        row = StackPanel()
+        row.Orientation = Orientation.Horizontal
+        dot = Ellipse()
+        dot.Width = dot.Height = 9
+        dot.Fill = UT.sev_brush(sev, self.dark)
+        dot.Margin = Thickness(0, 0, 6, 0)
+        dot.VerticalAlignment = System.Windows.VerticalAlignment.Center
+        tb = TextBlock()
+        tb.Inlines.Add(Run(label))
+        tb.Inlines.Add(LineBreak())
+        w = Run(u"{0} {1}".format(SV.mark(sev), SV.word(sev)) + (u": " + detail if detail else u""))
+        w.Foreground = UT.sev_brush(sev, self.dark)
+        tb.Inlines.Add(w)
+        tb.FontSize = 11
+        tb.TextWrapping = System.Windows.TextWrapping.Wrap
+        tb.MaxWidth = width
+        row.Children.Add(dot)
+        row.Children.Add(tb)
+        li.Content = row
+        return li
 
     def _pal(self, slot):
         return PALETTE[self.dark].get(slot, ("#FF00FF", None))
@@ -446,44 +489,31 @@ class AssistantWindow(forms.WPFWindow):
         n.update(self.n_after)
         far = [c for c in cov if c["status"] == "covered" and c.get("where")]
         for c in [c for c in cov if c["status"] != "covered"] + far:
-            li = ListBoxItem()
-            row = StackPanel()
-            row.Orientation = Orientation.Horizontal
-            dot = Ellipse()
-            dot.Width = dot.Height = 9
-            dot.Fill = _brush(self._pal("bad" if c["status"] == "missing" else
-                                        ("warn" if c["status"] == "partial" else "far"))[0])
-            dot.Margin = Thickness(0, 0, 6, 0)
-            dot.VerticalAlignment = System.Windows.VerticalAlignment.Center
-            tb = TextBlock()
-            tb.Text = u"{0}\n{1}".format(c["label"], c["text"])
-            tb.FontSize = 11
-            tb.TextWrapping = System.Windows.TextWrapping.Wrap
-            tb.MaxWidth = 240
-            row.Children.Add(dot)
-            row.Children.Add(tb)
-            li.Content = row
+            sev = COVER_SEV.get(c["status"], SV.INFO) if c["status"] != "covered" else SV.INFO
+            li = self._row(sev, c["label"], c["text"])
             li.Tag = c["id"]
             self.cover_list.Items.Add(li)
         if cov:
             now = self.n_now
-            self.cover_sum.Text = (u"After Apply: located {0}, one way {1}, not located {2}.\n"
-                                   u"In the view now: located {3}, one way {4}, not located {5}.".format(
-                                       n["covered"], n["partial"], n["missing"], now.get("covered", 0),
-                                       now.get("partial", 0), now.get("missing", 0)))
+            rest = (u"After Apply: {0} {1}, {2} {3}, {4} {5}.\n"
+                    u"In the view now: {0} {6}, {2} {7}, {4} {8}.".format(
+                        SV.word(SV.FAIL), n["missing"], SV.word(SV.WARN).lower(), n["partial"],
+                        SV.word(SV.OK).lower(), n["covered"], now.get("missing", 0), now.get("partial", 0),
+                        now.get("covered", 0)))
             if self.others_chk.IsChecked:
-                self.cover_sum.Text += (u"\n{0} of those located only through other views (blue; click one to "
-                                        u"open its view).".format(now.get("elsewhere", 0))
-                                        if now.get("elsewhere") else u"\nAll located in this view.")
+                rest += (u"\n{0} of those located only through other views (Note; click one to "
+                         u"open its view).".format(now.get("elsewhere", 0))
+                         if now.get("elsewhere") else u"\nAll located in this view.")
             else:
-                self.cover_sum.Text += u"\nThis view alone: other views not counted."
+                rest += u"\nThis view alone: other views not counted."
+            self._sum([SV.FAIL] * n["missing"] + [SV.WARN] * n["partial"] + [SV.OK] * n["covered"], rest)
         else:
             self.cover_sum.Text = u"Nothing this plan type requires is in the view."
         n_dims = len(self._far_sources()[1])
         self.copy_here_btn.Visibility = Visibility.Visible if n_dims else Visibility.Collapsed
         self.copy_here_btn.Content = u"Copy {0} dimension(s) and their tags here".format(n_dims)
         if snap.get("unsure"):
-            self.cover_sum.Text += u" {0} element(s) of unknown discipline: set it below.".format(snap["unsure"])
+            self.cover_sum.Inlines.Add(Run(u" {0} element(s) of unknown discipline: set it below.".format(snap["unsure"])))
         self.unsure_btn.Visibility = Visibility.Visible if snap.get("unsure") else Visibility.Collapsed
         self.missing_btn.IsEnabled = bool(self.n_now.get("partial") or self.n_now.get("missing"))
         notes = list(snap.get("notes", []))
@@ -1005,20 +1035,19 @@ class AssistantWindow(forms.WPFWindow):
         self.right_header.Text = u"Required items"
         self.cover_list.Items.Clear()
         for iid, label, need in chk["bad"]:
-            li = ListBoxItem()
-            tb = TextBlock()
-            tb.Text = u"{0}\n{1} missing".format(label, need)
-            tb.FontSize = 11
-            tb.TextWrapping = System.Windows.TextWrapping.Wrap
-            tb.MaxWidth = 240
-            li.Content = tb
+            li = self._row(SV.FAIL, label, u"{0} missing".format(need))
             li.Tag = iid
             self.cover_list.Items.Add(li)
-        self.cover_sum.Text = (u"Located {0}, one way {1}, not located {2}. Click an item to select it in Revit."
-                               .format(chk["n"]["covered"], chk["n"]["partial"], chk["n"]["missing"])
-                               if chk["has_reqs"] else u"No requirements for this view type yet.")
+        nn = chk["n"]
+        if chk["has_reqs"]:
+            self._sum([SV.FAIL] * nn["missing"] + [SV.WARN] * nn["partial"] + [SV.OK] * nn["covered"],
+                      u"{0} {1}, {2} {3}, {4} {5}. Click an item to select it in Revit.".format(
+                          SV.word(SV.FAIL), nn["missing"], SV.word(SV.WARN).lower(), nn["partial"],
+                          SV.word(SV.OK).lower(), nn["covered"]))
+        else:
+            self.cover_sum.Text = u"No requirements for this view type yet."
         if chk["unsure"]:
-            self.cover_sum.Text += u" {0} element(s) of unknown discipline: set it below.".format(chk["unsure"])
+            self.cover_sum.Inlines.Add(Run(u" {0} element(s) of unknown discipline: set it below.".format(chk["unsure"])))
         self.missing_btn.Visibility = Visibility.Visible
         self.missing_btn.IsEnabled = bool(chk["bad"])
         self.unsure_btn.Visibility = Visibility.Visible if chk["unsure"] else Visibility.Collapsed
@@ -1305,8 +1334,8 @@ class AssistantWindow(forms.WPFWindow):
         self.tags_hint.Text = u"{0} plan: the rules on are what this plan type tags. Missing = no tag of that kind " \
             u"in this view.".format((ts.get("purpose") or u"").capitalize())
         if self.tags_legend.Children.Count == 0:
-            for slot, text in (("bad", u"Missing: will be tagged"), ("skip", u"Missing: left out"),
-                               ("ok", u"Already tagged")):
+            for slot, text in (("bad", u"To fix: missing, will be tagged"), ("skip", u"Missing: left out"),
+                               ("ok", u"Met: already tagged")):
                 tb = TextBlock()
                 tb.Text = u"\u25A0  " + text
                 tb.Foreground = _brush(self._pal(slot)[0])
@@ -1399,22 +1428,18 @@ class AssistantWindow(forms.WPFWindow):
             rule = TG.RULE_BY_KEY.get(key)
             todo = plan.get(key, ([], 0, 0))[0]
             for t in todo:
-                li = ListBoxItem()
-                tb = TextBlock()
                 lab = t.label if len(t.members or ()) < 2 else u"{0}  x{1} TYP.".format(t.label, len(t.members))
-                tb.Text = u"{0}\n{1}".format(lab, rule.label if rule else key)
-                tb.FontSize = 11
-                tb.TextWrapping = System.Windows.TextWrapping.Wrap
-                tb.MaxWidth = 250
-                li.Content = tb
+                li = self._row(SV.FAIL, lab, rule.label if rule else key, 250)
                 li.Tag = t.eid
                 self.cover_list.Items.Add(li)
                 self.tag_rows[t.eid] = t.pt
                 n += 1
-        self.cover_sum.Text = (u"{0} tag(s) to place. Click a row to find the element; click its marker on the "
-                               u"drawing to leave it out.".format(n) if n else u"Nothing missing for the rules on.")
+        rest = (u"{0} tag(s) to place. Click a row to find the element; click its marker on the drawing to leave "
+                u"it out.".format(n) if n else u"Nothing missing for the rules on.")
         if self.tag_skip:
-            self.cover_sum.Text += u" {0} left out.".format(len(self.tag_skip))
+            rest += u" {0} left out.".format(len(self.tag_skip))
+        done = sum(v[2] for k, v in plan.items() if k in (self.tag_keys or []))
+        self._sum([SV.FAIL] * n + [SV.OK] * done, rest)
 
     def _summary_tags(self):
         n = sum(len(v[0]) for v in self._tag_plan().values())

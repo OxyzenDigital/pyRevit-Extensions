@@ -27,8 +27,15 @@ writes everything, the dimensions and the parameter edits, as **one undo**.
 | **Left: what** | Checkbox tree by group: Exterior (strings 1-3, N/S/E/W), Grids (chain, overall), Interior (partitions, CLEAR, callout datum), Elements by category, Notes (CLEAR, EQ, ±, VIF). Each row shows coverage: covered / missing counts. |
 | **Left: how** | Plan type / preset; dimension type; reference (core, finish, center); datum (auto corner, grid, picked wall); tier override; first offset, string spacing, min squeeze; rounding. **Verify only** switch. |
 | **Center: canvas** | Backdrop (§3) with the planned strings in color per rule, existing dimensions grey, title block / crop limit red dashed, moved tags as ghosts with arrows, grid ends that will extend. Pan and zoom. |
-| **Right: coverage and issues** | Missing items (red: both directions, amber: one), drifted dimensions, strings past the title block, stuck tags, core-face fallbacks. Click to zoom; **Dimension it** per row. |
+| **Right: coverage and issues** | Missing items (**To fix**: not located; **To look at**: one way; **Note**: located only in another view), under the headline "2 to fix. 1 to look at.", drifted dimensions, strings past the title block, stuck tags, core-face fallbacks. Click to zoom; **Dimension it** per row. |
 | **Bottom** | Refresh, Discard edits, Apply, Apply selected. Pending-edit count. "Out of date" banner when the model changed. |
+
+**Look and words** (`docs/UI_STANDARD.md`): the window and Manage Annotations take their look from
+`odishared.ui.theme.apply` (no brushes or styles of their own in `assistant.xaml`), and the status words, marks and
+colours from `odishared.ui.severity`: ok / warn / bad / far are Met / To look at / To fix / Note in the list, the
+headline, the legend and the markers on the canvas. The canvas keeps its own `PALETTE` for everything else. The
+shift-click quick run writes its result to pyRevit's output window, not a dialog; dialogs are left only for
+confirmations (save the view's rules, copy dimensions from other views) and errors that stop the tool.
 
 ### Canvas actions
 
