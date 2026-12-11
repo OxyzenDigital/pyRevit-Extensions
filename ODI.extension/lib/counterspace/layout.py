@@ -40,7 +40,11 @@ class Config(object):
         self.closed_end = "wall"
         self.counter_h, self.counter_d = 36.0, 30.0
         self.top_t, self.overhang = 1.5, 1.0
-        self.base, self.top_mat = "showcase", "solid"
+        self.top_mat = "solid"
+        self.under_set = "open"            # below the set-down counters: grab-and-go goods the customer reaches
+        self.under_lotto = "showcase"      # below the lottery: goods under glass, taken out by the cashier
+        self.under_disp = "showcase"       # below the display spaces
+        self.ledge = True                  # a 42 in ledge on the customers' side at each register
         self.aisle = 42.0
         self.back_d, self.back_base_h, self.upper_d, self.back_h = 24.0, 36.0, 16.0, 84.0
         self.safe = True
@@ -332,7 +336,7 @@ def _place_front(sp):
 def _under(cfg, seg):
     if seg.kind in ("pos", "food"):
         return "cabinet"                   # the cash drawer and bags; the case's supplies
-    return cfg.base
+    return {"lottery": cfg.under_lotto, "display": cfg.under_disp}.get(seg.kind, cfg.under_set)
 
 
 def _place_tops_and_bases(sp):
@@ -425,22 +429,29 @@ def _place_parts(sp):
                                  s.h + it.h, "-y"))
             it = I["lotto_bins"]
             bw = C.bins_w(cfg.lottery_bins)
-            x0 = s.x0 + C.TERMINAL_W + (s.w - C.TERMINAL_W - bw) / 2.0
-            sp.parts.append(Part("lotto_bins", x0, x0 + bw, yf - 2.0 - it.d, yf - 2.0, s.h, s.h + it.h,
-                                 label=u"{0} ticket dispensers".format(C.bin_columns(cfg.lottery_bins) * C.BIN_TIERS)))
+            x = s.x0 + C.TERMINAL_W + (s.w - C.TERMINAL_W - bw) / 2.0
+            for w in C.bin_units(cfg.lottery_bins):
+                sp.parts.append(Part("lotto_bins", x, x + w, yf - 2.0 - it.d, yf - 2.0, s.h, s.h + it.h,
+                                     label=u"Ticket cabinet, {0} dispensers".format(C.UNIT_COLS[w] * C.BIN_TIERS)))
+                x += w + C.UNIT_GAP
         elif s.kind == "display":
             it = I["impulse"]
-            n = max(1, int(s.w // C.DISPLAY_W))
-            for k in range(n):
-                cx = s.x0 + s.w * (k + 0.5) / n
-                sp.parts.append(Part("impulse", cx - it.w / 2.0, cx + it.w / 2.0, yf - 2.0 - it.d, yf - 2.0, s.h,
-                                     s.h + it.h))
+            units = C.fill_units(s.w - 4.0)
+            x = s.x + (sum(units) + C.UNIT_GAP * max(len(units) - 1, 0)) / -2.0
+            for w in units:
+                sp.parts.append(Part("impulse", x, x + w, yf - 2.0 - it.d, yf - 2.0, s.h, s.h + it.h,
+                                     label=u"Merchandiser {0:g} in".format(w)))
+                x += w + C.UNIT_GAP
         elif s.kind == "food":
             it = I["food_case"]
-            sp.parts.append(Part("food_case", s.x - it.w / 2.0, s.x + it.w / 2.0, yc + 3.0, yc + 3.0 + it.d, s.h,
-                                 s.h + it.h))
+            y0 = yc + max(0.0, min(3.0, (cfg.counter_d - it.d) / 2.0))     # centred on a counter it nearly fills
+            sp.parts.append(Part("food_case", s.x - it.w / 2.0, s.x + it.w / 2.0, y0, y0 + it.d, s.h, s.h + it.h))
         elif s.kind == "gate":
             sp.parts.append(Part("gate", s.x0, s.x1, yf - 3.0, yf - 1.0, 0.0, cfg.counter_h - 2.0, label=u"Staff gate"))
+    if cfg.ledge:                          # at each register, stopped at the accessible portions
+        for s in sp.segs:
+            if s.kind == "pos" and s.h < C.LEDGE_H - 2.0:
+                sp.parts.append(Part("ledge", s.x0, s.x1, yf - C.LEDGE_D, yf, s.h, C.LEDGE_H, label=u"Ledge", n=s.n))
     if cfg.drive == "end":                 # the wall at the closed end has the window; a shelf under it, a register
         ww, wh = C.DT_WINDOW
         ym = (cfg.ya + yc) / 2.0

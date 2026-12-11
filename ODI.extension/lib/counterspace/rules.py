@@ -56,6 +56,8 @@ def calcs(sp):
             "novelty_len": sum(b.w for b in sp.bays_of("novelty")),
             "bins": C.bin_columns(cfg.lottery_bins) * C.BIN_TIERS if cfg.lottery_bins > 0 else 0,
             "showcase_len": sum(b.w for b in sp.bases if b.kind == "showcase"),
+            "open_len": sum(b.w for b in sp.bases if b.kind == "open"),
+            "merch": len(sp.of("impulse")), "merch_len": sum(p.w for p in sp.of("impulse")),
             "va": sum(c.va for c in cs), "circuits": len(cs)}
 
 
@@ -65,8 +67,12 @@ def report(sp):
            u"Run  {0} long, {1} from the wall behind to the customers' edge; with the customers' floor {2:.0f} sq ft, "
            u"{3:.1f} % of the sales area".format(C.fmt_ft_in(sp.L), C.fmt_ft_in(cfg.yf), c["footprint_sf"],
                                                 100.0 * c["footprint_sf"] / max(cfg.store_sf, 1.0)),
-           u"Counter  {0} of top at {1}, {2} register(s); {3} of glass showcase below".format(
-               C.fmt_ft_in(c["counter"]), C.fmt_ft_in(cfg.counter_h), c["registers"], C.fmt_ft_in(c["showcase_len"])),
+           u"Counter  {0} of top at {1}, {2} deep, {3} register(s)".format(
+               C.fmt_ft_in(c["counter"]), C.fmt_ft_in(cfg.counter_h), C.fmt_ft_in(cfg.counter_d), c["registers"]),
+           u"Display below the top  {0} behind glass (staff side access), {1} of open shelves (customers' side)".format(
+               C.fmt_ft_in(c["showcase_len"]), C.fmt_ft_in(c["open_len"])),
+           u"Display on the top  {0} acrylic merchandiser(s), {1} of facing".format(
+               c["merch"], C.fmt_ft_in(c["merch_len"])),
            u"Staff  {0:.0f} sq ft behind the counter, the aisle {1} wide".format(c["staff_sf"], C.fmt_ft_in(cfg.aisle)),
            u"Customers  {0} clear in front: {1} in line at each register with the way past them open".format(
                C.fmt_ft_in(cfg.queue), c["queue_people"])]
@@ -154,7 +160,20 @@ def r_counter(sp):
     if cfg.counter_h > C.ADA_COUNTER_H + 0.01:
         out.append(Check(True, C.REFS["counter"], u"The counter is {0} high: the accessible portions are lowered to "
                          u"36\"".format(C.fmt_ft_in(cfg.counter_h)), "info", group=u"Accessibility"))
-    reader = cfg.counter_h + 8.0
+    ledges = sp.of("ledge")
+    reader = (C.LEDGE_H + 4.0) if ledges else cfg.counter_h + 8.0
+    if ledges:
+        out.append(Check(True, u"Practice; ADA 904.4.1", u"A {0:g}\" ledge on the customers' side at each register "
+                         u"screens the cash drawer and the screen; it stops at the accessible portions, which stay "
+                         u"clear at 36\" or less".format(C.LEDGE_H), "info", keys=["ledge"], group=u"Counter"))
+    elif cfg.ledge and cfg.counter_h >= C.LEDGE_H - 2.0:
+        out.append(Check(True, u"Practice", u"No ledge: the top is already at {0:g}\"".format(cfg.counter_h), "info",
+                         group=u"Counter"))
+    open_ada = [b for b in sp.bases if b.kind == "open" and b.h + cfg.top_t <= C.ADA_COUNTER_H + 0.01]
+    if open_ada:
+        out.append(Check(True, u"ADA 308.2; Practice", u"Open shelves below the top: keep what a customer in a "
+                         u"wheelchair wants between 15\" and 48\" above the floor; the lowest shelf is for bulk",
+                         "info", keys=["open"], group=u"Accessibility"))
     out.append(Check(reader <= C.ADA_REACH_HIGH + 0.01, C.REFS["reader"], u"The card reader, on the customers' side of "
                      u"each register, about {0:g}\" above the floor (48\" at most)".format(reader), "warn",
                      keys=["pos"], group=u"Accessibility"))
@@ -163,7 +182,7 @@ def r_counter(sp):
         C.fmt_ft_in(cfg.counter_d)) + (u" with a stretch. 30\" is the usual limit" if deep else u""), "warn",
         keys=["landing"], group=u"Counter"))
     out.append(Check(cfg.counter_d >= 24.0 - 0.01, u"Practice", u"Room on the top for a register and the goods beside "
-                     u"the showcase's glass", "warn", group=u"Counter"))
+                     u"it: 24\" is the smallest that works", "warn", keys=["pos"], group=u"Counter"))
     return out
 
 
@@ -255,7 +274,8 @@ def r_lottery(sp):
     top = (bins[0].z1 if bins else 0.0)
     return [Check(True, u"Practice", u"The lottery terminal beside the first register, {0} scratch ticket dispensers "
                   u"facing the customers. The state lottery's retailer agreement sets where they go and what power "
-                  u"and data they need".format(C.bin_columns(cfg.lottery_bins) * C.BIN_TIERS), "info",
+                  u"and data they need".format(cfg.lottery_bins) + u", in {0} acrylic cabinet(s) of {1}\"".format(
+                      len(bins), u" + ".join(u"{0:g}".format(b.w) for b in bins)) if bins else u"", "info",
                   keys=["lotto_term", "lotto_bins"], group=u"Tobacco and lottery"),
             Check(top <= 60.0 + 0.01, u"Practice", u"The dispensers stand {0:g}\" above the floor: {1}".format(
                 top, u"the cashier sees over them" if top <= 60.0 + 0.01 else u"they block the cashier's view"),

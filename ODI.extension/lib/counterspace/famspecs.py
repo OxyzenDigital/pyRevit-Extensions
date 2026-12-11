@@ -22,6 +22,7 @@ FS.MATS.update({
     "ct_header": ("ODI - CT Fixture Header", (150, 40, 40), 0),
     "ct_goods": ("ODI - CT Merchandise", (90, 140, 190), 0),
     "ct_ticket": ("ODI - CT Lottery Tickets", (230, 180, 40), 0),
+    "ct_snack": ("ODI - CT Snack Packs", (214, 120, 50), 0),
 })
 TOP_MAT = {"solid": "ct_solid", "quartz": "ct_quartz", "steel": "steel", "laminate": "ct_topl"}
 
@@ -72,13 +73,15 @@ def top_spec(mat):
 # ---------------------------------------------------------------------------------------------------------------------
 # Bases
 # ---------------------------------------------------------------------------------------------------------------------
-BASE_FAMILY = {"showcase": u"ODI - CT Showcase Base", "cabinet": u"ODI - CT Counter Cabinet",
+BASE_FAMILY = {"showcase": u"ODI - CT Showcase Base", "open": u"ODI - CT Open Shelf Base", "cabinet": u"ODI - CT Counter Cabinet",
                "filler": u"ODI - CT Counter Filler", "back_base": u"ODI - CT Back Bar Base",
                "back_safe": u"ODI - CT Back Bar Base Safe", "back_sink": u"ODI - CT Back Bar Base Hand Sink",
                "back_filler": u"ODI - CT Back Bar Filler"}
 BASE_REF = {
     "showcase": u"Tempered glass to the customers, sliding doors and a lock on the cashiers' side",
     "cabinet": u"Open to the cashiers: cash drawer, bags, supplies",
+    "open": u"Open shelves to the customers for goods they pick up themselves (chips, candy); a closed back to the "
+            u"cashiers",
     "back_safe": u"Drop safe bolted to the slab; a time-delay lock where the insurer asks",
     "back_sink": u"Hand sink with soap, towels and a sign (FDA 5-203.11, 6-301); water, waste and vent by the plumber",
 }
@@ -102,6 +105,20 @@ def base_spec(b):
              ("box", -x, x, -d, -s, h - 1.0, h, "steel", None)]
         for z in (T + 4.0 + (h - T - 5.0) / 3.0, T + 4.0 + 2.0 * (h - T - 5.0) / 3.0):
             p.append(("box", -x + 1.0, x - 1.0, -d + 2.0, -s, z, z + 0.25, "steel", None))
+    elif k == "open":
+        p = [("box", -x, x, -d + C.TOE_SET, 0.0, 0.0, T, "ct_black", None),
+             ("box", -x, x, -0.75, 0.0, T, h, "ct_lam", None),
+             ("box", -x, -x + 0.75, -d, -0.75, T, h, "ct_front", None),
+             ("box", x - 0.75, x, -d, -0.75, T, h, "ct_front", None),
+             ("box", -x, x, -d, -0.75, T, T + 0.75, "ct_lam", None)]
+        n = 3
+        pitch = (h - T - 0.75) / n
+        for i in range(n):
+            z = T + 0.75 + i * pitch
+            if i:
+                p.append(("box", -x + 0.75, x - 0.75, -d, -0.75, z - 0.75, z, "steel", None))
+            p.append(("box", -x + 0.75, x - 0.75, -d, -d + 0.5, z, z + 1.5, "steel", None))
+            p.append(("box", -x + 1.5, x - 1.5, -d + 1.0, -1.5, z, z + pitch - 3.0, "ct_snack", None))
     elif k == "cabinet":
         p = [("box", -x, x, -d + C.TOE_SET, 0.0, 0.0, T, "ct_black", None),
              ("box", -x, x, -d + 0.75, 0.0, T, h, "ct_lam", None),
@@ -130,7 +147,8 @@ def base_spec(b):
 SIZED = {"tobacco": u"ODI - CT Tobacco Shelving", "novelty": u"ODI - CT Novelty Shelving",
          "lotto_bins": u"ODI - CT Ticket Dispensers", "gate": u"ODI - CT Staff Gate",
          "end_panel": u"ODI - CT End Panel", "dt_shelf": u"ODI - CT Pass Shelf",
-         "dt_window": u"ODI - CT Drive-Through Window"}
+         "dt_window": u"ODI - CT Drive-Through Window", "ledge": u"ODI - CT Transaction Ledge",
+         "impulse": u"ODI - CT Counter Merchandiser"}
 
 
 def part_name(p):
@@ -174,6 +192,22 @@ def part_spec(p):
             q.append(("box", -x + 0.5, x - 0.5, y0 + 0.25, y0 + 0.75, t * C.BIN_TIER_H + 0.5, (t + 1) * C.BIN_TIER_H - 0.5,
                       "ct_ticket", None))
         return _spec(part_name(p), "specialty", q, it.ref, it.label)
+    if k == "ledge":
+        q = [("box", -x, x, -d, -d + 0.75, 0.0, h - 1.5, "ct_front", None),
+             ("box", -x, x, -d, 0.0, h - 1.5, h, "ct_solid", None)]
+        return _spec(part_name(p), "casework", q, u"Screens the register and the cash drawer from the customers' side "
+                     u"and carries the card reader within reach (ADA 707, 308). Not at the accessible portion "
+                     u"(ADA 904.4.1)", u"Transaction ledge at a register")
+    if k == "impulse":
+        q = [("box", -x, x, -d, 0.0, 0.0, 0.5, "glass", None), ("box", -x, x, -0.25, 0.0, 0.5, h, "glass", None),
+             ("box", -x, -x + 0.25, -d, -0.25, 0.5, h, "glass", None),
+             ("box", x - 0.25, x, -d, -0.25, 0.5, h, "glass", None)]
+        for i in range(3):
+            z = 0.5 + i * (h - 0.5) / 3.0
+            if i:
+                q.append(("box", -x + 0.25, x - 0.25, -d + i * 1.5, -0.25, z - 0.25, z, "glass", None))
+            q.append(("box", -x + 1.0, x - 1.0, -d + i * 1.5 + 0.75, -1.0, z, z + (h - 0.5) / 3.0 - 1.5, "ct_goods", None))
+        return _spec(part_name(p), "specialty", q, it.ref, it.label)
     if k == "gate":
         q = [("box", -x, -x + 1.5, -d, 0.0, 0.0, h, "steel", None),
              ("box", -x + 1.5, x - 1.5, -d + 0.25, -0.25, 6.0, h, "ct_front", None)]
@@ -201,10 +235,6 @@ def part_spec(p):
     elif k == "lotto_term":
         q = [("box", -x, x, -d, 0.0, 0.0, 5.0, "blue", None),
              ("box", -x + 1.0, x - 1.0, -d + 2.0, -d + 3.0, 5.0, h, "ct_black", None)]
-    elif k == "impulse":
-        q = [("box", -x, x, -d, 0.0, 0.0, 1.0, "ct_black", None), ("box", -x, x, -1.0, 0.0, 1.0, h, "ct_black", None),
-             ("box", -x + 0.5, x - 0.5, -d + 1.0, -1.0, h / 2.0, h / 2.0 + 0.5, "ct_black", None),
-             ("box", -x + 1.0, x - 1.0, -d + 1.5, -1.5, 1.0, h / 2.0 - 1.0, "ct_goods", None)]
     elif k == "food_case":
         base = 6.0
         q = [("box", -x, x, -d, 0.0, 0.0, base, "steel", None),

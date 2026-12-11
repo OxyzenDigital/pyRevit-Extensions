@@ -167,14 +167,33 @@ check(len(ada) == 1 and ada[0].kind == "landing" and ada[0].w >= 36.0 and ada[0]
       "default: one accessible portion, 36 in long, 36 in high at most")
 check([s.kind for s in sp.segs][-1] == "gate" and sp.segs[0].x0 == 0.0, "default: the gate is at the customers' right")
 check(sp.segs_of("lottery") and sp.segs_of("lottery")[0].x0 == ada[0].x1, "default: the lottery is beside the first register")
-bins = sp.of("lotto_bins")[0]
-check(bins.face == "+y" and abs(bins.y1 - (cfg.yf - 2.0)) < EPS and bins.w >= C.bin_columns(24) * C.BIN_W,
-      "default: the ticket dispensers face the customers at the counter's edge")
+bins = sp.of("lotto_bins")
+check(all(b.face == "+y" and abs(b.y1 - (cfg.yf - 2.0)) < EPS and b.w in C.UNIT_WIDTHS for b in bins) and
+      sum(C.UNIT_COLS[b.w] * C.BIN_TIERS for b in bins) >= cfg.lottery_bins,
+      "default: the ticket cabinets face the customers at the counter's edge and hold every dispenser")
+check(C.bin_units(8) == [12.0] and C.bin_units(12) == [14.0] and C.bin_units(16) == [24.0] and C.bin_units(24) == [24.0, 12.0]
+      and C.bin_units(48) == [24.0, 24.0, 12.0] and C.bin_units(0) == [], "ticket cabinets: 12, 14 and 24 in units, the fewest that hold the dispensers")
+check(C.fill_units(20.0) == [14.0] and C.fill_units(44.0) == [24.0, 14.0] and C.fill_units(11.0) == [], "merchandisers: 24, 14 and 12 in units, as many as fit")
+check(all(p.w in C.UNIT_WIDTHS for p in sp.of("impulse")) and sp.of("impulse"), "default: acrylic merchandisers of standard widths on the display space")
+led = sp.of("ledge")
+check(len(led) == len(sp.of("pos")) and all(abs(p.z1 - 42.0) < EPS and abs(p.y1 - cfg.yf) < EPS for p in led), "default: a 42 in ledge on the customers' side of each register")
+check(not any(g.ada and p.x0 < g.x1 - EPS and g.x0 < p.x1 - EPS for g in sp.segs for p in led), "default: no ledge at the accessible portion")
+check(not L.plan(L.Config(ledge=False)).of("ledge") and not L.plan(L.Config(auto=False, counter_h=42.0)).of("ledge"), "no ledge when it is unticked, or when the top is at 42 in already")
+check(C.DEPTHS == (24.0, 27.0, 30.0, 33.0, 36.0) and C.depth_for(28.0) == 27.0 and C.depth_for(None) == 30.0, "counter depths: 24 to 36 in, in 3 in steps")
+for d_ in C.DEPTHS:
+    spd = L.plan(L.sized(L.Config(counter_d=d_, store_sf=3400.0, food="service")))
+    check(not geometry(spd) and not families(spd) and not fails(spd), "depth %g: plans without a fault or a failing check" % d_)
 check(all(p.face == "-y" and p.y0 >= cfg.yc for p in sp.of("pos")), "default: the registers face the cashiers")
 check(all(b.kind == "cabinet" for b in sp.bases if b.row == "front" and any(
     s.kind == "pos" and s.x0 <= b.x0 and b.x1 <= s.x1 for s in sp.segs)), "default: a closed cabinet under each register")
-check(sum(b.w for b in sp.bases if b.kind == "showcase") >= sp.counter_len - len(sp.of("pos")) * C.POS_W - EPS,
-      "default: glass showcase under the rest of the counter")
+def under(sp_, kind):
+    return set(b.kind for b in sp_.bases if b.row == "front" and any(
+        s.kind == kind and b.x0 - EPS <= s.x <= b.x1 + EPS for s in sp_.segs))
+check(under(sp, "landing") == set(["open"]) and under(sp, "lottery") == set(["showcase"]) and under(sp, "display") == set(["showcase"]),
+      "default: open shelves under the set-down counters, glass under the lottery and the displays")
+mix = L.plan(L.Config(under_set="showcase", under_lotto="cabinet", under_disp="open"))
+check(under(mix, "landing") == set(["showcase"]) and under(mix, "lottery") == set(["cabinet"]) and under(mix, "display") == set(["open"]) and under(mix, "pos") == set(["cabinet"]),
+      "below the top is chosen per kind of bay; a register keeps its cabinet")
 safe = [b for b in sp.bases if b.kind == "back_safe"]
 check(len(safe) == 1 and safe[0].x0 <= sp.segs_of("pos")[0].x <= safe[0].x1, "default: the drop safe is behind the first register")
 check(all(p.z1 <= cfg.back_h + EPS and p.z0 >= cfg.back_base_h for p in sp.of("tobacco", "novelty")),
@@ -234,7 +253,7 @@ check(not nogate.segs_of("gate") and nogate.counter_len == nogate.L and any(u"No
       "no gate: the counter runs the length, and a warning says how the staff get in")
 nolot = L.plan(L.Config(auto=False, lottery_bins=0))
 check(not nolot.of("lotto_term", "lotto_bins") and not R.r_lottery(nolot), "no lottery: no terminal, no check about it")
-cab = L.plan(L.Config(auto=False, base="cabinet"))
+cab = L.plan(L.Config(auto=False, under_set="cabinet", under_lotto="cabinet", under_disp="cabinet"))
 check(not [b for b in cab.bases if b.kind == "showcase"], "closed cabinets: no showcase")
 
 long_ = L.plan(L.Config(auto=False, length=30 * 12.0))
@@ -332,7 +351,8 @@ n = 0
 for area, food, drive, end, gate, gend, base, h in itertools.product(
         (600.0, 1200.0, 2000.0, 2500.0, 3400.0, 4500.0, 6000.0), [k for k, _ in C.FOODS], [k for k, _ in C.DRIVES],
         [k for k, _ in C.ENDS], (True, False), [k for k, _ in C.GATE_ENDS], [k for k, _ in C.BASES], (34.0, 36.0, 42.0)):
-    cfg = L.sized(L.Config(store_sf=area, food=food, drive=drive, closed_end=end, gate=gate, gate_end=gend, base=base,
+    cfg = L.sized(L.Config(store_sf=area, food=food, drive=drive, closed_end=end, gate=gate, gate_end=gend,
+                           under_set=base, under_lotto=base, under_disp=base, ledge=h != 34.0,
                            counter_h=h))
     sp = L.plan(cfg)
     n += 1
@@ -340,7 +360,7 @@ for area, food, drive, end, gate, gend, base, h in itertools.product(
         check(False, "%s: %s" % ((area, food, drive, end, gate, gend, base, h), b))
     if fails(sp):
         check(False, "%s: %s" % ((area, food, drive, end, gate, gend, base, h), fails(sp)[0].text))
-check(n == 7 * 3 * 3 * 2 * 2 * 2 * 2 * 3, "%d combinations planned, each without a geometry fault or a failing check" % n)
+check(n == 7 * 3 * 3 * 2 * 2 * 2 * len(C.BASES) * 3, "%d combinations planned, each without a geometry fault or a failing check" % n)
 
 # ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII

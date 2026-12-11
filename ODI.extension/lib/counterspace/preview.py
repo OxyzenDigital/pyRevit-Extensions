@@ -23,9 +23,9 @@ from odishared.ui import severity as S
 
 INK, GREY, RED, SEL = (31, 41, 55), (107, 114, 128), (220, 38, 38), (37, 99, 235)
 TOP = {"solid": (236, 234, 228), "quartz": (150, 152, 156), "steel": (192, 196, 200), "laminate": (205, 196, 180)}
-BASE = {"showcase": (214, 232, 240), "cabinet": (200, 186, 168), "filler": (200, 186, 168), "back_base": (214, 204, 190),
+BASE = {"showcase": (214, 232, 240), "open": (240, 226, 200), "cabinet": (200, 186, 168), "filler": (200, 186, 168), "back_base": (214, 204, 190),
         "back_safe": (150, 156, 166), "back_sink": (200, 216, 224), "back_filler": (214, 204, 190)}
-PART = {"tobacco": (226, 214, 200), "novelty": (200, 216, 232), "gate": (160, 124, 96), "end_panel": (160, 124, 96),
+PART = {"ledge": (120, 84, 60), "tobacco": (226, 214, 200), "novelty": (200, 216, 232), "gate": (160, 124, 96), "end_panel": (160, 124, 96),
         "dt_shelf": (192, 196, 200), "dt_window": (170, 210, 235)}
 SEG = {"pos": (71, 85, 105), "landing": (34, 139, 84), "lottery": (202, 138, 4), "display": (59, 130, 196),
        "food": (217, 119, 6), "pickup": (34, 139, 84), "gate": (120, 84, 60)}
@@ -234,7 +234,7 @@ class Preview(object):
                 self._rect(ex(p.x0), ez(p.z1), ex(p.x1), ez(p.z0), light(rgb), col, t, (3, 2), tip=p.name)
                 continue
             self._rect(ex(p.x0), ez(p.z1), ex(p.x1), ez(p.z0), light(rgb), col, max(t, 1.2), tip=p.name)
-            if (p.x1 - p.x0) * s > 30.0 and p.key != "impulse":
+            if (p.x1 - p.x0) * s > 30.0 and p.key not in ("impulse", "ledge", "lotto_bins"):
                 self._text(ex(p.x), ez(p.z1) - 13.0, p.name, 9.0, ink, width=max((p.x1 - p.x0) * s + 26.0, 60.0))
         for g in sp.segs:
             if g.ada:

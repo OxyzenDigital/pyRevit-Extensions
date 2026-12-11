@@ -101,6 +101,10 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
             for k, v in d.get("cfg", {}).items():
                 if hasattr(self.cfg, k) and k not in KEEP:
                     setattr(self.cfg, k, v)
+            self.cfg.counter_d = C.depth_for(self.cfg.counter_d)
+            for k in ("under_set", "under_lotto", "under_disp"):
+                if getattr(self.cfg, k) not in dict(C.BASES):
+                    setattr(self.cfg, k, "showcase")
             for k, v in d.get("opts", {}).items():
                 if hasattr(self.opts, k) and k != "panel":
                     setattr(self.opts, k, v)
@@ -144,10 +148,19 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
                                           u"portion (ADA 904.4.1)", lo=1, hi=8, whole=True)
         f.num(cfg, "lottery_bins", u"Scratch ticket dispensers", u"0: no lottery at the counter. They stand 4 high",
               lo=0, hi=96, whole=True)
-        f.combo(cfg, "base", u"Below the top", C.BASES, u"Registers and the food case always stand on closed cabinets")
+        f.combo(cfg, "under_set", u"Below the set-down counters", C.BASES,
+                u"Open shelves put grab-and-go goods (chips, candy) where the customer waits. Registers and the food "
+                u"case always stand on closed cabinets")
+        f.combo(cfg, "under_lotto", u"Below the lottery", C.BASES, u"Glass keeps goods on show and out of reach: the "
+                                                                   u"cashier opens it from behind")
+        f.combo(cfg, "under_disp", u"Below the display spaces", C.BASES, u"Glass for what is handed over; open "
+                                                                         u"shelves for what customers pick up")
+        f.check(cfg, "ledge", u"A 42 in ledge at the registers", u"On the customers' side: it screens the cash drawer "
+                u"and carries the card reader. It stops at the accessible portions (ADA 904.4.1)")
         f.num(cfg, "counter_h", u"Top height (in)", u"ADA 904.4.1: 36 in max at the accessible portions; over that "
                                                     u"they are lowered to 36 in", lo=30.0, hi=44.0)
-        f.num(cfg, "counter_d", u"Depth (in)", u"30 in passes goods across without a stretch", lo=20.0, hi=42.0)
+        f.combo(cfg, "counter_d", u"Depth", C.DEPTH_CHOICES, u"24 in is the smallest a register fits on; 30 in passes "
+                                                            u"goods across without a stretch; 36 in is the deepest")
         f.combo(cfg, "top_mat", u"Top", C.TOPS, u"The same top on the front counter and the back bar")
         f.check(cfg, "gate", u"A gate for the staff", u"ADA 404.2.3: 32 in clear; without one the staff walk round "
                                                       u"the open end")

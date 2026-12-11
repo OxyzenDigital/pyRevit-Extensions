@@ -104,6 +104,14 @@ FOOD_W = 42.0                # a 36" heated case and air at its sides
 DISPLAY_W = 24.0             # clear counter for impulse displays, between registers
 TERMINAL_W = 18.0            # the lottery terminal and its printer
 BIN_W, BIN_TIERS = 4.5, 4    # a scratch ticket dispenser; they stand in tiers stepping up to the back
+UNIT_WIDTHS = (24.0, 14.0, 12.0)      # Mfr: acrylic (plexiglass) counter merchandisers and ticket cabinets come about
+                                      # 12, 14 and 24 in wide, with shelves or tiers in them
+UNIT_COLS = {24.0: 5, 14.0: 3, 12.0: 2}       # dispensers side by side in a ticket cabinet of that width
+UNIT_GAP = 1.0
+DEPTHS = (24.0, 27.0, 30.0, 33.0, 36.0)       # Practice: counter depths, the smallest a register fits on to the
+                                              # deepest goods still pass across (30 in is the usual)
+LEDGE_H, LEDGE_D = 42.0, 6.0          # Practice: the raised ledge on the customers' side at a register: it screens the
+                                      # cash drawer and the screen, and carries the card reader
 BIN_TIER_D, BIN_TIER_H = 3.5, 5.0
 TOBACCO_W = 48.0             # Mfr: back bar tobacco fixtures come 2, 3 and 4 ft wide, 14" to 18" deep
 PACK_W, SHELF_PITCH = 2.25, 6.0       # a pack facing; shelf to shelf
@@ -118,12 +126,43 @@ BACK_SPLASH = 4.0            # between the back counter's top and the shelving
 OUTLET_Z = 18.0
 
 
+def bin_units(bins):
+    """Widths of the ticket cabinets that hold that many dispensers, 4 tiers each: 24 in ones (20 dispensers), then
+    the smallest that takes the rest."""
+    bins = max(int(bins), 0)
+    out = []
+    full = BIN_TIERS * UNIT_COLS[24.0]
+    while bins > full:
+        out.append(24.0)
+        bins -= full
+    if bins > 0:
+        out.append([w for w in sorted(UNIT_WIDTHS) if UNIT_COLS[w] * BIN_TIERS >= bins][0])
+    return out
+
+
 def bin_columns(bins):
-    return int(math.ceil(max(int(bins), 0) / float(BIN_TIERS)))
+    """Dispensers side by side in the cabinets (their capacity is that times the tiers)."""
+    return sum(UNIT_COLS[w] for w in bin_units(bins))
 
 
 def bins_w(bins):
-    return bin_columns(bins) * BIN_W + 1.0
+    u = bin_units(bins)
+    return sum(u) + UNIT_GAP * max(len(u) - 1, 0)
+
+
+def fill_units(length):
+    """Merchandiser widths that fit a length of counter, the widest first, a gap between them."""
+    out, left = [], float(length)
+    for w in UNIT_WIDTHS:
+        while left >= w - 1e-6:
+            out.append(w)
+            left -= w + UNIT_GAP
+    return out
+
+
+def depth_for(d):
+    """The standard depth nearest to d."""
+    return min(DEPTHS, key=lambda v: abs(v - float(d or 30.0)))
 
 
 def lottery_w(bins):
@@ -163,10 +202,12 @@ _I = [
     Item("lotto_term", u"Lottery terminal with ticket printer", "ODI - CT Lottery Terminal", 16.0, 14.0, 16.0, kw=0.2,
          rgb=GOLD, short=u"Lottery terminal",
          ref=u"Placed where the state lottery's retailer agreement says; 120 V and a data or cellular link"),
-    Item("lotto_bins", u"Scratch ticket dispensers, 4 tiers", "ODI - CT Ticket Dispensers", 28.0, 14.0, 20.0, rgb=GOLD,
-         short=u"Ticket dispensers", ref=u"Locked, the tickets facing the customer, drawn out by the cashier"),
-    Item("impulse", u"Counter display rack (lighters, candy, phone cards)", "ODI - CT Counter Display Rack", 12.0, 10.0,
-         14.0, rgb=GREEN, short=u"Display rack", ref=u"Kept low: the cashier sees over it to the door"),
+    Item("lotto_bins", u"Scratch ticket cabinet, acrylic, 4 tiers", "ODI - CT Ticket Dispensers", 24.0, 14.0, 20.0,
+         rgb=GOLD, short=u"Ticket cabinet",
+         ref=u"Acrylic, locked, the tickets facing the customer, drawn out by the cashier"),
+    Item("impulse", u"Counter merchandiser, acrylic with shelves (lighters, candy, phone cards)",
+         "ODI - CT Counter Merchandiser", 12.0, 10.0, 14.0, rgb=GREEN, short=u"Merchandiser",
+         ref=u"Acrylic, 12, 14 or 24 in wide; kept low: the cashier sees over it to the door"),
     Item("food_case", u"Heated food display case, 36 in, 2 shelf", "ODI - CT Heated Food Case 36", 36.0, 24.0, 26.0,
          kw=1.8, rgb=ORANGE, short=u"Hot case",
          ref=u"Dedicated 120 V 20 A circuit; holds 135 F or above (FDA 3-501.16); served by the staff from behind"),
@@ -190,13 +231,19 @@ BACKINGS = (("wall", u"A wall that is there"), ("new", u"A new full-height wall"
 TOPS = (("solid", u"Solid surface, 1-1/2\" built-up edge"), ("quartz", u"Quartz, 3 cm"),
         ("steel", u"Stainless steel, 16 ga"), ("laminate", u"Plastic laminate"))
 TOP_NAMES = dict(TOPS)
-BASES = (("showcase", u"Glass showcase to the customers"), ("cabinet", u"Closed cabinets, a panel to the customers"))
+BASES = (("showcase", u"Protected display: glass front, opened from the staff side"),
+         ("open", u"Open shelves: the customers help themselves"),
+         ("cabinet", u"Closed cabinet, a panel to the customers"))
+DEPTH_CHOICES = tuple((d, u"{0:g} in{1}".format(d, {24.0: u": the smallest a register fits on",
+                                                    30.0: u": the usual", 36.0: u": the deepest goods pass across"
+                                                    }.get(d, u""))) for d in DEPTHS)
 
 SEG_NAMES = {"pos": u"Register", "landing": u"Set-down counter", "lottery": u"Lottery", "display": u"Impulse displays",
              "food": u"Hot food case", "pickup": u"Food pickup", "gate": u"Staff gate"}
 BAY_NAMES = {"tobacco": u"Tobacco shelving", "novelty": u"Novelty shelving", "sink": u"Hand sink",
              "dt": u"Drive-through window", "filler": u"Filler"}
-BASE_NAMES = {"showcase": u"Glass showcase base", "cabinet": u"Counter cabinet", "filler": u"Filler panel",
+BASE_NAMES = {"showcase": u"Glass showcase base", "open": u"Open shelf base", "cabinet": u"Counter cabinet",
+              "filler": u"Filler panel",
               "back_base": u"Back bar base cabinet", "back_safe": u"Back bar base with drop safe",
               "back_sink": u"Back bar base with hand sink", "back_filler": u"Back bar filler"}
 

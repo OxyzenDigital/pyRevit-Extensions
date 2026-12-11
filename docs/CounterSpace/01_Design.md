@@ -85,6 +85,41 @@ sits about 8 in above the top, within the 48 in reach of ADA 308.
 on the cashiers' side), in 72, 60, 48, 36, 30, 24, 18 and 12 in pieces. Under each register and under the food
 case there is a closed cabinet instead: the cash drawer, bags, supplies.
 
+### Depth, the ledge, and what is below the top
+
+**Depth** is one of five (Practice): 24, 27, 30, 33 or 36 in. 24 in is the smallest a register and the goods fit
+on; 30 in is the usual, and the most that goods and change pass across without a stretch; 36 in is the deepest.
+
+**The 42 in ledge** stands on the customers' side at each register, 6 in deep: it screens the cash drawer and the
+screen and carries the card reader (about 46 in above the floor, within ADA 308). It stops at the accessible
+portions, which stay clear at 36 in or less (ADA 904.4.1). It can be unticked; a top already at 42 in gets none.
+
+**Below the top** is chosen for each kind of bay. A register and the food case always stand on a closed cabinet.
+
+| Bay | Choices | Proposed |
+|---|---|---|
+| Set-down counters (and the food pickup) | protected display, open shelves, closed cabinet | open shelves: grab-and-go goods (chips, candy) where the customer waits |
+| Lottery | the same | protected display: goods on show, taken out by the cashier |
+| Display spaces | the same | protected display |
+
+- *Protected display*: a glass front to the customers, sliding doors and a lock on the staff side.
+- *Open shelves*: three shelves open to the customers, a closed back to the staff.
+
+### Merchandisers (Mfr, typical)
+
+Counter displays and ticket cabinets are modeled as acrylic (plexiglass) units of the widths they are commonly
+sold in: **12, 14 and 24 in**, with shelves or tiers in them. They stand in for the owner's fixtures: near enough in
+size to lay the counter out, not a maker's model.
+
+- **Scratch tickets**: cabinets 4 tiers high. A 12 in cabinet holds 8 dispensers, a 14 in one 12, a 24 in one 20.
+  The tool takes 24 in cabinets until 20 or fewer dispensers are left, then the smallest cabinet that holds the
+  rest: 8 dispensers is one 12 in cabinet, 16 is one 24 in, 24 is a 24 and a 12, 48 is two 24s and a 12.
+- **Counter merchandisers**: every display space is filled with units, the widest first (24, then 14, then 12),
+  with 1 in between them and 2 in clear at each end. A 24 in space takes one 14 in unit; a 4 ft space a 24 and a 14.
+  A longer run than the counter needs goes to display space, so it gets more units.
+- By store size the counts follow from the format table: one display space for each register after the first, and
+  the dispensers the format lists. The Numbers tab gives the lengths behind glass, on open shelves and on the top.
+
 ## 4. The back bar
 
 Against the wall behind, from the closed end: the drive-through bay, the hand sink, the tobacco sections, then
