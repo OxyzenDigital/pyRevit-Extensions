@@ -138,6 +138,7 @@ class LeanItem(object):
         self.box = None         # its outline in plan, [(x, y)]: where those faces are
         self.cat = None         # its Revit category (OST_...), when read
         self.host_n = None      # hung on a wall: that wall's normal (the wall locates it across itself)
+        self.size = None        # its longer side in plan, feet, when read (large loose pieces are set out)
 
 
 class Row(object):
@@ -966,9 +967,16 @@ def plan(walls, grids, openings, items, theme, scale, p2m, bounds=None, tol=1.0 
                "typical": sum(1 for d in dims if d.note == u"TYP."), "not_this_plan": len(skipped),
                "already": len(set(y.key for D in dirs for y in D.nodes if getattr(y, "given", False)))}
     marks = [(it.id, it.pt, it.kind, it.label) for it in items if theme.weights.get(it.kind)]
+    # what this plan leaves without a dimension, and why (03_Engine.md section 10, lesson 10)
+    labels = dict((it.id, it.label) for it in items)
+    labels.update(dict((w.id, u"Toilet partition" if getattr(w, "panel", False) else u"Partition") for w in walls))
+    labels.update(dict((o.id, u"Opening") for o in openings))
+    left = [(why_not(it, purpose), it.label or u"Element", it.id) for it in skipped]
+    left += [(u"Set out on {0}".format(sheet), labels.get(i, u"Element"), i) for i, sheet in defer.items()]
+    left += [(NO_DATUM, lab or u"Element", i) for i, _k, lab in unlocated]
     return {"skipped": [(it.id, it.label) for it in skipped],
             "dims": dims, "alternates": alt_dims, "metrics": metrics, "unlocated": unlocated, "marks": marks,
-            "deferred": defer}
+            "deferred": defer, "left_out": left_out(left)}
 
 
 # Points other drawings locate (plumbing, storm water): a furniture or floor plan does not dimension them.
@@ -984,19 +992,75 @@ ACCESSORY_RE = re.compile(u"|".join((
     r"TISSUE", r"BABY", r"CHANG", r"SANITARY", r"\bROBE", r"\bSIGN(AGE|S)?\b")))
 
 
+NO_DATUM = u"No wall of its room to measure from"
+WHY_MEP = u"Located on the plumbing / storm-water drawings"
+WHY_CEILING = u"Ceiling- or high-mounted: on the reflected ceiling plan"
+WHY_ACCESSORY = u"Restroom accessory: located in the interior elevations"
+WHY_LOOSE = u"Movable piece: placed by the layout, not dimensioned"
+# Loose furniture (decided 2026-12-11): a repeated layout (a row or array) and a large free-standing piece are set
+# out; a single movable piece never is - carts, bins, stools, chairs, anything on casters.
+LOOSE_RE = re.compile(r"\bCARTS?\b|TROLLEY|\bDOLLY|\bBINS?\b|STOOL|CHAIRS?\b|CASTERS?\b|TRASH|RECYCL|\bWASTE\b")
+LARGE_FT = 4.0      # a loose piece whose longer side in plan is at least this is a large piece
+
+
+def why_not(it, purpose):
+    """Why importance() leaves this element off a plan of this purpose, in the report's words (u"" when it
+    does not)."""
+    raw = (it.label or u"").upper()
+    name = raw.replace(u"_", u" ")
+    mep = [w for w in MEP_WORDS if w in raw or w in name]
+    if mep == [u"VALVE"] and any(w in name for w in FIXTURE_WORDS):
+        mep = []                    # a flush-valve water closet or urinal is a fixture, not a valve
+    if mep:
+        return WHY_MEP
+    if purpose != "rcp" and (it.ceiling or (it.z_lo is not None and it.z_lo > CEILING_Z)):
+        return WHY_CEILING
+    if purpose == "restroom" and ACCESSORY_RE.search(name):
+        return WHY_ACCESSORY
+    if purpose == "furniture" and it.row is None:   # a row or array is a layout, whatever it is made of
+        if LOOSE_RE.search(name):
+            return WHY_LOOSE
+        if it.cat == "OST_Furniture" and it.size is not None and it.size < LARGE_FT:
+            return WHY_LOOSE
+    return u""
+
+
+def left_out(rows):
+    """Group (reason, label, element id) rows for the report: [(reason, total, [(label, count)], [ids])], the
+    reasons in the order they first appear, the labels of each by count. An element counts once per reason."""
+    order, by = [], {}
+    for reason, label, eid in rows:
+        if reason not in by:
+            by[reason] = ({}, [])
+            order.append(reason)
+        counts, ids = by[reason]
+        if eid in ids:
+            continue
+        ids.append(eid)
+        counts[label] = counts.get(label, 0) + 1
+    return [(r, len(by[r][1]), sorted(by[r][0].items(), key=lambda kv: (-kv[1], kv[0])), by[r][1]) for r in order]
+
+
+def left_out_lines(groups, kinds=4):
+    """The report lines for left_out() groups: the reason, how many, and the most common kinds of element."""
+    out = []
+    for reason, total, counts, _ids in groups:
+        names = u", ".join(u"{0} {1}".format(n, lab) if n > 1 else lab for lab, n in counts[:kinds])
+        more = len(counts) - kinds
+        out.append(u"{0}: {1} element(s) - {2}{3}".format(
+            reason, total, names, u", and {0} more kind(s)".format(more) if more > 0 else u""))
+    return out
+
+
 def importance(it, purpose):
     """Does this element deserve a dimension on a plan of this purpose (0 no, 1 yes)? Plans locate what the plan
     is about: a floor plan does not set out ceiling-mounted items (the reflected ceiling plan does) nor the
-    plumbing and storm-water points the MEP drawings locate (03_Engine.md section 10)."""
-    raw = (it.label or u"").upper()
-    name = raw.replace(u"_", u" ")
-    if any(w in raw or w in name for w in MEP_WORDS):
+    plumbing and storm-water points the MEP drawings locate (03_Engine.md section 10). why_not() gives the
+    reason in words."""
+    if why_not(it, purpose):
         return 0.0
-    if purpose != "rcp" and (it.ceiling or (it.z_lo is not None and it.z_lo > CEILING_Z)):
-        return 0.0
+    name = (it.label or u"").upper().replace(u"_", u" ")
     if purpose == "restroom":
-        if ACCESSORY_RE.search(name):
-            return 0.0
         if getattr(it, "cat", None) == "OST_PlumbingFixtures" or any(w in name for w in FIXTURE_WORDS):
             return 1.5          # the fixtures are what the plan sets out
     return 1.0

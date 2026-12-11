@@ -389,6 +389,7 @@ def item_context(doc, view, items, by_id):
         if bb is None:
             continue
         it.z_lo = bb.Min.Z - z0
+        it.size = max(bb.Max.X - bb.Min.X, bb.Max.Y - bb.Min.Y)
         try:
             host = e.Host
             it.ceiling = host is not None and host.Category is not None and                 host.Category.Id.Value == int(BuiltInCategory.OST_Ceilings)
@@ -665,6 +666,7 @@ _INST_REF = {
     "T": FamilyInstanceReferenceType.Top,
     "B": FamilyInstanceReferenceType.Bottom,
 }
+NEAR_FT = 0.25              # plans: an item's own plane or face this near its planned position will do (create)
 FRAME_REACH_FT = 0.75       # elevations: an item's box edge (trim, frame) to its own plane (sill, head, side)
 
 
@@ -917,6 +919,7 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
     frame = view_frame(view)          # elevations / sections: the string lies in the view plane
     nrm = tuple(getattr(dim, "u", None) or ())
     at_u = list(getattr(dim, "at_u", None) or ())
+    dim.value_tol = 0.0               # how far a reference may sit from its planned position (wrong_values)
     for i, r in enumerate(dim.refs):
         if r[0] == "item" and nrm and len(at_u) == len(dim.refs):
             # a centre plane must lie across the string where the plan put it: some families assign
@@ -929,11 +932,22 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
                     continue
             if frame is not None and ref is not None and len(r) > 2 and r[2] in ("T", "B") and                     plane_at(doc, ref, at_u[i], nrm, tol=FRAME_REACH_FT, frame=frame):
                 arr.Append(ref)             # the family's own sill / head (Bottom / Top) plane near its box edge
+                dim.value_tol = max(dim.value_tol, FRAME_REACH_FT)
                 continue
             if ref is None or not plane_at(doc, ref, at_u[i], nrm, frame=frame):
                 ref = probe_reference(doc, view, items[r[1]], at_u[i], nrm, z, frame=frame) or                     face_reference(doc, view, items[r[1]], at_u[i], nrm, z, frame=frame)
             if ref is None and frame is not None:      # elevations: the box edge is trim; its nearest own plane
                 ref = probe_reference(doc, view, items[r[1]], at_u[i], nrm, z, tol=FRAME_REACH_FT, frame=frame)
+                dim.value_tol = max(dim.value_tol, FRAME_REACH_FT)
+            if ref is None and frame is None:
+                # plans: the family's own plane or face within 3" of the planned position (a centre plane a little
+                # off the middle of its box, a top that overhangs its base); the string reads what it measures
+                own = _reference(r, grids, items, walls)
+                if own is not None and plane_at(doc, own, at_u[i], nrm, tol=NEAR_FT):
+                    ref = own
+                else:
+                    ref = face_reference(doc, view, items[r[1]], at_u[i], nrm, z, tol=NEAR_FT)
+                dim.value_tol = max(dim.value_tol, NEAR_FT)
             if ref is None:
                 raise ValueError(u"element {0}: no reference plane across this string at its centre".format(r[1]))
             arr.Append(ref)
@@ -958,12 +972,17 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
             ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame) or                 face_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame)
             if ref is None:     # doors and pulls stand proud of the box: its own plane within 3"
                 ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, tol=0.25, frame=frame)
+                dim.value_tol = max(dim.value_tol, 0.25)
             if ref is None and r[2] in ("L", "R"):
                 ref = _reference(("item", r[1], r[2]), grids, items, walls)
+                dim.value_tol = max(dim.value_tol, 1.0)
             if ref is None:
                 raise ValueError(u"casework {0}: no reference at its edge".format(r[1]))
         elif r[0] == "face":
             ref = face_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame)
+            if ref is None:     # rounded corners, an overhanging top: its own plane or face within 3"
+                ref = face_reference(doc, view, items[r[1]], r[3], r[4], z, tol=NEAR_FT, frame=frame)
+                dim.value_tol = max(dim.value_tol, NEAR_FT)
             if ref is None:
                 raise ValueError(u"element {0}: no face to measure to where its outline ends".format(r[1]))
         else:
@@ -1006,6 +1025,38 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
         except Exception:
             pass
     return d
+
+
+def wrong_values(doc, view, d, dim, z):
+    """Lines for the report when a placed dimension does not read what the plan has (planner.value_errors), else
+    []. Only strings that carry their planned positions (at_u) are checked. dim.value_tol is the slack create()
+    allowed itself when it took a plane near, not at, the planned position."""
+    at_u = list(getattr(dim, "at_u", None) or ())
+    if len(at_u) != len(dim.refs) or len(at_u) < 2:
+        return []
+    frame = view_frame(view)
+    a, b = _pt3(frame, dim.a, z), _pt3(frame, dim.b, z)
+    way = b.Subtract(a).Normalize()
+    try:
+        if d.NumberOfSegments > 1:
+            segs = sorted(((s.Origin.Subtract(a).DotProduct(way), s.Value) for s in d.Segments), key=lambda r: r[0])
+            vals = [v for _t, v in segs]
+        else:
+            vals = [d.Value]
+    except Exception:
+        return []
+    if any(v is None for v in vals):
+        return []
+    errs = PL.value_errors(at_u, vals, 1.0 / 32 + getattr(dim, "value_tol", 0.0))
+    if not errs:
+        return []
+    from Autodesk.Revit.DB import SpecTypeId, UnitFormatUtils
+
+    def fmt(x):
+        return UnitFormatUtils.Format(doc.GetUnits(), SpecTypeId.Length, x, False)
+    if errs[0][0] < 0:
+        return [u"{0} segments where the plan has {1}".format(errs[0][2], errs[0][1])]
+    return [u"reads {0} where the plan has {1}".format(fmt(v), fmt(e)) for _i, e, v in errs]
 
 
 def place_short_text(d, min_len):

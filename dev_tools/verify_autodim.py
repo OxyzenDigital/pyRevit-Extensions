@@ -728,6 +728,68 @@ lo_end = [r for d in along for r in d.refs if r[0] == "arr" and r[2] == "lo"]
 check(all(abs(r[3] - (6.0 + 0.0)) < 1e-6 or abs(r[3] - 21.0) < 1e-6 for d in along for r in d.refs if r[0] == "arr"),
       "a row's end reference sits on its first or last table centre")
 
+# Staggered rows (03_Engine.md section 10, lesson 5): four rows, two types (first table at x = 6 and at x = 8.5).
+# One dimension per row type along the rows; the rows of a type start in line and are counted, not dimensioned.
+sg = LN.plan(BOX, [], [], [row_item(710, 3.0), row_item(711, 7.5, 8.5), row_item(712, 12.0), row_item(713, 16.5, 8.5)],
+             "lean", 48, R.paper_to_model, purpose="furniture")
+sg_along = [d for d in sg["dims"] if any(r[0] == "arr" and r[2] in ("lo", "hi") for r in d.refs)]
+sg_ends = sorted(round(r[3], 3) for d in sg_along for r in d.refs if r[0] == "arr" and r[2] in ("lo", "hi"))
+check(not sg["unlocated"] and len(sg_ends) == 2 and len(set(sg_ends)) == 2,
+      "staggered rows: one dimension per row type, the other rows of each type located by alignment")
+
+# --- what the plan leaves out, and why (lesson 10) ---------------------------------------------------------------
+lo_items = [li(470, (5, 5), u"Floor Drain"), li(471, (6, 5), u"Floor Drain"), li(472, (9, 6), u"Lavatory"),
+            li(473, (12, 6), u"Exit Sign_Ceiling", z=8.5), li(474, (15, 6), u"Wire Shelving"),
+            li(475, (18, 6), u"Wire Shelving")]
+lo = LN.plan(BOX, [], [], lo_items, "lean", 48, R.paper_to_model, purpose="furniture",
+             defer={474: "A-112", 475: "A-112"})
+why = dict((r, (n, c, ids)) for r, n, c, ids in lo["left_out"])
+check(why[LN.WHY_MEP][0] == 2 and why[LN.WHY_MEP][1] == [(u"Floor Drain", 2)] and
+      why[LN.WHY_CEILING][2] == [473] and why[u"Set out on A-112"][0] == 2,
+      "left out: grouped by reason (MEP point, ceiling-mounted, set out on the enlarged sheet) with the kinds")
+lines = LN.left_out_lines(lo["left_out"])
+check(any(u"A-112" in x and u"2 Wire Shelving" in x for x in lines) and len(lines) == 3,
+      "left out: one report line per reason, naming the sheet and what it holds")
+check(LN.left_out([(u"a", u"X", 1), (u"a", u"X", 1), (u"a", u"Y", 2)])[0][1] == 2,
+      "left out: an element counts once per reason")
+
+check(LN.importance(li(476, (0, 0), u"Water Closet - Flush Valve - Floor Mounted"), "furniture") == 1 and
+      LN.importance(li(477, (0, 0), u"Urinal - Flush Valve"), "restroom") > 1 and
+      LN.importance(li(478, (0, 0), u"Gas Shutoff Valve"), "furniture") == 0,
+      "a flush-valve water closet or urinal is a fixture; a valve on its own is still an MEP point")
+
+# --- loose furniture: rows / arrays and large pieces only (decided 2026-12-11) -----------------------------------
+def loose(i, label, cat="OST_Furniture", size=None, row=False):
+    x = li(i, (5, 5), label)
+    x.cat, x.size = cat, size
+    if row:
+        x.row = LN.Row([(5 + 5 * k, 5) for k in range(4)], 5.0)
+    return x
+check(all(LN.why_not(loose(480 + k, lab, cat), "furniture") == LN.WHY_LOOSE for k, (lab, cat) in enumerate([
+          (u"F0535 - Cart, Utility(2)", "OST_SpecialityEquipment"), (u"Recycle Bin-Square", "OST_SpecialityEquipment"),
+          (u"Bar Stool", "OST_Furniture"), (u"Chair-Stacking", "OST_Furniture"),
+          (u"rhsd-5 inch casters", "OST_SpecialityEquipment")])),
+      "loose: carts, bins, stools, chairs and anything on casters are never set out")
+check(LN.importance(loose(486, u"Side Table", size=2.0), "furniture") == 0 and
+      LN.importance(loose(487, u"Parametric Banquet Seating 10", size=14.0), "furniture") == 1 and
+      LN.importance(loose(488, u"Side Table", size=None), "furniture") == 1,
+      "loose: a small single piece of furniture is left to the layout; a large free-standing piece is set out")
+check(LN.importance(loose(489, u"Chair Row", size=2.0, row=True), "furniture") == 1 and
+      LN.importance(loose(490, u"Wire Shelving 2148C", "OST_SpecialityEquipment", size=2.0), "furniture") == 1 and
+      LN.importance(loose(491, u"Cabinet Base", "OST_Casework", size=3.0), "furniture") == 1,
+      "loose: a row or array is a layout whatever it is made of; fixed equipment and casework are not loose")
+
+# --- a placed string must read what the plan has (lesson 9) ------------------------------------------------------
+check(PL.value_errors([0.0, 15.2, 25.2], [15.2, 10.0]) == [] and
+      PL.value_errors([0.0, 15.2, 25.2], [10.0, 15.2]) == [],
+      "value check: a string that reads its planned segments passes, in either direction along the line")
+ve = PL.value_errors([0.0, 15.2, 25.2], [26.83, 10.0])
+check(len(ve) == 1 and ve[0][0] == 0 and abs(ve[0][1] - 15.2) < 1e-9 and abs(ve[0][2] - 26.83) < 1e-9,
+      "value check: a reference on the wrong plane (26'-10\" where the plan has 15'-2\") is caught")
+check(PL.value_errors([0.0, 5.0], [5.02]) == [] and PL.value_errors([0.0, 5.0], [5.02], tol=0.01) != [] and
+      PL.value_errors([0.0, 5.0, 9.0], [9.0]) == [(-1, 2, 1)] and PL.value_errors(None, [1.0]) == [],
+      "value check: within tolerance passes; a lost segment is an error; strings without positions are not checked")
+
 # --- room-bounded datums -----------------------------------------------------------------------------------------
 # A table in the middle room (x 10 to 20) whose west side is a curved wall the engine does not read: its room's
 # walls are the east partition 331 and the long walls. The partition 330 and the box's west wall 73 bound other

@@ -271,14 +271,10 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
     alternates = []
     if lean_out is not None:
         alternates = PL.drop_existing(lean_out["alternates"], existing, p2m(0.25, scale))
-        rep["notes"] += [u"Not located: {0} {1}".format(lab, i) for i, _k, lab in lean_out["unlocated"][:10]]
-        if lean_out["deferred"]:
-            sheets = sorted(set(lean_out["deferred"].values()))
-            rep["notes"].append(u"Left to the enlarged plans ({0}): {1} element(s)".format(
-                u", ".join(sheets[:6]), len(lean_out["deferred"])))
-        if lean_out.get("skipped"):
-            rep["notes"].append(u"Not for this plan (ceiling-mounted, drains, downpipes): {0} element(s)".format(
-                len(lean_out["skipped"])))
+        # what this plan leaves without a dimension and why: by reason, with the kinds of element
+        from autodim import lean as LN
+        rep["notes"] += LN.left_out_lines(lean_out.get("left_out") or [])
+        rep["left_out"] = lean_out.get("left_out") or []
     if hand:                      # strings picked by hand in the window (Add string)
         hd, hn = hand_dims(doc, view, rs, hand, pwalls, wall_refs, grids, item_by_id, z,
                            [(d.a, d.b) for d in placed] + [(a, b) for _k, a, b in existing])
@@ -317,8 +313,21 @@ def write_plan(doc, view, rs, plan, skip=(), add=()):
         except Exception as ex:
             rep["failed"].append(u"{0}: {1}".format(d.rule_key, ex))
     doc.Regenerate()            # Revit drops a dimension whose references it can't keep: count only what stayed
-    for d, e in created:
+    for n, (d, e) in enumerate(created):
         if e is not None and e.IsValidObject:
+            # a string must read what the plan has: a reference on the wrong plane of a family draws a string that
+            # looks right and reads wrong, so it is removed and reported (03_Engine.md section 10, lesson 9)
+            try:
+                wrong = IO.wrong_values(doc, view, e, d, z)
+            except Exception:
+                wrong = []
+            if wrong:
+                doc.Delete(e.Id)
+                created[n] = (d, None)
+                rep["failed"].append(u"{0}: removed, it {1} (references {2})".format(
+                    d.rule_key, u"; ".join(wrong[:3]), u", ".join(str(r[1]) for r in d.refs)))
+                rep["wrong"] = rep.get("wrong", 0) + 1
+                continue
             rep["made"][d.rule_key] = rep["made"].get(d.rule_key, 0) + 1
             made.append(d)
             if getattr(d, "min_seg", None):       # text that won't fit between its witness lines moves out
@@ -412,7 +421,10 @@ def _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds):
                 continue
             seen.add(it.id)
             kind = "column" if it.category in COLUMN_CATS else "item"
-            items.append(LN.LeanItem(it.id, it.pt, it.bx, it.by, kind, r.key, IO._names(ids[it.id]) or r.label))
+            li = LN.LeanItem(it.id, it.pt, it.bx, it.by, kind, r.key, IO._names(ids[it.id]) or r.label)
+            if kind != "column":
+                li.cat = it.category        # loose furniture is judged by category and size (lean.why_not)
+            items.append(li)
             item_by_id[it.id] = ids[it.id]
     cols, ids = IO.read_items(doc, view, COLUMN_CATS)
     for it in cols:

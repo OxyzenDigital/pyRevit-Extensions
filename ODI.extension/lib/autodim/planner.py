@@ -90,6 +90,25 @@ class Dim(object):
         return "<Dim {0} {1}>".format(self.rule_key, self.refs)
 
 
+def value_errors(at_u, values, tol=1.0 / 32):
+    """A placed string's values against the plan (03_Engine.md section 10, lesson 9). at_u: each reference's
+    planned position along the string's direction; values: the lengths Revit reads, in order along the line.
+    Returns [(segment index, planned, read)] for every segment off by more than tol (feet); a different number of
+    segments is [(-1, planned count, read count)]. A reference that lands on the wrong plane of a family (a nested
+    array member, a symbol-space face) makes a string that looks right and reads wrong: this is how it is caught."""
+    if not at_u or values is None:
+        return []
+    want = [abs(b - a) for a, b in zip(at_u, at_u[1:])]
+    if len(want) != len(values):
+        return [(-1, len(want), len(values))]
+    best = None
+    for exp in (want, want[::-1]):          # the line may run against the planned order
+        errs = [(i, e, v) for i, (e, v) in enumerate(zip(exp, values)) if abs(e - v) > tol]
+        if best is None or len(errs) < len(best):
+            best = errs
+    return best
+
+
 class GridFamily(object):
     """Parallel grids: direction d, normal n, grids sorted by position along n (duplicates dropped)."""
 
