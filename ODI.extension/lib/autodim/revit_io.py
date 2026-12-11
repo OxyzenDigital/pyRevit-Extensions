@@ -160,8 +160,26 @@ def real(e):
 
 
 def element(doc, i):
-    """The element with this id: a host element, or a linked one read in this run."""
-    return _LINKED.get(i) or doc.GetElement(to_id(i))
+    """The element with this id: a host element, or a linked one (read in this run, else found again in its link
+    from the id: link k = i // LINK_BASE - 1)."""
+    e = _LINKED.get(i)
+    if e is not None:
+        return e
+    if i < LINK_BASE:
+        return doc.GetElement(to_id(i))
+    from Autodesk.Revit.DB import RevitLinkInstance
+    if not _LINK_K:
+        for li in FilteredElementCollector(doc).OfClass(RevitLinkInstance):
+            _LINK_K.setdefault(eid(li.Id), len(_LINK_K))
+    k, j = divmod(i, LINK_BASE)
+    for lid, kk in _LINK_K.items():
+        if kk != k - 1:
+            continue
+        li = doc.GetElement(to_id(lid))
+        ld = li.GetLinkDocument() if li is not None else None
+        le = ld.GetElement(to_id(j)) if ld is not None else None
+        return LinkedElem(li, le, kk) if le is not None else None
+    return None
 
 
 def ref_id(r):
@@ -931,7 +949,7 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
             ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame) or _reference(r[:3], grids, items, walls)
         elif r[0] == "tile":
             # a tile pattern line: the floor's top face + "/k"
-            ref = Reference.ParseFromStableRepresentation(doc, (walls or {})[(r[1], "top")] + "/" + str(r[2]))
+            ref = tile_line_ref(doc, (walls or {})[(r[1], "top")], r[2])
         elif r[0] == "fedge":
             ref = (walls or {}).get((r[1], r[2]))
         elif r[0] == "cedge":
@@ -1502,7 +1520,10 @@ def _cw_refs(doc, w, u):
     its border mullions, half the border mullion width, [(pos, grid line id, Reference)] - its vertical grids).
     Grid lines give a reference only with non-visible geometry included."""
     from Autodesk.Revit.DB import Options, GeometryInstance, Solid
-    g = w.CurtainGrid
+    lk = w if is_linked(w) else None            # a linked curtain wall: its parts read in the link, moved here
+    src = real(w).Document if lk else doc
+    wrap = lk.ref if lk else (lambda r: r)
+    g = real(w).CurtainGrid
     ends, grids, half = {}, [], 0.0
     if g is None:
         return ends, grids, half
@@ -1510,13 +1531,13 @@ def _cw_refs(doc, w, u):
     opt.ComputeReferences = True
     faces = []          # (pos, mullion centre, Reference) of faces across u
     for mid in g.GetMullionIds():
-        m = doc.GetElement(mid)
+        m = src.GetElement(mid)
         if m is None:
             continue
         for o in m.get_Geometry(opt) or []:
             if not isinstance(o, GeometryInstance):
                 continue
-            tr = o.Transform
+            tr = lk.tf.Multiply(o.Transform) if lk else o.Transform
             for sol in o.GetSymbolGeometry():
                 if not isinstance(sol, Solid):
                     continue
@@ -1527,8 +1548,8 @@ def _cw_refs(doc, w, u):
                     if abs(nn.X * u[0] + nn.Y * u[1]) < 0.999:
                         continue
                     q = tr.OfPoint(f.Origin)
-                    faces.append((q.X * u[0] + q.Y * u[1], f.Reference))
-    c = w.Location.Curve
+                    faces.append((q.X * u[0] + q.Y * u[1], wrap(f.Reference)))
+    c = w.curve() if lk else w.Location.Curve
     t0 = c.GetEndPoint(0).X * u[0] + c.GetEndPoint(0).Y * u[1]
     t1 = c.GetEndPoint(1).X * u[0] + c.GetEndPoint(1).Y * u[1]
     for k, t in (("end0", t0), ("end1", t1)):
@@ -1542,13 +1563,14 @@ def _cw_refs(doc, w, u):
     opt2.ComputeReferences = True
     opt2.IncludeNonVisibleObjects = True
     for gid in g.GetVGridLineIds():
-        gl = doc.GetElement(gid)
+        gl = src.GetElement(gid)
         if gl is None:
             continue
         for o in gl.get_Geometry(opt2) or []:
             if isinstance(o, Line) and o.Reference is not None:
-                p = o.GetEndPoint(0)
-                grids.append((p.X * u[0] + p.Y * u[1], eid(gid), o.Reference))
+                p = lk.point(o.GetEndPoint(0)) if lk else o.GetEndPoint(0)
+                i = (lk.k + 1) * LINK_BASE + eid(gid) if lk else eid(gid)
+                grids.append((p.X * u[0] + p.Y * u[1], i, wrap(o.Reference)))
                 break
     return ends, grids, half
 
@@ -1601,6 +1623,7 @@ def read_casework(doc, view):
 def _tile_pattern(doc, floor):
     """The model (tile) pattern on a floor's top layer, or None."""
     from Autodesk.Revit.DB import FillPatternTarget
+    doc = real(floor).Document                  # a linked floor's material and pattern are the link's
     try:
         cs = floor.FloorType.GetCompoundStructure()
         lay = cs.GetLayers()
@@ -1616,6 +1639,15 @@ def _tile_pattern(doc, floor):
     return None
 
 
+def tile_line_ref(doc, top, k):
+    """Pattern line k of a tile floor's top face. top: the face's stable representation, or for a linked floor
+    (link instance, its stable representation in the link): parsed there, then made a link reference."""
+    if isinstance(top, tuple):
+        li, st = top
+        return Reference.ParseFromStableRepresentation(li.GetLinkDocument(), st + "/" + str(k)).CreateLinkReference(li)
+    return Reference.ParseFromStableRepresentation(doc, top + "/" + str(k))
+
+
 def read_tile_floors(doc, view, refs):
     """Floors in the view with a model (tile) pattern -> [planner.TileFloor]. Its pattern lines are referenced as
     the top face's stable representation + "/k"; where line k falls is measured with throw-away dimensions from
@@ -1624,15 +1656,20 @@ def read_tile_floors(doc, view, refs):
     from Autodesk.Revit.DB import Floor, Options, Solid
     out = []
     z = view_z(view)
-    for fl in FilteredElementCollector(doc, view.Id).OfClass(Floor):
+    for fl in list(FilteredElementCollector(doc, view.Id).OfClass(Floor)) + linked_in_view(doc, view, Floor):
         if not is_new(fl, view) or _tile_pattern(doc, fl) is None:
             continue
+        lk = fl if is_linked(fl) else None      # a linked floor: its faces read in the link, moved here
+        P = lk.point if lk else (lambda q: q)
+        V = lk.vector if lk else (lambda v: v)
+        W = lk.ref if lk else (lambda r: r)
         opt = Options()
         opt.ComputeReferences = True
-        opt.View = view
+        if lk is None:
+            opt.View = view
         top, sides = None, []
         try:
-            geo = fl.get_Geometry(opt)
+            geo = real(fl).get_Geometry(opt)
         except Exception:
             continue
         for o in geo or []:
@@ -1641,31 +1678,36 @@ def read_tile_floors(doc, view, refs):
             for f in o.Faces:
                 if not isinstance(f, PlanarFace) or f.Reference is None:
                     continue
-                nz = f.FaceNormal.Z
-                if nz > 0.999 and (top is None or f.Origin.Z > top.Origin.Z):
+                nz = V(f.FaceNormal).Z
+                if nz > 0.999 and (top is None or P(f.Origin).Z > P(top.Origin).Z):
                     top = f
                 elif abs(nz) < 1e-3:
                     sides.append(f)
         if top is None or not sides:
             continue
         fid = eid(fl.Id)
-        stable = top.Reference.ConvertToStableRepresentation(doc)
+        if lk:
+            stable = (lk.link, top.Reference.ConvertToStableRepresentation(real(fl).Document))
+        else:
+            stable = top.Reference.ConvertToStableRepresentation(doc)
         refs[(fid, "top")] = stable
         edges, axes = [], []
         for i, f in enumerate(sides):
-            u = PL.canon((f.FaceNormal.X, f.FaceNormal.Y))
+            fn, fo = V(f.FaceNormal), P(f.Origin)
+            u = PL.canon((fn.X, fn.Y))
             n = PL.canon(PL.normal(u))
             pts = []
             for loop in f.EdgeLoops:
                 for e in loop:
                     for q in e.Tessellate():
-                        pts.append(q)
+                        pts.append(P(q))
             if not pts:
                 continue
             ns = [q.X * n[0] + q.Y * n[1] for q in pts]
             key = "e{0}".format(i)
-            refs[(fid, key)] = f.Reference
-            edges.append((u, f.Origin.X * u[0] + f.Origin.Y * u[1], key, min(ns), max(ns), f.Reference))
+            fr = W(f.Reference)
+            refs[(fid, key)] = fr
+            edges.append((u, fo.X * u[0] + fo.Y * u[1], key, min(ns), max(ns), fr))
             if not any(PL.parallel(u, a, 1e-3) for a in axes):
                 axes.append(u)
         cx = sum((e[3] + e[4]) / 2.0 for e in edges) / len(edges)
@@ -1685,7 +1727,7 @@ def read_tile_floors(doc, view, refs):
 
                 def where(k):
                     try:
-                        r = Reference.ParseFromStableRepresentation(doc, stable + "/" + str(k))
+                        r = tile_line_ref(doc, stable, k)
                         v = _measure(doc, view, lo[5], r, u, c, z, reach)
                     except Exception:
                         return None
@@ -1704,7 +1746,7 @@ def read_tile_floors(doc, view, refs):
         finally:
             st.RollBack()
         out.append(PL.TileFloor(fid, grids, [e[:5] for e in edges],
-                                fl.FloorType.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString() or u""))
+                                real(fl).FloorType.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString() or u""))
     return out
 
 
@@ -1713,11 +1755,11 @@ def read_curtain_walls(doc, view, refs=None):
     border mullions' outer faces (the total opening) and vertical grids are located. refs: a dict to add their
     References to, keyed (wall id, "end0" / "end1") and (grid line id, "grid")."""
     out = []
-    for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+    for w in list(FilteredElementCollector(doc, view.Id).OfClass(Wall)) + linked_in_view(doc, view, Wall):
         try:
             if w.WallType.Kind != WallKind.Curtain:
                 continue
-            c = w.Location.Curve
+            c = w.curve() if is_linked(w) else w.Location.Curve
             if not isinstance(c, Line):
                 continue
         except Exception:
@@ -2565,15 +2607,17 @@ def read_panels(doc, view, min_height=3.0, max_thick=0.25, min_len=0.25):
     opts.DetailLevel = ViewDetailLevel.Fine
     panels, refs = [], {}
     for bic in (BuiltInCategory.OST_GenericModel, BuiltInCategory.OST_SpecialityEquipment):
-        for inst in (FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()
-                     .OfClass(FamilyInstance)):
+        for inst in (list(FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()
+                          .OfClass(FamilyInstance)) + linked_in_view(doc, view, FamilyInstance, bic)):
             if not is_panel_family(inst):
                 continue
+            lk = inst if is_linked(inst) else None      # a linked panel: faces read in the link, moved here
+            sdoc = real(inst).Document
             faces = []
-            for g in inst.get_Geometry(opts) or []:
+            for g in real(inst).get_Geometry(opts) or []:
                 if not isinstance(g, GeometryInstance):
                     continue
-                tr = g.Transform
+                tr = lk.tf.Multiply(g.Transform) if lk else g.Transform
                 for s in g.GetSymbolGeometry():
                     if not isinstance(s, Solid) or not s.Faces.Size:
                         continue
@@ -2595,8 +2639,10 @@ def read_panels(doc, view, min_height=3.0, max_thick=0.25, min_len=0.25):
                         pos = pts[0].X * ax[0] + pts[0].Y * ax[1]
                         sign = 1.0 if (nrm.X * ax[0] + nrm.Y * ax[1]) > 0 else -1.0
                         try:
-                            ref = Reference.ParseFromStableRepresentation(doc, u"{0}:0:INSTANCE:{1}".format(
-                                inst.UniqueId, f.Reference.ConvertToStableRepresentation(doc)))
+                            ref = Reference.ParseFromStableRepresentation(sdoc, u"{0}:0:INSTANCE:{1}".format(
+                                inst.UniqueId, f.Reference.ConvertToStableRepresentation(sdoc)))
+                            if lk:
+                                ref = lk.ref(ref)
                         except Exception:
                             continue
                         faces.append((ax, pos, sign, min(us), max(us), ref))

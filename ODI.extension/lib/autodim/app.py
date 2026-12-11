@@ -367,8 +367,8 @@ def hand_dims(doc, view, rs, hand, pwalls, wall_refs, grids, item_by_id, z, othe
         for k, i in h:
             if k != "item" or i in items:
                 continue
-            e = doc.GetElement(IO.to_id(i))
-            if isinstance(e, FamilyInstance):
+            e = IO.element(doc, i)                      # a linked fixture or door too
+            if isinstance(IO.real(e), FamilyInstance):
                 tr = e.GetTransform()
                 items[i] = PL.PickItem(i, (tr.Origin.X, tr.Origin.Y), (tr.BasisX.X, tr.BasisX.Y),
                                        (tr.BasisY.X, tr.BasisY.Y))

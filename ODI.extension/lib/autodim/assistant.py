@@ -1253,7 +1253,7 @@ class AssistantWindow(forms.WPFWindow):
             from Autodesk.Revit.DB import ElementId
             from autodim import revit_io as IO
             from autodim import cleanup as CU
-            lst = List[ElementId]([IO.to_id(i) for i in ids])
+            lst = List[ElementId]([IO.to_id(i) for i in ids if i < IO.LINK_BASE])
             zoomed, why = None, None
             view = uidoc.Document.GetElement(IO.to_id(vid)) if vid is not None else None
             if view is not None:
@@ -1274,7 +1274,20 @@ class AssistantWindow(forms.WPFWindow):
                     zoomed = "show"
                 except Exception as ex:
                     why = why or u"{0}".format(ex)
-            uidoc.Selection.SetElementIds(lst)
+            if any(i >= IO.LINK_BASE for i in ids):  # linked elements: selected by their link references
+                from Autodesk.Revit.DB import Reference
+                refs = List[Reference]()
+                for i in ids:
+                    e = IO.element(uidoc.Document, i)
+                    if e is None:
+                        continue
+                    refs.Add(e.ref(Reference(e.elem)) if IO.is_linked(e) else Reference(e))
+                try:
+                    uidoc.Selection.SetReferences(refs)
+                except Exception as ex:
+                    why = why or u"{0}".format(ex)
+            else:
+                uidoc.Selection.SetElementIds(lst)
             return len(ids), zoomed, why
 
         def done(out):

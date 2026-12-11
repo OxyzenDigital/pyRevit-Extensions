@@ -727,8 +727,14 @@ link the view shows are dimensioned like the host's own. A hidden or unloaded li
   and for "already dimensioned" (TYP. and n @ spacing notes included). Linked grids are datums, in plans and, as
   the vertical line where their plane cuts the view, in elevations and sections. A linked element of a shared
   category with no discipline is left out, not listed as unsure: its discipline is set in its own model.
-- **Not from links:** curtain walls (their mullions and grids), casework, tile floors, panels and hand-picked
-  strings. Linked grid ends are not moved to make room for strings; they belong to the link.
+- **Curtain walls, casework, tile floors, panels.** Read from links too. A linked curtain wall's mullion faces
+  and grid lines, a tile floor's edge faces and pattern lines (`tile_line_ref`: the top face's stable
+  representation + "/k" parsed in the link, then made a link reference) and a toilet partition's faces are the
+  link's own references, their positions moved into host coordinates.
+- **Picked by hand, selected, zoomed to.** Add string takes linked walls, grids and items. `revit_io.element`
+  finds a linked element again from its id alone (link k = id // 10^12 - 1), so a later run (Apply) needs nothing
+  read before. Clicking a linked item selects it by its link reference (`Selection.SetReferences`).
+- **Not from links:** linked grid ends are not moved to make room for strings; they belong to the link.
 
 Core face index, host and linked walls: Revit numbers only the layer boundaries its geometry keeps. A rainscreen
 wall's outer layers have none, so the index worked out from the layer list can miss. The worked-out index is
@@ -742,3 +748,8 @@ soffit beam wraps.
 Coverage, the same projects: Structural, 15 linked datums; the linked column not located before, located both
 ways after. Architectural, 133 linked partitions and exterior openings: none located before, 110 after the 88
 strings. A new elevation reads the linked grids as datums (9 of 11, 18 of 18).
+
+Curtain walls, tiles, casework, hand picks, the Architectural sample: 24 linked curtain walls (12 grid lines),
+5 linked tile floors with their pattern lines found, 2 strings picked by hand on linked grids and a wall placed;
+on its L4 (an enlarged plan at its height), 65 linked casework items read and 35 located by 132 callout strings,
+none failed. The sample has no toilet partitions: linked panels are not tested yet.
