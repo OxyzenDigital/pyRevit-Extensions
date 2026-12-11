@@ -6,6 +6,12 @@
     <!-- The look comes from odishared.ui.theme.apply(win): its styles and Kit* brushes are merged in after this file
          is read, so every style and colour here is a DynamicResource. No style block, no colours. -->
     <DockPanel Margin="8">
+        <!-- Two modes of the one window: the tabs only switch what the three columns below show. -->
+        <TabControl x:Name="tabs" DockPanel.Dock="Top" Height="26" Margin="0,0,0,8" Padding="0" BorderThickness="0,0,0,1"
+                    BorderBrush="{DynamicResource KitLine}" Background="Transparent">
+            <TabItem x:Name="tabCreate" Header="  Create  " ToolTip="Lay out a station and place it, or change one that is placed and update it."/>
+            <TabItem x:Name="tabCheck" Header="  Check  " ToolTip="The coffee stations placed in this model: each is checked as it was placed, and against what was moved or taken out since."/>
+        </TabControl>
         <Grid DockPanel.Dock="Top" Margin="0,0,0,8">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="*"/>
@@ -16,6 +22,10 @@
                 <TextBlock x:Name="txtChecks" Margin="0,2,0,0" TextWrapping="Wrap"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="10,0,0,0">
+                <Button x:Name="btnEdit" Content="Edit" Margin="0,0,6,0" Visibility="Collapsed" IsEnabled="False"
+                        ToolTip="Opens the station picked on the left in Create: change it there, then Update."/>
+                <Button x:Name="btnNew" Content="New station" Margin="0,0,6,0" Visibility="Collapsed"
+                        ToolTip="Leaves the placed station as it is in the model. The design stays here: Place puts it on another line as a new station."/>
                 <Button x:Name="btnPlane" Content="Reference plane" Margin="0,0,6,0"
                         ToolTip="Opens Revit's Reference Plane tool: draw the line of the wall behind the counter with every alignment and orthogonal snap, then Pick line... and pick that plane."/>
                 <Button x:Name="btnPick" Content="Pick line…" Margin="0,0,6,0"
@@ -39,11 +49,20 @@
             <Border BorderBrush="{DynamicResource KitLine}" BorderThickness="1" Background="{DynamicResource KitPanel}">
                 <DockPanel>
                     <Border DockPanel.Dock="Top" Style="{DynamicResource PalTitle}">
-                        <TextBlock Text="Properties" FontWeight="SemiBold"/>
+                        <TextBlock x:Name="txtLeft" Text="Properties" FontWeight="SemiBold"/>
                     </Border>
-                    <ScrollViewer VerticalScrollBarVisibility="Auto">
-                        <StackPanel x:Name="pnlForm"/>
-                    </ScrollViewer>
+                    <Grid>
+                        <ScrollViewer x:Name="svForm" VerticalScrollBarVisibility="Auto">
+                            <StackPanel x:Name="pnlForm"/>
+                        </ScrollViewer>
+                        <DockPanel x:Name="pnlPlaced" Visibility="Collapsed">
+                            <TextBlock DockPanel.Dock="Top" Style="{DynamicResource Hint}" Margin="8,6" TextWrapping="Wrap"
+                                       Text="The coffee stations placed in this model. Pick one: it is checked as it was placed, and against the model as it is now. Select any part of one in Revit to find it here."/>
+                            <Button x:Name="btnRead" DockPanel.Dock="Bottom" Content="Read again" Margin="8,6" HorizontalAlignment="Left"
+                                    ToolTip="Reads the model again. The window also does it whenever you come back to it."/>
+                            <ListBox x:Name="lbPlaced" Margin="8,0" BorderThickness="0" Background="Transparent"/>
+                        </DockPanel>
+                    </Grid>
                 </DockPanel>
             </Border>
             <Border Grid.Column="2" BorderBrush="{DynamicResource KitLine}" BorderThickness="1" Background="{DynamicResource KitPanel}">

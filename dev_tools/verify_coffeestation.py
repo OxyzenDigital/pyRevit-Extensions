@@ -491,6 +491,63 @@ check(rn.ok and rn.cfg.ret_gaps and not rn.cfg.gaps and abs(abs(stn.ret.of("lid_
 check(AR.auto(rn.cfg).ok and AR.auto(rn.cfg).cfg.ret_gaps is None, "Arrange for me puts back what was moved by the inch")
 
 # ---------------------------------------------------------------------------------------------------------------------
+# The record of a placed station: opened again, updated in place, checked against the model
+# ---------------------------------------------------------------------------------------------------------------------
+import json  # noqa: E402
+
+from coffeestation import record as REC  # noqa: E402
+
+
+class _O(object):
+    pipes, circuits, clearances, panel = True, False, True, 0
+
+
+def recorded(cfg, origin=(10.0, 5.0, 0.0)):
+    st = L.plan(cfg)
+    items = dict((R.tag(i), (100 + n, (float(n), 1.0, 0.0))) for n, i in
+                 enumerate([i for g in st.legs for i in g.items if i.eq.mount in (C.COUNTER, C.FLOORSINK)]))
+    rec = REC.pack(cfg, _O, origin, (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 311, st.L, "CS-TEST01", items)
+    return st, json.loads(json.dumps(rec))             # as it comes back out of the model
+
+
+cfg = AR.nudge(L.Config(ell="in", ell_len=120.0, order=["cup_tubes", "btc", "iced"],
+                        ret_order=["condiment", "lid_rack", "trash"], fs_anchor={"from": "start", "along": 40.0,
+                                                                                  "back": 14.0}), 0, 1).cfg
+st, rec = recorded(cfg)
+back = L.plan(REC.config(rec))
+check(REC.good(rec) and not REC.good({"v": 99}) and not REC.good(None), "a record is told from what is not one")
+check(L.legs_order(back.cfg) == L.legs_order(cfg) and back.L == st.L and back.cfg.gaps == cfg.gaps and
+      [round(i.x, 3) for g in back.legs for i in g.items] == [round(i.x, 3) for g in st.legs for i in g.items],
+      "a placed station opens again as it was designed: both runs, what was moved by the inch, the floor sink")
+now = dict((v[0], tuple(v[1:])) for v in rec["items"].values())
+check(all(c.ok for c in REC.compare(rec, back, now)) and len(REC.tags(rec)) == len(rec["items"]),
+      "checked against a model nothing was changed in: all there, all in place")
+a, b = back.machines[0], back.ret.fs if back.ret.fs is not None else back.machines[-1]
+ia, ib = REC.tags(rec)[R.tag(a)], REC.tags(rec)[R.tag(b)]
+now[ia] = (now[ia][0] + 0.25, now[ia][1], now[ia][2])
+now[ib] = None
+cs = REC.compare(rec, back, now)
+check([c.ok for c in cs] == [False, False] and R.items_of(back, cs[0]) == [b] and R.items_of(back, cs[1]) == [a] and
+      "3\"" in cs[1].text and all(c.severity == "warn" for c in cs),
+      "an item taken out and one moved 3 in by hand are named, each on its run")
+st, rec = recorded(L.Config())
+longer = AR.add(REC.config(rec), "capp").cfg
+o = REC.origin_for(rec, longer, L.plan(longer).L)
+check(L.plan(longer).L > st.L and abs((o[0] + L.plan(longer).L / 12.0) - (rec["origin"][0] + st.L / 12.0)) < 1e-9,
+      "a straight station that gets longer on Update keeps the customer's left end")
+st, rec = recorded(L.Config(ell="in", ell_at="end"))
+longer = AR.add(REC.config(rec), "capp").cfg
+check(REC.origin_for(rec, longer, L.plan(longer).L) == rec["origin"], "an L with the return at the end keeps its corner")
+st, rec = recorded(L.Config(ell="out", ell_at="start"))
+longer = AR.add(REC.config(rec), "capp").cfg
+o = REC.origin_for(rec, longer, L.plan(longer).L)
+check(abs((o[0] + L.plan(longer).L / 12.0) - (rec["origin"][0] + st.L / 12.0)) < 1e-9,
+      "an L with the return at the start keeps its corner too")
+old = dict(rec)
+old["cfg"] = dict(rec["cfg"], no_longer_known=1)
+check(REC.config(old).ell == "out", "a record with a setting this version does not know still opens")
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII
 # ---------------------------------------------------------------------------------------------------------------------
 pkg = os.path.join(LIB_DIR, "coffeestation")

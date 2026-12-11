@@ -50,6 +50,7 @@ from coffeestation import catalog as C
 from coffeestation import famspecs as F
 from coffeestation import layout as L
 from coffeestation import own as OWN
+from coffeestation import record as REC
 from coffeestation import rules as R
 from commkitchen import famspecs as KFS
 from odishared import clearance as CL
@@ -57,6 +58,7 @@ from odishared import famkit as FK
 from odishared import mepkit as MK
 from odishared import params as OP
 from odishared import units as OU
+from odishared import unitremove as UX
 
 IN = 1.0 / 12.0
 UNIT = u"CS-"
@@ -66,6 +68,7 @@ WATER_TYPE = u"ODI - CS Filtered Water"
 COMMENT = u"ODI Coffee Station: "
 OWN_PREFIX = u"own:"                  # fams key of a family mapped to a catalog kind
 CAB_PREFIX = u"cab:"                  # fams key of a prepared vendor cabinet: (Family, record)
+RECORD = "6f0f3b1e-52c4-4d0b-9a57-0c5e7d1c2a41"       # the schema of a placed station's record (record.py)
 
 
 def eid(v):
@@ -92,6 +95,18 @@ class Options(object):
         self.clearances = True
         for k, v in kw.items():
             setattr(self, k, v)
+
+
+class _Opts(object):
+    pass
+
+
+def opts_of(opts):
+    """Options as the window names them (record.OPTS)."""
+    o = _Opts()
+    o.pipes, o.circuits, o.clearances = opts.pipes, opts.circuits, opts.clearances
+    o.panel = eid_val(opts.panel_id) if isinstance(opts.panel_id, ElementId) else (opts.panel_id or 0)
+    return o
 
 
 class Frame(object):
@@ -625,8 +640,127 @@ def zone_list(st, fr, by_item):
 # ---------------------------------------------------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------------------------------------------------
-def build(doc, st, origin, U, V, level, opts, fams):
-    """Place the station. origin, U, V: odishared.placing's frame of the wall line, st.L long. Returns a result dict."""
+def where(e):
+    """(x, y, z) of an element, in feet: its placing point, or the middle of its box."""
+    p = getattr(getattr(e, "Location", None), "Point", None)
+    if p is None:
+        b = e.get_BoundingBox(None)
+        if b is None:
+            return None
+        p = (b.Min + b.Max) * 0.5
+    return (p.X, p.Y, p.Z)
+
+
+def _record_schema(make=False):
+    import System
+    from Autodesk.Revit.DB.ExtensibleStorage import AccessLevel, Schema, SchemaBuilder
+    sc = Schema.Lookup(System.Guid(RECORD))
+    if sc is not None or not make:
+        return sc
+    sb = SchemaBuilder(System.Guid(RECORD))
+    sb.SetSchemaName("ODICoffeeStation")
+    sb.SetReadAccessLevel(AccessLevel.Public)
+    sb.SetWriteAccessLevel(AccessLevel.Public)
+    sb.AddSimpleField("Data", System.String)
+    return sb.Finish()
+
+
+def _records(doc):
+    """[(DataStorage, record dict)] of every station recorded in the model."""
+    import System
+    from Autodesk.Revit.DB.ExtensibleStorage import DataStorage, ExtensibleStorageFilter
+    if _record_schema() is None:
+        return []
+    out = []
+    for e in FilteredElementCollector(doc).OfClass(DataStorage).WherePasses(ExtensibleStorageFilter(System.Guid(RECORD))):
+        d = OU.record(e, RECORD)
+        if REC.good(d):
+            out.append((e, d))
+    return out
+
+
+def store_record(doc, rec):
+    """Keep the record of a placed station in the model (in the caller's transaction); one per unit."""
+    import json
+    import System
+    from Autodesk.Revit.DB.ExtensibleStorage import DataStorage, Entity
+    for e, d in _records(doc):
+        if d.get("unit") == rec["unit"]:
+            doc.Delete(e.Id)
+    ds = DataStorage.Create(doc)
+    try:
+        ds.Name = u"ODI Coffee Station {0}".format(rec["unit"])
+    except Exception:
+        pass
+    ent = Entity(_record_schema(True))
+    ent.Set[System.String]("Data", json.dumps(rec))
+    ds.SetEntity(ent)
+    return ds
+
+
+def stations(doc):
+    """The coffee stations placed in the model that can be opened again: [{"uid", "name", "rec", "ids", "now"}].
+    ids: every element of the unit; now: {element id: (x, y, z) or None} of the items the record names. Reads only."""
+    recs = dict((d.get("unit"), d) for _e, d in _records(doc))
+    out = []
+    if not recs:
+        return out
+    for u in OU.read(doc):
+        d = recs.get(u.uid)
+        if d is None:
+            continue
+        now = {}
+        for v in REC.ids(d).values():
+            e = doc.GetElement(eid(v))
+            now[v] = where(e) if e is not None else None
+        out.append({"uid": u.uid, "name": u.name, "rec": d, "ids": [eid_val(i) for i in u.ids()], "now": now})
+    return out
+
+
+def station_of(doc, ids):
+    """The placed station any of these elements belongs to (as stations() gives it), or None."""
+    want = set(eid_val(i) for i in ids)
+    for s in stations(doc):
+        if want & set(s["ids"]):
+            return s
+    return None
+
+
+def update(doc, old, st, opts, fams):
+    """The placed station `old` (one of stations()) is taken out and st built in its place: on the same line and
+    level, with the same unit ID and name, as one undo step. Returns build()'s result dict."""
+    rec = old["rec"]
+    level = doc.GetElement(eid(rec["level"]))
+    if level is None:
+        raise ValueError(u"the level the station was placed on is no longer in the model")
+    o = REC.origin_for(rec, st.cfg, st.L)
+    tg = TransactionGroup(doc, "Update ODI Coffee Station")
+    tg.Start()
+    t = None
+    try:
+        t = Transaction(doc, "Coffee station: take out what was placed")
+        t.Start()
+        MK.quiet(t)
+        every = OU.read(doc)
+        mine = [u for u in every if u.uid == old["uid"]]
+        if mine:
+            UX.remove(doc, mine, clean=False, every=every)
+        t.Commit()
+        res = build(doc, st, XYZ(*o), XYZ(*rec["U"]), XYZ(*rec["V"]), level, opts, fams, uid=old["uid"],
+                    name=old["name"])
+        tg.Assimilate()
+    except Exception:
+        if t is not None and t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        if tg.HasStarted() and not tg.HasEnded():
+            tg.RollBack()
+        raise
+    return res
+
+
+def build(doc, st, origin, U, V, level, opts, fams, uid=None, name=None):
+    """Place the station. origin, U, V: odishared.placing's frame of the wall line, st.L long. uid, name: of the
+    placed station this one takes the place of (update). Returns a result dict."""
     cfg = st.cfg
     notes = []
     res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "pipes": None, "circuits": None, "zones": 0,
@@ -646,8 +780,9 @@ def build(doc, st, origin, U, V, level, opts, fams):
         OP.ensure_unit_params(doc, doc.Application)
     except Exception as ex:
         notes.append(u"ODI Item and Unit parameters not bound: {0}".format(ex))
-    uid = UNIT + uuid.uuid4().hex[:6].upper()
+    uid = uid or UNIT + uuid.uuid4().hex[:6].upper()
     res["unit"] = uid
+    placed = {}                            # {rules.tag: (element id, where it is)}: the record checks them later
     t = None
     tg = TransactionGroup(doc, "ODI Coffee Station")
     tg.Start()
@@ -669,6 +804,7 @@ def build(doc, st, origin, U, V, level, opts, fams):
             for i in g.items:                  # {rules.tag: [element ids]}: the window zooms to them
                 if id(i) in got:
                     res["ids"].setdefault(R.tag(i), []).append(got[id(i)].Id)
+                    placed[R.tag(i)] = got[id(i)]
         t.Commit()
 
         if opts.pipes and any(g.nets for g, _f in runs):
@@ -707,7 +843,7 @@ def build(doc, st, origin, U, V, level, opts, fams):
 
         t = Transaction(doc, "Coffee station unit")
         t.Start()
-        name = OU.default_name(uid)
+        name = name or OU.default_name(uid)
         zones = []
         if kit is not None:
             res["zones"] = CL.place_all(doc, kit, level, [z for g, f in runs for z in zone_list(g, f, by_item)],
@@ -721,6 +857,15 @@ def build(doc, st, origin, U, V, level, opts, fams):
                 bad += 1
         if bad:
             notes.append(u"{0} element(s) could not be marked as part of the station.".format(bad))
+        try:
+            doc.Regenerate()
+            items = dict((k, (eid_val(e.Id), where(e))) for k, e in placed.items() if e.IsValidObject and where(e))
+            res["record"] = REC.pack(cfg, opts_of(opts), (origin.X, origin.Y, origin.Z), (U.X, U.Y, U.Z),
+                                     (V.X, V.Y, V.Z), eid_val(level.Id), st.L, uid, items)
+            store_record(doc, res["record"])
+        except Exception as ex:
+            notes.append(u"The station's record was not kept ({0}): it cannot be opened again for Update or "
+                         u"Check.".format(str(ex).split(u"\n")[0][:90]))
         t.Commit()
         tg.Assimilate()
     except Exception:

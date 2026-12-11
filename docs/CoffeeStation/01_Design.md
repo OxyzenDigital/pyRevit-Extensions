@@ -113,6 +113,16 @@ many. Click an item in the elevation or the plan, then:
 
 Cabinets, the floor sink, pipes, outlets, circuits and checks follow every move.
 
+**By the inch.** Shift with an arrow (key or button) moves the item 1 in instead of changing places. It moves into
+counter nothing needs: the clear stretch by the condiments, or a gap an earlier move opened. What stands between
+the item and that space moves with it; nothing else does. With no room on that side (2 in between two items is the
+least, 3 in at an end) the move is refused and the status bar says what is in the way. Arrange for me puts
+everything back (`Config.gaps`, `Config.ret_gaps`, `layout.spare`, `arrange.nudge`).
+
+**Refused moves.** A move is not made when it would leave the return or the wall too short for what stands on it,
+or make a check fail that was met (`arrange.broken`). The status bar says why, and where one setting would let the
+move through a button offers it ("Make the return 2'-0\" longer"): it changes the setting and makes the move.
+
 ## 9. Manufacturer families (KCL and others)
 
 The generated families are the default. Any machine on the counter can be replaced by a family you downloaded:
@@ -210,7 +220,8 @@ The window follows `docs/UI_STANDARD.md` and is built on `lib/odishared/ui`:
   (captions, dimensions, the floor line) follows the theme.
 - **Settings**: `ui.form`, with the L rows (Turn, At, Return length) and the floor sink anchor.
 - **Checks**: `ui.severity` words and colours and the `ui.checks` list. A click on a line that names items selects
-  the first in the drawing, and selects and zooms to them in Revit when the station was placed from this window.
+  the first in the drawing, on the run the check is about, and selects and zooms to them in Revit when the station
+  is a placed one (`rules.items_of`, `rules.tag`).
 - **Markers**: `ui.review` markers at the items of every check to fix or to look at; a click selects the item.
   View bar layers: Pipes, Clearances, Check markers.
 - **Revit**: `ui.window` launch and Bridge (one job at a time, busy buttons, results in the status bar). Placing
@@ -218,5 +229,27 @@ The window follows `docs/UI_STANDARD.md` and is built on `lib/odishared/ui`:
   dialog left asks "Place it anyway?" when something is to fix.
 - **Reference plane** opens Revit's Reference Plane tool; **Pick line...** then takes that plane, a wall or a line.
 
-Not there yet: the Create and Check tabs, Update of a placed station, a Fit button (the drawing always fits), and
-picking a room (a coffee station stands on a line, so the button says Pick line...).
+No Fit button: the drawing always fits. No room to pick: a coffee station stands on a line, so the button says
+Pick line....
+
+## 14. Placed stations: Update and Check
+
+**The record.** Place keeps a record of the station in the model (`record.py`; a DataStorage element, schema
+`builder.RECORD`): the design (the whole `Config`), what was drawn, the wall line and level, and where each item
+was put. Stations placed before this was added have none, and cannot be opened again.
+
+**Update.** After Place the station stays open in the window, and the Primary button reads **Update**. A placed
+station is also opened by starting the tool with any part of it selected, or with **Edit** on the Check tab. Update
+takes the station's elements out and builds it again as it is in the window: on the same line and level, with the
+same unit ID and name, as one undo step (`builder.update`). When the length changes, the corner of an L stays where
+it is; a straight run keeps the customer's left end. What was changed by hand on the station's parts in Revit (a
+machine moved, a type swapped, a tag, a circuit put on another panel) is not kept; Numbers > Placed last lists what
+had been moved or taken out. **New station** leaves the placed one alone and keeps the design for another line.
+
+**Check.** The Check tab lists the coffee stations placed in the model. The one picked is shown as it was placed,
+with every rule run on it, and two checks more (group Model): everything placed is still there, and everything
+stands where it was placed (more than 1/2 in off counts as moved). Markers, and a click on a check, go to the items
+in the drawing and in Revit. The model is read when the tab opens, on **Read again**, and whenever the window comes
+forward again. Check only reads; Edit opens the station in Create.
+
+Check does not measure the room: the clear width in front is the one the design was given.

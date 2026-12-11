@@ -35,6 +35,7 @@ from coffeestation import catalog as C
 from coffeestation import layout as L
 from coffeestation import own as OWN
 from coffeestation import preview as PV
+from coffeestation import record as REC
 from coffeestation import rules as R
 from odishared.ui import checks as UC
 from odishared.ui import form as FM
@@ -77,6 +78,10 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         self._prepared()
         self.sel, self._undo, self._filling = None, [], False
         self._fix = None                   # (Config changes, the move to make again) behind the button of a refused move
+        self.mode = "create"               # or "check": the placed stations of the model, read only
+        self.unit = None                   # the placed station open in Create (builder.stations()): Place is Update
+        self.found, self.ck = [], None     # Check: the placed stations, and the one picked
+        self._kept, self._stay = None, False       # Create's design while Check shows another
         self.view = PV.Preview(self.cvPlan, self._picked, self)
         self._build_form()
         self.btnLeft.Click += lambda s, e: self._move(-1)
@@ -93,11 +98,174 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         self.btnPick.Click += self._pick
         self.btnPlane.Click += self._plane
         self.btnPlace.Click += self._place
+        self.btnEdit.Click += self._edit
+        self.btnNew.Click += self._new
+        self.btnRead.Click += lambda s, e: self._read(True)
+        self.lbPlaced.SelectionChanged += self._placed_picked
+        self.tabs.SelectionChanged += self._tab_changed
+        self.Activated += lambda s, e: self._read(False)
         for c in (self.chkPipes, self.chkZones, self.chkMarks):
             c.Click += lambda s, e: self._draw()
         self.Closed += self._on_closed
         self.form.load()
         self.recompute()
+        self._open_selected()
+
+    # -- placed stations: Update and Check ----------------------------------------------------------------------------
+    def _open_selected(self):
+        """Opened with a part of a placed station selected: straight to it."""
+        try:
+            ids = list(HOST_APP.uidoc.Selection.GetElementIds())
+            s = B.station_of(HOST_APP.doc, ids) if ids else None
+        except Exception:
+            s = None
+        if s is not None:
+            self._open(s)
+
+    def _open(self, s):
+        """A placed station in Create: its design as recorded; the Primary button updates it."""
+        self.unit = s
+        self.cfg = REC.config(s["rec"])
+        for k, v in (s["rec"].get("opts") or {}).items():
+            if hasattr(self.opts, k) and v is not None:
+                setattr(self.opts, k, v)
+        self.placed = dict((t, [B.eid(i)]) for t, i in REC.tags(s["rec"]).items())
+        self.base, self.sel = None, None
+        del self._undo[:]
+        self._buttons()
+        self.form.load()
+        self._fill_equip()
+        self.recompute()
+        self.say(u"{0} is open as it was placed. Change it, then Update: it is built again on the same line, with "
+                 u"the same name, as one undo step. What was changed by hand on its parts in Revit is not "
+                 u"kept.".format(s["name"]))
+
+    def _buttons(self):
+        check, placed = self.mode == "check", self.unit is not None
+        show = lambda b, on: setattr(b, "Visibility", Visibility.Visible if on else Visibility.Collapsed)
+        show(self.btnEdit, check)
+        show(self.btnNew, placed and not check)
+        show(self.btnPlace, not check)
+        show(self.btnPick, not check and not placed)
+        show(self.btnPlane, not check and not placed)
+        show(self.svForm, not check)
+        show(self.pnlPlaced, check)
+        self.txtLeft.Text = u"Placed in the model" if check else u"Properties"
+        self.btnPlace.Content = u"Update" if placed else u"Place\u2026"
+        self.btnPlace.ToolTip = (u"Builds the placed station again as it is here: on the same line, with the same name. "
+                                 u"One undo step. What was changed by hand on its parts in Revit is not kept."
+                                 if placed else u"Places the station in the model: wall finish, cabinets, top, "
+                                 u"machines, floor sink, pipes, outlets, circuits and lights. One undo step.")
+        self.btnEdit.IsEnabled = check and self.ck is not None
+        self.btnAuto.IsEnabled = not check
+
+    def _new(self, s, e):
+        self.unit, self.base = None, None
+        self._buttons()
+        if self.st is not None:
+            self._render()
+        self.say(u"A new station with the same design: Place asks for its line. The placed one stays as it is.")
+
+    def _tab_changed(self, s, e):
+        if e.OriginalSource is not self.tabs:
+            return
+        to = "check" if self.tabs.SelectedItem is self.tabCheck else "create"
+        if to == self.mode:
+            return
+        self.mode = to
+        self._offer(None)
+        if to == "check":
+            self._kept = (self.cfg, self.placed, list(self._undo))
+            self.sel, self.ck = None, None
+            self._buttons()
+            self._show_placed()
+            self._read(True)
+        else:
+            if self._kept is not None and not self._stay:
+                self.cfg, self.placed, self._undo = self._kept
+            self._kept, self._stay, self.ck, self.sel = None, False, None, None
+            self._buttons()
+            self.form.load()
+            self._fill_equip()
+            self.recompute()
+
+    def _read(self, say):
+        """Check reads the model: when its tab opens, on Read again, and whenever the window comes forward."""
+        if self.mode != "check" or self.busy or self._closing:
+            return
+        self.run_in_revit(lambda: B.stations(HOST_APP.doc), self._read_done,
+                          u"Reading the model..." if say else None)
+
+    def _read_done(self, res, err):
+        if err:
+            self.say(u"The model could not be read: {0}".format(err), S.FAIL)
+            return
+        if self.mode != "check":
+            return
+        res = res or []
+        same = json.dumps([(s["uid"], s["name"], s["rec"], sorted(s["now"].items())) for s in res], sort_keys=True) == \
+            json.dumps([(s["uid"], s["name"], s["rec"], sorted(s["now"].items())) for s in self.found], sort_keys=True)
+        if same and self.found:
+            return
+        keep = self.ck["uid"] if self.ck else None
+        self.found = res
+        self._filling = True
+        try:
+            self.lbPlaced.Items.Clear()
+            for s in res:
+                it = ListBoxItem()
+                it.Content = u"{0}   {1}".format(s["name"], C.fmt_ft_in(float(s["rec"].get("L") or 0.0)))
+                it.Tag = s["uid"]
+                self.lbPlaced.Items.Add(it)
+        finally:
+            self._filling = False
+        if not res:
+            self.ck = None
+            self._show_placed()
+            self.say(u"No coffee station placed with this tool is in the model. Stations placed before Update and "
+                     u"Check were added have no record: place them again to check them.")
+            return
+        k = ([n for n, s in enumerate(res) if s["uid"] == keep] or [0])[0]
+        self._filling = True
+        try:
+            self.lbPlaced.SelectedIndex = k
+        finally:
+            self._filling = False
+        self._placed_picked(None, None)
+
+    def _placed_picked(self, s, e):
+        if self._filling or self.mode != "check":
+            return
+        k = self.lbPlaced.SelectedIndex
+        self.ck = self.found[k] if 0 <= k < len(self.found) else None
+        self.sel = None
+        self._show_placed()
+
+    def _show_placed(self):
+        """Check: the station picked, as it was placed."""
+        self._buttons()
+        if self.ck is None:
+            self.st, self.checks = None, []
+            self.txtHeadline.Text = u"No placed coffee station is picked"
+            self.txtChecks.Text = u""
+            self.pnlChecks.Children.Clear()
+            self.lbItems.Items.Clear()
+            self.lbCircuits.Items.Clear()
+            self.txtCalcs.Text = u""
+            self.view.show(None)
+            return
+        self.cfg = REC.config(self.ck["rec"])
+        self.placed = dict((t, [B.eid(i)]) for t, i in REC.tags(self.ck["rec"]).items())
+        self.statusLabel.Text = u""
+        self.recompute()
+
+    def _edit(self, s, e):
+        if self.ck is None:
+            return
+        st = self.ck
+        self._stay = True
+        self.tabs.SelectedItem = self.tabCreate            # back to Create, keeping what Check shows
+        self._open(st)
 
     # -- settings -----------------------------------------------------------------------------------------------------
     def _load(self):
@@ -135,7 +303,8 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
     def _save(self):
         try:
             with open(SETTINGS, "w") as f:
-                json.dump({"cfg": dict((k, v) for k, v in self.cfg.__dict__.items() if k not in KEEP),
+                cfg = self._kept[0] if self._kept else self.cfg         # Create's design, not the one Check shows
+                json.dump({"cfg": dict((k, v) for k, v in cfg.__dict__.items() if k not in KEEP),
                            "opts": self.opts.__dict__}, f, indent=1)
         except Exception:
             pass
@@ -279,6 +448,9 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         """Takes the result of an arrange function: the new order, the selection, what to say. again: makes the same
         move once more, for the button that lifts what refused it."""
         self._offer(None)
+        if self.mode == "check":
+            self.say(u"Check only reads. Edit opens this station in Create, where it can be changed and updated.")
+            return
         if r.text:
             self.say(r.text, None if r.ok else S.WARN)
         if not r.ok:
@@ -324,16 +496,17 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         if it is None:
             self.sel = None
         on = it is not None
+        edit = self.mode != "check"
         for b in (self.btnLeft, self.btnRight, self.btnRemove, self.cbKind):
-            b.IsEnabled = on
-        self.btnUndo.IsEnabled = bool(self._undo)
+            b.IsEnabled = on and edit
+        self.btnUndo.IsEnabled = bool(self._undo) and edit
         self.txtSel.Text = it.name if on else u"Click an item to move it"
         self._filling = True
         try:
             FM.fill(self.cbKind, [(k, C.EQUIP[k].label) for k in C.GROUP_OF[it.key]] if on else [], it.key if on else None)
         finally:
             self._filling = False
-        can = on and it.eq.mount == C.COUNTER
+        can = on and edit and it.eq.mount == C.COUNTER
         o = OWN.of(self.cfg, it.key) if can else None
         self.btnKcl.IsEnabled = self.btnOwn.IsEnabled = can
         self.btnTurn.IsEnabled = o is not None
@@ -422,6 +595,8 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
     def _key(self, s, e):
         if self.sel is None or isinstance(Keyboard.FocusedElement, (TextBox, ComboBox, ComboBoxItem)):
             return
+        if self.mode == "check" and e.Key != Key.Escape:
+            return
         if e.Key in (Key.Left, Key.Right):
             self._move(-1 if e.Key == Key.Left else 1)
             e.Handled = True
@@ -441,6 +616,8 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         try:
             self.st = L.plan(self.cfg)
             self.checks = R.check(self.st)
+            if self.mode == "check" and self.ck is not None:        # and against the model as it is now
+                self.checks = REC.compare(self.ck["rec"], self.st, self.ck["now"]) + self.checks
         except Exception:
             self.st, self.checks = None, []
             self.txtHeadline.Text = u"This cannot be laid out"
@@ -486,9 +663,11 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
 
     def _render(self):
         st, cs = self.st, self.checks
-        self.txtHeadline.Text = u"Coffee station {0} long{3}, {1} deep, {2} machines".format(
+        open_ = self.ck if self.mode == "check" else self.unit
+        self.txtHeadline.Text = u"{4} {0} long{3}, {1} deep, {2} machines".format(
             C.fmt_ft_in(st.L), C.fmt_ft_in(st.cfg.counter_d), sum(len(g.machines) for g in st.legs),
-            u" with a {0} return".format(C.fmt_ft_in(R.return_length(st))) if st.ret is not None else u"")
+            u" with a {0} return".format(C.fmt_ft_in(R.return_length(st))) if st.ret is not None else u"",
+            (open_["name"] + u" (placed):") if open_ else u"Coffee station")
         self.form.say("corner", u"Straight: no return" if st.ret is None else
                       u"{0} at the {1}: {2} of counter on the return".format(
                           C.ELL_NAMES[st.cfg.ell].capitalize(), st.cfg.ell_at,
@@ -515,6 +694,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             u"\n\nYour families in place of the generated ones\n  " + u"\n  ".join(prep) if prep else u"") + (
             u"\n\nPlaced last\n" + u"\n\n".join(self.last) if self.last else u"")
         self.btnPlace.IsEnabled = not self.busy
+        self.btnEdit.IsEnabled = self.mode == "check" and self.ck is not None and not self.busy
         said = self.statusLabel.Text
         self._show_sel()
         if said:                                          # what was just said stays; a click describes the item
@@ -525,6 +705,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
     def _finished(self, res, err):
         """A job in Revit ended: what it returned is said in the status bar; nothing is said in a dialog."""
         self.btnPlace.IsEnabled = self.st is not None
+        self._buttons()
         if err:
             self.say(u"It failed, and nothing was changed: {0}".format(err), S.FAIL)
         elif res:
@@ -585,6 +766,8 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         level = getattr(uidoc.ActiveView, "GenLevel", None)
         if level is None:
             return u"Not placed: open a floor plan."
+        if self.unit is not None:
+            return self._update_in_revit(doc)
         if self.base is None:
             r = self._pick_in_revit()
             if self.base is None:
@@ -607,12 +790,47 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
                       B.Options(pipes=o.pipes, circuits=o.circuits, clearances=o.clearances, panel_id=o.panel or None),
                       fams)
         msg = summary(st, res, failed)
+        self._placed_now(doc, res, msg)
+        return msg[0] + u" It stays open here: change it and Update, or New station for another. Select Unit and " \
+            u"Remove Unit know it by that name. The Numbers tab has what was made" + (
+                u", and what was not." if failed or res["missing"] or res["notes"] else u".")
+
+    def _placed_now(self, doc, res, msg):
+        """After Place or Update: the station is the one open, with its record as the model has it now."""
         self.placed, self.last = res.get("ids", {}), msg
+        got = [s for s in B.stations(doc) if s["uid"] == res["unit"]]
+        self.unit = got[0] if got else None
 
         def go():
+            self._buttons()
             self._render()
         self.dispatch(go)
-        return msg[0] + u" Select Unit and Remove Unit know it by that name. The Numbers tab has what was made" + (
+
+    def _update_in_revit(self, doc):
+        old = [s for s in B.stations(doc) if s["uid"] == self.unit["uid"]]
+        if not old:
+            return (u"Not updated: {0} is no longer in the model. New station places this design as a new "
+                    u"one.").format(self.unit["name"])
+        old = old[0]
+        st, checks = self.st, self.checks
+        self._save()
+        bad = [c for c in checks if S.of(c) == S.FAIL]
+        if bad and not forms.alert(u"{0} to fix:\n\n{1}\n\nUpdate it anyway?".format(
+                len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
+            return u"Not updated."
+        hand = [c for c in REC.compare(old["rec"], L.plan(REC.config(old["rec"])), old["now"]) if not c.ok]
+        with forms.ProgressBar(title=u"Coffee station families ({value} of {max_value})") as pb:
+            fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, st,
+                                             lambda i, n, name: pb.update_progress(i + 1, n))
+        o = self.opts
+        res = B.update(doc, old, st, B.Options(pipes=o.pipes, circuits=o.circuits, clearances=o.clearances,
+                                               panel_id=o.panel or None), fams)
+        msg = summary(st, res, failed, u"updated")
+        if hand:
+            msg.insert(1, u"Changed by hand before, and built again as designed:\n  " + u"\n  ".join(
+                c.text for c in hand))
+        self._placed_now(doc, res, msg)
+        return msg[0] + u" One undo step takes it back. The Numbers tab has what was made" + (
             u", and what was not." if failed or res["missing"] or res["notes"] else u".")
 
     def _on_closed(self, s, e):
@@ -664,10 +882,10 @@ def host_height(w):
         return None
 
 
-def summary(st, res, failed):
-    msg = [u"Coffee station {0}{3} placed: {1} items, unit {2}.".format(
+def summary(st, res, failed, done=u"placed"):
+    msg = [u"Coffee station {0}{3} {4}: {1} items, unit {2}.".format(
         C.fmt_ft_in(st.L), res["placed"], res["unit"], u" with a {0} return".format(
-            C.fmt_ft_in(R.return_length(st))) if st.ret is not None else u"")]
+            C.fmt_ft_in(R.return_length(st))) if st.ret is not None else u"", done)]
     p = res.get("pipes")
     if p:
         msg.append(u"Pipes: {0} pieces, {1} fittings, {2} joined to machines{3}.".format(
