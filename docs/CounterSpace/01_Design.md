@@ -137,6 +137,16 @@ novelty shelving in what is left.
 Cigarettes and smokeless tobacco are behind the counter because they are sold face to face: a customer may not
 serve himself (Code: 21 CFR 1140.16(c)).
 
+### The wall above the cabinets
+
+Against a wall the back bar is a row of base cabinets with a countertop, and shelving on the wall above it:
+
+- **Tobacco sections** are 4 ft fixtures with pusher shelves and a header.
+- **The rest of the wall** is, by choice: **12 in open shelves on slatwall** (proposed: the shelves lift out and move
+  in 3 in steps, so the wall is re-merchandised without tools), or shelving units with closed sides.
+- **Shelf lights**: an LED valance over each section, about 4 W a foot, hard-wired, all on one lighting circuit.
+  Unticked, a check says the back bar has no light of its own.
+
 ## 5. Room to move
 
 **Cashiers' aisle** (Practice; ADA 403.5.1 is the 36 in):

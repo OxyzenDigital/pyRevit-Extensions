@@ -196,11 +196,23 @@ check(under(mix, "landing") == set(["showcase"]) and under(mix, "lottery") == se
       "below the top is chosen per kind of bay; a register keeps its cabinet")
 safe = [b for b in sp.bases if b.kind == "back_safe"]
 check(len(safe) == 1 and safe[0].x0 <= sp.segs_of("pos")[0].x <= safe[0].x1, "default: the drop safe is behind the first register")
-check(all(p.z1 <= cfg.back_h + EPS and p.z0 >= cfg.back_base_h for p in sp.of("tobacco", "novelty")),
+sl = sp.of("slat")
+check(sl and not sp.of("novelty") and all(abs(p.d - 12.75) < EPS for p in sl), "default: 12 in open shelves on slatwall beside the tobacco")
+units_ = L.plan(L.Config(back_shelf="case"))
+check(units_.of("novelty") and not units_.of("slat"), "shelving units instead of slatwall, when chosen")
+lt = sp.lights
+check(len(lt) == len(sp.of("tobacco", "slat")) and all(abs(p.z0 - cfg.back_h) < EPS for p in lt), "default: a light valance over each section of shelving")
+lc = [c for c in R.circuits(sp) if c.kind == "light"]
+check(len(lc) == 1 and len(lc[0].members) == len(lt) and abs(lc[0].va - sum(p.w for p in lt) / 12.0 * C.LIGHT_W_FT) < 0.01 and lc[0].breaker == 20,
+      "shelf lights: one lighting circuit for all of them, 4 W a foot")
+dark = L.plan(L.Config(shelf_light=False))
+check(not dark.lights and not [c for c in R.circuits(dark) if c.kind == "light"] and any("shelf lighting" in c.text for c in warns(dark)),
+      "no shelf lights: no lighting circuit, and a check to look at")
+check(all(p.z1 <= cfg.back_h + EPS and p.z0 >= cfg.back_base_h for p in sp.of("tobacco", "novelty", "slat")),
       "default: the shelving stands on the back bar, up to the height asked")
 check(R.tobacco_facings(sp) == 3 * 20 * 6, "default: 3 sections, 20 facings wide, 6 shelves under the header")
 check(R.queue_people(sp) == 2, "default: 72 in in front holds 2 in line with a 36 in way past")
-check(len(R.circuits(sp)) == 3 and len(sp.of("recept")) == 3, "default: a circuit for each register and the lottery terminal")
+check(len([c for c in R.circuits(sp) if c.kind == "plug"]) == 3 and len(sp.of("recept")) == 3, "default: a circuit for each register and the lottery terminal")
 check(R.report(sp) and R.schedule(sp), "default: report and schedule are produced")
 zs = [z for z in sp.zones if z.kind == "ada"]
 check(len(zs) == 1 and abs((zs[0].x1 - zs[0].x0) - 48.0) < EPS and abs((zs[0].y1 - zs[0].y0) - 30.0) < EPS and
@@ -230,7 +242,7 @@ check(len(case.of("food_case")) == 1 and case.of("food_case")[0].x < case.of("po
 
 dtb = L.plan(L.Config(auto=False, drive="back"))
 bay = dtb.bays_of("dt")[0]
-check(bay.x0 == 0.0 and not [p for p in dtb.of("tobacco", "novelty") if p.x0 < bay.x1 - EPS and bay.x0 < p.x1 - EPS],
+check(bay.x0 == 0.0 and not [p for p in dtb.of("tobacco", "novelty", "slat") if p.x0 < bay.x1 - EPS and bay.x0 < p.x1 - EPS],
       "drive-through behind: its bay is at the closed end, no shelving over it")
 w = dtb.of("dt_window")[0]
 check(bay.x0 <= w.x0 and w.x1 <= bay.x1 and w.y1 <= 0.0 and w.z0 == dtb.cfg.dt_sill, "drive-through behind: the window is in the wall, in its bay")
@@ -240,8 +252,8 @@ check(w.face == "+x" and w.x1 <= 0.0 and dte.cfg.ya < w.y < dte.cfg.yc and not d
       "drive-through at the end: the window is in the end wall, at the aisle; no end panel")
 check(len(dte.of("dt_pos")) == 1 and len(R.circuits(dte)) == len(R.circuits(a)) + 1, "drive-through: its own register and circuit")
 cs_ = R.circuits(L.plan(L.sized(L.Config(store_sf=3400.0, food="service", drive="back"))))
-check(all(c.volts == 120 and c.poles == 1 and c.breaker == 20 and len(c.members) == 1 and c.members[0].key == "recept" and c.members[0].of is c.item for c in cs_), "circuits: each 120 V 1-pole on a 20 A breaker, from the receptacle of what it feeds")
-check(sorted(s for c in cs_ for s in c.slots) == list(range(1, len(cs_) + 1)) and len(cs_) == 6, "circuits: numbered as they fill a panel, one space each")
+check(all(c.volts == 120 and c.poles == 1 and c.breaker == 20 and len(c.members) == 1 and c.members[0].key == "recept" and c.members[0].of is c.item for c in cs_ if c.kind == "plug"), "circuits: each 120 V 1-pole on a 20 A breaker, from the receptacle of what it feeds")
+check(sorted(s for c in cs_ for s in c.slots) == list(range(1, len(cs_) + 1)) and len([c for c in cs_ if c.kind == "plug"]) == 6, "circuits: numbered as they fill a panel, one space each")
 check(all(c.amps * 1.25 <= 20.0 for c in cs_), "circuits: no load over 80 % of its breaker")
 dtl = L.plan(L.Config(auto=False, drive="end", gate_end="left"))
 check(dtl.of("dt_window")[0].face == "-x" and dtl.of("dt_window")[0].x0 >= dtl.L - EPS, "drive-through at the end, mirrored: at the right end")

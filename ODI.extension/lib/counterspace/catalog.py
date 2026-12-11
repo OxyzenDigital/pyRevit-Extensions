@@ -115,6 +115,8 @@ LEDGE_H, LEDGE_D = 42.0, 6.0          # Practice: the raised ledge on the custom
 BIN_TIER_D, BIN_TIER_H = 3.5, 5.0
 TOBACCO_W = 48.0             # Mfr: back bar tobacco fixtures come 2, 3 and 4 ft wide, 14" to 18" deep
 PACK_W, SHELF_PITCH = 2.25, 6.0       # a pack facing; shelf to shelf
+SLAT_SHELF_D, SLAT_PITCH = 12.0, 12.0       # Practice: 12 in open shelves on slatwall, a foot apart
+LIGHT_W_FT = 4.0             # Mfr: LED shelf lighting draws about 4 W a foot
 DT_BAY_W = 60.0              # the back bar given up to a drive-through window in the wall behind
 DT_WINDOW = (48.0, 42.0)     # Mfr: pass-through units are 36" to 54" wide
 DT_SHELF_D = 18.0
@@ -213,6 +215,9 @@ _I = [
          ref=u"Dedicated 120 V 20 A circuit; holds 135 F or above (FDA 3-501.16); served by the staff from behind"),
     Item("dt_pos", u"Drive-through register", "ODI - CT POS Register Compact", 16.0, 14.0, 16.0, kw=0.3, rgb=DARK,
          short=u"Drive-through register", ref=u"Dedicated 120 V 20 A circuit; two data drops"),
+    Item("shelf_light", u"Shelf light, LED strip in a valance", "ODI - CT Shelf Light", 48.0, 2.0, 1.5, rgb=GOLD,
+         cat="light", short=u"Shelf light",
+         ref=u"Hard-wired LED, about 4 W a foot; all of them on one lighting circuit, switched at the gate"),
     Item("recept", u"Receptacle, duplex 20 A", "ODI - CT Receptacle", 3.0, 0.5, 4.5, rgb=GOLD, cat="elec",
          short=u"Outlet", ref=u"One register or machine per circuit (NEC 210.23)"),
 ]
@@ -231,6 +236,7 @@ BACKINGS = (("wall", u"A wall that is there"), ("new", u"A new full-height wall"
 TOPS = (("solid", u"Solid surface, 1-1/2\" built-up edge"), ("quartz", u"Quartz, 3 cm"),
         ("steel", u"Stainless steel, 16 ga"), ("laminate", u"Plastic laminate"))
 TOP_NAMES = dict(TOPS)
+BACK_SHELVES = (("slat", u"12 in open shelves on slatwall"), ("case", u"Shelving units with closed sides"))
 BASES = (("showcase", u"Protected display: glass front, opened from the staff side"),
          ("open", u"Open shelves: the customers help themselves"),
          ("cabinet", u"Closed cabinet, a panel to the customers"))
@@ -240,7 +246,7 @@ DEPTH_CHOICES = tuple((d, u"{0:g} in{1}".format(d, {24.0: u": the smallest a reg
 
 SEG_NAMES = {"pos": u"Register", "landing": u"Set-down counter", "lottery": u"Lottery", "display": u"Impulse displays",
              "food": u"Hot food case", "pickup": u"Food pickup", "gate": u"Staff gate"}
-BAY_NAMES = {"tobacco": u"Tobacco shelving", "novelty": u"Novelty shelving", "sink": u"Hand sink",
+BAY_NAMES = {"tobacco": u"Tobacco shelving", "novelty": u"Novelty shelving", "slat": u"Slatwall shelving", "sink": u"Hand sink",
              "dt": u"Drive-through window", "filler": u"Filler"}
 BASE_NAMES = {"showcase": u"Glass showcase base", "open": u"Open shelf base", "cabinet": u"Counter cabinet",
               "filler": u"Filler panel",

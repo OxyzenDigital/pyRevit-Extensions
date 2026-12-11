@@ -254,7 +254,7 @@ def build_circuits(doc, sp, by_part, panel_id, notes):
         for e in els:
             _set(e, KFS.P_POLES, int(c.poles))
             _set(e, KFS.P_VOLT, c.volts, UnitTypeId.Volts)
-            _set(e, KFS.P_VA, c.va / len(els), UnitTypeId.VoltAmperes)
+            _set(e, KFS.P_VA, c.va / len(els), UnitTypeId.VoltAmperes)     # lights: shared evenly
             _set(e, KFS.P_BREAKER, u"{0} A {1}P".format(max(c.breaker, 20), c.poles))
         if els:
             todo.append((c, els))
@@ -348,7 +348,7 @@ def build(doc, sp, origin, U, V, level, opts, fams):
         made += _place_all(doc, sp, fr, fams, res, by_part)
         t.Commit()
 
-        if getattr(opts, "circuits", False) and sp.of("recept"):
+        if getattr(opts, "circuits", False) and (sp.of("recept") or sp.lights):
             t = Transaction(doc, "Counter space circuits")
             t.Start()
             try:

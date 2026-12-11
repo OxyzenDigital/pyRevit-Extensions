@@ -148,7 +148,8 @@ SIZED = {"tobacco": u"ODI - CT Tobacco Shelving", "novelty": u"ODI - CT Novelty 
          "lotto_bins": u"ODI - CT Ticket Dispensers", "gate": u"ODI - CT Staff Gate",
          "end_panel": u"ODI - CT End Panel", "dt_shelf": u"ODI - CT Pass Shelf",
          "dt_window": u"ODI - CT Drive-Through Window", "ledge": u"ODI - CT Transaction Ledge",
-         "impulse": u"ODI - CT Counter Merchandiser"}
+         "impulse": u"ODI - CT Counter Merchandiser", "slat": u"ODI - CT Slatwall Shelving",
+         "shelf_light": u"ODI - CT Shelf Light"}
 
 
 def part_name(p):
@@ -192,6 +193,24 @@ def part_spec(p):
             q.append(("box", -x + 0.5, x - 0.5, y0 + 0.25, y0 + 0.75, t * C.BIN_TIER_H + 0.5, (t + 1) * C.BIN_TIER_H - 0.5,
                       "ct_ticket", None))
         return _spec(part_name(p), "specialty", q, it.ref, it.label)
+    if k == "slat":
+        q = [("box", -x, x, -0.75, 0.0, 0.0, h, "ct_lam", None)]
+        z = 1.0
+        while z <= h - 1.0:                            # the slats' grooves, as thin shadow lines
+            q.append(("box", -x, x, -0.85, -0.75, z, z + 0.25, "ct_black", None))
+            z += 3.0
+        z = 0.0
+        while z + C.SLAT_PITCH <= h + 0.01:
+            q.append(("box", -x + 0.5, x - 0.5, -d, -0.85, z, z + 0.75, "ct_lam", None))
+            q.append(("box", -x + 1.5, x - 1.5, -d + 1.0, -1.5, z + 0.75, z + C.SLAT_PITCH - 3.0, "ct_goods", None))
+            z += C.SLAT_PITCH
+        return _spec(part_name(p), "casework", q, u"12 in shelves on slatwall: they lift out and move in 3 in steps; "
+                     u"goods behind the counter, out of the customers' reach", u"Slatwall with open shelving")
+    if k == "shelf_light":
+        q = [("box", -x, x, -d, 0.0, 0.0, h, "steel", None),
+             ("box", -x + 0.5, x - 0.5, -d + 0.25, -0.25, -0.1, 0.0, "white", None)]
+        return _spec(part_name(p), it.cat, q, it.ref, it.label, [(POWER, None, 0, (0, 0, 1))],
+                     kw=round(w / 12.0 * C.LIGHT_W_FT / 1000.0, 4))
     if k == "ledge":
         q = [("box", -x, x, -d, -d + 0.75, 0.0, h - 1.5, "ct_front", None),
              ("box", -x, x, -d, 0.0, h - 1.5, h, "ct_solid", None)]

@@ -43,8 +43,19 @@ def circuits(sp):
         c.item = p
         c.breaker = max(c.breaker, 20)     # a 5-20R is on a 20 A breaker
         out.append(c)
+    lights = sp.lights
+    if lights:
+        c = E.Circuit(u"Back bar shelf lights ({0})".format(len(lights)), int(VOLTS), 1,
+                      sum(light_va(p) for p in lights), "light", lights, u"hard-wired LED, switched at the gate")
+        c.item = None
+        c.breaker = max(c.breaker, 20)
+        out.append(c)
     E.number(out)
     return out
+
+
+def light_va(p):
+    return p.w / 12.0 * C.LIGHT_W_FT
 
 
 def calcs(sp):
@@ -53,7 +64,8 @@ def calcs(sp):
     return {"length": sp.L, "counter": sp.counter_len, "depth": cfg.yf, "staff_sf": sp.staff_sf,
             "footprint_sf": sp.footprint_sf, "registers": len(sp.of("pos")), "queue_people": queue_people(sp),
             "facings": tobacco_facings(sp), "tobacco": len(sp.bays_of("tobacco")),
-            "novelty_len": sum(b.w for b in sp.bays_of("novelty")),
+            "novelty_len": sum(b.w for b in sp.bays_of("novelty", "slat")),
+            "slat": bool(sp.bays_of("slat")), "lights": len(sp.lights),
             "bins": C.bin_columns(cfg.lottery_bins) * C.BIN_TIERS if cfg.lottery_bins > 0 else 0,
             "showcase_len": sum(b.w for b in sp.bases if b.kind == "showcase"),
             "open_len": sum(b.w for b in sp.bases if b.kind == "open"),
@@ -79,11 +91,13 @@ def report(sp):
     if c["tobacco"]:
         out.append(u"Tobacco  {0} sections of 4 ft, about {1} pack facings".format(c["tobacco"], c["facings"]))
     if c["novelty_len"]:
-        out.append(u"Novelties  {0} of shelving".format(C.fmt_ft_in(c["novelty_len"])))
+        out.append(u"Novelties  {0} of {1}".format(C.fmt_ft_in(c["novelty_len"]), u"12\" open shelves on slatwall"
+                                                   if c["slat"] else u"shelving units"))
     if c["bins"]:
         out.append(u"Lottery  a terminal and {0} scratch ticket dispensers".format(c["bins"]))
-    out.append(u"Power  {0} dedicated 120 V 20 A circuits, {1:.1f} kVA connected; two data drops at each register".format(
-        c["circuits"], c["va"] / 1000.0))
+    out.append(u"Power  {0} 120 V 20 A circuits, {1:.1f} kVA connected{2}; two data drops at each register".format(
+        c["circuits"], c["va"] / 1000.0, u", one of them the {0} shelf lights".format(c["lights"]) if c["lights"]
+        else u""))
     return u"\n".join(out)
 
 
@@ -245,7 +259,7 @@ def r_staff(sp):
     top = cfg.back_h
     out.append(Check(top <= C.SHELF_REACH + 12.0 + 0.01, u"Practice", u"Back bar shelving to {0}: {1}".format(
         C.fmt_ft_in(top), u"the stock above 72\" is reached from a step stool; keep the fast sellers between 40\" and "
-        u"66\"" if top > C.SHELF_REACH + 0.01 else u"all of it within reach"), "warn", keys=["tobacco", "novelty"],
+        u"66\"" if top > C.SHELF_REACH + 0.01 else u"all of it within reach"), "warn", keys=["tobacco", "novelty", "slat"],
         group=u"Staff"))
     if cfg.safe:
         out.append(Check(any(b.kind == "back_safe" for b in sp.bases), u"Practice", u"A drop safe in the back bar "
@@ -323,9 +337,20 @@ def r_drive(sp):
 
 def r_power(sp):
     cs = circuits(sp)
-    return [Check(True, C.REFS["circuit"], u"{0} dedicated 120 V 20 A circuits, {1:.1f} kVA connected: every register "
+    plugs = [c for c in cs if c.kind == "plug"]
+    out = []
+    if sp.lights:
+        out.append(Check(True, u"Practice", u"An LED valance lights each section of back bar shelving: {0} on one "
+                         u"lighting circuit, {1:.0f} VA".format(len(sp.lights), sum(light_va(p) for p in sp.lights)),
+                         "info", keys=["shelf_light"], group=u"Power"))
+    elif sp.of("tobacco", "novelty", "slat"):
+        out.append(Check(False, u"Practice", u"No shelf lighting: goods on the back bar sell from light. Tick "
+                         u"\"Shelf lights\" unless the fixtures bring their own", "warn",
+                         keys=["tobacco", "novelty", "slat"], group=u"Power"))
+    return out + [
+            Check(True, C.REFS["circuit"], u"{0} dedicated 120 V 20 A circuits, {1:.1f} kVA connected: every register "
                   u"and machine on its own, the receptacle in the counter's back under the top".format(
-                      len(cs), sum(c.va for c in cs) / 1000.0), "info", group=u"Power"),
+                      len(plugs), sum(c.va for c in plugs) / 1000.0), "info", group=u"Power"),
             Check(True, u"Practice", u"Two data drops at each register and one at the lottery terminal; conduit in "
                   u"the slab to the counter before the floor is poured", "info", group=u"Power")]
 

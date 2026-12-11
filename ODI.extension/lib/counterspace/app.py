@@ -173,6 +173,9 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         f.cat("back", u"Back bar")
         f.num(cfg, "n_tobacco", u"Tobacco sections, 4 ft", u"Behind the counter, out of the customers' reach "
                                                            u"(21 CFR 1140.16(c))", lo=0, hi=12, whole=True)
+        f.combo(cfg, "back_shelf", u"Shelving beside the tobacco", C.BACK_SHELVES,
+                u"On the wall above the back bar's cabinets and top. Slatwall shelves lift out and move")
+        f.check(cfg, "shelf_light", u"Shelf lights", u"An LED valance over each section, all on one lighting circuit")
         f.num(cfg, "back_h", u"Shelving to (in)", u"72 in is reached without a step", lo=54.0, hi=108.0)
         f.num(cfg, "back_d", u"Base depth (in)", u"The cabinets below the shelving", lo=18.0, hi=30.0)
         f.num(cfg, "upper_d", u"Shelving depth (in)", u"Tobacco and novelty shelving above the back bar's top",

@@ -25,7 +25,8 @@ INK, GREY, RED, SEL = (31, 41, 55), (107, 114, 128), (220, 38, 38), (37, 99, 235
 TOP = {"solid": (236, 234, 228), "quartz": (150, 152, 156), "steel": (192, 196, 200), "laminate": (205, 196, 180)}
 BASE = {"showcase": (214, 232, 240), "open": (240, 226, 200), "cabinet": (200, 186, 168), "filler": (200, 186, 168), "back_base": (214, 204, 190),
         "back_safe": (150, 156, 166), "back_sink": (200, 216, 224), "back_filler": (214, 204, 190)}
-PART = {"ledge": (120, 84, 60), "tobacco": (226, 214, 200), "novelty": (200, 216, 232), "gate": (160, 124, 96), "end_panel": (160, 124, 96),
+PART = {"ledge": (120, 84, 60), "tobacco": (226, 214, 200), "novelty": (200, 216, 232), "slat": (222, 214, 198),
+        "shelf_light": (250, 204, 21), "gate": (160, 124, 96), "end_panel": (160, 124, 96),
         "dt_shelf": (192, 196, 200), "dt_window": (170, 210, 235)}
 SEG = {"pos": (71, 85, 105), "landing": (34, 139, 84), "lottery": (202, 138, 4), "display": (59, 130, 196),
        "food": (217, 119, 6), "pickup": (34, 139, 84), "gate": (120, 84, 60)}
@@ -198,12 +199,12 @@ class Preview(object):
                     self._line(ex(p.x0), ez(z), ex(p.x1), ez(z), (170, 160, 150), 0.5)
                     z += C.SHELF_PITCH
                 self._rect(ex(p.x0), ez(p.z1), ex(p.x1), ez(p.z1 - 6.0), (150, 40, 40), None)
-            elif p.key == "novelty":
+            elif p.key in ("novelty", "slat"):
                 z = p.z0 + 12.0
                 while z < p.z1:
                     self._line(ex(p.x0), ez(z), ex(p.x1), ez(z), (150, 170, 190), 0.5)
                     z += 12.0
-            if p.key in ("tobacco", "novelty", "dt_window") and (p.x1 - p.x0) * s > 44.0:
+            if p.key in ("tobacco", "novelty", "slat", "dt_window") and (p.x1 - p.x0) * s > 44.0:
                 self._text(ex(p.x), ez(p.z1) - 13.0, p.label, 9.0, grey, width=(p.x1 - p.x0) * s)
         for t_ in sp.tops:
             if t_.row == "back":
@@ -277,7 +278,7 @@ class Preview(object):
             col, t = self._edge(p.key, rgb)
             if p.key == "recept":
                 self._rect(ex(p.x0) - 1.0, pyy(p.y0) - 1.0, ex(p.x1) + 1.0, pyy(p.y1) + 1.0, (253, 224, 71), (161, 98, 7), 0.6)
-            elif p.key in ("tobacco", "novelty"):
+            elif p.key in ("tobacco", "novelty", "slat"):
                 self._rect(ex(p.x0), pyy(p.y0), ex(p.x1), pyy(p.y1), light(rgb, 0.2), col, t, (3, 2), tip=p.name)
             else:
                 self._rect(ex(p.x0), pyy(p.y0), ex(p.x1), pyy(p.y1), light(rgb), col, max(t, 1.2), tip=p.name)

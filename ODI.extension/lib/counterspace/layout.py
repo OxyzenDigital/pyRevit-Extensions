@@ -48,6 +48,8 @@ class Config(object):
         self.aisle = 42.0
         self.back_d, self.back_base_h, self.upper_d, self.back_h = 24.0, 36.0, 16.0, 84.0
         self.safe = True
+        self.back_shelf = "slat"           # above the back bar beside the tobacco: slatwall shelves | shelving units
+        self.shelf_light = True            # an LED valance over each section of shelving
         self.queue = 60.0
         self.length = None                 # the run there is; None: as long as it takes
         self.backing, self.ceiling_h = "wall", 120.0
@@ -223,6 +225,11 @@ class Space(object):
         return [p for p in self.parts if p.powered]
 
     @property
+    def lights(self):
+        """The hard-wired lights: no receptacle, one circuit for all of them."""
+        return [p for p in self.parts if p.key == "shelf_light"]
+
+    @property
     def counter_len(self):
         """The front counter without the gate."""
         return sum(s.w for s in self.segs if s.kind != "gate")
@@ -382,7 +389,7 @@ def _place_back(sp):
     bays += [Bay("tobacco", C.TOBACCO_W, 0.0) for _k in range(max(0, int(cfg.n_tobacco)))]
     rest = sp.L - sum(b.w for b in bays)
     for w in greedy(rest, C.BACK_WIDTHS):
-        bays.append(Bay("novelty" if w >= 24.0 else "filler", w, 0.0))
+        bays.append(Bay(("slat" if cfg.back_shelf == "slat" else "novelty") if w >= 24.0 else "filler", w, 0.0))
     x = 0.0
     for b in bays:
         b.x0 = x
@@ -392,7 +399,7 @@ def _place_back(sp):
     safe = None
     if cfg.safe:
         pos = sp.segs_of("pos")
-        cands = sp.bays_of("tobacco") or sp.bays_of("novelty")
+        cands = sp.bays_of("tobacco") or sp.bays_of("novelty", "slat")
         if cands and pos:
             safe = min(cands, key=lambda b: abs(b.x - pos[0].x))
     for b in bays:
@@ -400,8 +407,12 @@ def _place_back(sp):
         sp.bases.append(Base(kind, "back", b.x0, b.w, 0.0, d, h))
     z0 = cfg.back_base_h + C.BACK_SPLASH
     for b in bays:
-        if b.kind in ("tobacco", "novelty") and cfg.back_h > z0 + 12.0:
-            sp.parts.append(Part(b.kind, b.x0, b.x1, 0.0, cfg.upper_d, z0, cfg.back_h, label=b.name))
+        if b.kind in ("tobacco", "novelty", "slat") and cfg.back_h > z0 + 12.0:
+            d = C.SLAT_SHELF_D + 0.75 if b.kind == "slat" else cfg.upper_d
+            sp.parts.append(Part(b.kind, b.x0, b.x1, 0.0, d, z0, cfg.back_h, label=b.name))
+            if cfg.shelf_light:
+                it = C.ITEMS["shelf_light"]
+                sp.parts.append(Part("shelf_light", b.x0 + 1.0, b.x1 - 1.0, d - it.d, d, cfg.back_h, cfg.back_h + it.h))
     for b in sp.bays_of("dt"):
         ww, wh = C.DT_WINDOW
         sp.parts.append(Part("dt_window", b.x - ww / 2.0, b.x + ww / 2.0, -4.0, 0.0, cfg.dt_sill, cfg.dt_sill + wh,
