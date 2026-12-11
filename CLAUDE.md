@@ -1,0 +1,25 @@
+# ODI pyRevit extension
+
+pyRevit tools for Revit (IronPython 2.7: no f-strings). The process is in `docs/DEVELOPMENT.md`; read it before
+the first commit of a session.
+
+## Git: one tool per branch, per worktree
+
+- **Main checkout:** `GitHub/pyRevit-Extensions` stays on `main` (Revit loads it). Never commit tool work there
+  directly, and never switch its branch.
+- **Where work happens:** in a worktree under `GitHub/pyRevit-Extensions.worktrees/<key>`, on `tool/<key>`,
+  `shared/<topic>` or `misc/<topic>`. The table in `docs/DEVELOPMENT.md` section 2 maps each tool to its
+  folders. If the session started in the main checkout, make or open the worktree first.
+- **Scope:** a tool branch touches only its own `lib/<package>`, buttons, `docs/<Tool>/` and
+  `dev_tools/verify_<package>.py`. Shared code (`lib/odishared`, `odi_theme.py`, `startup.py`) changes only on a
+  `shared/` branch, merged first.
+- **Commits:** the subject starts with the tool's ribbon name (`Auto Dimension: ...`) or the shared part
+  (`odishared.units: ...`). Commit only when the user asks, and only this session's files.
+- **Finishing:** rebase on `origin/main`, run the tool's `dev_tools/verify_*.py`, fast-forward `main`, then push.
+  Do this only when the user asks.
+
+## Revit testing
+
+- Tests that change a model run in a new blank project, closed without saving. Roll back any open transaction
+  first.
+- On the user's own project, runs only read.
