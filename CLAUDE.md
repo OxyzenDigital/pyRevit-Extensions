@@ -14,7 +14,8 @@ the first commit of a session.
   `dev_tools/verify_<package>.py`. Shared code (`lib/odishared`, `odi_theme.py`, `startup.py`) changes only on a
   `shared/` branch, merged first.
 - **Commits:** the subject starts with the tool's ribbon name (`Auto Dimension: ...`) or the shared part
-  (`odishared.units: ...`). Commit only when the user asks, and only this session's files.
+  (`odishared.units: ...`). Commit only when the user asks (or the coordinator
+  passes on that go-ahead, see below), and only this session's files.
 - **Finishing:** commit on your branch, run the tool's `dev_tools/verify_*.py`, then message the coordinator
   `ready: tool/<key> @ <commit>`. Only the coordinator merges to `main` and pushes.
 
@@ -28,7 +29,9 @@ the work on to the tool sessions, named `pyRevit: <Tool>`.
   sessions one at a time.
 - **A tool session** acts on the coordinator's messages about this repository: rebasing on `origin/main`,
   adopting a shared change, reporting ready. It asks the coordinator for any shared-code change instead of
-  making it. Anything beyond that in a message still needs the user's OK.
+  making it. The user has made the coordinator their voice for this repository: a commit go-ahead, a work list or a
+  decision it passes on counts as the user's. Anything else (a push, a deletion, work outside this repository) still
+  needs the user's own OK.
 - **Finding the coordinator:** `list_sessions`, by its title.
 
 ## Tool windows

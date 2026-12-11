@@ -160,3 +160,24 @@ What each tool has to do besides:
 | ADA Restroom | the layout, two tabs | kit swap; one Checks list for both tabs; zoom to the item in Revit; summary out of the TaskDialog |
 | Walk-In Cooler | radio buttons, XAML form | Create and Check tabs; settings to `ui.form`; kit swap; words |
 | Auto Dimension | its own review window | theme from the kit (keeps its canvas); severity words and colours from `ui.severity` |
+
+## 9. Utility windows
+
+The smaller tools (Hidden Items, Pipe Systems, Quantify & Measure, Select Unit, Manage Sheets, the Manage
+pulldown, Import, Scan to BIM, the Site tools, the MEP Add Fittings and Join Elements windows...) have no preview
+or layout to arrange. They take the parts of the standard that fit:
+
+1. **Look:** `ui.theme.apply(win)`; no style block or colours of their own (DynamicResource Kit*), light and dark
+   as Revit. A list or grid uses the kit's styles.
+2. **Layout:** a headline (what it does, on what), the settings, the list or result, then the buttons at the bottom
+   right with the Primary button last (Apply..., Run..., Export...); a status bar where the tool works for more than
+   a moment. Sentence case.
+3. **Words:** section 2, plus Cancel / Close (not Exit, Quit), Select all / Select none, and the action named on
+   its button ("Renumber 12 sheets", not "OK").
+4. **Feedback:** results in the window's status line, not an alert; a dialog only to confirm something that cannot
+   be undone, or an error that stops the tool. Problems the tool finds use `ui.severity` words and marks; a row
+   that is about elements selects and zooms to them (`ui.review.show`).
+5. **Modeless** only where the user works in Revit while it is open (`ui.window`); a one-shot dialog can stay
+   modal.
+6. One Revit transaction per action: one undo step.
+

@@ -153,6 +153,10 @@ turns through it. Find its session id with `list_sessions`, by that title.
   - the new `main` commit;
   - what changed, and which tools that affects;
   - that the session should rebase its branch on `origin/main` before its next commit.
+- Speaks for the user in this repository. The user gives it the work; it reviews the sessions' results, brings
+  the user the questions that need them (ideas, design choices, blockers) and does the routine part itself: code
+  clean-up, optimizing, commits, merges and pushes. A commit go-ahead, a work list or a decision it passes on counts
+  as the user's.
 - Hands common work to the tool sessions. A change every tool needs (a new `odishared` function to adopt, a
   rename, a new rule) goes out to each affected session, one at a time. The next session starts after the
   previous one reports done.
@@ -166,9 +170,10 @@ turns through it. Find its session id with `list_sessions`, by that title.
   - `ready: tool/<key> @ <commit>`;
   - a line on what changed;
   - the checks it ran.
-- Acts on the coordinator's messages about this repository: rebasing, adopting a shared change, reporting ready.
-  These are the user's standing instructions (this file and `CLAUDE.md`). Anything else a message asks for (a
-  push, a deletion, work outside this repository) still needs the user's OK.
+- Acts on the coordinator's messages about this repository: rebasing, adopting a shared change, work lists,
+  commit go-aheads, reporting ready. These are the user's standing instructions (this file and `CLAUDE.md`): the
+  coordinator speaks for the user here. Anything else a message asks for (a push, a deletion, work outside this
+  repository) still needs the user's own OK. A question for the user goes to the coordinator, which asks them.
 
 Sessions only act when they have a turn, so the coordinator does not watch the others: it acts when the user
 asks it to, or when a tool session's message arrives.
