@@ -68,19 +68,27 @@ class CatalogOption(object):
 
 
 # Standard commercial glass display door dimensions (Anthony International & Styleline/Ardco)
+def _door_size(label, w_in, h_in):
+    """A display door: width_in / height_in are the leaf (what the vendor calls the door size); width_ft is the
+    centre-to-centre spacing of the doors and height_ft the height of the opening in the cooler wall (catalog)."""
+    from walkincooler import catalog as C
+    return CatalogOption(label, width_in=w_in, height_in=h_in, width_ft=C.door_pitch_in(w_in) / 12.0,
+                         height_ft=(h_in + C.DOOR_HEAD_SILL_IN) / 12.0, leaf_w_ft=w_in / 12.0, leaf_h_ft=h_in / 12.0)
+
+
 STANDARD_DOOR_SIZES = [
-    CatalogOption('24" x 67" — Anthony/Styleline Low Profile', width_in=24.0, height_in=67.0, width_ft=24.0 / 12.0, height_ft=67.0 / 12.0),
-    CatalogOption('24" x 75" — Anthony/Styleline Narrow', width_in=24.0, height_in=75.0, width_ft=24.0 / 12.0, height_ft=75.0 / 12.0),
-    CatalogOption('24" x 79" — Anthony Tall Narrow', width_in=24.0, height_in=79.0, width_ft=24.0 / 12.0, height_ft=79.0 / 12.0),
-    CatalogOption('26" x 75" — Styleline/Ardco Standard', width_in=26.0, height_in=75.0, width_ft=26.0 / 12.0, height_ft=75.0 / 12.0),
-    CatalogOption('28" x 75" — Anthony Medium', width_in=28.0, height_in=75.0, width_ft=28.0 / 12.0, height_ft=75.0 / 12.0),
-    CatalogOption('30" x 67" — Anthony Low Profile', width_in=30.0, height_in=67.0, width_ft=30.0 / 12.0, height_ft=67.0 / 12.0),
-    CatalogOption('30" x 72" — Styleline Standard', width_in=30.0, height_in=72.0, width_ft=30.0 / 12.0, height_ft=72.0 / 12.0),
-    CatalogOption('30" x 75" — Anthony/Styleline Standard (Most Common)', width_in=30.0, height_in=75.0, width_ft=30.0 / 12.0, height_ft=75.0 / 12.0),
-    CatalogOption('30" x 79" — Anthony Tall Merchandising', width_in=30.0, height_in=79.0, width_ft=30.0 / 12.0, height_ft=79.0 / 12.0),
-    CatalogOption('30" x 80" — Styleline/Ardco Tall', width_in=30.0, height_in=80.0, width_ft=30.0 / 12.0, height_ft=80.0 / 12.0),
-    CatalogOption('36" x 75" — Wide / ADA Specialty', width_in=36.0, height_in=75.0, width_ft=36.0 / 12.0, height_ft=75.0 / 12.0),
-    CatalogOption('36" x 79" — Wide Tall Specialty', width_in=36.0, height_in=79.0, width_ft=36.0 / 12.0, height_ft=79.0 / 12.0),
+    _door_size('24" x 67" — Anthony/Styleline Low Profile', 24.0, 67.0),
+    _door_size('24" x 75" — Anthony/Styleline Narrow', 24.0, 75.0),
+    _door_size('24" x 79" — Anthony Tall Narrow', 24.0, 79.0),
+    _door_size('26" x 75" — Styleline/Ardco Standard', 26.0, 75.0),
+    _door_size('28" x 75" — Anthony Medium', 28.0, 75.0),
+    _door_size('30" x 67" — Anthony Low Profile', 30.0, 67.0),
+    _door_size('30" x 72" — Styleline Standard', 30.0, 72.0),
+    _door_size('30" x 75" — Anthony/Styleline Standard (Most Common)', 30.0, 75.0),
+    _door_size('30" x 79" — Anthony Tall Merchandising', 30.0, 79.0),
+    _door_size('30" x 80" — Styleline/Ardco Tall', 30.0, 80.0),
+    _door_size('36" x 75" — Wide / ADA Specialty', 36.0, 75.0),
+    _door_size('36" x 79" — Wide Tall Specialty', 36.0, 79.0),
 ]
 
 PANEL_THICKNESS_OPTIONS = [
@@ -137,11 +145,11 @@ SIDE_DOOR_OPTIONS = [
 
 MIN_CLEAR_DEPTH_FT = 7.5  # 7'-6" minimum clear interior depth
 
-# Door-frame allowance added to (doors x door width) so every door panel is equal:
-# border mullion + border mullion - interior mullion (2.5" for Revit's default
-# 2.5" x 5" rectangular mullion). The script overrides it from the actual
-# curtain wall type via WalkinCoolerViewModel.FrameExtraFt.
-DEFAULT_FRAME_EXTRA_FT = 2.5 / 12.0
+# Door-frame allowance added to (doors x door spacing) so every door panel is equal:
+# border mullion + border mullion - interior mullion. 0 for the cooler door frame (each jamb is half a mullion, so
+# the bank is doors x spacing); the script overrides it from the actual curtain wall type via
+# WalkinCoolerViewModel.FrameExtraFt.
+DEFAULT_FRAME_EXTRA_FT = 0.0
 
 # One box-top outlet per this many door mullion lights (lights plug into it).
 DEFAULT_LIGHTS_PER_OUTLET = 8

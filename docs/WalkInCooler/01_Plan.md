@@ -270,6 +270,16 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
   Accessories, part of the unit, deleted and drawn again with the pipes. It does not cut the
   host. A wall built after the pipes gets its sleeve at the next "Update pipes and clearances" only when the pipes
   are due.
+- **Door frame** (`catalog.py`, from a vendor's fabrication drawing: 4 doors of 762 x 2006.5 mm in an opening of
+  3138 x 2067 mm): the door size in the list is the **leaf**. The leaves stand 22.5 mm apart, so the opening in the
+  cooler wall is doors x (leaf + 22.5 mm) wide and leaf + 60.5 mm high; a 30 in door is on 30.89 in centres. The
+  curtain wall type `ODI - Cooler Doors W" x H" Frame` has its own mullions: 3 1/2 in between doors, 1 3/4 in jambs,
+  head and sill, so every door shows the same glass (695.6 mm for a 30 in door; the drawing: 692 to 695.3) and the
+  parts add up to the bank with nothing left. The frame's flange (13.5 mm all round) is not modelled. One vendor,
+  one frame size: other vendors' opening tables may differ.
+- **Coolers made before the door frame** keep their type (`ODI - Cooler Doors W" x H"`, the door width as spacing,
+  2 1/2 in mullions) and are read as they are; Update gives them the frame, which makes the bank 0.89 in wider per
+  door and 2.38 in higher.
 - **Lights and unit cooler:** the light row stops 2 ft 6 in short of the end wall a unit cooler hangs on.
 - **Pipes drawn again:** the fittings Revit adds by itself at a joint or a connection are deleted with the old pipes,
   so the new ones connect to the equipment again.

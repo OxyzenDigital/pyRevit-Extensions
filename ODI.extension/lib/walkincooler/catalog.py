@@ -390,6 +390,27 @@ ACR_OD = [0.375, 0.5, 0.625, 0.875, 1.125, 1.375, 1.625, 2.125]
 LONG_RUN_FT = 75.0
 CONDENSATE_NOMINAL_IN = 0.75
 
+# Glass display door frame (TYP, from a vendor's fabrication drawing: 4 doors of 762 x 2006.5 mm in a wall opening of
+# 3138 x 2067 mm, frame 3165 x 2094 mm tip to tip, 695 mm of glass seen per door). The door size in the list is the
+# leaf; the leaves stand DOOR_GAP_IN apart, so the opening in the cooler wall is doors x (leaf + DOOR_GAP_IN) wide
+# and leaf + DOOR_HEAD_SILL_IN high.
+DOOR_GAP_IN = 22.5 / 25.4       # between two door leaves, and half of it at each end
+DOOR_HEAD_SILL_IN = 60.5 / 25.4     # opening height over the leaf height: frame head and sill
+DOOR_MULLION_IN = 3.5           # frame and door rails seen between the glass of two doors
+DOOR_JAMB_IN = 1.75             # ... and at each end, at the head and at the sill
+DOOR_FLANGE_IN = 13.5 / 25.4    # the frame's flange over the wall face, all round (tip to tip)
+
+
+def door_pitch_in(leaf_w_in):
+    """Centre to centre of two display doors."""
+    return leaf_w_in + DOOR_GAP_IN
+
+
+def door_opening_in(doors, leaf_w_in, leaf_h_in):
+    """(width, height) of the opening in the cooler wall for a frame of `doors` doors."""
+    return doors * door_pitch_in(leaf_w_in), leaf_h_in + DOOR_HEAD_SILL_IN
+
+
 # Space around the box in a room (inches): preferred, and the least the codes allow
 WALL_GAP_IN = 0.0               # air between the box and the room walls (TYP)
 PATH_MIN_IN = 36.0              # accessible route (ADA 403.5.1)

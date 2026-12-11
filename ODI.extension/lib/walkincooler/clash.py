@@ -113,7 +113,7 @@ def _cat_in(el, cats):
 def _own(r, ctx):
     ids = list(ctx["delete_ids"]) + list(ctx.get("extra_ids") or [])
     out = []
-    for i in ids:
+    for i in list(ids):
         el = B.doc.GetElement(i)
         if el is None:
             continue
@@ -121,6 +121,12 @@ def _own(r, ctx):
         if role in SKIP_ROLES or CL.is_zone(el) or _cat_in(el, NOT_SOLID):
             continue
         out.append((el, role))
+        grid = getattr(el, "CurtainGrid", None)             # the door bank's mullions and door panels are its own
+        if grid is not None:
+            try:
+                ids += list(grid.GetMullionIds()) + list(grid.GetPanelIds())
+            except Exception:
+                pass
     return ids, out
 
 

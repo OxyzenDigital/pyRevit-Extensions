@@ -88,6 +88,7 @@ from odishared import params as PM
 from odishared import placing
 
 from walkincooler import camshelving_family
+from walkincooler import catalog as CAT
 from walkincooler import device_family
 from walkincooler import doorlight_family
 from walkincooler import equipment_family
@@ -354,7 +355,10 @@ def _cooler_door_type_name(door_width_ft, door_height_ft):
     # "ODI -" prefix: v2 types use manually placed grid lines (vertical layout None),
     # so they must not reuse the older Fixed-Distance 'Cooler Doors - W x H' types,
     # which existing coolers in a model still depend on.
-    return 'ODI - Cooler Doors {0:.0f}" x {1:.0f}"'.format(door_width_ft * 12.0, door_height_ft * 12.0)
+    # "Frame": the type has the door frame's own mullions and the vendor's opening size (doors x spacing); the
+    # types without it have Revit's 2.5" mullions on a spacing of the door width, and older coolers keep them.
+    return 'ODI - Cooler Doors {0:.0f}" x {1:.0f}" Frame'.format(
+        door_width_ft * 12.0 - CAT.DOOR_GAP_IN, door_height_ft * 12.0 - CAT.DOOR_HEAD_SILL_IN)
 
 
 def _find_cooler_door_type(door_width_ft, door_height_ft):
@@ -555,8 +559,49 @@ def frame_extra_ft(mullions):
 
 def estimate_door_frame_mullions(door_width_ft, door_height_ft):
     """Mullion widths the cooler door type will have (read-only lookup, before any transaction)."""
-    existing, base = _find_cooler_door_type(door_width_ft, door_height_ft)
-    return get_door_frame_mullions(existing or base)
+    existing, _base = _find_cooler_door_type(door_width_ft, door_height_ft)
+    if existing is not None:
+        return get_door_frame_mullions(existing)
+    return (CAT.DOOR_JAMB_IN / 12.0, CAT.DOOR_JAMB_IN / 12.0, CAT.DOOR_MULLION_IN / 12.0)     # as it will be made
+
+
+def _frame_mullion_type(base_type, name, width_ft):
+    """Rectangular mullion type `name`, width_ft wide: found, or duplicated from the base curtain type's own."""
+    from Autodesk.Revit.DB import MullionType
+    src = None
+    for mt in FilteredElementCollector(doc).OfClass(MullionType):
+        if get_element_name(mt) == name:
+            return mt
+        if src is None and mt.get_Parameter(BuiltInParameter.RECT_MULLION_WIDTH1) is not None:
+            src = mt
+    p = base_type.get_Parameter(BuiltInParameter.AUTO_MULLION_INTERIOR_VERT) if base_type is not None else None
+    own = doc.GetElement(p.AsElementId()) if p is not None else None
+    if own is not None and own.get_Parameter(BuiltInParameter.RECT_MULLION_WIDTH1) is not None:
+        src = own
+    if src is None:
+        return None
+    mt = src.Duplicate(name)
+    for bip in (BuiltInParameter.RECT_MULLION_WIDTH1, BuiltInParameter.RECT_MULLION_WIDTH2):
+        mt.get_Parameter(bip).Set(0.5 * width_ft)
+    return mt
+
+
+def _set_frame_mullions(curtain_type):
+    """The door frame's mullions on a new cooler door type. Returns True when all were set."""
+    mull = _frame_mullion_type(curtain_type, u"ODI - Cooler Door Mullion", CAT.DOOR_MULLION_IN / 12.0)
+    jamb = _frame_mullion_type(curtain_type, u"ODI - Cooler Door Jamb", CAT.DOOR_JAMB_IN / 12.0)
+    if mull is None or jamb is None:
+        return False
+    ok = True
+    for bip, mt in ((BuiltInParameter.AUTO_MULLION_INTERIOR_VERT, mull), (BuiltInParameter.AUTO_MULLION_BORDER1_VERT, jamb),
+                    (BuiltInParameter.AUTO_MULLION_BORDER2_VERT, jamb), (BuiltInParameter.AUTO_MULLION_BORDER1_HORIZ, jamb),
+                    (BuiltInParameter.AUTO_MULLION_BORDER2_HORIZ, jamb)):
+        p = curtain_type.get_Parameter(bip)
+        if p is None or p.IsReadOnly:
+            ok = False
+            continue
+        p.Set(mt.Id)
+    return ok
 
 
 def _embed(curtain_wall, host):
@@ -574,6 +619,7 @@ def get_or_create_cooler_door_type(door_width_ft, door_height_ft, door_panel_sym
         if base_type is None:
             raise RuntimeError("No Curtain WallType found in project to duplicate for cooler doors.")
         target_type = base_type.Duplicate(target_name)
+        _set_frame_mullions(target_type)
 
     # Assign the loaded Cooler Door Curtain Panel family
     if door_panel_symbol_id is not None:
@@ -2522,8 +2568,10 @@ def _prefill_vm_from_context(vm, ctx):
             if not any(_parse_cooler_tag(doc.GetElement(i))[1] == "SIDE_DOOR" for i in ctx["delete_ids"]):
                 # no entry door: one of the doors is the 36" access door
                 net = ctx["door_bank_len"] - extra
-                door_w = min((o.width_ft for o in vm.DoorSizeOptions), key=lambda x: abs(
-                    door_count * x + max(0.0, SH.ACCESS_CELL_FT - x) - net))
+                # (or none of them is: a box nobody walks into). Spacings of this version and of the one before.
+                door_w = min([o.width_ft for o in vm.DoorSizeOptions] + [o.leaf_w_ft for o in vm.DoorSizeOptions],
+                             key=lambda x: min(abs(door_count * x - net),
+                                               abs(door_count * x + max(0.0, SH.ACCESS_CELL_FT - x) - net)))
         if door_w is None and dw_type is not None:
             p_sv = dw_type.get_Parameter(BuiltInParameter.SPACING_LENGTH_VERT)
             if p_sv and p_sv.HasValue and p_sv.AsDouble() > 0.5:
@@ -2532,9 +2580,11 @@ def _prefill_vm_from_context(vm, ctx):
         if door_w is not None:
             candidates = list(vm.DoorSizeOptions)
             if door_h:
-                candidates.sort(key=lambda o: (abs(o.width_ft - door_w) + abs(o.height_ft - door_h)))
+                # a bank made before the frame data: its spacing is the leaf width, its height the leaf height
+                candidates.sort(key=lambda o: min(abs(o.width_ft - door_w) + abs(o.height_ft - door_h),
+                                                  abs(o.leaf_w_ft - door_w) + abs(o.leaf_h_ft - door_h)))
             else:
-                candidates.sort(key=lambda o: abs(o.width_ft - door_w))
+                candidates.sort(key=lambda o: min(abs(o.width_ft - door_w), abs(o.leaf_w_ft - door_w)))
             vm.SelectedDoorSize = candidates[0]
 
         # Display door (curtain panel) family from the curtain wall type
@@ -3719,7 +3769,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
             if dl_builtin:
                 dl_fam = doorlight_family.find_loaded_family(doc)
                 if dl_fam is not None:
-                    light_len = doorlight_family.length_for_door(door_h) / 12.0
+                    light_len = doorlight_family.length_for_door(vm.SelectedDoorSize.leaf_h_ft) / 12.0
                     door_light_sym = doorlight_family.get_or_create_type(doc, dl_fam, light_len * 12.0)
             else:
                 door_light_sym = doc.GetElement(dl_opt.symbol_id)

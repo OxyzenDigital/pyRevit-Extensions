@@ -249,7 +249,7 @@ def test_layout():
     vm.DoorCount = "11"
     p = LY.plan_from(vm)
     check(p.ok and p.door_n == 11, "plan from the default view model, 11 doors")
-    want_w = 11 * 2.5 + vm.FrameExtraFt + vm.SelectedHingeSide.left_ft + vm.SelectedHingeSide.right_ft
+    want_w = 11 * vm.SelectedDoorSize.width_ft + vm.FrameExtraFt + vm.SelectedHingeSide.left_ft + vm.SelectedHingeSide.right_ft
     check(near(p.clear_w, want_w, 1e-9) and near(p.ext_w, want_w + 2 * vm.SelectedPanelThickness.thickness_ft, 1e-9),
           "clear / exterior width as builder.compute_cooler_dims")
     check(len([i for i in p.items if i.kind == "door"]) == 11, "11 display doors drawn")
@@ -760,6 +760,33 @@ def test_access_cave_ports():
     check(abs(low[0] - (20.0 - 0.4 - RF.DRAIN_IN)) < 1e-6, "shared drain: the drop is at the corner by the shared wall")
 
 
+def test_door_frame():
+    """The door bank against the vendor's fabrication drawing: 4 doors of 762 x 2006.5 mm in an opening of
+    3138 x 2067 mm, 695.3 mm of glass seen in a door."""
+    from walkincooler import catalog as C
+    mm = 25.4 * 12.0
+    vm = VM.CoolerAppViewModel()
+    vm.DoorCount = "4"
+    vm.SelectedDoorSize = [o for o in vm.DoorSizeOptions if o.width_in == 30.0 and o.height_in == 79.0][0]
+    d = vm.SelectedDoorSize
+    check(abs(d.leaf_w_ft * mm - 762.0) < 0.01 and abs(d.leaf_h_ft * mm - 2006.6) < 0.2, "door frame: the leaf is the size in the list")
+    check(abs(vm.get_bank_width_ft(4) * mm - 3138.0) < 0.5, "door frame: 4 doors need a 3138 mm opening ({0:.1f})".format(
+        vm.get_bank_width_ft(4) * mm))
+    check(abs(d.height_ft * mm - 2067.0) < 0.5, "door frame: the opening is 2067 mm high ({0:.1f})".format(d.height_ft * mm))
+    glass = d.width_ft * mm - C.DOOR_MULLION_IN * 25.4
+    check(abs(glass - 695.3) < 1.0, "door frame: 695 mm of glass seen per door ({0:.1f})".format(glass))
+    # the parts of the bank add up to it: jamb + doors x glass + (doors - 1) x mullion + jamb
+    for n in (1, 4, 12, 20):
+        total = 2 * C.DOOR_JAMB_IN + n * (d.width_ft * 12.0 - C.DOOR_MULLION_IN) + (n - 1) * C.DOOR_MULLION_IN
+        check(abs(total - vm.get_bank_width_ft(n) * 12.0) < 1e-6, "door frame: {0} doors add up to the bank".format(n))
+        check(abs(vm.get_bank_width_ft(n) * 12.0 - C.door_opening_in(n, 30.0, 79.0)[0]) < 1e-6,
+              "door frame: {0} doors, bank = catalog opening".format(n))
+    p = LY.plan_from(vm)
+    doors = sorted((i.rect.u0, i.rect.u1) for i in p.items if i.kind == "door")
+    check(len(doors) == 4 and all(abs((b - a) - d.width_ft) < 1e-9 for a, b in doors)
+          and all(abs(doors[k + 1][0] - doors[k][1]) < 1e-9 for k in range(3)), "door frame: the doors fill the bank with no rest")
+
+
 def test_light_rows():
     vm = VM.CoolerAppViewModel()
     vm.DoorCount, vm.ClearDepthFt = "6", "12"
@@ -1009,6 +1036,7 @@ if __name__ == "__main__":
     test_panels()
     test_access_cave_ports()
     test_light_rows()
+    test_door_frame()
     test_psychrometrics()
     test_hand_calc()
     test_heatcraft_tables()
