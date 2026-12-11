@@ -51,7 +51,8 @@ class AppState(object):
         
         # 4. Control Flow
         self.next_action = None # 'select', 'preview_next', 'preview_prev', 'commit', 'settings'
-        self.status_message = "Ready to select pipes."
+        self.status_message = "Pick two elements to join."
+        self.status_sev = None
         self.is_ready = False
         self.preview_ids = [] # IDs of temporary DirectShapes
 

@@ -15,17 +15,11 @@ clr.AddReference('RevitAPIUI')
 clr.AddReference('PresentationCore')
 clr.AddReference('PresentationFramework')
 
-from Autodesk.Revit.UI import UIThemeManager, UITheme
 from Autodesk.Revit.Exceptions import OperationCanceledException # Import specific exception
-from System.Windows.Media import SolidColorBrush, Color as WpfColor
-
-try:
-    from Autodesk.Revit.UI import UIThemeManager, UITheme
-    HAS_THEME = True
-except ImportError:
-    HAS_THEME = False
+from System.Windows.Controls import TextBlock
 
 from pyrevit import forms, revit, script
+from odishared.ui import theme
 
 # Custom Modules
 import data_model
@@ -86,26 +80,10 @@ class SettingsWindow(forms.WPFWindow):
     def __init__(self, state):
         forms.WPFWindow.__init__(self, 'settings.xaml')
         self.state = state
-        self.apply_revit_theme()
+        theme.apply(self)
         self.bind_ui()
         self.Btn_Save.Click += self.save_settings
         self.Btn_Cancel.Click += self.close_window
-
-    def apply_revit_theme(self):
-        if HAS_THEME and UIThemeManager.CurrentTheme == UITheme.Dark:
-            res = self.Resources
-            # Dark Theme Palette (Matching Main Window)
-            res["WindowBrush"] = SolidColorBrush(WpfColor.FromRgb(30, 30, 30))
-            res["ControlBrush"] = SolidColorBrush(WpfColor.FromRgb(45, 48, 55))
-            res["TextBrush"] = SolidColorBrush(WpfColor.FromRgb(240, 240, 240))
-            res["TextSubBrush"] = SolidColorBrush(WpfColor.FromRgb(180, 180, 180))
-            res["BorderBrush"] = SolidColorBrush(WpfColor.FromRgb(70, 70, 70))
-            # Button Text in Dark Mode is White on Dark Background
-            # Button Background is ControlBrush or dedicated ButtonBrush?
-            # In settings.xaml, Button uses ControlBrush.
-            
-            # Accent stays #0080FF
-            pass
 
     def bind_ui(self):
         self.Cb_Rolling.IsChecked = self.state.allow_rolling
@@ -144,28 +122,9 @@ class JoinPipesWindow(forms.WPFWindow):
             if self.state.win_left > 0: self.Left = self.state.win_left
         except: pass
         
-        self.apply_revit_theme()
+        theme.apply(self)
         self.bind_ui()
         self.setup_events()
-
-    def apply_revit_theme(self):
-        if HAS_THEME and UIThemeManager.CurrentTheme == UITheme.Dark:
-            res = self.Resources
-            # Dark Theme Palette
-            res["WindowBrush"] = SolidColorBrush(WpfColor.FromRgb(30, 30, 30))
-            res["ControlBrush"] = SolidColorBrush(WpfColor.FromRgb(45, 48, 55)) # Replaces White for Solution Card
-            res["ButtonBrush"] = SolidColorBrush(WpfColor.FromRgb(50, 50, 50))
-            
-            res["TextBrush"] = SolidColorBrush(WpfColor.FromRgb(240, 240, 240))
-            res["TextLightBrush"] = SolidColorBrush(WpfColor.FromRgb(180, 180, 180))
-            
-            res["BorderBrush"] = SolidColorBrush(WpfColor.FromRgb(70, 70, 70))
-            
-            # Note: CardBrush (#282a2f) is already dark, works well on #1E1E1E window.
-            # CardTextBrush is already White.
-            # We just need to make sure the "ControlBrush" used for the Solution card flips to dark.
-            
-            # Accent can stay #0080FF or get slightly brighter if needed.
 
     def bind_ui(self):
         # 1. Labels
@@ -198,27 +157,34 @@ class JoinPipesWindow(forms.WPFWindow):
         # 3. Solution Info
         if self.state.solutions and self.state.selected_solution_index >= 0:
             sol = self.state.current_solution
-            self.Lb_SolName.Text = sol.name.upper()
+            self.Lb_SolName.Text = sol.name
             self.Lb_SolDesc.Text = sol.description
-            self.Lb_SolCount.Text = "{} / {}".format(self.state.selected_solution_index + 1, len(self.state.solutions))
+            self.Lb_SolCount.Text = "{} of {}".format(self.state.selected_solution_index + 1, len(self.state.solutions))
             
             self.Btn_Prev.IsEnabled = (self.state.selected_solution_index > 0)
             self.Btn_Next.IsEnabled = (self.state.selected_solution_index < len(self.state.solutions) - 1)
             self.Btn_Commit.IsEnabled = sol.is_valid
         else:
-            self.Lb_SolName.Text = "NO SOLUTION"
-            self.Lb_SolDesc.Text = "Select elements to calculate."
-            self.Lb_SolCount.Text = "- / -"
+            self.Lb_SolName.Text = "No way to join yet"
+            self.Lb_SolDesc.Text = "Pick two elements to find the ways to join them."
+            self.Lb_SolCount.Text = ""
             self.Btn_Prev.IsEnabled = False
             self.Btn_Next.IsEnabled = False
             self.Btn_Commit.IsEnabled = False
 
-        self.Lb_Status.Content = self.state.status_message
+        self.say(self.state.status_message, getattr(self.state, "status_sev", None))
+
+    def say(self, text, sev=None):
+        """The status line; sev colours it (odishared.ui.severity)."""
+        self.Lb_Status.Text = text or ""
+        if sev is None:
+            self.Lb_Status.ClearValue(TextBlock.ForegroundProperty)
+        else:
+            self.Lb_Status.Foreground = theme.sev_brush(sev, theme.is_dark(self))
 
     def setup_events(self):
         # Header / Window
         self.Btn_WinClose.Click += self.close_window
-        self.HeaderDrag.MouseLeftButtonDown += self.drag_window
         self.Btn_Settings.Click += self.act_settings
         
         # Main Actions
@@ -232,7 +198,6 @@ class JoinPipesWindow(forms.WPFWindow):
 
     # Event Handlers
     def close_window(self, s, a): self.Close()
-    def drag_window(self, s, a): self.DragMove()
     
     def act_settings(self, s, a):
         # Open Settings Modal
@@ -262,6 +227,13 @@ class JoinPipesWindow(forms.WPFWindow):
         self.Close()
 
 # --- MAIN LOOP ---
+
+def _found(solutions):
+    n = len(solutions)
+    if not n:
+        return "No way to join these two was found."
+    return "{} way{} to join them.".format(n, "" if n == 1 else "s")
+
 
 def main():
     # 1. Initialize State
@@ -329,7 +301,7 @@ def main():
                                 solutions = solver.calculate_solutions(data1, data2)
                                 app_state.solutions = solutions
                                 app_state.selected_solution_index = 0 if solutions else -1
-                                app_state.status_message = "Found {} solutions.".format(len(solutions))
+                                app_state.status_message, app_state.status_sev = _found(solutions), None if solutions else "warn"
                                 
                                 # Highlight selected elements
                                 srv.highlight_elements([app_state.source_id, app_state.target_id])
@@ -338,15 +310,15 @@ def main():
                                 if solutions:
                                     srv.visualize_solution(solutions[0], app_state)
                             else:
-                                app_state.status_message = "Target selection cancelled."
+                                app_state.status_message, app_state.status_sev = "No target was picked.", "info"
                         else:
-                            app_state.status_message = "Source selection cancelled."
+                            app_state.status_message, app_state.status_sev = "No source was picked.", "info"
                     
                     except OperationCanceledException:
-                        app_state.status_message = "Selection cancelled by user."
+                        app_state.status_message, app_state.status_sev = "Picking was cancelled.", "info"
                     except Exception as e:
                         log.error("Selection Error", traceback.format_exc())
-                        app_state.status_message = "Error during selection."
+                        app_state.status_message, app_state.status_sev = "The elements could not be read. The output window has the details.", "fail"
 
                 elif action == "swap":
                     if app_state.source_id and app_state.target_id:
@@ -369,7 +341,7 @@ def main():
                         solutions = solver.calculate_solutions(data1, data2)
                         app_state.solutions = solutions
                         app_state.selected_solution_index = 0 if solutions else -1
-                        app_state.status_message = "Swapped. Found {} solutions.".format(len(solutions))
+                        app_state.status_message, app_state.status_sev = "Swapped. " + _found(solutions), None if solutions else "warn"
                         
                         # Highlight selected elements
                         srv.highlight_elements([app_state.source_id, app_state.target_id])
@@ -377,7 +349,7 @@ def main():
                         if solutions:
                              srv.visualize_solution(solutions[0], app_state)
                     else:
-                        app_state.status_message = "Nothing to swap."
+                        app_state.status_message, app_state.status_sev = "Pick two elements first.", "info"
 
                 elif action == "next":
                     if app_state.selected_solution_index < len(app_state.solutions) - 1:
@@ -395,13 +367,13 @@ def main():
                     if app_state.current_solution:
                         success = srv.commit_solution(app_state.current_solution)
                         if success:
-                            app_state.status_message = "Join completed successfully."
+                            app_state.status_message, app_state.status_sev = "Joined. Undo goes back one step.", "ok"
                         else:
-                            app_state.status_message = "Error: Failed to join pipes."
+                            app_state.status_message, app_state.status_sev = "The elements were not joined.", "fail"
 
             except Exception as e:
                 log.error("Unexpected Error", traceback.format_exc())
-                app_state.status_message = "Unexpected error occurred."
+                app_state.status_message, app_state.status_sev = "Something went wrong. The output window has the details.", "fail"
 
     except Exception as e:
         log.error("Critical Loop Error", traceback.format_exc())
