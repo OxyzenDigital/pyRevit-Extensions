@@ -35,6 +35,9 @@
   model. Every fixture row names its ADA section in its tooltip. The settings are the same and saved the same way:
   restrooms placed before read back as they were.
 - The tab stays **Create** while a placed restroom is being edited; the headline says "Edit:" and the button Update.
+- **Prepare Family** follows the other tools' look (light and dark as Revit) and does its work from its own window:
+  Prepare and Use the ODI family again say how it went in the window's status line, with the details where the
+  notes were, and Cancel becomes Close. Prepare is the last button.
 
 ## 1.4.0 — 2026-12-07
 

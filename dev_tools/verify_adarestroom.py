@@ -648,6 +648,14 @@ def test_settings():
         check(bool(r[3]) and "ADA" in r[3], "{0} names its ADA section in the tooltip".format(key))
     check("build_settings(app, app.pnlForm)" in src and "UF.Form(" in src, "createtab builds the column with ui.form")
     check(u"Edit restroom" not in src, "the tab stays Create while editing")
+    pre = io.open(os.path.join(LIB_DIR, "adarestroom", "prepare.py"), encoding="utf-8").read()
+    px = io.open(os.path.join(LIB_DIR, "adarestroom", "prepare.xaml"), encoding="utf-8").read()
+    check("UT.apply(self)" in pre and "Window.Resources" not in px and "StaticResource" not in px
+          and not re.search(r'"#[0-9A-Fa-f]{6}', px), "Prepare Family uses the kit theme (UI standard section 9)")
+    check(px.index('x:Name="btnCancel"') < px.index('x:Name="btnPrepare"') and "txtStatus" in px,
+          "Prepare Family: Primary button last, a status line")
+    check("TaskDialog" not in pre and pre.count("forms.alert(") == 5,
+          "Prepare Family: results in the window; dialogs only for errors that stop it and the swap choice")
 
 
 if __name__ == "__main__":

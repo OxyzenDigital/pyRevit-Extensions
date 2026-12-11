@@ -38,6 +38,8 @@ from Autodesk.Revit.DB import (
 from Autodesk.Revit.DB.Plumbing import PipeSystemType
 from Autodesk.Revit.Exceptions import OperationCanceledException
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
+from odishared.ui import severity as SV
+from odishared.ui import theme as UT
 from pyrevit import HOST_APP, forms
 
 from adarestroom import builder as B
@@ -625,9 +627,14 @@ def selected(doc, uidoc):
 
 
 class PrepareWindow(forms.WPFWindow):
-    def __init__(self, doc, m, conns):
+    """A one-shot (modal) utility window, docs/UI_STANDARD.md section 9: Prepare and Use the ODI family again do their
+    work from the window and say how it went in its status line."""
+
+    def __init__(self, doc, m, conns, app=None, sym=None, resources_dir=None):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "prepare.xaml"))
+        UT.apply(self)
         self.doc, self.m, self.conns = doc, m, conns
+        self.app, self.sym, self.resources_dir = app, sym, resources_dir
         self.infos = E.all_infos(doc, FilteredElementCollector(doc).OfClass(Level).FirstElement())
         self.answer = None                  # None | "prepare" | "reset"
         self.slot = self.rec = None
@@ -720,14 +727,55 @@ class PrepareWindow(forms.WPFWindow):
             r[k] = round(v, 2)
         self._show()
 
+    def say(self, text, sev=None):
+        self.txtStatus.Text = text
+        self.txtStatus.Foreground = UT.sev_brush(self, sev) if sev else self.FindResource("KitText")
+
+    def _finished(self, lines, sev):
+        """Done: the result in the window, the buttons down to Close."""
+        self.say(lines[0], sev)
+        self.txtNotes.Text = u"\n".join(x for x in lines[1:] if x is not None).strip() or lines[0]
+        self.btnPrepare.IsEnabled = self.btnReset.IsEnabled = False
+        self.btnCancel.Content = u"Close"
+
     def _prepare(self, sender, args):
         self._typed(None, None)
         self.answer = "prepare"
-        self.Close()
+        try:
+            lines = do_prepare(self)
+            self._finished(lines, SV.OK)
+        except Exception:
+            self._finished([u"Not prepared: {0} could not be made the standard.".format(self.sym.FamilyName),
+                            traceback.format_exc()], SV.FAIL)
 
     def _reset(self, sender, args):
         self.answer = "reset"
-        self.Close()
+        ST.put(self.resources_dir, self.slot.name, None)
+        self._finished([u"{0}: the ODI family is the standard again.".format(self.slot.Label),
+                        u"Restrooms already placed stay as they are; Update changes them."], SV.OK)
+
+
+def do_prepare(win):
+    """Prepare the family as the window has it; the result lines (the first one for the status line)."""
+    doc, sym, slot = win.doc, win.sym, win.slot
+    swap = bool(win.chkSwap.IsChecked) and win.chkSwap.IsEnabled
+    new, added = prepare(doc, win.app, sym, slot, win.rec, win.resources_dir, win.m if win.new_connectors() else None)
+    fix_pipes(doc)
+    lines = [u"{0} is now the ODI standard for: {1}.".format(ST.title(ST.current()[slot.name]), slot.Label),
+             u"Layouts are planned for its real size from now on, in every project."]
+    if added:
+        lines.append(u"Parameters added to the family: {0}.".format(u", ".join(added)))
+    lines.append(u"To swap one placed item later, use Revit's Type Selector, or select it and click Prepare Family."
+                 if same_kind(doc, slot, new) else
+                 u"This family attaches to a face, the ODI one to the level, so Revit's Type Selector cannot swap them. "
+                 u"To swap a placed item, select it and click Prepare Family.")
+    if swap:
+        notes = []
+        n = swap_placed(doc, slot, new, win.rec, placed_items(doc, slot), notes)
+        lines += [u"Swapped in placed restrooms: {0}. Pipes that meet it stay connected; for others use Reconnect "
+                  u"pipes on the Check tab of ADA Restroom, which also shows whether they still pass.".format(n)] + \
+            sorted(set(notes))
+    return lines
 
 
 def run(resources_dir):
@@ -753,33 +801,4 @@ def run(resources_dir):
     if not m.pts:
         forms.alert(u"{0} has no 3D geometry to measure.".format(sym.FamilyName))
         return
-    win = PrepareWindow(doc, m, connectors(doc, sym))
-    win.ShowDialog()
-    slot = win.slot
-    if win.answer == "reset":
-        ST.put(resources_dir, slot.name, None)
-        forms.alert(u"{0}: the ODI family is the standard again. Restrooms already placed stay as they are; Update "
-                    u"changes them.".format(slot.Label), title="Prepare Family", warn_icon=False)
-        return
-    if win.answer != "prepare":
-        return
-    try:
-        swap = bool(win.chkSwap.IsChecked) and win.chkSwap.IsEnabled
-        new, added = prepare(doc, app, sym, slot, win.rec, resources_dir, m if win.new_connectors() else None)
-        fix_pipes(doc)
-        lines = [u"{0} is now the ODI standard for: {1}.".format(ST.title(ST.current()[slot.name]), slot.Label), u"",
-                 u"Layouts are planned for its real size from now on, in every project."]
-        if added:
-            lines.append(u"Parameters added to the family: {0}.".format(u", ".join(added)))
-        lines += [u"", u"To swap one placed item later, use Revit's Type Selector, or select it and click Prepare Family."
-                  if same_kind(doc, slot, new) else
-                  u"This family attaches to a face, the ODI one to the level, so Revit's Type Selector cannot swap them. "
-                  u"To swap a placed item, select it and click Prepare Family."]
-        if swap:
-            notes = []
-            n = swap_placed(doc, slot, new, win.rec, placed_items(doc, slot), notes)
-            lines += [u"", u"Swapped in placed restrooms: {0}. Pipes that meet it stay connected; for others use Reconnect "
-                           u"pipes on the Check tab of ADA Restroom, which also shows whether they still pass.".format(n)] + sorted(set(notes))
-        forms.alert(u"\n".join(lines), title="Prepare Family", warn_icon=False)
-    except Exception:
-        forms.alert(u"Could not prepare {0}:\n\n{1}".format(sym.FamilyName, traceback.format_exc()))
+    PrepareWindow(doc, m, connectors(doc, sym), app, sym, resources_dir).ShowDialog()
