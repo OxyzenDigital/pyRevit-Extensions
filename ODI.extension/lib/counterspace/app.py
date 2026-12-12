@@ -460,18 +460,18 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
 
     def _open_in_revit(self):
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
-        every = B.spaces(doc)
+        every = B.spaces(doc, adopt=True)
         if not every:
-            return (u"No counter space placed with this tool is in the model (one placed before this version cannot "
-                    u"be opened).")
-        ids = list(uidoc.Selection.GetElementIds())
-        s = B.space_of(doc, ids) if ids else None
+            return u"No counter space placed with this tool is in the model."
+        ids = set(B.eid_val(i) for i in uidoc.Selection.GetElementIds())
+        s = ([x for x in every if ids & set(x["ids"])] or [None])[0] if ids else None
         if s is None and len(every) == 1:
             s = every[0]
         if s is None:
-            names = sorted(x["name"] for x in every)
-            pick = forms.SelectFromList.show(names, title=u"Open a placed counter space", multiselect=False)
-            s = [x for x in every if x["name"] == pick][0] if pick else None
+            label = dict((x["name"] + (u" (placed before records were kept: read back from its pieces)"
+                                       if x["adopted"] else u""), x) for x in every)
+            pick = forms.SelectFromList.show(sorted(label), title=u"Open a placed counter space", multiselect=False)
+            s = label.get(pick) if pick else None
         if s is None:
             return u"Nothing opened."
         mc = REC.compare(s["rec"], s["now"])
@@ -547,7 +547,7 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
     def _update_in_revit(self):
         doc = HOST_APP.doc
         old = self.opened
-        now = B.space_of(doc, [B.eid(i) for i in old["ids"]]) if old["ids"] else None
+        now = B.space_of(doc, [B.eid(i) for i in old["ids"]], adopt=old.get("adopted")) if old["ids"] else None
         if now is None or now["uid"] != old["uid"]:
             return u"Not updated: {0} is no longer in the model. New places this design as a new one.".format(
                 old["name"])

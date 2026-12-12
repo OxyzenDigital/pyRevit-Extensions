@@ -299,6 +299,12 @@ the line and level it was placed on, and where every piece was put.
   level, with the same unit ID and name. When the run changes length, its right end stays (an L: its corner).
 - **New** leaves the placed one as it is and makes the next Place a new counter space.
 - After Place, the counter space just placed is open, so changing the design and pressing Update changes it.
+- A counter space placed before records were kept is listed too ("read back from its pieces"). Its design is
+  found from the pieces themselves: their kinds give the counts and options, and each setting that moves pieces
+  (depth, aisle, ends, gate, drive-through, what is below the top, the run's length, the second wing) is tried at
+  every value it can take, keeping the one whose pieces stand where the placed ones do. The checks say how many
+  placed pieces it explains. Opening writes nothing; the first Update keeps a record. A front counter arranged by
+  hand is not read back: its pieces show as moved, and Update puts them in the automatic order.
 
 What a counter space usually has is proposed when the design leaves it out, in the checks' "Proposed" group: a ceiling,
 lights over the counter, shelf lights, cameras, the 42 in ledge, the drop safe, the staff gate, the store format's

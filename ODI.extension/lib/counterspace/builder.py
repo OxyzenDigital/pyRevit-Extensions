@@ -492,32 +492,115 @@ def store_record(doc, rec):
     return ds
 
 
-def spaces(doc):
+def spaces(doc, adopt=False):
     """The counter spaces placed in the model that can be opened again: [{"uid", "name", "rec", "ids", "now"}].
-    ids: every element of the unit; now: {element id: (x, y, z) or None} of the pieces the record names. Reads only."""
+    ids: every element of the unit; now: {element id: (x, y, z) or None} of the pieces the record names. adopt: also
+    those placed before records were kept, their design read back from their pieces (record.guess); nothing is
+    written. Reads only."""
     recs = dict((d.get("unit"), d) for _e, d in _records(doc))
     out = []
-    if not recs:
-        return out
     for u in OU.read(doc):
         d = recs.get(u.uid)
         if d is None:
-            continue
+            if not adopt:
+                continue
+            try:
+                d = adopted(doc, u)
+            except Exception:
+                d = None
+            if d is None:
+                continue
         now = {}
         for v in REC.ids(d).values():
             e = doc.GetElement(eid(v))
             now[v] = where(e) if e is not None else None
-        out.append({"uid": u.uid, "name": u.name, "rec": d, "ids": [eid_val(i) for i in u.ids()], "now": now})
+        out.append({"uid": u.uid, "name": u.name, "rec": d, "ids": [eid_val(i) for i in u.ids()], "now": now,
+                    "adopted": bool(d.get("adopted"))})
     return out
 
 
-def space_of(doc, ids):
+def space_of(doc, ids, adopt=False):
     """The placed counter space any of these elements belongs to (as spaces() gives it), or None."""
     want = set(eid_val(i) for i in ids)
-    for s in spaces(doc):
+    for s in spaces(doc, adopt):
         if want & set(s["ids"]):
             return s
     return None
+
+
+def _key(e):
+    from odishared import params as P
+    src = e.LookupParameter(P.ITEM_SOURCE)
+    if src is None or (src.AsString() or u"") != C.SOURCE:
+        return None
+    k = e.LookupParameter(P.ITEM_KEY)
+    return (k.AsString() or None) if k is not None else None
+
+
+def adopted(doc, unit):
+    """The record of a counter space placed before records were kept, read back from its pieces (not stored), or
+    None when the unit is not a counter space."""
+    from Autodesk.Revit.DB import Ceiling, FamilyInstance
+    pieces, clg = [], []
+    for i in unit.ids():
+        e = doc.GetElement(i)
+        if isinstance(e, Ceiling):
+            clg.append(e)
+            continue
+        if not isinstance(e, FamilyInstance):
+            continue
+        k = _key(e)
+        p = getattr(e.Location, "Point", None)
+        if k and p is not None:
+            pieces.append((k, e.Symbol.Family.Name, p, e))
+    back = [q for q in pieces if q[0].startswith("back") and q[0] != "back_panel"]
+    if not back:
+        return None
+    ups = []                                           # the directions the back bars face: a straight run one, an L two
+    for q in back:
+        b = q[3].GetTransform().BasisY.Negate()
+        v = XYZ(b.X, b.Y, 0.0).Normalize()
+        if not any(v.IsAlmostEqualTo(w, 0.05) for w in ups):
+            ups.append(v)
+    clg_h = None
+    if clg:
+        hp = clg[0].get_Parameter(BuiltInParameter.CEILING_HEIGHTABOVELEVEL_PARAM)
+        clg_h = hp.AsDouble() / IN if hp is not None else None
+    shapes = ["island"] if any(q[0] == "back_panel" for q in pieces) else (
+        list(C.L_SHAPES) if len(ups) > 1 else ["straight"])
+    best = None
+    for V in ups:
+        X = XYZ(V.Y, -V.X, 0.0).Negate()                # X = -U, U = V x Z
+        mine = [q for q in back if (q[3].GetTransform().BasisY.Negate()).IsAlmostEqualTo(V, 0.05)]
+        ref = min(mine, key=lambda q: q[2].X * X.X + q[2].Y * X.Y)[2]
+        model = [(k, n, ((p - ref).X * X.X + (p - ref).Y * X.Y) / IN, ((p - ref).X * V.X + (p - ref).Y * V.Y) / IN)
+                 for k, n, p, _e in pieces]
+        for shape in shapes:
+            cfg, ws, cost, match = REC.guess(model, shape, bool(clg), clg_h)
+            if ws is not None and (best is None or cost < best[0]):
+                best = (cost, cfg, ws, match, V, X, ref)
+    if best is None:
+        return None
+    cost, cfg, ws, match, V, X, ref = best
+    a = REC.anchor(REC.expected(ws))
+    p0 = XYZ(ref.X, ref.Y, 0.0) - X * (a[0] * IN) - V * (a[1] * IN)
+    sp = ws[0].sp
+    origin = p0 + X * (sp.L * IN)
+    U = X.Negate()
+    level = back[0][3].LevelId
+    items = {}
+    for t, i in match.items():
+        e = pieces[i][3]
+        items[t] = (eid_val(e.Id), where(e))
+    zones = CL.zones(doc, C.SOURCE) if hasattr(CL, "zones") else []
+    opts = _Opts()
+    opts.circuits = True
+    opts.clearances = bool(zones)
+    opts.panel = 0
+    rec = REC.pack(cfg, opts, (origin.X, origin.Y, 0.0), (U.X, U.Y, 0.0), (V.X, V.Y, 0.0), eid_val(level), sp.L,
+                   unit.uid, items)
+    rec["adopted"] = {"matched": len(match), "placed": len(pieces), "design": len(REC.expected(ws))}
+    return rec
 
 
 def update(doc, old, wings, opts, fams):

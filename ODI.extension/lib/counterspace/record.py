@@ -11,6 +11,8 @@ It also holds the proposals: what a counter space usually has that this design l
 that puts it back (the window offers them; Update builds them).
 """
 
+import math
+
 from commkitchen.rules import Check
 from counterspace import catalog as C
 from counterspace import layout as L
@@ -118,6 +120,14 @@ def compare(rec, now):
                  u"Moved by hand in the model: " + _list([u"{0} ({1})".format(n, C.fmt_ft_in(round(d * 2.0) / 2.0))
                                                           for n, d in moved]) +
                  u". Update puts it back where the design has it", "warn", group=G_MODEL)]
+    ad = rec.get("adopted")
+    if ad:
+        m, p, d = ad.get("matched", 0), ad.get("placed", 0), ad.get("design", 0)
+        out.append(Check(m == p == d, u"Model", u"Placed before records were kept: its design was read back from its "
+                         u"pieces ({0} of the {1} placed match it{2}). Check the design before Update{3}".format(
+                             m, p, u"" if d == m else u"; it has {0} more".format(d - m),
+                             u"" if m == p else u": the pieces it does not explain are taken out by Update"),
+                         "warn" if m != p or d != m else "info", group=G_MODEL))
     return out
 
 
@@ -196,3 +206,168 @@ def apply(cfg, props):
         for k, v in p.changes.items():
             setattr(c, k, v)
     return c
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Adopting a counter space placed before records were kept: its design read back from the placed pieces
+# ---------------------------------------------------------------------------------------------------------------------
+NEAR = 12.0                  # inches: a placed piece this close to where a design has one of its kind is that piece
+MISS = 2.0                   # the score of a piece the design has and the model has not, or the other way round
+
+
+def expected(wings):
+    """[(tag, key, family name, x, y, z)] of every piece the wings place, in the main wing's frame (inches), in the
+    builder's order."""
+    from counterspace import famspecs as F
+    out = []
+    cnt = Counter()
+    for w, wg in enumerate(wings):
+        sp = getattr(wg, "sp", wg)
+        tm = getattr(wg, "to_main", lambda x, y: (x, y))
+        for b in sp.bases:
+            x, y = tm(b.x, b.y0)
+            out.append((cnt.next(w, b.kind), b.kind, F.base_name(b), x, y, 0.0))
+        for t in sp.tops:
+            x, y = tm((t.x0 + t.x1) / 2.0, t.y0)
+            out.append((cnt.next(w, "countertop"), "countertop", C.top_family(sp.cfg.top_mat), x, y, 0.0))
+        for p in sp.parts:
+            x, y = tm(*p.origin)
+            out.append((cnt.next(w, p.key), p.key, F.part_name(p), x, y, p.z0))
+    return out
+
+
+def anchor(exp):
+    """(x, y) of the main wing's leftmost back bar base, where a model's pieces are measured from."""
+    back = [e for e in exp if e[0].startswith(u"0|") and e[1].startswith("back")]
+    if not back:
+        return None
+    e = min(back, key=lambda e: e[3])
+    return e[3], e[4]
+
+
+def score(exp, model):
+    """(how far the design is from the model, {tag: index in model}). model: [(key, family name, x, y)] measured
+    from the main wing's leftmost back bar base, in the main wing's frame (inches)."""
+    a = anchor(exp)
+    if a is None:
+        return 1e9, {}
+    free = {}
+    for i, m in enumerate(model):
+        free.setdefault(m[0], []).append(i)
+    cost, match = 0.0, {}
+    for t, key, name, x, y, _z in exp:
+        x, y = x - a[0], y - a[1]
+        best, bd = None, NEAR
+        for i in free.get(key, ()):
+            d = ((model[i][2] - x) ** 2 + (model[i][3] - y) ** 2) ** 0.5
+            if d < bd:
+                best, bd = i, d
+        if best is None:
+            cost += MISS
+            continue
+        free[key].remove(best)
+        match[t] = best
+        cost += bd / NEAR + (0.0 if model[best][1] == name else 0.5)
+    cost += MISS * sum(len(v) for v in free.values())
+    return cost, match
+
+
+def _counts(model):
+    n = {}
+    for m in model:
+        n[m[0]] = n.get(m[0], 0) + 1
+    return n
+
+
+def first_guess(model, shape="straight", ceiling=False, clg_h=None):
+    """The design the placed pieces' kinds suggest, before their places are looked at."""
+    n = _counts(model)
+    cfg = L.Config(auto=False, shape=shape)
+    cfg.n_reg = max(1, n.get("pos", 0))
+    cfg.n_tobacco = n.get("tobacco", 0)
+    cfg.food = "service" if (n.get("hand_sink") or n.get("back_sink")) else ("case" if n.get("food_case") else "none")
+    cfg.drive = "back" if n.get("dt_pos") else "none"
+    cfg.safe = bool(n.get("back_safe"))
+    cfg.gate = bool(n.get("gate"))
+    cfg.ledge = bool(n.get("ledge"))
+    cfg.cameras = bool(n.get("camera"))
+    cfg.glazing = bool(n.get("glazing"))
+    cfg.shelf_light = bool(n.get("shelf_light"))
+    cfg.lighting = "pendant" if n.get("pendant") else ("panel" if n.get("panel") else "none")
+    cfg.back_shelf = "slat" if n.get("slat") else "case"
+    cfg.ceiling = bool(ceiling)
+    if clg_h:
+        cfg.clg_h = float(clg_h)
+    return cfg
+
+
+def _plan(cfg):
+    try:
+        ws = L.plan_all(cfg)
+        return ws, score(expected(ws), _model[0])
+    except Exception:
+        return None, (1e9, {})
+
+
+_model = [None]
+
+
+def guess(model, shape="straight", ceiling=False, clg_h=None, passes=2):
+    """(Config, wings, cost, {tag: index in model}): the design that best explains the placed pieces. Each setting
+    in turn is tried at every value it can take, the best kept; twice over."""
+    _model[0] = model
+    cfg = first_guess(model, shape, ceiling, clg_h)
+    ws, (cost, match) = _plan(cfg)
+    fmts = sorted(set((f.bins, f.queue, f.aisle) for f in C.FORMATS))
+    dims = [("food", [k for k, _t in C.FOODS]), ("drive", [k for k, _t in C.DRIVES]),
+            ("gate_end", [k for k, _t in C.GATE_ENDS]), ("closed_end", [k for k, _t in C.ENDS]),
+            (("counter_d", "aisle"), [(d, a) for d in C.DEPTHS for a in sorted(set([36.0, 42.0, 48.0] +
+                                                                                 [f[2] for f in fmts]))]),
+            (("closed_end", "counter_d"), [(e, d) for e, _t in C.ENDS for d in C.DEPTHS]),
+            ("queue", sorted(set([48.0, 60.0] + [f[1] for f in fmts]))),
+            ("lottery_bins", sorted(set(f[0] for f in fmts))),
+            ("under_set", [k for k, _t in C.BASES]), ("under_lotto", [k for k, _t in C.BASES]),
+            ("under_disp", [k for k, _t in C.BASES]), ("top_mat", [k for k, _t in C.TOPS]),
+            ("back_shelf", [k for k, _t in C.BACK_SHELVES]), ("lighting", [k for k, _t in C.LIGHTINGS]),
+            ("safe", [False, True]), ("gate", [False, True]), ("ledge", [False, True]),
+            ("shelf_light", [False, True]), ("cameras", [False, True]), ("glazing", [False, True])]
+    if shape in C.L_SHAPES:
+        w2s = [0.0] + [96.0 + 6.0 * k for k in range(40)]
+        dims += [("offset", [0.0, 36.0, 42.0, 48.0, 60.0]), ("wing2", w2s),
+                 (("food", "wing2"), [(f, w) for f, _t in C.FOODS for w in w2s])]
+    for _p in range(passes):
+        cfg, ws, cost, match = _longer(cfg, ws, cost, match)
+        for attr, values in dims:
+            names = attr if isinstance(attr, tuple) else (attr,)
+            for v in values:
+                vs = v if isinstance(attr, tuple) else (v,)
+                if all(getattr(cfg, a) == x for a, x in zip(names, vs)):
+                    continue
+                c = cfg.copy()
+                for a, x in zip(names, vs):
+                    setattr(c, a, x)
+                w2, (k2, m2) = _plan(c)
+                if w2 is not None and k2 < cost - 1e-6:
+                    cfg, ws, cost, match = c, w2, k2, m2
+        cfg, ws, cost, match = _longer(cfg, ws, cost, match)
+    _model[0] = None
+    return cfg, ws, cost, match
+
+
+def _longer(cfg, ws, cost, match):
+    """A run longer than its pieces need (the line it was placed on was longer): every length up to 30 ft more, with
+    the gate at either end (the end the room left over goes to)."""
+    start = cfg
+    for end, _t in C.GATE_ENDS:
+        c0 = start.copy(gate_end=end, length=None)
+        try:
+            w0 = L.plan_all(c0)
+        except Exception:
+            continue
+        base = math.ceil(w0[0].sp.L / 6.0 - 1e-9) * 6.0     # the layout keeps a length to 6 in
+        for k in range(0, 62):
+            c = c0.copy(length=None if k == 0 else base + 6.0 * k)
+            w2, (k2, m2) = _plan(c)
+            if w2 is not None and k2 < cost - 1e-6:
+                cfg, ws, cost, match = c, w2, k2, m2
+    return cfg, ws, cost, match

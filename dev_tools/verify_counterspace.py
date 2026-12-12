@@ -327,6 +327,45 @@ check(not REC.proposals(L.sized(L.Config(store_sf=3400.0))), "the default design
 gap = L.sized(L.Config(shape="L", offset=24.0))
 check([p.key for p in REC.proposals(gap)] == ["offset"], "an opening under 36 in between the wings: joining them is proposed")
 
+# ---- a counter space placed before records were kept: its design read back from its pieces
+def _model_of(cfg):
+    ex = REC.expected(L.plan_all(cfg))
+    a = REC.anchor(ex)
+    return [(k, n, x - a[0], y - a[1]) for _t, k, n, x, y, _z in ex]
+
+
+def _same_pieces(c1, c2):
+    e1 = sorted((k, n, round(x, 1), round(y, 1)) for _t, k, n, x, y, _z in REC.expected(L.plan_all(c1)))
+    e2 = sorted((k, n, round(x, 1), round(y, 1)) for _t, k, n, x, y, _z in REC.expected(L.plan_all(c2)))
+    a1, a2 = REC.anchor(REC.expected(L.plan_all(c1))), REC.anchor(REC.expected(L.plan_all(c2)))
+    return [(k, n, round(x - a1[0], 1), round(y - a1[1], 1)) for k, n, x, y in e1] == \
+        [(k, n, round(x - a2[0], 1), round(y - a2[1], 1)) for k, n, x, y in e2]
+
+
+for cfg in (L.sized(L.Config()),
+            L.sized(L.Config(food="service", store_sf=3400.0, gate_end="left", counter_d=27.0, under_set="cabinet",
+                             lighting="panel", length=400.0)),
+            L.sized(L.Config(shape="L", food="service", store_sf=3400.0, offset=42.0)),
+            L.sized(L.Config(shape="L", wing2=180.0, counter_d=24.0, store_sf=2000.0)),
+            L.sized(L.Config(shape="Linv", length=420.0, offset=36.0, food="case")),
+            L.sized(L.Config(shape="island", safe=False, top_mat="quartz")),
+            L.sized(L.Config(drive="back", store_sf=1200.0)),
+            L.sized(L.Config(drive="end", store_sf=4500.0, glazing=True))):
+    g, gw, cost, m = REC.guess(_model_of(cfg), cfg.shape, cfg.ceiling, cfg.clg_h)
+    check(cost < 0.01 and len(m) == len(REC.expected(L.plan_all(cfg))) and _same_pieces(g, cfg),
+          "read back from its pieces: %s, %s food, %s drive-through: the same pieces in the same places" % (
+              cfg.shape, cfg.food, cfg.drive))
+mo = _model_of(L.sized(L.Config(food="service", store_sf=3400.0)))
+mo = mo[:3] + mo[4:]
+mo[6] = (mo[6][0], mo[6][1], mo[6][2] + 10.0, mo[6][3])
+g, gw, cost, m = REC.guess(mo, "straight")
+check(g.food == "service" and len(m) == len(mo) and cost < 4.0,
+      "a piece taken out and one moved by hand: the design is still found, every placed piece matched")
+rec = REC.pack(g, _O(), (0, 0, 0), (1, 0, 0), (0, 1, 0), 1, gw[0].sp.L, "CT-OLD", {})
+rec["adopted"] = {"matched": 10, "placed": 12, "design": 11}
+cs = REC.compare(rec, {})
+check(len(cs) == 3 and not cs[2].ok and "read back" in cs[2].text, "an adopted design says so, and what it does not explain")
+
 # ---- shapes
 for shape in ("L", "Linv"):
     for food in ("none", "case", "service"):
