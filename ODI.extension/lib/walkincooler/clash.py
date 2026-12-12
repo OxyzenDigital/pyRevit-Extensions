@@ -39,7 +39,8 @@ MAX_FINDINGS = 12
 LIGHT_GAP_FT = 0.25         # a ceiling light stays this clear of a unit cooler's footprint
 BOX, SHELF, DEVICE, EVAP, CU, LINE = "box", "shelf", "device", "evap", "cu", "line"
 GROUP_OF = {"SHELVING": SHELF, "DOOR_SHELF": SHELF, "CEIL_LIGHT": DEVICE, "DOOR_LIGHT": DEVICE, "OCC_SENSOR": DEVICE,
-            "DOOR_OUTLET": DEVICE, "SWITCH": DEVICE, "THERMOMETER": DEVICE, "EVAP": EVAP, "COND_UNIT": CU,
+            "DOOR_OUTLET": DEVICE, "SWITCH": DEVICE, "THERMOMETER": DEVICE, "ALARM": DEVICE, "BUTTON": DEVICE,
+            "RELIEF_PORT": DEVICE, "EMERGENCY_LIGHT": DEVICE, "EVAP": EVAP, "COND_UNIT": CU,
             "LINE": LINE}
 GROUP_NAMES = {BOX: u"Box panels", SHELF: u"Shelving", DEVICE: u"Lights and devices", EVAP: u"Unit cooler",
                CU: u"Condensing unit", LINE: u"Pipes"}

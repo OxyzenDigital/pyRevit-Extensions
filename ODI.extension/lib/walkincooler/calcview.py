@@ -199,10 +199,12 @@ def _new_sheet(doc, label, page, cooler_id=None):
     upper = names and sum(1 for n in names if n == n.upper()) * 2 > len(names)
     name = u"{0} - {1}{2}".format(SHEET_NAME, label, u"" if page == 1 else u" (page {0})".format(page))
     sheet.Name = name.upper() if upper else name
-    ent = Entity(B._design_schema())                # marked as the tool's: only such a sheet is ever removed
-    ent.Set[System.String]("Data", json.dumps({"calc_sheet": cooler_id or NOT_PLACED, "page": page}))
-    sheet.SetEntity(ent)
     doc.Regenerate()
+    born = [e.UniqueId for e in FilteredElementCollector(doc, sheet.Id).WhereElementIsNotElementType()
+            if e.OwnerViewId == sheet.Id]          # what the title block and template put on it
+    ent = Entity(B._design_schema())                # marked as the tool's: only such a sheet is ever removed
+    ent.Set[System.String]("Data", json.dumps({"calc_sheet": cooler_id or NOT_PLACED, "page": page, "born": born}))
+    sheet.SetEntity(ent)
     note = u"" if tb is not None else u" The project has no title block: the sheet has none."
     return sheet, u"{0} ({1}).{2}".format(number, how, note)
 
@@ -222,9 +224,31 @@ def _drop_page(doc, view, cooler_id):
     calculation and nothing else is on it. A sheet the user made stays, even empty."""
     sheet = sheet_of(doc, view)
     doc.Delete(view.Id)
-    if sheet is not None and sheet.IsValidObject and not list(sheet.GetAllViewports()) and \
-            _stored(sheet).get("calc_sheet") == cooler_id:
+    if sheet is not None and sheet.IsValidObject and _stored(sheet).get("calc_sheet") == cooler_id and \
+            _only_title_block(doc, sheet):
         doc.Delete(sheet.Id)
+
+
+def _only_title_block(doc, sheet):
+    """Nothing on the sheet but what it had when the tool made it (its title block, and what the title block and
+    template bring): no viewport, and no schedule, text or other element added since."""
+    if list(sheet.GetAllViewports()):
+        return False
+    born = set(_stored(sheet).get("born") or [])
+    tb = B.get_id_val(ElementId(BuiltInCategory.OST_TitleBlocks))
+    for e in FilteredElementCollector(doc, sheet.Id).WhereElementIsNotElementType():
+        if e.OwnerViewId == sheet.Id and e.UniqueId not in born and \
+                (e.Category is None or B.get_id_val(e.Category.Id) != tb):
+            return False
+    return True
+
+
+def _drop_empty_sheets(doc, cooler_id):
+    """Sheets the tool made for this cooler's calculation that now hold nothing but their title block (a page was
+    moved to another sheet). A sheet without the tool's mark is never removed."""
+    for sh in list(FilteredElementCollector(doc).OfClass(ViewSheet)):
+        if _stored(sh).get("calc_sheet") == cooler_id and _only_title_block(doc, sh):
+            doc.Delete(sh.Id)
 
 
 def draw(doc, cooler_id, label, tabs, head):
@@ -278,6 +302,7 @@ def draw(doc, cooler_id, label, tabs, head):
         for n in sorted(old):
             if n > len(pages) and old[n][0].IsValidObject:
                 _drop_page(doc, old[n][0], cooler_id)
+        _drop_empty_sheets(doc, cooler_id)
         t.Commit()
     return views[0], redrawn, placed
 

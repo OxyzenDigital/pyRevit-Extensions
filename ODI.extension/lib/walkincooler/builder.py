@@ -897,12 +897,14 @@ def ensure_unit_params():
 # back there while that place is still in the box. The numbers of parts built are stored with the design, so a part
 # that was deleted shows as missing and Update makes it again.
 # ---------------------------------------------------------------------------------------------------------------------
-MOVABLE = ("EVAP", "CEIL_LIGHT", "OCC_SENSOR", "SHELVING", "DOOR_SHELF", "DOOR_OUTLET", "SWITCH", "THERMOMETER")
+MOVABLE = ("EVAP", "CEIL_LIGHT", "OCC_SENSOR", "SHELVING", "DOOR_SHELF", "DOOR_OUTLET", "SWITCH", "THERMOMETER",
+           "ALARM", "BUTTON", "RELIEF_PORT", "EMERGENCY_LIGHT")
 COUNTED = MOVABLE + ("COND_UNIT", "DOOR_LIGHT", "SIDE_DOOR")
 ROLE_NAMES = {"EVAP": u"unit cooler", "CEIL_LIGHT": u"ceiling light", "OCC_SENSOR": u"occupancy sensor",
               "SHELVING": u"wire shelving unit", "DOOR_SHELF": u"shelving unit behind the doors",
               "DOOR_OUTLET": u"box-top outlet", "SWITCH": u"light switch", "THERMOMETER": u"thermometer", "COND_UNIT": u"condensing unit",
-              "DOOR_LIGHT": u"door light", "SIDE_DOOR": u"entry door"}
+              "DOOR_LIGHT": u"door light", "SIDE_DOOR": u"entry door", "ALARM": u"temperature alarm",
+              "BUTTON": u"alarm button", "RELIEF_PORT": u"pressure-relief port", "EMERGENCY_LIGHT": u"emergency light"}
 
 
 def _spot(el):
@@ -1139,7 +1141,8 @@ CATEGORIES = (
     ("door_lights", u"Door lights", ("DOOR_LIGHT", "DOOR_OUTLET")),
     ("shelving", u"Shelving", ("SHELVING", "DOOR_SHELF")),
     ("equipment", u"Equipment", ("EVAP", "COND_UNIT")),
-    ("devices", u"Switch and thermometer", ("SWITCH", "THERMOMETER")),
+    ("devices", u"Switch, thermometer and safety devices", ("SWITCH", "THERMOMETER", "ALARM", "BUTTON", "RELIEF_PORT",
+                                                            "EMERGENCY_LIGHT")),
 )
 ALL_REDO = tuple(r for _k, _t, roles in CATEGORIES for r in roles)
 
@@ -3151,6 +3154,49 @@ def _place_hosted(symbol, host, want_normal, target_pt, ref_dir, level, fallback
     return inst
 
 
+def _place_safety(vm, cooler_id, host, wf, out_uv, out_n, in_uv, mid, level, z0, ceil_h, created):
+    """The safety devices by the way in (device_family): the high-temperature alarm outside above the switch; inside,
+    the emergency light over the door side and, for a freezer, the lighted alarm button at 48 in and the heated
+    pressure-relief port high on the same panel. The alarm and the port heater share one 120 V circuit; the emergency
+    light has its own, to go on the emergency panel. Returns the status text."""
+    freezer = vm.SelectedBoxType.key == "freezer"
+    inward = XYZ(-out_n.X, -out_n.Y, 0.0)
+    rows = [("ALARM", device_family.ALARM_FAMILY, out_uv, out_n, device_family.ALARM_AFF_FT),
+            ("EMERGENCY_LIGHT", device_family.EMERGENCY_FAMILY, in_uv, inward,
+             ceil_h - device_family.EMERGENCY_BELOW_CEILING_FT)]
+    if freezer:
+        rows += [("BUTTON", device_family.BUTTON_FAMILY, in_uv, inward, device_family.BUTTON_AFF_FT),
+                 ("RELIEF_PORT", device_family.RELIEF_FAMILY, out_uv, out_n,
+                  ceil_h - device_family.RELIEF_BELOW_CEILING_FT)]
+    placed, said = {}, []
+    for role, fam, uv, facing, aff in rows:
+        sym = _find_symbol_by_family(fam)
+        if sym is None:
+            said.append(u"{0} skipped (no family)".format(ROLE_NAMES[role]))
+            continue
+        try:
+            dev = _place_device(sym, wf.to_world(uv[0], uv[1], z0), facing, level, aff)
+            _tag_element(dev, cooler_id, role)
+            created.Add(dev.Id)
+            placed[role] = dev
+        except Exception as ex:
+            said.append(u"{0} skipped ({1})".format(ROLE_NAMES[role], ex))
+    if placed:
+        said.insert(0, u", ".join(ROLE_NAMES[r] for r in ("ALARM", "BUTTON", "RELIEF_PORT", "EMERGENCY_LIGHT")
+                                  if r in placed))
+    if getattr(vm, "CreateCircuit", False):
+        for roles, what in ((("ALARM", "RELIEF_PORT"), u"alarm circuit"), (("EMERGENCY_LIGHT",), u"emergency light circuit")):
+            ids = List[ElementId]([placed[r].Id for r in roles if r in placed])
+            if ids.Count:
+                try:
+                    doc.Regenerate()
+                    ElectricalSystem.Create(doc, ids, ElectricalSystemType.PowerCircuit)
+                    said.append(u"{0} made".format(what))
+                except Exception as ex:
+                    said.append(u"{0} not made ({1})".format(what, ex))
+    return u"; ".join(said) or u"Not placed"
+
+
 def _place_device(symbol, face_pt, facing, level, aff_ft):
     """A device family that stands against a wall (device_family: +y away from the wall): at the wall face point,
     aff_ft above the level, looking along facing."""
@@ -4069,7 +4115,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
 
         # 10d. Light switch outside beside the door at 48" AFF, and the ambient thermometer inside beside it at 60":
         # by the entry door, or on the front beside the 36" access door when there is none.
-        switch_status, thermo_status = "Not placed", "Not placed"
+        switch_status, thermo_status, safety_status = "Not placed", "Not placed", "Not placed"
         spot = None                             # (wall, wing frame, (u, v) on the outside face, outward, same inside)
         if side_door_info is not None:
             sd_wall, w, wf, sd_sym = side_door_info
@@ -4113,6 +4159,8 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     switch_status = status
                 else:
                     thermo_status = status
+            safety_status = _place_safety(vm, cooler_id, host, wf, (ou, ov), out_n, (iu, iv), mid, level, z0, ceil_h,
+                                          created_model_ids)
 
         # 10e. Refrigeration equipment: unit cooler(s) under the ceiling (loadcalc selection, layout position),
         # condensing unit on the roof reference plane. The plane and the condensing unit stay outside the group:
@@ -4348,6 +4396,7 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
         "sensor_status": sensor_status,
         "switch_status": switch_status,
         "thermo_status": thermo_status,
+        "safety_status": safety_status,
         "is_update": existing_ctx is not None,
         "group_id": group.Id if group else None,
         "kept": sorted(r for r in keep if r not in ("PLANE", "ROOF_PLANE")),
@@ -4519,6 +4568,7 @@ SUMMARY = (
     "Occupancy Sensor: {sensor_status}\n"
     "Door Switch: {switch_status}\n"
     "Thermometer: {thermo_status}\n"
+    "Safety Devices: {safety_status}\n"
     "Unit Coolers: {evap_status}\n"
     "Condensing Unit: {cu_status}\n"
     "Roof Reference Plane: {roof_status}\n"
@@ -4693,7 +4743,9 @@ def place(vm, existing_ctx=None, relocation_notes=None, at=None, redo=None, base
             equipment_family.ensure_families(doc, HOST_APP.app, _RESOURCES_DIR)
         except Exception as ex:
             shelf_family_note += " (equipment families could not be built: {0})".format(ex)
-    for fam_name in [device_family.THERMOMETER_FAMILY] + (
+    safety = [device_family.ALARM_FAMILY, device_family.EMERGENCY_FAMILY] + (
+        [device_family.BUTTON_FAMILY, device_family.RELIEF_FAMILY] if vm.SelectedBoxType.key == "freezer" else [])
+    for fam_name in [device_family.THERMOMETER_FAMILY] + safety + (
             [] if _find_device_symbol(("switch",)) is not None else [device_family.SWITCH_FAMILY]):
         try:
             device_family.ensure(doc, HOST_APP.app, _RESOURCES_DIR, fam_name)

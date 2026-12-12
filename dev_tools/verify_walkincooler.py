@@ -439,6 +439,20 @@ def test_sources():
     check(nn([])[0] == u"M-601", "sheet: no sheets at all: M-601")
     check(nn([u"M-101", u"M-102", u"M-103"])[0] == u"M-104" and "sheet" in src and "Viewport.Create" in src,
           "sheet: the calculation view goes on it")
+    # safety devices: modelled, powered where they need it, counted and clash-checked like the other devices
+    with io.open(os.path.join(LIB_DIR, "walkincooler", "device_family.py"), encoding="utf-8") as fh:
+        dsrc = fh.read()
+    with io.open(os.path.join(LIB_DIR, "walkincooler", "builder.py"), encoding="utf-8") as fh:
+        bsrc = fh.read()
+    with io.open(os.path.join(LIB_DIR, "walkincooler", "clash.py"), encoding="utf-8") as fh:
+        csrc = fh.read()
+    roles = ("ALARM", "BUTTON", "RELIEF_PORT", "EMERGENCY_LIGHT")
+    check(all(u'"{0}"'.format(r) in bsrc.split("CATEGORIES = (")[1].split("ALL_REDO")[0] and
+              u'"{0}": DEVICE'.format(r) in csrc and u'"{0}": u"'.format(r) in bsrc for r in roles),
+          "safety: four device roles, redone with the devices, named, clash-checked")
+    check(dsrc.count("(10.0, 120.0)") == 1 and dsrc.count("(40.0, 120.0)") == 1 and dsrc.count("(5.0, 120.0)") == 1 and
+          "add_power_connector" in dsrc and "ElectricalSystem.Create(doc, ids" in bsrc,
+          "safety: alarm, port heater and emergency light have 120 V connectors and go on circuits")
     # door frames: a vendor table; the default vendor's sizes are the drawing's
     frames, fkey = C.load_door_frames()
     check(fkey in frames and C.DOOR_FRAME.key == fkey, "door_frames.json: the default vendor is in the table")

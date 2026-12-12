@@ -196,19 +196,22 @@ def check(d, sel, elec, facts=None):
                 "safety_practice"))
     if d.box_type == "freezer":
         add(Finding("entrapment_alarm", INFO, u"Freezer: lighted alarm button inside, sounder outside",
-                    u"Beside the door at 48 in, on a circuit that stays on when the lights are off.",
+                    u"Placed inside beside the door at 48 in, wired to the alarm, which stays on when the lights are off.",
                     "safety_practice"))
         add(Finding("relief_port", INFO, u"Freezer: heated pressure-relief port in a wall panel",
-                    u"Lets the door open after it closes on warm air; high on a wall away from the unit cooler's air.",
+                    u"Placed high on the entry panel, on the alarm circuit. Lets the door open after it closes on warm air; "
+                    u"keep it away from the unit cooler's air.",
                     "safety_practice"))
         add(Finding("heated_frame", INFO, u"Freezer: heated door frame and threshold",
                     u"Keeps the gasket from freezing shut. The heater load is in the electrical summary.",
                     "safety_practice"))
     add(Finding("temp_alarm", INFO, u"High-temperature alarm with a remote contact",
                 _f(u"Alarms above {0:.0f} °F after a delay for defrost and door openings; to a phone or the "
-                   u"building alarm.", bt.max_f), "safety_practice"))
+                   u"building alarm. Placed outside above the light switch, on its own 120 V circuit with the port "
+                   u"heater.", bt.max_f), "safety_practice"))
     add(Finding("egress_light", INFO, u"One ceiling light on the emergency circuit or with a battery",
-                u"So the way to the door is lit when the power fails.", "egress_light"))
+                u"So the way to the door is lit when the power fails. A battery emergency light is placed inside over "
+                u"the way out, on its own circuit for the emergency panel.", "egress_light"))
     if facts.lowest_shelf_in is not None:
         if facts.lowest_shelf_in >= C.MIN_SHELF_BOTTOM_IN:
             add(Finding("off_floor", PASS, _f(u"Lowest shelf {0:.0f}\" above floor", facts.lowest_shelf_in), u"",

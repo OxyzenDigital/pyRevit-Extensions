@@ -330,9 +330,12 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
   ambient thermometer inside the same panel at 60 in; with no entry door both are on the front beside the 36" access
   door. The thermometer family (`ODI - Cooler Thermometer`) is always built; the switch family
   (`ODI - Cooler Light Switch`) only when the project has no switch family.
-- **Safety notes (Check, not modelled):** inside release on the door, pilot light on the switch, high-temperature
-  alarm, one light on emergency power; for a freezer also the alarm button inside, the heated pressure-relief port
-  and the heated door frame and threshold.
+- **Safety devices** (`device_family.py`, modelled as small generic devices): the high-temperature alarm (Security
+  Devices, 120 V) outside above the light switch at 66 in; one battery emergency light inside over the way out, 9 in
+  under the ceiling; for a freezer also the lighted alarm button inside at 48 in (low voltage to the alarm) and the
+  heated pressure-relief port (120 V) high on the entry panel. The alarm and the port heater share one circuit; the
+  emergency light has its own, for the emergency panel. Check still notes the inside release on the door and the
+  heated door frame and threshold.
 - **Beer cave** (L only, a checkbox): the corner where the wings meet is closed off with two partition panels and gets
   a 36" customer door in wing 1's front; with the doors inside the L the cave takes 5 ft of wing 1's front beside the
   corner. Wing 1's display doors start past it. Check lists the basics (door opens from inside, level floor, 5 ft
