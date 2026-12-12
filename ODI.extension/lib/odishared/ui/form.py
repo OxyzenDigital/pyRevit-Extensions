@@ -278,6 +278,7 @@ class Form(object):
 
     def anchor(self, obj, attr, label, along=u"Offset along", back=u"From the back wall", ends=None, tip=None):
         """Where one item goes: placed by the tool ("auto"), or from one end of the run plus from the back wall.
+        back=None leaves out the back-wall row; "back" then stays None.
         The attribute holds {"from": "auto" | "start" | "end", "along": inches, "back": inches}; along is to the
         item's centre, back to its centre from the face of the wall behind. ends: [(key, label)] to name the
         run's ends as the tool calls them (default Start / End)."""
@@ -285,7 +286,8 @@ class Form(object):
                                                                        ("end", u"From the end")])
         cb = self.row(label, self._combo(pairs), tip)
         a = self.row(u"   " + along, self._box(), tip)
-        b = self.row(u"   " + back, self._box(), tip)
+        b = self.row(u"   " + back, self._box(), tip) if back is not None else None
+        boxes = [(a, "along")] + ([(b, "back")] if b is not None else [])
         self.ctl[attr] = cb
 
         def cur():
@@ -295,7 +297,7 @@ class Form(object):
         def load():
             v = cur()
             pick(cb, v["from"])
-            for box, k in ((a, "along"), (b, "back")):
+            for box, k in boxes:
                 box.Text = C.ft_in(v[k]) if v[k] is not None else u""
                 box.Tag = box.Text
                 box.IsEnabled = v["from"] != "auto"
@@ -304,7 +306,7 @@ class Form(object):
             v = cur()
             o = cb.SelectedItem
             v["from"] = o.Key if o is not None else "auto"
-            for box, k in ((a, "along"), (b, "back")):
+            for box, k in boxes:
                 t = box.Text.strip()
                 v[k] = C.parse(t) if t else None
                 box.IsEnabled = v["from"] != "auto"
