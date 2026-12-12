@@ -92,6 +92,24 @@ def test_optimizer():
     check(inn is not None and inn.passed and inn.swing == "in", "in-swing optimum passes")
     men, _ = L.optimize(L.Config(room_type="men", urinal=C.URINALS[0]), use_cache=False)
     check(men is not None and men.passed and men.item("urinal") is not None, "men's room with urinal passes")
+    # a WC that stands in an existing room is held: every arrangement has it where it is, facing the way it does
+    allow_ = L.step_templates(L.Config(), {}, ("right", "left"))
+    for nm_, box_, face_ in (("far wall, left corner", (2.0, 66.0, 22.0, 96.0), (0.0, -1.0)),
+                             ("left wall", (0.0, 40.0, 30.0, 60.0), (1.0, 0.0)),
+                             ("far wall, right side", (60.0, 66.0, 80.0, 96.0), (0.0, -1.0))):
+        sp_ = dict(along=84.0, deep=96.0, door=None, obstacles=(), wc=(u"WC", box_ + (0.0, 30.0), 999, face_))
+        lays_ = L.room_layouts(L.Config(), sp_, allow_)
+        bad_ = []
+        for l_ in lays_:
+            f_, _wx, _dy = L.view(l_, l_.cfg.hand)
+            it_ = l_.item("wc")
+            x_, y_ = f_(it_.along, it_.proj / 2.0)
+            bx_, by_ = f_(it_.along, it_.proj / 2.0 + 1.0)
+            if getattr(l_.cfg, "held_wc", None) != 999 or abs(x_ - (box_[0] + box_[2]) / 2.0) > 0.5 or \
+                    abs(y_ - (box_[1] + box_[3]) / 2.0) > 0.5 or (bx_ - x_) * face_[0] + (by_ - y_) * face_[1] < 0.99:
+                bad_.append(l_.short())
+        check(lays_ and not bad_, "existing WC held (%s): %d arrangements, all with it where it is %s" % (
+            nm_, len(lays_), bad_[:2]))
     # wet fixtures gathered by the WC come first among the options that pass (same swing)
     for lay_, per_ in ((best, per), (men, L.optimize(L.Config(room_type="men", urinal=C.URINALS[0]))[1])):
         same = [l for l in per_ if l.passed and l.swing == lay_.swing]

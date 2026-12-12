@@ -874,8 +874,11 @@ class CreateTab(MT.MultiMixin):
         if d is not None:
             d = dict(d, hinge=d["hinge"] - t)
             d["off"] = d["hinge"] if d["left"] else along - d["hinge"]
-        return dict(along=along, deep=deep, door=d, obstacles=tuple(
-            (n, (b[0] - t, b[1] - t, b[2] - t, b[3] - t, b[4], b[5]), i) for n, b, i in sp["obstacles"]))
+        def shift(o):
+            n, b, i = o[0], o[1], o[2]
+            return (n, (b[0] - t, b[1] - t, b[2] - t, b[3] - t, b[4], b[5]), i) + tuple(o[3:])
+        return dict(along=along, deep=deep, door=d, obstacles=tuple(shift(o) for o in sp["obstacles"]),
+                    wc=shift(sp["wc"]) if sp.get("wc") else None)
 
     def _place_mode(self, sender, args):
         if not self._filling and not self.chk("rbPlaceRoom") and self.space is not None:
@@ -2422,6 +2425,11 @@ def build_in_room(doc, lay, frame, opts, fams, calc, settings, sp):
     door is added when there is none."""
     def finish(placed, notes):
         pr, room = placed[0], doc.GetElement(sp["room"])
+        if held is not None:                # the WC that stands there is the restroom's WC
+            old = doc.GetElement(MS.eid(held))
+            if old is not None:
+                B.tag(old, pr.rid, "wc")
+                notes.append(u"The WC that stands in the room is kept; the layout is built around it.")
         door = doc.GetElement(sp["door_id"]) if sp["door_id"] is not None else None
         if door is None:
             doc.Regenerate()
@@ -2431,6 +2439,10 @@ def build_in_room(doc, lay, frame, opts, fams, calc, settings, sp):
             if e is not None:
                 B.tag(e, pr.rid, role)
         return [room.Id]
+    held = getattr(lay.cfg, "held_wc", None)
+    if held is not None:                    # not placed again
+        opts = copy.copy(opts)
+        opts.keep = set(opts.keep or ()) | {"wc"}
     return B.build(doc, lay, frame[0], frame[1], frame[2], sp["level"], opts, fams, calc, settings=settings,
                    after=finish)
 

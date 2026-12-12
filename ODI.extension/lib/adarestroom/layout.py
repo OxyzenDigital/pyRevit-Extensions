@@ -1477,7 +1477,21 @@ def _view_walls(f, W, D, Wx, Dy):
     return out
 
 
+HOLD_BACK = 4.0          # inches: a WC this close to a wall has its back to it (the wet wall)
+
+
 def room_layouts(cfg, space, allow):
+    """Every arrangement in an existing room, best first (see _room_layouts). A WC standing there (space['wc']) is
+    held: only the arrangements with it on their wet wall, its centreline where it is; none: it is planned around."""
+    if space.get("wc"):
+        out = _room_layouts(cfg, space, allow, space["wc"])
+        if out:
+            return out
+        space = dict(space, obstacles=tuple(space.get("obstacles") or ()) + (tuple(space["wc"][:3]),), wc=None)
+    return _room_layouts(cfg, space, allow, None)
+
+
+def _room_layouts(cfg, space, allow, held):
     """Every arrangement in an existing room, best first. space: dict(along, deep, door, obstacles) seen from the
     corridor, between the finish faces: door dict(hinge (x), left (hinge side), leaf, swing) of the door that is
     there or None, obstacles ((name, (x0, y0, x1, y1, z0, z1), id)...). allow: step_templates().
@@ -1512,6 +1526,18 @@ def room_layouts(cfg, space, allow):
                 vs = [(x - ox) * (bx - ox) + (y - oy) * (by - oy) for x, y in ((x0, y0), (x1, y1))]
                 obs.append((name, (min(us), min(vs), max(us), max(vs), z0, z1), eid))
             c.obstacles = tuple(obs)
+            c.held_wc = None
+            if held is not None:
+                (x0, y0, x1, y1, _z0, _z1), eid = held[1], held[2]
+                us = [(x - ox) * (ax - ox) + (y - oy) * (ay - oy) for x, y in ((x0, y0), (x1, y1))]
+                vs = [(x - ox) * (bx - ox) + (y - oy) * (by - oy) for x, y in ((x0, y0), (x1, y1))]
+                uc = (min(us) + max(us)) / 2.0
+                if min(vs) > HOLD_BACK or uc > W / 2.0:
+                    continue                                # this frame does not have it on its wet wall
+                du, dv = max(us) - min(us), max(vs) - min(vs)
+                if du > dv * 1.1:
+                    continue                                # a WC is deeper than wide: its back is on another wall
+                c.wc_cl, c.held_wc = uc, eid
             lay = evaluate(c, W, D, tpl)
             out.append(((len(lay.failures),) + rank(c, lay)[1:] + (c.hand != cfg.hand,), lay))
     out.sort(key=lambda x: x[0])

@@ -533,9 +533,14 @@ def read_space(doc, room, wall):
         lx = to_view(*L.wall_point(side, door["latch_a"], 0.0, W, D))[0]
         sp["door"] = dict(hinge=hx, left=hx < lx, leaf=door["leaf"], swing=door["swing"])
     obs = []
+    sp["wc"] = None                  # a WC that stands there: the layout is held to it (layout.room_layouts)
     for f in found:
         (x0, y0), (x1, y1) = to_view(f.box[0], f.box[1]), to_view(f.box[2], f.box[3])
-        obs.append((f.name, (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1), f.box[4], f.box[5]), f.elem_id))
+        box = (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1), f.box[4], f.box[5])
+        if f.key == "wc" and sp["wc"] is None:
+            sp["wc"] = (f.name, box, f.elem_id)
+            continue
+        obs.append((f.name, box, f.elem_id))
     sp["obstacles"] = tuple(obs)
     return sp
 
