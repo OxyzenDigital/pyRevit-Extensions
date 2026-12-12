@@ -1035,8 +1035,9 @@ def _hull(pts):
 
 def face_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64, frame=None):
     """A reference on the element's face at `pos` along nrm: a family plane there (Left, Right, Front, Back or
-    any other, found by probe_reference), else a vertical planar face of its geometry."""
-    ref = probe_reference(doc, view, inst, pos, nrm, z, tol, frame)
+    any other, found by probe_reference), else a planar face of its geometry across nrm. Ceilings, walls, roofs
+    and floors have no family planes: their faces only."""
+    ref = probe_reference(doc, view, inst, pos, nrm, z, tol, frame) if hasattr(inst, "GetReferences") else None
     if ref is not None:
         return ref
     N = _n3(frame, nrm)
@@ -1048,21 +1049,25 @@ def face_reference(doc, view, inst, pos, nrm, z=0.0, tol=1.0 / 64, frame=None):
         opt.View = view
     best = []
 
-    def walk(geo):
+    def walk(geo, tr):
         for o in geo:
             if isinstance(o, GeometryInstance):
-                walk(o.GetInstanceGeometry())
+                # the family's own (symbol) faces: Revit keeps a dimension to them; references read from the
+                # instance geometry are often dropped when the transaction commits
+                walk(o.GetSymbolGeometry(), o.Transform if tr is None else tr.Multiply(o.Transform))
             elif isinstance(o, Solid):
                 for f in o.Faces:
                     if not isinstance(f, PlanarFace) or f.Reference is None:
                         continue
-                    fn = lk.vector(f.FaceNormal) if lk else f.FaceNormal
+                    fn = f.FaceNormal if tr is None else tr.OfVector(f.FaceNormal)
+                    fo = f.Origin if tr is None else tr.OfPoint(f.Origin)
+                    fn = lk.vector(fn) if lk else fn
                     if abs(fn.DotProduct(N)) < 0.999:
                         continue
-                    d = abs(_pos(frame, lk.point(f.Origin) if lk else f.Origin, nrm) - pos)
+                    d = abs(_pos(frame, lk.point(fo) if lk else fo, nrm) - pos)
                     if d <= tol:
                         best.append((d, -f.Area, lk.ref(f.Reference) if lk else f.Reference))
-    walk((lk.elem if lk else inst).get_Geometry(opt))
+    walk((lk.elem if lk else inst).get_Geometry(opt), None)
     best.sort(key=lambda b: (b[0], b[1]))
     return best[0][2] if best else None
 
@@ -2034,10 +2039,10 @@ def read_tile_floors(doc, view, refs, ceilings=False):
                 if not isinstance(f, PlanarFace) or f.Reference is None:
                     continue
                 nz = V(f.FaceNormal).Z
-                if ceilings:
-                    if nz < -0.999 and (top is None or P(f.Origin).Z < P(top.Origin).Z):
+                if ceilings and nz < -0.999:
+                    if top is None or P(f.Origin).Z < P(top.Origin).Z:
                         top = f                 # a ceiling's exposed face looks down
-                elif nz > 0.999 and (top is None or P(f.Origin).Z > P(top.Origin).Z):
+                elif not ceilings and nz > 0.999 and (top is None or P(f.Origin).Z > P(top.Origin).Z):
                     top = f
                 elif abs(nz) < 1e-3:
                     sides.append(f)
@@ -2957,23 +2962,29 @@ def vertical_faces(e, view, refs, key_prefix="f"):
     faces = []
     i = eid(e.Id)
 
-    def walk(geo):
+    def walk(geo, sym=False, tr=None):
         for o in geo or ():
             if isinstance(o, GeometryInstance):
-                walk(o.GetInstanceGeometry())
+                if sym:         # the symbol's own faces, moved into place: references Revit keeps
+                    walk(o.GetSymbolGeometry(), True, o.Transform if tr is None else tr.Multiply(o.Transform))
+                else:
+                    walk(o.GetInstanceGeometry())
             elif isinstance(o, Solid):
                 for f in o.Faces:
                     if not isinstance(f, PlanarFace) or f.Reference is None:
                         continue
-                    fn = lk.vector(f.FaceNormal) if lk else f.FaceNormal
+                    fn = f.FaceNormal if tr is None else tr.OfVector(f.FaceNormal)
+                    fn = lk.vector(fn) if lk else fn
                     if abs(fn.Z) > 1e-3:
                         continue                    # sloped and flat faces
-                    org = lk.point(f.Origin) if lk else f.Origin
+                    org = f.Origin if tr is None else tr.OfPoint(f.Origin)
+                    org = lk.point(org) if lk else org
                     along = (-fn.Y, fn.X)
                     pts = []
                     for loop in f.EdgeLoops:
                         for ed in loop:
                             for q in ed.Tessellate():
+                                q = q if tr is None else tr.OfPoint(q)
                                 pts.append(lk.point(q) if lk else q)
                     ts = [q.X * along[0] + q.Y * along[1] for q in pts] or [0.0]
                     zs = [q.Z for q in pts] or [org.Z]
@@ -2982,6 +2993,11 @@ def vertical_faces(e, view, refs, key_prefix="f"):
                                   (min(zs), max(zs))))
                     refs[(i, key)] = lk.ref(f.Reference) if lk else f.Reference
     walk(real(e).get_Geometry(opt) if lk else e.get_Geometry(opt))
+    if not faces and lk is None:
+        # some elements (stair runs) give a plan view no geometry: read them without the view
+        opt = Options()
+        opt.ComputeReferences = True
+        walk(e.get_Geometry(opt), True)
     return faces
 
 

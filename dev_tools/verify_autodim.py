@@ -669,9 +669,12 @@ lts_ = [(1, (6.0, 5.0), u"2x4 Troffer"), (2, (14.0, 5.0), u"2x4 Troffer"), (3, (
 tn, tc, toff = PL.tile_counts([ceil_], cw_, lts_)
 check(sorted(t for t, _p in tn if abs(_p[1] - 5.5) < 1e-6) == [u"2 TILES", u"4 TILES"],
       "RCP: troffers counted in tiles from the first full joint (2 before its tile), then centre to centre (4)")
-check(u"4 TILES" in [t for t, _p in tn if abs(_p[1] - 9.5) < 1e-6] and sorted(tc) == [1, 2, 3, 4],
-      "RCP: a linear fixture sits on a line and is counted line to line; every light in the ceiling is counted")
-check(toff == [(4, u"not centred in a tile")], "RCP: a downlight off its tile's centre is reported")
+check(u"4 TILES" in [t for t, _p in tn if abs(_p[1] - 9.5) < 1e-6] and sorted(tc) == [1, 2, 3],
+      "RCP: a linear fixture sits on a line and is counted line to line; every light on the grid is counted")
+check(toff == [(4, u"not centred in a tile")] and 4 not in tc,
+      "RCP: a downlight off its tile's centre is reported and left to a dimension, not counted")
+tn1, _tc1, _o1 = PL.tile_counts([ceil_], cw_, [(1, (4.0, 5.0), u"Downlight")])
+check([t for t, _p in tn1] == [u"1 TILE"], "RCP: one tile reads 1 TILE")
 cg_ = R.RULESETS[R.ELEC].rule("elec_ceiling_grid")
 check(cg_ is not None and cg_.views == (R.CEILING,) and R.RULESETS[R.ARCH].rule("arch_ceiling_grid").built,
       "RCP: the ceiling grid rule on architectural and electrical reflected ceiling plans")

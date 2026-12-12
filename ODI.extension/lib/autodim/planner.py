@@ -1887,10 +1887,8 @@ def tile_counts(ceilings, walls, lights, tol=1.0 / 256.0, near_ft=1.0 / 12.0):
                     ok = False
             if ok and f.grids:
                 inside.append((lid, pt, name))
-        for grid in f.grids:
+        for grid in f.grids:        # first: the lights off the grid either way (left to a dimension, not counted)
             u, p0, s, _a, _g = grid
-            n = canon(normal(u))
-            so = tile_setout(f, grid, walls, tol)
             for lid, pt, name in inside:
                 k = (dot(pt, u) - p0) / s
                 frac = k - math.floor(k)
@@ -1899,6 +1897,11 @@ def tile_counts(ceilings, walls, lights, tol=1.0 / 256.0, near_ft=1.0 / 12.0):
                 if miss > near_ft and lid not in seen_off:
                     seen_off.add(lid)
                     off.append((lid, u"not on a grid line" if want_line else u"not centred in a tile"))
+        inside = [x for x in inside if x[0] not in seen_off]
+        for grid in f.grids:
+            u, p0, s, _a, _g = grid
+            n = canon(normal(u))
+            so = tile_setout(f, grid, walls, tol)
             if so is None:
                 continue
             _w, _wref, into, i0, pj = so
@@ -1916,7 +1919,7 @@ def tile_counts(ceilings, walls, lights, tol=1.0 / 256.0, near_ft=1.0 / 12.0):
                     cnt = abs(here - prev_idx) - (0.5 if first and not fixture_on_line(name) else 0.0)
                     first = False
                     if cnt >= 0.5:
-                        text = u"{0} TILES".format(_count_text(cnt))
+                        text = u"{0} {1}".format(_count_text(cnt), u"TILE" if abs(cnt - 1.0) < 1e-6 else u"TILES")
                         mid = (prev_pos + pos) / 2.0
                         notes.append((text, at(dot(pt, n) + s * 0.25, n, mid, u)))
                     prev_pos, prev_idx = pos, here

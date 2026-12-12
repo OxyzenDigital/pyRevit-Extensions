@@ -149,7 +149,8 @@ glazed roof's curtain grid is not dimensioned (the skylight is, by its edges).
 - **Lights in a gridded ceiling** are located by **tile count**, as text, not by strings. Each row of lights is
   counted from the first full joint ("3 TILES"), then light to light. The lights' own strings leave them out.
 - **On a line or in a tile:** by its type. Linear, slot, strip and pendant fixtures sit on a grid line; lay-in
-  troffers and downlights sit in a tile's centre. A light that does neither (within 1") is reported.
+  troffers and downlights sit in a tile's centre. A light that does neither (within 1") is reported and is not
+  counted: it keeps its strings, like a light in a plain ceiling. One tile reads "1 TILE".
 - Lights in a ceiling with no pattern (gypsum board) keep their strings from two sources.
 
 ## 6f. Elevations and sections (decided 2026-12-11)
@@ -245,8 +246,8 @@ Strings are spaced evenly (see `string_gap_in`).
 | Equipment edges (mechanical, electrical, plumbing equipment; interceptors and water heaters in Dimension Check): one dimension per grid direction, from the nearest grid to the **nearer edge**; an edge on a grid needs none; the line runs just past the unit. Edges are the family's **Left / Right / Front / Back** reference planes when it has the pair, else its **outermost faces**; each is checked with a throw-away dimension, and a dimension Revit drops after regenerating is reported, not counted. Elements marked for another discipline are left alone | Built, tested in Revit 2027 |
 | Pipe / duct mains (4" pipe, 12" duct and up) centreline to grid; arch roof plans (edge, parapet, drains, curbs, equipment, skylights, hatch, ladder, pads, crickets, roof piping); the typical-door note; ± on existing; curtain walls total opening only | Built, tested in Revit 2027 |
 | Doors in partitions, edges to a wall face or the corner datum (no grid) | Built in the locate-everything engine (03_Engine.md) |
-| Ceiling grid set-out and tile counts on reflected ceiling plans; elevation / section heights (ceilings, parapet, roof, shelves and reach range, light clearance, top of steel, bearing, equipment, wall jogs) | Built; checked offline (`verify_autodim.py`), Revit run pending |
-| Stairs (run edges, first nosing) and shafts on enlarged plans; partial demolition extents; structural beams, beam systems, cantilevers, slab edges and openings, structural dimension style | Built; shafts and demolition tested in Revit 2027; stairs and structural checked offline, Revit run pending |
+| Ceiling grid set-out and tile counts on reflected ceiling plans; elevation / section heights (ceilings, parapet, roof, shelves and reach range, light clearance, top of steel, bearing, equipment, wall jogs) | Built, tested in Revit 2027 (wall jogs checked offline only) |
+| Stairs (run edges, first nosing) and shafts on enlarged plans; partial demolition extents; structural beams, beam systems, cantilevers, slab edges and openings, structural dimension style | Built, tested in Revit 2027 |
 | *ODI Dim Rules* (views, text), *ODI Dim Clear* (Rooms, yes/no), *ODI Dim Datum* (walls, yes/no): ODI shared parameters with fixed GUIDs, added to the project the first time the tool runs; after a discipline is picked the tool offers to save it to the view | Built, tested in Revit 2027 |
 
 Core faces: Revit's API has no core-face reference; the tool uses the `<wall UniqueId>:-9999:<n>` references the
