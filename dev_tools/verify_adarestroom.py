@@ -745,6 +745,43 @@ def test_fixture_count():
     check(FC.count("m", 40, men_share=0.5)["men"].occupants == 20, "occupants split evenly (IPC 2902.1.1)")
 
 
+
+def test_multistall():
+    """Multi-stall rooms (multistall.py): sized from the fixture count, every check met at that size, and the checks
+    catch a room that is too small."""
+    from adarestroom import multistall as M, fixturecount as FC, catalog as C
+    for occ, load in (("b", 120), ("b", 300), ("a1", 1000), ("a2r", 200), ("e", 400), ("m", 2000)):
+        r = FC.count(occ, load)
+        for sex in ("men", "women"):
+            n = r[sex]
+            lay = M.plan(M.Counts.of(n), sex=sex)
+            check(lay.passed, "{0} {1} {2}: {3} passes {4}".format(occ, load, sex, lay.describe(),
+                                                                    [c.text for c in lay.failures]))
+            check(len(lay.stalls) == n.wc and len(lay.urinals) == n.urinals and len(lay.lavs) == n.lav,
+                  "{0} {1} {2}: as many stalls, urinals and lavatories as counted".format(occ, load, sex))
+            check(lay.stalls[0]["kind"] == "accessible" and lay.stalls[0]["u0"] == 0.0,
+                  "{0} {1} {2}: the accessible stall in the corner".format(occ, load, sex))
+            check(bool(n.ambulatory) == any(s["kind"] == "ambulatory" for s in lay.stalls),
+                  "{0} {1} {2}: an ambulatory stall exactly when 6+ WCs and urinals".format(occ, load, sex))
+            for it in lay.items:
+                if it.rect is not None:
+                    check(it.rect.inside(lay.W, lay.D), "{0} {1} {2}: {3} inside the room".format(occ, load, sex, it.key))
+    lay = M.plan(M.Counts(4, 2, 2), sex="men")
+    acc = lay.stalls[0]
+    d0, d1, swing, _h = acc["door"]
+    check(acc["u1"] - acc["u0"] >= 60.0 and acc["depth"] >= 59.0 and swing == "out" and acc["u1"] - d1 <= 4.0,
+          "accessible stall 60\" x 59\"+, door out-swing within 4\" of the far side (ADA 604.8.1)")
+    check(16.0 <= acc["wc_u"] <= 18.0, "accessible stall WC 16\"-18\" from the side wall")
+    check(len(lay.screens) == 1, "a screen between two urinals")
+    check(lay.door["u0"] - (lay.lavs[-1] + C.LAVATORIES[0].width / 2.0) >= M.LATCH_PUSH,
+          "lavatories clear of the entry door's latch side")
+    small = M.plan(M.Counts(3, 2, 2), W=150.0, D=120.0)
+    refs = set(c.ref for c in small.failures)
+    check({"Size", "ADA 304.3", "IPC 405.3.1"} <= refs, "a room too small fails size, turning space and spacing {0}".format(
+        sorted(refs)))
+    check(M.plan(M.Counts(2), wc=C.WATER_CLOSETS[1]).passed, "wall-hung WC: 56\" deep stall minimum")
+
+
 if __name__ == "__main__":
     test_formatting()
     test_geometry()
@@ -770,6 +807,7 @@ if __name__ == "__main__":
     test_settings()
     test_supply()
     test_fixture_count()
+    test_multistall()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

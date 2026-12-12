@@ -120,18 +120,36 @@ men and women (2902.1.1); every count is rounded up, at least one of each where 
 Urinals stand for at most that part of the men's water closets (IPC 419.2), and one WC always stays. A room with 6 or
 more WCs and urinals gets an ambulatory stall as well as the accessible one (ADA 213.3.1).
 
-## 7. Power, light and air
+## 7. Multi-stall rooms
+
+`multistall.py` lays out a men's or women's room from the fixture count (section 6). Along the back wall: the
+accessible stall in the corner, an ambulatory stall where the room has 6 or more WCs and urinals, the other stalls,
+then the urinals with screens between them. The lavatories stand on the front wall, the entry door at its right
+end. The size follows from what is in it, or a given size is checked.
+
+| Part | Rule | Source |
+|---|---|---|
+| Accessible stall | 60" wide, 56" (wall-hung) / 59" (floor WC) deep; WC 16"-18" from the side wall | ADA 604.8.1.1, 604.2 |
+| Its door | 32" clear, in the front, within 4" of the side away from the WC, swings out; 60" deep and 18" past the latch clear in front | ADA 604.8.1.2, 404.2.4 |
+| Toe clearance | partitions 12" off the floor (9" needed) | ADA 604.8.1.4 |
+| Ambulatory stall | 35"-37" wide, 60" deep, door out, grab bars both sides; WC 17"-19" from a side | ADA 604.8.2, 604.2 |
+| Other stalls | 36" x 60", 24" door swinging in (30" x 60" minimum) | IPC 405.3.3 |
+| Urinals | 15" to the partition or wall, 30" apart, screens 18" from the wall; one at 17" rim | IPC 405.3.1, 405.3.4; ADA 213.3.3 |
+| Lavatories | one at 34" rim with knee clearance; clear of the entry door's latch side | ADA 213.3.4, 404.2.4 |
+| Aisle | 60" from the stall fronts to the lavatories: the turning space | ADA 304.3 |
+
+## 8. Power, light and air
 
 Light fixture, occupancy sensor (switch or ceiling), GFCI by the lavatory, exhaust fan with a supply grille at
 80 % of the exhaust so the room stays negative (IMC 403.2.1), strobe with its lens at 80"-96" AFF (NFPA 72 18.5.5),
 emergency light over the door. The power devices carry electrical connectors; circuits are left to the engineer.
 
-## 8. Limits
+## 9. Limits
 
-- Single-user rooms only: multi-stall rooms (60" x 59" accessible stall, ambulatory stalls) are not made.
+- Multi-stall rooms are planned and checked (section 7); placing them in the model comes next.
 - A restroom inside a group can be checked but not updated; ungroup it first.
 
-## 9. Files and tests
+## 10. Files and tests
 
 - `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
   `dwvmath.py`, `supplymath.py` (pure Python); `builder.py`, `dwv.py`, `supply.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`,
