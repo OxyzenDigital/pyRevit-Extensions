@@ -8,7 +8,8 @@
   needed, the other stalls, then urinals with screens along the back wall; lavatories and the entry door on the
   corridor wall; a 60" turning space. Arrange it by hand: click a stall, urinal, lavatory or the entry door, step it
   with ◀ ▶ or the arrow keys (Shift: 1"), put a lavatory or the door on another wall, flip, take out, add, undo
-  (Ctrl+Z). What you move stays where you put it. When a move leaves something in the way, the other things give
+  (Ctrl+Z). What you add goes where no check fails, the others giving way if they must; else the status bar says
+  there is no room and why. What you move stays where you put it. When a move leaves something in the way, the other things give
   way as little as it takes; when they cannot, the move is refused and How to pass shows the moves that would make
   room. **Arrange for me** is the only thing that starts again. Placed with toilet partitions from the generated
   `ODI - Toilet Partition` family (panels, pilasters, stall doors, urinal screens, 12" off the floor), grab bars,

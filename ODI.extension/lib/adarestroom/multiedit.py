@@ -184,30 +184,87 @@ def _next_key(st, kind):
             return key
 
 
-def add(state, kind, stall_kind="standard"):
-    """A new lavatory, urinal or stall where it is least in the way. Returns (state, key)."""
+COUNT_REF = "IPC 2902.1"      # what the count asks: adding is how it comes to pass, so it never stops an add
+
+
+def _fail_ids(lay):
+    return set((c.ref, tuple(sorted(c.keys or ()))) for c in lay.failures if c.ref != COUNT_REF)
+
+
+def _new_failures(state, base):
+    """Checks failing in `state` that do not fail in the arrangement before (ids `base`)."""
+    return [c for c in M.realize(state).failures
+            if c.ref != COUNT_REF and (c.ref, tuple(sorted(c.keys or ()))) not in base]
+
+
+def place_new(state, kind, stall_kind="standard", step=2.0, tries=16, rooms=3):
+    """A new lavatory, urinal or stall at a spot where no check fails that did not fail before: on its wall (a
+    lavatory on any wall), nearest the others of its kind. When no spot is free, the others give way as little as
+    it takes (make_room, never the new one). Returns (state, key, why): key None and why the reason when there is
+    no room for it."""
+    base = _fail_ids(M.realize(state))
     st = copy.deepcopy(state)
     key = _next_key(st, kind)
     if kind == "stall":
         w = {"ambulatory": M.AMB_W, "accessible": M.ACC_W}.get(stall_kind, M.STD_W)
         st["stalls"].append({"key": key, "kind": stall_kind, "u0": 0.0, "w": w, "depth": M.STALL_D, "hand": "left"})
+        mates = [x["u0"] + x["w"] for x in state["stalls"]] + [x["u0"] - w for x in state["stalls"]]
     elif kind == "urinal":
         st["urinals"].append({"key": key, "u": 0.0})
         if not st.get("urinal"):
             from adarestroom import catalog as C
             st["urinal"] = C.URINALS[0].Key
+        mates = [x["u"] for x in state["urinals"]] or [x["u0"] + x["w"] for x in state["stalls"]]
     else:
         st["lavs"].append({"key": key, "wall": "front", "along": 0.0})
-    wall = wall_of(st, key)
-    L_ = M.wall_len(wall, st["W"], st["D"])
-    best, a = None, 0.0
-    while a <= L_ + 1e-6:
-        cand = move_to(st, key, a)
-        score = (_conflicts_of(cand, key), _all_conflicts(cand), a)
-        if best is None or score < best[0]:
-            best = (score, cand)
-        a += 2.0
-    return best[1], key
+        mates = [(x["wall"], x["along"]) for x in state["lavs"]]
+    walls = WALLS if kind == "lav" else (wall_of(st, key),)
+    # every spot, the clear ones first (cheap: conflicts only), nearest the others of its kind
+    spots, seen = [], set()
+    for wall in walls:
+        s0 = st
+        if kind == "lav":
+            s0 = copy.deepcopy(st)
+            _find(s0, key)["wall"] = wall
+        L_ = M.wall_len(wall, st["W"], st["D"])
+        a = 0.0
+        while a <= L_ + 1e-6:
+            cand = move_to(s0, key, a)
+            p = round(position(cand, key), 1)
+            if (wall, p) not in seen:
+                seen.add((wall, p))
+                if kind == "lav":
+                    near = min([abs(p - al) for wl, al in mates if wl == wall] or [1000.0 + abs(p - L_ / 2.0)])
+                else:
+                    near = min([abs(p - m) for m in mates] or [abs(p)])
+                spots.append((_conflicts_of(cand, key), near, cand))
+            a += step
+    spots.sort(key=lambda x: (x[0], x[1]))
+    worst = None
+    for _n, _near, cand in spots[:tries]:
+        for d in (0.0, -1.0, 1.0):                   # and the inch either side the grid steps over
+            c2 = cand if d == 0.0 else move(cand, key, d)
+            new = _new_failures(c2, base)
+            if not new:
+                return c2, key, None
+            if worst is None or len(new) < len(worst[0]):
+                worst = (new, c2)
+    for _n, _near, cand in spots[:rooms]:            # the others give way
+        moved, _labels = make_room(cand, key, keep=key)
+        if not _new_failures(moved, base):
+            return moved, key, None
+    why = u"it does not fit on the wall"
+    if worst:
+        own = [c for c in worst[0] if key in (c.keys or ()) or M.owner(key) in [M.owner(k) for k in (c.keys or ())]]
+        why = (own or worst[0])[0].text
+    return copy.deepcopy(state), None, u"No room for another {0}: {1}".format(
+        {"lav": u"lavatory", "urinal": u"urinal", "stall": u"stall"}.get(kind, kind), why)
+
+
+def add(state, kind, stall_kind="standard"):
+    """place_new without the reason: (state, key), key None when there is no room."""
+    st, key, _why = place_new(state, kind, stall_kind)
+    return st, key
 
 
 def flip_door(state):

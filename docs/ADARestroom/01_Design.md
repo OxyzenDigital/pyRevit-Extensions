@@ -153,7 +153,9 @@ The first arrangement is only a start (a *state*: where each stall, urinal, lava
 
 `multiedit.fixes()` finds those moves: for an overlap, the two shortest pushes along its wall that take one thing
 clear of the other; for a spacing check, the shortest move that meets it; a lavatory or the door to another wall.
-Each must make fewer checks fail. **Arrange for me** makes a new arrangement from the fixture count (Undo brings
+Each must make fewer checks fail. **Add** (`multiedit.place_new`) puts the new item where no check fails that did not
+fail before - on its wall (a lavatory on any wall), nearest the others of its kind; else the others give way; else
+nothing changes and the reason is shown. **Arrange for me** makes a new arrangement from the fixture count (Undo brings
 the old one back). The arrangement is saved with the room (`multi_state`).
 
 ### Placed: checked and edited

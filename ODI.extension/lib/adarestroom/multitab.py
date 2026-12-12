@@ -383,7 +383,9 @@ class MultiMixin(object):
         self.m_apply(ME.remove(self.mstate, key), u"Took out {0}.".format(M.nice(key)), None)
 
     def m_add(self, kind):
-        st, key = ME.add(self.mstate, kind)
+        st, key, why = ME.place_new(self.mstate, kind)
+        if key is None:
+            return self.m_show(why + u". Make room first (move or take something out), then add it.", SV.WARN)
         self.m_apply(st, u"Added {0}.".format(M.nice(key)), key)
 
     def _m_wall_picked(self, sender, args):

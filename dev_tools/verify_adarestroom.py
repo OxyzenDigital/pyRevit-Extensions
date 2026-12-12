@@ -783,6 +783,16 @@ def test_multiedit():
     check(E.remove(st, "stall1") == st and not E.can_remove(st, "stall1_wc"), "the accessible stall stays")
     st7, done = E.make_room(st2, "lav1")
     check(M.realize(st7).passed and len(done) == 1, "make room: one move clears it {0}".format(done))
+    # add: only where nothing new fails, else no room (and nothing changes)
+    full = M.start_state(M.Counts(2, 1, 2), sex="men")
+    r, k, why = E.place_new(full, "urinal")
+    check(k is None and why and r == full, "add: no room for a second urinal in the tight room (%r)" % (why,))
+    r, k, why = E.place_new(E.resize(full, full["W"] + 30.0, full["D"]), "urinal")
+    check(k is not None and not [c for c in M.realize(r).failures if c.ref != "IPC 2902.1"],
+          "add: a second urinal 30\" on, 15\" from the wall, where it just fits")
+    r, k, why = E.place_new(full, "lav")
+    check(k is not None and not M.realize(r).failures, "add: a lavatory where it passes")
+
     # read back: the arrangement as it stands in the model
     lay0 = M.realize(st)
     at = dict((x["key"] + "_wc", (x["wc_u"], 20.0)) for x in lay0.stalls)
