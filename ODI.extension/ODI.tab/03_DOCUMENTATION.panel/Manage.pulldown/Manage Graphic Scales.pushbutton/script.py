@@ -14,9 +14,8 @@ import System  # type: ignore
 from System.Collections.Generic import List  # type: ignore
 from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs  # type: ignore
 from System import Double  # type: ignore
-from System.Windows.Media import SolidColorBrush, Color as WpfColor, Colors  # type: ignore
 from System.Windows.Input import Cursors, ICommand, Key  # type: ignore
-from System.Windows.Controls import ContextMenu, MenuItem  # type: ignore
+from System.Windows.Controls import ContextMenu, MenuItem, Control, TextBlock  # type: ignore
 
 from Autodesk.Revit.DB import (  # type: ignore
     FilteredElementCollector, BuiltInCategory, Transaction, TransactionGroup, ViewSheetSet, 
@@ -24,7 +23,8 @@ from Autodesk.Revit.DB import (  # type: ignore
     ViewSheet, StorageType, ElementTransformUtils, BuiltInParameter,
     UnitUtils, SpecTypeId, UnitFormatUtils, ElementId, ElementType, ScheduleSheetInstance
 )
-from pyrevit import revit, forms, script, HOST_APP  # type: ignore
+from pyrevit import revit, forms, script  # type: ignore
+from odishared.ui import theme  # type: ignore
 
 doc = revit.doc
 uidoc = revit.uidoc
@@ -488,8 +488,9 @@ class GraphicScaleViewModel(ViewModelBase):
     def __init__(self, window):
         ViewModelBase.__init__(self)
         self.window = window
-        self._status_text = "Ready"
+        self._status_text = "Ready."
         self._current_scope = "active"
+        self._load_problems = []
         self._sheets = []
         self._families = []
         self._selected_family = None
@@ -677,6 +678,17 @@ class GraphicScaleViewModel(ViewModelBase):
     def StatusText(self, value):
         self._status_text = value
         self.OnPropertyChanged("StatusText")
+        sev, self._next_sev = getattr(self, "_next_sev", None), None
+        try:
+            self.window.colour_status(sev)
+        except Exception:
+            pass
+
+    def report(self, text, sev=None):
+        """Show a result or a problem in the window's status line, in the colour of its severity
+        ("fail" | "warn" | "ok" | "info"; None: plain)."""
+        self._next_sev = sev
+        self.StatusText = text
 
     def load_data(self):
         """Loads families and defaults to scanning active view."""
@@ -686,6 +698,8 @@ class GraphicScaleViewModel(ViewModelBase):
             self.scan_active()
         else:
             self.scan_project()
+        if self._load_problems:
+            self.report(self.StatusText + " To look at: " + " ".join(self._load_problems), "warn")
 
     def load_families(self):
         """Finds Annotation families with a 'View Scale' parameter, or loads from Resources."""
@@ -737,7 +751,7 @@ class GraphicScaleViewModel(ViewModelBase):
                             fam_options.append(FamilyOption(fam, sym))
                         t.Commit()
                 except Exception as e:
-                    print("Error loading Graphic Scale family: {}".format(e))
+                    self._load_problems.append("the graphic scale family was not loaded ({}).".format(e))
                     
         if not self._north_arrow_symbol:
             res_dir = os.path.join(os.path.dirname(__file__), 'Resources')
@@ -760,7 +774,7 @@ class GraphicScaleViewModel(ViewModelBase):
                             self._north_arrow_symbol = sym
                         t.Commit()
                 except Exception as e:
-                    print("Error loading North Arrow family: {}".format(e))
+                    self._load_problems.append("the north arrow family was not loaded ({}).".format(e))
 
         self._families = fam_options
         if fam_options:
@@ -1015,13 +1029,13 @@ class GraphicScaleViewModel(ViewModelBase):
                 self.Sheets = [root]
                 self._restore_node_states(saved_states)
                 self._restore_selection(selected_name)
-                self.StatusText = "Scanned active sheet."
+                self.StatusText = "Read the active sheet: {} views.".format(len(self.get_all_views_in_nodes(self.Sheets)))
             finally:
                 self.window.Cursor = Cursors.Arrow
                 self.refresh_commands()
         else:
-            forms.alert("Active view is not a Sheet. Scanning full project instead.")
             self.scan_project()
+            self.report("The active view is not a sheet, so every sheet was read. " + self.StatusText, "info")
 
     def scan_project(self, param=None):
         selected_name = None
@@ -1032,7 +1046,7 @@ class GraphicScaleViewModel(ViewModelBase):
         
         self._current_scope = "project"
         self.window.Cursor = Cursors.Wait
-        self.StatusText = "Scanning project..."
+        self.StatusText = "Reading every sheet..."
         try:
             self.prefetch_project_data()
             
@@ -1067,7 +1081,7 @@ class GraphicScaleViewModel(ViewModelBase):
             self.Sheets = tree_nodes
             self._restore_node_states(saved_states)
             self._restore_selection(selected_name)
-            self.StatusText = "Scanned {} sheet sets.".format(len(tree_nodes)-1)
+            self.StatusText = "Read {} sheet sets.".format(len(tree_nodes)-1)
         finally:
             self.window.Cursor = Cursors.Arrow
             self.refresh_commands()
@@ -1158,11 +1172,11 @@ class GraphicScaleViewModel(ViewModelBase):
 
     def _remove_scales_core(self, checked_views):
         if not checked_views:
-            forms.alert("No views selected to update.")
+            self.report("Check the views to take the graphic scales from first.", "warn")
             return
 
         self.window.Cursor = Cursors.Wait
-        self.StatusText = "Removing Graphic Scales..."
+        self.StatusText = "Taking out the graphic scales..."
         
         try:
             with Transaction(doc, "Remove Graphic Scales") as t:
@@ -1190,24 +1204,20 @@ class GraphicScaleViewModel(ViewModelBase):
                 self.scan_active()
             else:
                 self.scan_project()
-            self.StatusText = "Removed: {}.".format(deleted_count)
-            forms.alert("Successfully removed {} graphic scales.".format(deleted_count), title="Complete")
+            self.report("Took out {} graphic scales.".format(deleted_count), "ok")
             
         except Exception as e:
-            self.StatusText = "Error occurred."
-            import traceback
-            print(traceback.format_exc())
-            forms.alert("An error occurred:\n{}".format(e))
+            self.report("The graphic scales were not taken out: {}".format(e), "fail")
         finally:
             self.window.Cursor = Cursors.Arrow
 
     def _apply_scales_core(self, checked_views):
         if not checked_views:
-            forms.alert("No views selected to resolve.")
+            self.report("Check the views to update first.", "warn")
             return
 
         self.window.Cursor = Cursors.Wait
-        self.StatusText = "Resolving Graphic Scales..."
+        self.StatusText = "Updating the graphic scales..."
         
         try:
             with TransactionGroup(doc, "Manage Graphic Scales") as tg:
@@ -1419,14 +1429,10 @@ class GraphicScaleViewModel(ViewModelBase):
                 self.scan_active()
             else:
                 self.scan_project()
-            self.StatusText = "Placed: {}, Updated: {}, Cleaned: {}.".format(placed_count, updated_count, deleted_count)
-            forms.alert("Success! Graphic scales processed.\n\nAdded: {}\nUpdated: {}\nCleaned: {}".format(placed_count, updated_count, deleted_count), title="Complete")
+            self.report("Placed {} graphic scales, updated {}, took out {} left over.".format(placed_count, updated_count, deleted_count), "ok")
             
         except Exception as e:
-            self.StatusText = "Error occurred."
-            import traceback
-            print(traceback.format_exc())
-            forms.alert("An error occurred:\n{}".format(e))
+            self.report("The graphic scales were not updated: {}".format(e), "fail")
         finally:
             self.window.Cursor = Cursors.Arrow
 
@@ -1436,8 +1442,7 @@ class GraphicScaleWindow(forms.WPFWindow):
         xaml_file = os.path.join(os.path.dirname(__file__), 'ui.xaml')
         forms.WPFWindow.__init__(self, xaml_file)
         
-        self.HeaderDrag.MouseLeftButtonDown += self.drag_window
-        self.Btn_WinClose.Click += self.close_window
+        theme.apply(self)
         self.Closing += self.window_closing
         
         self.systemTree.SelectedItemChanged += self.tree_selection_changed
@@ -1455,7 +1460,6 @@ class GraphicScaleWindow(forms.WPFWindow):
         self.Tb_InvertThreshold.LostFocus += self.format_textbox
         self.Tb_InvertThreshold.KeyDown += self.format_textbox
         
-        self.apply_revit_theme()
         self.viewModel = GraphicScaleViewModel(self)
         self.DataContext = self.viewModel
 
@@ -1549,22 +1553,14 @@ class GraphicScaleWindow(forms.WPFWindow):
                     if sender.Name == "Tb_OffsetY": self.viewModel.OffsetY = sender.Text
                     if sender.Name == "Tb_InvertThreshold": self.viewModel.InvertThreshold = sender.Text
                 
-                if hasattr(sender, "BorderBrush"):
-                    default_color = WpfColor.FromRgb(75, 85, 99) if getattr(self, "_is_dark", False) else WpfColor.FromRgb(209, 213, 219)
-                    sender.BorderBrush = SolidColorBrush(default_color)
+                sender.ClearValue(Control.BorderBrushProperty)
         except:
-            if hasattr(sender, "BorderBrush"):
-                sender.BorderBrush = SolidColorBrush(Colors.Red)
-
-    def drag_window(self, sender, args):
-        try: self.DragMove()
-        except: pass
+            # a length that does not read: the field's border in the To fix colour
+            try: sender.BorderBrush = theme.sev_brush("fail", theme.is_dark(self))
+            except: pass
         
     def window_closing(self, sender, args):
         self.viewModel.save_config()
-
-    def close_window(self, sender, args):
-        self.Close()
 
     def tree_double_click(self, sender, args):
         """Zooms to the selected sheet in Revit on double-click."""
@@ -1600,46 +1596,26 @@ class GraphicScaleWindow(forms.WPFWindow):
                     revit.uidoc.Selection.SetElementIds(elem_ids)
         except Exception: pass
 
-    def apply_revit_theme(self):
-        """Detects Revit theme and updates window resources if Dark."""
-        is_dark = False
+    def colour_status(self, sev):
+        """The status line in the colour of its severity ("fail" | "warn" | "ok" | "info"), or plain (None)."""
         try:
-            if int(HOST_APP.version) >= 2024:
-                from Autodesk.Revit.UI import UIThemeManager, UITheme  # type: ignore
-                if UIThemeManager.CurrentTheme == UITheme.Dark:
-                    self._is_dark = is_dark = True
-        except: pass
-        
-        if is_dark:
-            res = self.Resources
-            res["WindowBrush"] = SolidColorBrush(WpfColor.FromRgb(45, 52, 64))
-            res["ToolbarBrush"] = SolidColorBrush(WpfColor.FromRgb(31, 41, 55))
-            res["ControlBrush"] = SolidColorBrush(WpfColor.FromRgb(35, 41, 51))
-            res["CardBrush"] = SolidColorBrush(WpfColor.FromRgb(55, 65, 81))
-            res["CardBorderBrush"] = SolidColorBrush(WpfColor.FromRgb(75, 85, 100))
-            res["TextBrush"] = SolidColorBrush(WpfColor.FromRgb(240, 240, 240))
-            res["TextLightBrush"] = SolidColorBrush(WpfColor.FromRgb(160, 165, 175))
-            res["HeaderTextBrush"] = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-            res["BorderBrush"] = SolidColorBrush(WpfColor.FromRgb(75, 85, 100))
-            res["ButtonBrush"] = SolidColorBrush(WpfColor.FromRgb(60, 68, 82))
-            res["HoverBrush"] = SolidColorBrush(WpfColor.FromRgb(70, 85, 105))
-            res["SelectionBrush"] = SolidColorBrush(WpfColor.FromRgb(30, 58, 138))
-            res["SelectionBorderBrush"] = SolidColorBrush(WpfColor.FromRgb(59, 130, 246))
-            res["SelectionTextBrush"] = SolidColorBrush(Colors.White)
-            res["TracedBrush"] = SolidColorBrush(WpfColor.FromRgb(75, 85, 100))
-            res["TracedBorderBrush"] = SolidColorBrush(WpfColor.FromRgb(156, 163, 175))
-            res["TracedTextBrush"] = SolidColorBrush(Colors.White)
+            if sev:
+                self.txtStatus.Foreground = theme.sev_brush(sev, theme.is_dark(self))
+            else:
+                self.txtStatus.ClearValue(TextBlock.ForegroundProperty)
+        except Exception:
+            pass
 
     def setup_tree_context_menu(self):
         ctx_menu = ContextMenu()
         
         item_zoom = MenuItem()
-        item_zoom.Header = "Zoom to Sheet"
+        item_zoom.Header = "Zoom to sheet"
         item_zoom.Click += self.ctx_tree_zoom
         ctx_menu.Items.Add(item_zoom)
         
         item_isolate = MenuItem()
-        item_isolate.Header = "Check Sheet (Uncheck Others)"
+        item_isolate.Header = "Check only this sheet"
         item_isolate.Click += self.ctx_tree_isolate
         ctx_menu.Items.Add(item_isolate)
         
@@ -1665,22 +1641,22 @@ class GraphicScaleWindow(forms.WPFWindow):
         ctx_menu = ContextMenu()
         
         item_apply = MenuItem()
-        item_apply.Header = "Apply Graphic Scale to Selected Rows"
+        item_apply.Header = "Update the selected rows"
         item_apply.Click += self.ctx_apply_selected
         ctx_menu.Items.Add(item_apply)
         
         item_remove = MenuItem()
-        item_remove.Header = "Remove Graphic Scale from Selected Rows"
+        item_remove.Header = "Take out from the selected rows"
         item_remove.Click += self.ctx_remove_selected
         ctx_menu.Items.Add(item_remove)
         
         item_parent = MenuItem()
-        item_parent.Header = "Select Parent Sheet"
+        item_parent.Header = "Find its sheet"
         item_parent.Click += self.ctx_select_parent
         ctx_menu.Items.Add(item_parent)
         
         item_highlight = MenuItem()
-        item_highlight.Header = "Highlight All Children"
+        item_highlight.Header = "Check and select all views of its sheet"
         item_highlight.Click += self.ctx_highlight_children
         ctx_menu.Items.Add(item_highlight)
         
