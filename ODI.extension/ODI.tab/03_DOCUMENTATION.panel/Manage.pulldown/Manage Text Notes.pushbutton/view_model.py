@@ -324,12 +324,15 @@ class ManageTextNotesViewModel(forms.Reactive):
 
     def save_master_file(self, save_as=False):
         filepath = self.FilePath
-        if save_as or not self.FilePath or self.FilePath == "No file selected...":
+        # no notes file open yet (FilePath is the "Unsaved Canvas" label, not a path): ask where to save
+        has_file = bool(filepath) and os.path.isabs(filepath)
+        if save_as or not has_file:
             import datetime
             timestamp = datetime.datetime.now().strftime("%Y-%m-%d_%H-%M")
             default_name = 'NotesFile_{}.json'.format(timestamp)
             filepath = forms.save_file(file_ext='json', default_name=default_name, title="Save Notes File")
             if not filepath:
+                self.report("Not saved: no file was chosen.", "info")
                 return
             self.FilePath = filepath
             cfg.master_notes_file = filepath
