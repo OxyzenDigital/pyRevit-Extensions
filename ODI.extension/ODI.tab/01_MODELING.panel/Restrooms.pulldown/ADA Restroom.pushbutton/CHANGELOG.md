@@ -13,6 +13,10 @@
   room. **Arrange for me** is the only thing that starts again. Placed with toilet partitions from the generated
   `ODI - Toilet Partition` family (panels, pilasters, stall doors, urinal screens, 12" off the floor), grab bars,
   base walls, the entry door and a Room; the drains and water serve its fixtures.
+- **Check and edit a placed multi-user room.** Select it and the Check tab reads it as it stands: stalls, urinals,
+  lavatories and the entry door where they are now (moved or deleted in Revit), checked with the same rules, and
+  what changed since it was placed. **Edit layout** opens that arrangement in Create; **Update** keeps the walls,
+  the Room and the ID, places the contents again as arranged, and rebuilds the drains and water.
 - **Fixture count** (Create, first in the settings): pick the occupancy and type the occupant load, and the tool says
   how many water closets, urinals and lavatories the men's and women's rooms need (IPC Table 2902.1, occupants split
   evenly, IPC 2902.1.1; urinals for up to half the men's WCs, two thirds in assembly and schools, IPC 419.2), whether

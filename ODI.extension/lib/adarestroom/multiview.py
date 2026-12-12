@@ -13,11 +13,20 @@ LABELS = {"wc": u"WC", "urinal": u"UR", "lav": u"LAV"}
 class Inst(object):
     """What planview reads of a placed item (sprites.Inst's drawing side)."""
 
-    def __init__(self, key, kind, body, wall=None, along=0.0, d=0.0, label=None):
+    def __init__(self, key, kind, body, wall=None, along=0.0, d=0.0, label=None, z0=0.0, z1=0.0):
         self.key, self.kind, self.body = key, kind, body
         self.wall, self.along, self.d = wall, along, d
         self.label = label
         self.other = False
+        self.elem_id = None                     # the model element (Check tab)
+        self.found = None
+        self.w = (body[2] - body[0]) if body else 0.0
+        self.z0, self.z1 = z0, z1
+        self.spr = _NoSprite
+
+
+class _NoSprite(object):
+    zones = ()
 
 
 class Zone(object):
@@ -84,7 +93,7 @@ def insts(lay):
         else:
             kind = SP.ACCESSORY                 # partitions, stall doors, screens: grey, unlabelled
         wall = it.wall if (lab is not None and kind != SP.FIXTURE) else None
-        out.append(Inst(it.key, kind, _body(it, lay.W, lay.D), wall, it.along, it.proj, lab))
+        out.append(Inst(it.key, kind, _body(it, lay.W, lay.D), wall, it.along, it.proj, lab, it.z0, it.z1))
     return out
 
 
@@ -97,6 +106,7 @@ def entry_door(lay):
     hinge_a, latch_a = (d["u1"], d["u0"]) if d["hinge"] == "hi" else (d["u0"], d["u1"])
     return {"wall": d["wall"], "hinge": L.wall_point(d["wall"], hinge_a, 0.0, lay.W, lay.D), "hinge_a": hinge_a,
             "latch_a": latch_a, "swing": d["swing"], "leaf": d["leaf"], "center": d["along"],
+            "clear": d["leaf"] - 3.0,
             "man": (m.u0, m.v0, m.u1, m.v1)}
 
 

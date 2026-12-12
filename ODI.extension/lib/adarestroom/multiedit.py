@@ -412,3 +412,77 @@ def make_room(state, moved=None, rounds=6, keep=None):
         st = fs[0].state
         done.append(fs[0].label)
     return st, done
+
+
+# ---------------------------------------------------------------------------
+# Read back (the Check tab): the arrangement as it stands in the model
+# ---------------------------------------------------------------------------
+MOVED = 0.5          # inches: less than this is where it was put
+
+
+def nearest_wall(u, v, W, D):
+    """(wall, along) of the wall a point stands nearest."""
+    d = {"back": v, "front": D - v, "left": u, "right": W - u}
+    w = min(d, key=lambda k: d[k])
+    return w, (u if w in ("back", "front") else v)
+
+
+def measured_state(state, at, door=None):
+    """The arrangement as found: `state` with what `at` says ({item key: (u, v)} of the WCs, urinals and
+    lavatories found; a key not there was deleted) and door (None: deleted, else dict(wall, along, hinge, swing)).
+    Returns (state, changes [(key, what)])."""
+    st = copy.deepcopy(state)
+    lay = M.realize(state, quick=True)
+    W, D = float(st["W"]), float(st["D"])
+    changes = []
+    wc_u = dict((s["key"], s["wc_u"]) for s in lay.stalls)
+    keep = []
+    for s in st["stalls"]:
+        k = s["key"] + "_wc"
+        if k not in at:
+            changes.append((s["key"], u"its WC was deleted"))
+            continue
+        du = at[k][0] - wc_u.get(s["key"], at[k][0])
+        if abs(du) > MOVED:
+            s["u0"] = s["u0"] + du
+            changes.append((s["key"], u"moved {0:+.1f}\" along the back wall".format(du)))
+        keep.append(s)
+    st["stalls"] = keep
+    keep = []
+    for x in st["urinals"]:
+        if x["key"] not in at:
+            changes.append((x["key"], u"deleted"))
+            continue
+        du = at[x["key"]][0] - x["u"]
+        if abs(du) > MOVED:
+            x["u"] = at[x["key"]][0]
+            changes.append((x["key"], u"moved {0:+.1f}\" along the back wall".format(du)))
+        keep.append(x)
+    st["urinals"] = keep
+    keep = []
+    for x in st["lavs"]:
+        if x["key"] not in at:
+            changes.append((x["key"], u"deleted"))
+            continue
+        wall, along = nearest_wall(at[x["key"]][0], at[x["key"]][1], W, D)
+        if wall != x["wall"]:
+            changes.append((x["key"], u"now on the {0} wall".format(wall)))
+        elif abs(along - x["along"]) > MOVED:
+            changes.append((x["key"], u"moved {0:+.1f}\" along the {1} wall".format(along - x["along"], wall)))
+        x["wall"], x["along"] = wall, along
+        keep.append(x)
+    st["lavs"] = keep
+    if door is None:
+        if st.get("door") is not None:
+            changes.append(("door", u"the entry door was deleted"))
+        st["door"] = None
+    elif st.get("door") is not None:
+        d = st["door"]
+        if door["wall"] != d["wall"] or abs(door["along"] - d["along"]) > MOVED:
+            changes.append(("door", u"moved to {0} along the {1} wall".format(round(door["along"], 1), door["wall"])))
+        if door["swing"] != d["swing"]:
+            changes.append(("door", u"swings {0} now".format(door["swing"])))
+        if door["hinge"] != d["hinge"]:
+            changes.append(("door", u"hinged at the other end"))
+        d.update(wall=door["wall"], along=door["along"], swing=door["swing"], hinge=door["hinge"])
+    return st, changes

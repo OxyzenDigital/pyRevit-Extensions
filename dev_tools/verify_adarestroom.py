@@ -783,6 +783,21 @@ def test_multiedit():
     check(E.remove(st, "stall1") == st and not E.can_remove(st, "stall1_wc"), "the accessible stall stays")
     st7, done = E.make_room(st2, "lav1")
     check(M.realize(st7).passed and len(done) == 1, "make room: one move clears it {0}".format(done))
+    # read back: the arrangement as it stands in the model
+    lay0 = M.realize(st)
+    at = dict((x["key"] + "_wc", (x["wc_u"], 20.0)) for x in lay0.stalls)
+    at.update((x["key"], (x["u"], 10.0)) for x in st["urinals"][1:])          # urinal1 deleted
+    lv = st["lavs"][0]
+    for x in st["lavs"]:
+        u = x["along"] + (10.0 if x is lv else 0.0)
+        at[x["key"]] = (u, st["D"] - 10.0) if x["wall"] == "front" else (u, 10.0)
+    st9, ch = E.measured_state(st, at, dict(st["door"]))
+    check([x["key"] for x in st9["urinals"]] == [x["key"] for x in st["urinals"][1:]] and
+          abs(st9["lavs"][0]["along"] - lv["along"] - 10.0) < 1e-6 and len(ch) == 2 and
+          all(abs(a_["u0"] - b_["u0"]) < 1e-6 for a_, b_ in zip(st9["stalls"], st["stalls"])),
+          "read back: a lav moved 10\" and a deleted urinal, nothing else (%r)" % (ch,))
+    st10, ch = E.measured_state(st, at, None)
+    check(st10["door"] is None and any(k == "door" for k, _w in ch), "read back: the entry door deleted")
     from adarestroom import multiview as MV
     sc = MV.Scene(M.realize(E.to_wall(st, "door", "right")))
     check(sc.door["wall"] == "right" and abs(sc.door["hinge"][0] - st["W"]) < 1e-6,

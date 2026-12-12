@@ -25,6 +25,7 @@ from adarestroom import catalog as C
 from adarestroom import families as F
 from adarestroom import multibuild as MB
 from adarestroom import multiedit as ME
+from adarestroom import multiread as MR
 from adarestroom import multistall as M
 from adarestroom import multiview as MV
 from adarestroom import planview as PV
@@ -98,6 +99,9 @@ class MultiMixin(object):
         if sex is None:
             return self._m_message(u"A multi-user room is a men's or a women's room: pick Men or Women in Room type.")
         cnt = self.m_counts()
+        if self.edit is not None and self.mstate is not None and self.mstate.get("sex") != sex:
+            return self._m_message(u"This is a {0}'s room: Update keeps it one. Pick {1} again, or place a new "
+                                   u"room.".format(self.mstate.get("sex"), self.mstate.get("sex", u"").title()))
         if self.mstate is None or self.mstate.get("sex") != sex:
             if cnt is None:
                 return self._m_message(u"Type the occupancy and occupant load under Fixture count: the room holds what "
@@ -122,6 +126,8 @@ class MultiMixin(object):
     def _m_start(self, cnt):
         wc, lav, ur = self._m_specs()
         W, D = self._m_size()
+        if self.edit is not None and self.mstate is not None:      # editing: the walls stand, the size holds
+            W, D = self.mstate["W"], self.mstate["D"]
         return M.start_state(cnt, W, D, wc, lav, ur if cnt.urinals else None, self.m_sex())
 
     def _m_message(self, text):
@@ -487,3 +493,58 @@ class MultiMixin(object):
             self.app.after_build(res)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
+
+    # -- edit a placed multi-user room ----------------------------------------------------------------------------
+    def m_start_edit(self, doc, info):
+        """Edit mode for a placed multi-user restroom (Revit API context): its arrangement as it stands now -
+        stalls, urinals, lavatories and the entry door where you moved them in Revit."""
+        got = MR.read_state(doc, info)
+        if got is None:
+            return False
+        state, changes = got
+        st = dict(info.settings or {})
+        st["users"] = "multi"
+        st["multi_state"] = state
+        st["tbCount"] = "1"
+        self.edit, self.space, self.line_base = info, None, None
+        self.edit_alike, self.edit_in_row = 1, False
+        self.reading, self.review, self.pick, self.sel_key = None, None, None, None
+        self.edit_problems = [u"As it stands in the model: " + u"; ".join(changes)] if changes else []
+        self.user_pins = {}
+        self.load_store(st)
+        self._dispatch(self._setup_edit)
+        return True
+
+    def m_update(self):
+        """Update the edited multi-user restroom in place (Revit API context): its base walls and Room stay; the
+        fixtures, partitions, grab bars and entry door are placed again as arranged; drains and water after."""
+        try:
+            doc = HOST_APP.doc
+            lay, info = self.layout, self.edit
+            if lay is None or info is None:
+                return self._done(u"Not updated.")
+            if lay.failures and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nUpdate it anyway?".format(
+                    len(lay.failures), u"\n".join(u"- " + x.text for x in lay.failures[:8])), yes=True, no=True):
+                return self._done(u"Not updated.")
+            from adarestroom.createtab import _options, _run_dwv
+            from adarestroom import dwv as DWV
+            opts = _options(self, 1)
+            names = MB.needed_families(lay)
+            fams, _how = F.ensure_families(doc, HOST_APP.app, self.resources_dir, names, None)
+            old_rids = DWV.row_rids(doc, info, self.level)
+            try:
+                res = MB.update(doc, info, lay, opts, fams, settings=self.save_store(),
+                                door_symbol=opts.door_symbol if self.chk("chkBaseWalls") else None)
+            except Exception:
+                return self._failed(u"Not updated: updating the restroom failed.")
+            lines = [u"Updated the multi-user restroom {0}".format(res["rid"]), lay.describe()]
+            lines += [u"  " + n for n in res["notes"]]
+            if opts.pipes or opts.dwv:
+                lines += _run_dwv(doc, self, res["restrooms"], old_rids, resources_dir=self.resources_dir) or []
+            self._dispatch(lambda: self._show_placed(lines))
+            self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(res["rid"]),
+                       SV.OK if lay.passed else SV.WARN)
+            self.app.after_build(res)
+            self.start_edit(res["restrooms"][0])          # keep editing what stands there now
+        except Exception:
+            self._failed(u"Not updated: something went wrong.")

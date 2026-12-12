@@ -513,6 +513,8 @@ class CreateTab(MT.MultiMixin):
                 u"The position of this restroom can't be read back: its frame markers and its back / side finish walls "
                 u"are gone. The Check tab still checks it.", SV.WARN))
             return False
+        if (info.settings or {}).get("multi"):
+            return self.m_start_edit(doc, info)
         shared = E.shared_wall_doors(doc, info, infos)
         try:
             last = dict(getattr(self.cfg_store, "last", {}) or {})
@@ -2050,8 +2052,14 @@ class CreateTab(MT.MultiMixin):
         self._busy = True
         self.c["btnPlace"].IsEnabled = False
         self.app.say(u"Working in Revit…")
+        if self.edit is not None and bool((self.edit.settings or {}).get("multi")) != self.is_multi():
+            self._busy = False
+            self.c["btnPlace"].IsEnabled = True
+            return self.app.say(u"Not updated: this restroom was placed as a {0} room. Set Users back to {0}, or "
+                                u"place a new one.".format(u"multi-user" if self.is_multi() is False else u"single-user"),
+                                SV.WARN)
         if self.edit is not None:
-            ok = self.app.run_in_revit(self._update_in_revit)
+            ok = self.app.run_in_revit(self.m_update if self.is_multi() else self._update_in_revit)
         elif self.is_multi():
             ok = self.app.run_in_revit(self.m_place)
         else:

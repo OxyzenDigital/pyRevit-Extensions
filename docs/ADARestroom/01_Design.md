@@ -156,6 +156,16 @@ clear of the other; for a spacing check, the shortest move that meets it; a lava
 Each must make fewer checks fail. **Arrange for me** makes a new arrangement from the fixture count (Undo brings
 the old one back). The arrangement is saved with the room (`multi_state`).
 
+### Placed: checked and edited
+
+Each fixture the tool places keeps its item key (`stall2_wc`, `urinal1`, `lav1`). `multiread.py` measures where
+the WCs, urinals, lavatories and entry door stand now, in the room's frame (its markers), and moves the saved
+arrangement to match (`multiedit.measured_state`: a stall follows its WC; a lavatory goes to the wall it is
+nearest; what was deleted is left out). The Check tab draws and checks that, with the same rules as in Create, and
+lists what changed since it was placed. **Edit layout** opens the same arrangement in Create; **Update**
+(`multibuild.update`) keeps the base walls, the Room and the restroom's ID, places the fixtures, partitions, grab
+bars and entry door again, and rebuilds the drains and water of the row.
+
 ## 8. Power, light and air
 
 Light fixture, occupancy sensor (switch or ceiling), GFCI by the lavatory, exhaust fan with a supply grille at
@@ -164,8 +174,9 @@ emergency light over the door. The power devices carry electrical connectors; ci
 
 ## 9. Limits
 
-- Multi-stall rooms: stalls and urinals stand on the back wall; a placed multi-stall room is not yet read back in the
-  Check tab, and Update (edit) is for single-user rooms.
+- Multi-stall rooms: stalls and urinals stand on the back wall. Update keeps the room's size, its base walls and its
+  Room, and places its contents again; there is no "keep what you changed" per item as in single-user rooms (what
+  you moved in Revit is read into the arrangement first, so it stays where it is).
 - A restroom inside a group can be checked but not updated; ungroup it first.
 
 ## 10. Files and tests

@@ -64,6 +64,67 @@ def _face_door(doc, inst, fr, d):
         pass
 
 
+def _place_door(doc, fr, lay, walls, bt, keep, notes, sym):
+    if sym is None or lay.door is None or not walls:
+        return
+    try:
+        if not sym.IsActive:
+            sym.Activate()
+            doc.Regenerate()
+        d = lay.door
+        pt = fr.pt(*L.wall_point(d["wall"], d["along"], -(fr.t + bt / 2.0), lay.W, lay.D))
+        inst = doc.Create.NewFamilyInstance(pt, sym, walls[d["wall"]], fr.level, StructuralType.NonStructural)
+        _face_door(doc, inst, fr, d)
+        B.fit_door_instance(inst, d["leaf"], notes)
+        keep(inst, "door")
+    except Exception as ex:
+        notes.append(u"Entry door not placed: {0}".format(ex))
+
+
+def _place_items(doc, fr, lay, opts, fams, keep, notes):
+    """The fixtures, partitions and grab bars."""
+    W, D = lay.W, lay.D
+    part_sym = B._first_symbol(doc, fams, FM.PARTITION)
+    for it in lay.items:
+        if it.family == FM.PARTITION:
+            if part_sym is None:
+                continue
+            try:
+                keep(_partition(doc, part_sym, fr, it, notes), it.key)
+            except Exception as ex:
+                notes.append(u"{0} not placed: {1}".format(it.key, ex))
+            continue
+        sym = B._first_symbol(doc, fams, it.family) if it.family else None
+        if sym is None:
+            notes.append(u"Missing family: {0}".format(it.family))
+            continue
+        if it.wall is not None:
+            pt, n = B.item_spot(fr, it, W, D, opts)
+        else:                                   # on a partition: faces into the stall
+            pt = fr.pt(it.u, it.v)
+            stall = [s for s in lay.stalls if s["u0"] - 1.0 <= it.u <= s["u1"] + 1.0]
+            mid = (stall[0]["u0"] + stall[0]["u1"]) / 2.0 if stall else it.u
+            n = fr.vec(1.0 if it.u < mid else -1.0, 0.0)
+        inst = B.place_point_family(doc, sym, pt, fr.level)
+        B.rotate_to(doc, inst, pt, n)
+        if it.z1 > it.z0 and it.plane in ("wall", "floor") and _role(it) not in ROLE:
+            B.set_param(inst, "Mounting Height", it.z0 * IN)
+        if getattr(it, "length", None) and "grab" in it.key:
+            B.set_param(inst, "Length", it.length * IN)
+        elif "grab" in it.key:
+            B.set_param(inst, "Length", it.width * IN)
+        keep(inst, ROLE.get(_role(it), it.key))      # wc / lav / urinal: what the pipe networks look for
+        TR.set_record(inst, {"key": it.key})          # which one (multiread reads the room back by it)
+
+
+def _settings(settings, lay, t_in, rid):
+    st = dict(settings or {})
+    st.update({"multi": True, "W": lay.W, "D": lay.D, "t": t_in, "rid": rid, "design": rid, "sex": lay.sex,
+               "counts": [lay.counts.wc, lay.counts.urinals, lay.counts.lav, lay.counts.ambulatory],
+               "state": lay.state})
+    return st
+
+
 def build(doc, lay, origin, u_vec, v_vec, level, opts, fams, settings=None):
     """Own transaction. opts: builder.BuildOptions (base_walls, base_wall_type, door_symbol, rooms, wall_finish).
     Returns {rid, ids, restrooms: [marker id], notes}."""
@@ -97,51 +158,9 @@ def build(doc, lay, origin, u_vec, v_vec, level, opts, fams, settings=None):
             for name, (a, b) in zip(("back", "right", "front", "left"), zip(c, c[1:] + c[:1])):
                 walls[name] = keep(B.make_wall(doc, fr, fr.pt(*a), fr.pt(*b), opts.base_wall_type.Id, h),
                                    "base_wall_" + name)
-            sym = opts.door_symbol
-            if sym is not None:
-                try:
-                    if not sym.IsActive:
-                        sym.Activate()
-                        doc.Regenerate()
-                    d = lay.door
-                    pt = fr.pt(*L.wall_point(d["wall"], d["along"], -(t + bt / 2.0), W, D))
-                    inst = doc.Create.NewFamilyInstance(pt, sym, walls[d["wall"]], level, StructuralType.NonStructural)
-                    _face_door(doc, inst, fr, d)
-                    B.fit_door_instance(inst, d["leaf"], notes)
-                    keep(inst, "door")
-                except Exception as ex:
-                    notes.append(u"Entry door not placed: {0}".format(ex))
+            _place_door(doc, fr, lay, walls, bt, keep, notes, opts.door_symbol)
         doc.Regenerate()
-        part_sym = B._first_symbol(doc, fams, FM.PARTITION)
-        for it in lay.items:
-            if it.family == FM.PARTITION:
-                if part_sym is None:
-                    continue
-                try:
-                    keep(_partition(doc, part_sym, fr, it, notes), it.key)
-                except Exception as ex:
-                    notes.append(u"{0} not placed: {1}".format(it.key, ex))
-                continue
-            sym = B._first_symbol(doc, fams, it.family) if it.family else None
-            if sym is None:
-                notes.append(u"Missing family: {0}".format(it.family))
-                continue
-            if it.wall is not None:
-                pt, n = B.item_spot(fr, it, W, D, opts)
-            else:                                   # on a partition: faces into the stall
-                pt = fr.pt(it.u, it.v)
-                stall = [s for s in lay.stalls if s["u0"] - 1.0 <= it.u <= s["u1"] + 1.0]
-                mid = (stall[0]["u0"] + stall[0]["u1"]) / 2.0 if stall else it.u
-                n = fr.vec(1.0 if it.u < mid else -1.0, 0.0)
-            inst = B.place_point_family(doc, sym, pt, fr.level)
-            B.rotate_to(doc, inst, pt, n)
-            if it.z1 > it.z0 and it.plane in ("wall", "floor") and _role(it) not in ROLE:
-                B.set_param(inst, "Mounting Height", it.z0 * IN)
-            if getattr(it, "length", None) and "grab" in it.key:
-                B.set_param(inst, "Length", it.length * IN)
-            elif "grab" in it.key:
-                B.set_param(inst, "Length", it.width * IN)
-            keep(inst, ROLE.get(_role(it), it.key))      # wc / lav / urinal: what the pipe networks look for
+        _place_items(doc, fr, lay, opts, fams, keep, notes)
         rooms = []
         if opts.rooms:
             doc.Regenerate()
@@ -160,10 +179,81 @@ def build(doc, lay, origin, u_vec, v_vec, level, opts, fams, settings=None):
                     notes.append(u"Room not placed: no enclosing walls (turn on base walls).")
             except Exception as ex:
                 notes.append(u"Room not placed: {0}".format(ex))
-        st = dict(settings or {})
-        st.update({"multi": True, "W": W, "D": D, "t": t_in, "rid": rid, "design": rid, "sex": lay.sex,
-                   "counts": [lay.counts.wc, lay.counts.urinals, lay.counts.lav, lay.counts.ambulatory],
-                   "state": lay.state})
+        TR.set_record(marks[0], {"role": B.FRAME_U, "id": rid, "settings": _settings(settings, lay, t_in, rid)})
+        tx.Commit()
+    except Exception:
+        if tx.GetStatus() == TransactionStatus.Started:
+            tx.RollBack()
+        raise
+    return {"rid": rid, "ids": ids, "restrooms": [marks[0].Id], "notes": notes, "rooms": rooms}
+
+
+def frame_of(doc, info):
+    """(origin, U, V) of a placed multi-stall room from its frame markers (as build() put them); else info.frame."""
+    for pu, pv in B.markers(doc).get(info.rid, ()):
+        if pv is not None:
+            return B.marker_frame(pu, pv)
+    return info.frame
+
+
+def members(doc, rid):
+    """Everything tagged with the restroom's ID (its entry door included)."""
+    from adarestroom import edit as E
+    return E._tagged(doc).get(rid, [])
+
+
+STAYS = ("base_wall_back", "base_wall_right", "base_wall_front", "base_wall_left", "room")
+
+
+def update(doc, info, lay, opts, fams, settings=None, door_symbol=None):
+    """Rebuild a placed multi-stall room (edit.Info) for the edited arrangement `lay`, in place, with its ID. Its
+    base walls and Room stay; the fixtures, partitions, grab bars, entry door and markers are placed again. The
+    drains and water are rebuilt after (dwv). Own transaction. Returns build()'s dict."""
+    from Autodesk.Revit.DB import FamilyInstance, ReferencePlane
+    notes = []
+    rid = info.rid
+    o, U, V = frame_of(doc, info)
+    t_in = float((info.settings or {}).get("t", info.t or 0.0))
+    fr = B.RoomFrame(o, U, V, info.level, t_in)
+    ids = []
+
+    def keep(e, role):
+        if e is not None:
+            B.tag(e, rid, role)
+            ids.append(e.Id)
+        return e
+
+    tx = Transaction(doc, "ODI multi-stall restroom - update")
+    tx.Start()
+    try:
+        TR.ensure(doc, notes)
+        walls, gone, door_sym, rooms = {}, [], None, []
+        for e in members(doc, rid):
+            role = B.parse_tag(e)[1]
+            if role in STAYS:
+                if role == "room":
+                    rooms.append(e.Id)
+                else:
+                    walls[role[len("base_wall_"):]] = e
+                ids.append(e.Id)
+            elif isinstance(e, (FamilyInstance, ReferencePlane)):
+                if role == "door":
+                    door_sym = e.Symbol
+                gone.append(e.Id)
+        for i in gone:
+            try:
+                doc.Delete(i)
+            except Exception:
+                pass
+        doc.Regenerate()
+        marks = B.add_frame_markers(doc, fr, rid)
+        ids += [m.Id for m in marks]
+        bt = walls["back"].Width / IN if "back" in walls else 0.0
+        _place_door(doc, fr, lay, walls, bt, keep, notes, door_symbol or door_sym)
+        doc.Regenerate()
+        _place_items(doc, fr, lay, opts, fams, keep, notes)
+        st = _settings(settings, lay, t_in, rid)
+        st["design"] = info.design or rid
         TR.set_record(marks[0], {"role": B.FRAME_U, "id": rid, "settings": st})
         tx.Commit()
     except Exception:

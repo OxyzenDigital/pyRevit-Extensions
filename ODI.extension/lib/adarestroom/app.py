@@ -42,6 +42,7 @@ from adarestroom import overlay as OV
 from adarestroom import planview as PV
 from adarestroom import prepare as PF
 from adarestroom import roommodel as RM
+from adarestroom import multiread as MR
 from adarestroom import roomscene as RS
 from adarestroom import sprites as SP
 from adarestroom import standards as ST
@@ -192,7 +193,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         """Read the room (call in Revit API context) and redraw."""
         doc = HOST_APP.doc
         try:
-            self.rr = RS.read_room(doc, room, self.cfg_kw())
+            self.rr = MR.read_room(doc, room) or RS.read_room(doc, room, self.cfg_kw())     # a multi-user room, else
         except Exception:
             self.rr = None
             err = traceback.format_exc()
@@ -230,7 +231,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
     def _show_in_view(self):
         try:
             on_check = self.tabs.SelectedItem is self.tabCheck
-            if self.chkInView.IsChecked and on_check and self.rr is not None:
+            if self.chkInView.IsChecked and on_check and self.rr is not None and not getattr(self.rr, "multi", False):
                 self.overlay.show(self.rr, self.sel_key())
             else:
                 self.overlay.clear()
@@ -576,7 +577,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             self.txtCkKind.Text = KINDS.get(inst.kind, inst.kind) + (
                 u"" if f is None or f.source == "tag" else u"  ·  recognized by its name")
             self.txtCkDims.Text = u'{0:g}" wide x {1:g}" deep, {2:g}"-{3:g}" AFF, on the {4} wall'.format(
-                round(inst.w, 1), round(inst.d, 1), round(inst.z0, 1), round(inst.z1, 1), inst.wall)
+                round(inst.w, 1), round(inst.d, 1), round(inst.z0, 1), round(inst.z1, 1), inst.wall or u"floor")
             zones = [z.label for z in inst.spr.zones]
             self.txtCkZones.Text = (u"Clearance: " + u"; ".join(zones)) if zones else u"No clearance of its own."
             mine = [c for c in rr.checks if key in (c.keys or ()) or c.zone == key]
@@ -702,6 +703,8 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
 
     def plan_data(self):
         rr = self.rr
+        if getattr(rr, "multi", False):
+            return MR.plan_data(rr, PV, CHECK_WALL_T)
         fr, sc = rr.frame, rr.scene
         f = PV.as_in_view(lambda u, v: RM.from_frame(fr, u, v))       # as the Revit view shows it
         co = rr.corridor
@@ -770,7 +773,8 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             UC.fill(self, self.pnlCkChecks, rr.checks, on_pick=self._check_picked)
             self.lbCkItems.Items.Clear()
             bad = PV.failing(rr.checks)[0]
-            for inst in sorted([i for i in rr.scene.insts if not i.other], key=lambda i: (i.kind != SP.FIXTURE, i.key)):
+            listed = [i for i in rr.scene.insts if not i.other and (not getattr(rr, "multi", False) or i.label)]
+            for inst in sorted(listed, key=lambda i: (i.kind != SP.FIXTURE, i.key)):
                 f = getattr(inst, "found", None)
                 how = u"" if f is None or f.source == "tag" else u"  (by name)"
                 self.lbCkItems.Items.Add(self._line(u"{0}{1}  -  {2}{3}".format(
