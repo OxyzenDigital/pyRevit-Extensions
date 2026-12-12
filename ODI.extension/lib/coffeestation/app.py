@@ -47,6 +47,7 @@ from odishared import placing
 
 ENVVAR_KEY = "ODI_COFFEE_STATION_WINDOW"
 SETTINGS = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "pyRevit", "ODI_coffee_station.json")
+UTILS = os.path.join(os.path.dirname(SETTINGS), "ODI_coffee_station_families.json")    # what prepared families state
 KEEP = ("host_h", "max_len", "ret_backing", "ret_host_h", "ret_near")      # of one wall, not of the next station
 KCL_URL = "https://app.kclcad.com/"
 
@@ -295,11 +296,29 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             from odishared import prepfamily as PF
             data = PF.load(self.resources_dir)
             own = dict(PR.own_entries(data, PF.folder(self.resources_dir)))
+            self._family_utilities(own)
             own.update(self.cfg.own or {})
             self.cfg.own = own
             self.prepared_cabs = PR.cabinets(data)
         except Exception:
             pass
+
+    def _family_utilities(self, own):
+        """The power, water and drain each prepared family states, read from its file once and kept (UTILS) until
+        the file changes. Runs where the Revit API may be used (the window's start)."""
+        from coffeestation import ownrvt
+        cache = {}
+        try:
+            with open(UTILS) as f:
+                cache = json.load(f)
+        except Exception:
+            cache = {}
+        if OWN.with_util(own, cache, lambda p: ownrvt.read_utilities(HOST_APP.app, p)):
+            try:
+                with open(UTILS, "w") as f:
+                    json.dump(cache, f, indent=1)
+            except Exception:
+                pass
 
     def _save(self):
         try:

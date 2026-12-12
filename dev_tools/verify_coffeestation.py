@@ -643,6 +643,35 @@ ve = L.plan(L.Config(own={"capp": volt})).of("capp")[0].eq
 check((ve.kw, ve.volts) == (cat.kw, 208) and OWN.util_text(volt, C.fmt_pipe) == u"208 V" and
       [c for c in R.circuits(L.plan(L.Config(own={"capp": volt}))) if "Cappuccino" in c.label][0].volts == 208,
       "a family that gives its voltage but no load: its voltage, the catalog's load, and its circuit at that voltage")
+import tempfile  # noqa: E402
+tmp = tempfile.mkdtemp()
+fp = os.path.join(tmp, "Prepared Brewer.rfa")
+with open(fp, "w") as f:
+    f.write("x")
+reads = []
+
+
+def fake_read(p):
+    reads.append(p)
+    return {"kw": 2.4, "volts": 208.0, "cw": 0.375, "drain": 0.0}
+
+
+ents = {"capp": OWN.entry(fp, box), "btc": OWN.entry(os.path.join(tmp, "gone.rfa"), box), "iced": dict(says)}
+cache = {}
+ch = OWN.with_util(ents, cache, fake_read)
+check(ch and reads == [fp] and ents["capp"]["util"] == {"kw": 2.4, "volts": 208.0, "cw": 0.375} and
+      "util" not in ents["btc"] and ents["iced"]["util"] == says["util"] and cache[fp]["stamp"],
+      "a prepared family's file is read for its power, water and drain; a missing file and a known entry are not")
+ents2 = {"capp": OWN.entry(fp, box)}
+check(not OWN.with_util(ents2, cache, fake_read) and reads == [fp] and ents2["capp"]["util"]["kw"] == 2.4,
+      "the next time the cache answers while the file is unchanged")
+cache[fp]["stamp"] = "old"
+ents3 = {"capp": OWN.entry(fp, box)}
+check(OWN.with_util(ents3, cache, lambda p: None) is False and "util" not in ents3["capp"] and
+      OWN.with_util(ents3, cache, fake_read) and len(reads) == 2, "a changed file is read again; one that cannot be read gives nothing")
+st3 = L.plan(L.Config(own={"capp": ents2["capp"]}))
+check(st3.of("capp")[0].eq.kw == 2.4 and st3.of("capp")[0].eq.volts == 208, "and the station is laid out with them")
+
 check(OWN.util({"util": {"kw": "x"}}) == {} and OWN.util({"util": {"cw": 40.0, "kw": -1}}) == {} and
       OWN.util(None) == {}, "values that make no sense are not taken")
 

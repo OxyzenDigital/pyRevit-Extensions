@@ -156,8 +156,7 @@ one, or to a piping connector that says neither; the nearest free one within 5 f
 hoses. A pipe stays loose, and is counted, when the family has no free connector for it; a note says so when the
 project has no flexible pipe type to draw hoses with.
 
-Limits: only free-standing families placed on a level (not wall- or face-hosted). Families prepared with Prepare
-Family (section 10) are not read for their utilities: the catalog's stand. Coverage on KCL (December 2026): BUNN, Franke, Taylor,
+Limits: only free-standing families placed on a level (not wall- or face-hosted). Coverage on KCL (December 2026): BUNN, Franke, Taylor,
 Merrychef and Nemco are indicated; Cornelius, Lancer and FBD could not be confirmed, nor Revit 2027 support of the
 KCL plugin. A family saved in an older Revit upgrades when loaded.
 
@@ -168,7 +167,10 @@ Kitchens > Prepare Family also lists the coffee station's items: every counter m
 front faces; it gets ODI Family Item and, where a parameter drives its size, ODI Width / Depth / Height, and is
 saved to `_Resources/Standards`. From then on the Coffee Station uses it for that item without asking:
 
-- a machine is laid out to the family's size and placed by its real box, front to the customer;
+- a machine is laid out to the family's size and placed by its real box, front to the customer, with the power,
+  water and drain its own connectors state (as in section 9). The tool reads them from the family file when the
+  window opens and keeps them in `%APPDATA%/pyRevit/ODI_coffee_station_families.json` until the file changes
+  (`own.with_util`, `ownrvt.read_utilities`);
 - a cabinet is placed in every bay of its kind, sized to the bay through ODI Width / Depth / Height when the
   family has them (a type per size is made when they are type parameters); when it has none, it is centred in
   the bay and a note says so.

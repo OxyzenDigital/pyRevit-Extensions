@@ -25,6 +25,39 @@ def entry(path, box, conns=0, turn=0, util=None):
     return o
 
 
+def stamp(path):
+    """What says a family file is the one read before: its modified time and size, or None when it is not there."""
+    try:
+        s = os.stat(path)
+    except (OSError, TypeError):
+        return None
+    return u"{0:.0f}-{1}".format(s.st_mtime, s.st_size)
+
+
+def with_util(entries, cache, read):
+    """Gives every entry {key: own entry} that has no "util" yet the power, water and drain its family file states:
+    from cache {path: {"stamp", "util"}} while the file is unchanged, else from read(path) (None when it could not be
+    read), which is then kept in the cache. Returns True when the cache changed."""
+    changed = False
+    for o in entries.values():
+        if "util" in o or not o.get("path"):
+            continue
+        st = stamp(o["path"])
+        if st is None:
+            continue
+        got = cache.get(o["path"])
+        if not got or got.get("stamp") != st:
+            u = read(o["path"])
+            if u is None:
+                continue
+            got = {"stamp": st, "util": dict((k, v) for k, v in u.items() if k in UTIL and v)}
+            cache[o["path"]] = got
+            changed = True
+        if got["util"]:
+            o["util"] = dict(got["util"])
+    return changed
+
+
 def util(o):
     """{what: value} the family itself says about its power, water and drain; empty when it says nothing."""
     u = (o or {}).get("util") or {}

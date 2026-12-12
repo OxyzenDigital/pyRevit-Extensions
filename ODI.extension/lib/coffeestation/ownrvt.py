@@ -59,6 +59,23 @@ def measure(app, path):
             pass
 
 
+def read_utilities(app, path):
+    """utilities() of the family file at path, opened and closed unchanged; None when it cannot be read."""
+    try:
+        fd = app.OpenDocumentFile(path)
+    except Exception:
+        return None
+    try:
+        return utilities(fd) if fd.IsFamilyDocument else None
+    except Exception:
+        return None
+    finally:
+        try:
+            fd.Close(False)
+        except Exception:
+            pass
+
+
 def utilities(fd):
     """{"kw", "volts", "cw", "drain"} as the family's connectors give them: the load and voltage of its electrical
     connectors, the diameter of its cold water and sanitary connectors (inches). What it does not say is left out."""
