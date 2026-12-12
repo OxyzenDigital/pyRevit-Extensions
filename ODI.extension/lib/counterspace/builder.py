@@ -24,6 +24,7 @@ import System
 from Autodesk.Revit.DB import (
     BuiltInCategory,
     BuiltInParameter,
+    ElementId,
     ElementTransformUtils,
     FilteredElementCollector,
     Line,
@@ -41,6 +42,7 @@ from Autodesk.Revit.DB.Structure import StructuralType
 
 from counterspace import catalog as C
 from counterspace import famspecs as F
+from counterspace import record as REC
 from commkitchen import famspecs as KFS
 from odishared import clearance as CL
 from odishared import famkit as FK
@@ -245,12 +247,15 @@ def _set(elem, name, value, unit=None):
         pass
 
 
-def _place_all(doc, sp, fr, fams, res, by_part):
+def _place_all(doc, sp, fr, fams, res, by_part, wing=0, cnt=None):
+    """cnt: record.Counter shared by the wings; every piece placed goes in res["items"] under its record tag."""
     cfg = sp.cfg
     notes = res["notes"]
     made = []
+    cnt = cnt if cnt is not None else REC.Counter()
 
     def put(name, x, y, z, key, face="+y"):
+        t_ = cnt.next(wing, key)
         fam = fams.get(name)
         if fam is None:
             res["missing"].append(name)
@@ -262,6 +267,7 @@ def _place_all(doc, sp, fr, fams, res, by_part):
             return None
         OP.stamp(inst, key, SOURCE)
         made.append(inst)
+        res.setdefault("items", {})[t_] = inst
         res["ids"].setdefault(key, []).append(inst.Id)
         res["placed"] += 1
         return inst
@@ -379,6 +385,19 @@ def zone_list(sp, fr):
 # ---------------------------------------------------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------------------------------------------------
+class _Opts(object):
+    pass
+
+
+def opts_of(opts):
+    """What a record keeps of the build's options, under the window's names."""
+    o = _Opts()
+    o.circuits = bool(getattr(opts, "circuits", False))
+    o.clearances = bool(getattr(opts, "clearances", False))
+    o.panel = getattr(opts, "panel_id", None) or 0
+    return o
+
+
 def wing_frames(ws, origin, U, V, level):
     """[(Space, Frame)] of layout.Wing's placed from the main wing's frame (origin, U, V)."""
     out = []
@@ -399,7 +418,144 @@ def wing_frames(ws, origin, U, V, level):
     return out
 
 
-def build(doc, sp, origin, U, V, level, opts, fams):
+# ---------------------------------------------------------------------------------------------------------------------
+# The record of a placed counter space, Check and Update
+# ---------------------------------------------------------------------------------------------------------------------
+RECORD = "b3d1c0a7-4e52-4f86-9a1d-6c2e8f0b7d35"       # the schema of a placed counter space's record (record.py)
+
+
+def eid(v):
+    try:
+        return ElementId(System.Int64(int(v)))
+    except Exception:
+        return ElementId(int(v))
+
+
+def eid_val(i):
+    v = getattr(i, "Value", None)
+    return int(v) if v is not None else int(i.IntegerValue)
+
+
+def where(e):
+    """(x, y, z) feet of an element: its location point, or the middle of its box."""
+    loc = getattr(e, "Location", None)
+    p = getattr(loc, "Point", None)
+    if p is None:
+        b = e.get_BoundingBox(None)
+        if b is None:
+            return None
+        p = (b.Min + b.Max) * 0.5
+    return (p.X, p.Y, p.Z)
+
+
+def _record_schema(make=False):
+    from Autodesk.Revit.DB.ExtensibleStorage import AccessLevel, Schema, SchemaBuilder
+    sc = Schema.Lookup(System.Guid(RECORD))
+    if sc is not None or not make:
+        return sc
+    sb = SchemaBuilder(System.Guid(RECORD))
+    sb.SetSchemaName("ODICounterSpace")
+    sb.SetReadAccessLevel(AccessLevel.Public)
+    sb.SetWriteAccessLevel(AccessLevel.Public)
+    sb.AddSimpleField("Data", System.String)
+    return sb.Finish()
+
+
+def _records(doc):
+    """[(DataStorage, record dict)] of every counter space recorded in the model."""
+    from Autodesk.Revit.DB.ExtensibleStorage import DataStorage, ExtensibleStorageFilter
+    if _record_schema() is None:
+        return []
+    out = []
+    for e in FilteredElementCollector(doc).OfClass(DataStorage).WherePasses(ExtensibleStorageFilter(System.Guid(RECORD))):
+        d = OU.record(e, RECORD)
+        if REC.good(d):
+            out.append((e, d))
+    return out
+
+
+def store_record(doc, rec):
+    """Keep the record of a placed counter space in the model (in the caller's transaction); one per unit."""
+    import json
+    from Autodesk.Revit.DB.ExtensibleStorage import DataStorage, Entity
+    for e, d in _records(doc):
+        if d.get("unit") == rec["unit"]:
+            doc.Delete(e.Id)
+    ds = DataStorage.Create(doc)
+    try:
+        ds.Name = u"ODI Counter Space {0}".format(rec["unit"])
+    except Exception:
+        pass
+    ent = Entity(_record_schema(True))
+    ent.Set[System.String]("Data", json.dumps(rec))
+    ds.SetEntity(ent)
+    return ds
+
+
+def spaces(doc):
+    """The counter spaces placed in the model that can be opened again: [{"uid", "name", "rec", "ids", "now"}].
+    ids: every element of the unit; now: {element id: (x, y, z) or None} of the pieces the record names. Reads only."""
+    recs = dict((d.get("unit"), d) for _e, d in _records(doc))
+    out = []
+    if not recs:
+        return out
+    for u in OU.read(doc):
+        d = recs.get(u.uid)
+        if d is None:
+            continue
+        now = {}
+        for v in REC.ids(d).values():
+            e = doc.GetElement(eid(v))
+            now[v] = where(e) if e is not None else None
+        out.append({"uid": u.uid, "name": u.name, "rec": d, "ids": [eid_val(i) for i in u.ids()], "now": now})
+    return out
+
+
+def space_of(doc, ids):
+    """The placed counter space any of these elements belongs to (as spaces() gives it), or None."""
+    want = set(eid_val(i) for i in ids)
+    for s in spaces(doc):
+        if want & set(s["ids"]):
+            return s
+    return None
+
+
+def update(doc, old, wings, opts, fams):
+    """The placed counter space `old` (one of spaces()) is taken out and the wings built in its place: on the same
+    line and level, with the same unit ID and name, as one undo step. Returns build()'s result dict."""
+    from odishared import mepkit as MK
+    from odishared import unitremove as UX
+    rec = old["rec"]
+    level = doc.GetElement(eid(rec["level"]))
+    if level is None:
+        raise ValueError(u"the level the counter space was placed on is no longer in the model")
+    sp = wings[0].sp if hasattr(wings[0], "sp") else wings[0]
+    o = REC.origin_for(rec, sp.L)
+    tg = TransactionGroup(doc, "Update ODI Counter Space")
+    tg.Start()
+    t = None
+    try:
+        t = Transaction(doc, "Counter space: take out what was placed")
+        t.Start()
+        MK.quiet(t)
+        every = OU.read(doc)
+        mine = [u for u in every if u.uid == old["uid"]]
+        if mine:
+            UX.remove(doc, mine, clean=False, every=every)
+        t.Commit()
+        res = build(doc, wings, XYZ(*o), XYZ(*rec["U"]), XYZ(*rec["V"]), level, opts, fams, uid=old["uid"],
+                    name=old["name"])
+        tg.Assimilate()
+    except Exception:
+        if t is not None and t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        if tg.HasStarted() and not tg.HasEnded():
+            tg.RollBack()
+        raise
+    return res
+
+
+def build(doc, sp, origin, U, V, level, opts, fams, uid=None, name=None):
     """Place the space: a Space, or the [Wing] of layout.plan_all, as one unit. origin, U, V: odishared.placing's
     frame of the main wing's wall line, its sp.L long. Returns a result dict."""
     from counterspace import rules as R
@@ -415,7 +571,7 @@ def build(doc, sp, origin, U, V, level, opts, fams):
         OP.ensure_unit_params(doc, doc.Application)
     except Exception as ex:
         notes.append(u"ODI Item and Unit parameters not bound: {0}".format(ex))
-    uid = UNIT + uuid.uuid4().hex[:6].upper()
+    uid = uid or (UNIT + uuid.uuid4().hex[:6].upper())
     res["unit"] = uid
     t = None
     tg = TransactionGroup(doc, "ODI Counter Space")
@@ -440,8 +596,9 @@ def build(doc, sp, origin, U, V, level, opts, fams):
         t = Transaction(doc, "Counter space casework and equipment")
         t.Start()
         by_part = {}
-        for s_, f_ in frames:
-            made += _place_all(doc, s_, f_, fams, res, by_part)
+        cnt = REC.Counter()
+        for k_, (s_, f_) in enumerate(frames):
+            made += _place_all(doc, s_, f_, fams, res, by_part, k_, cnt)
         t.Commit()
 
         if getattr(opts, "circuits", False) and any(s_.of("recept") or s_.lights for s_, _f in frames):
@@ -458,7 +615,7 @@ def build(doc, sp, origin, U, V, level, opts, fams):
 
         t = Transaction(doc, "Counter space unit")
         t.Start()
-        name = OU.default_name(uid)
+        name = name or OU.default_name(uid)
         zones = []
         if kit is not None:
             zl = []
@@ -474,6 +631,18 @@ def build(doc, sp, origin, U, V, level, opts, fams):
                 bad += 1
         if bad:
             notes.append(u"{0} element(s) could not be marked as part of the counter space.".format(bad))
+        items = {}
+        for t_, inst in (res.get("items") or {}).items():
+            try:
+                if inst.IsValidObject:
+                    p = where(inst)
+                    if p is not None:
+                        items[t_] = (eid_val(inst.Id), p)
+            except Exception:
+                pass
+        store_record(doc, REC.pack(cfg, opts_of(opts), (origin.X, origin.Y, origin.Z), (U.X, U.Y, U.Z),
+                                   (V.X, V.Y, V.Z), eid_val(level.Id), sp.L, uid, items))
+        res["items"] = dict((k, v[0]) for k, v in items.items())
         t.Commit()
         tg.Assimilate()
     except Exception:

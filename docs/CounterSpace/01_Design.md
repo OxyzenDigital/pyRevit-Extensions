@@ -286,6 +286,26 @@ A check to fix or to look at puts a round marker on the drawing at what it is ab
 the customers' floor). A click on the marker or on the check's line selects the piece, and after Place selects and
 zooms to the placed elements in Revit.
 
+### Check and Update
+
+A placed counter space keeps a record in the model (a DataStorage element named "ODI Counter Space CT-xxxxxx"): the design,
+the line and level it was placed on, and where every piece was put.
+
+- **Open placed...** brings a placed counter space back into the window: the one selected in Revit, the only one in
+  the model, or one picked from a list. Its design is shown as it was placed, and Place becomes **Update**.
+- The checks then say what was changed in the model since: pieces taken out, and pieces moved by hand (more than
+  1/2 in). Update asks before it puts them back.
+- **Update** takes the counter space out and places the design in its stead, as one undo step: on the same line and
+  level, with the same unit ID and name. When the run changes length, its right end stays (an L: its corner).
+- **New** leaves the placed one as it is and makes the next Place a new counter space.
+- After Place, the counter space just placed is open, so changing the design and pressing Update changes it.
+
+What a counter space usually has is proposed when the design leaves it out, in the checks' "Proposed" group: a ceiling,
+lights over the counter, shelf lights, cameras, the 42 in ledge, the drop safe, the staff gate, the store format's
+registers, tobacco sections, aisle and clear floor (when they are set by hand), and joining two wings whose opening is
+too narrow to walk through. A click on a proposal takes the usual option; Undo gives it back. Nothing is taken without
+the click.
+
 ## 10. What the tool does not decide
 
 - Fixture sizes are typical. Edit `lib/counterspace/catalog.py` to match the fixture schedule.

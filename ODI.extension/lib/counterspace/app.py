@@ -15,7 +15,7 @@ clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
 
-from System.Windows import FontWeights, TextWrapping
+from System.Windows import FontWeights, TextWrapping, Visibility
 from System.Windows.Controls import ComboBox, ComboBoxItem, ListBoxItem, TextBlock, TextBox
 from System.Windows.Input import Key, Keyboard
 
@@ -34,6 +34,7 @@ from counterspace import builder as B
 from counterspace import catalog as C
 from counterspace import layout as L
 from counterspace import preview as PV
+from counterspace import record as REC
 from counterspace import rules as R
 from odishared.ui import checks as UC
 from odishared.ui import form as FM
@@ -48,6 +49,9 @@ SETTINGS = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "pyR
 KEEP = ("length", "order", "removed")     # of one wall and one counter, not of the next
 SIZED = ("n_reg", "lottery_bins", "n_tobacco", "queue", "aisle")      # what the store's format sets
 NO_SEL = u"Click a piece of the front counter to move it"
+PLACE_TIP = (u"Places the counter space in the model: the back bar and its shelving, the front counter with its "
+             u"showcases and tops, registers, lottery, displays, outlets, circuits and the clearance zones. One undo "
+             u"step.")
 
 
 class ViewOpts(object):
@@ -75,7 +79,8 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         UT.apply(self)
         self.resources_dir = resources_dir
         self._closing = False
-        self.bridge(status=self.statusLabel, busy_buttons=[self.btnPlace, self.btnPick, self.btnPlane])
+        self.bridge(status=self.statusLabel, busy_buttons=[self.btnPlace, self.btnPick, self.btnPlane, self.btnOpen])
+        self.opened, self.model_checks = None, []   # the placed counter space open (builder.spaces()), what changed
         self.placed, self.last = {}, []    # {key: [element ids]} and the summary of the counter space placed last
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
         self.cfg, self.opts = L.Config(), ModelOpts()
@@ -95,6 +100,8 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         self.btnPick.Click += self._pick
         self.btnPlane.Click += self._plane
         self.btnPlace.Click += self._place
+        self.btnOpen.Click += self._open
+        self.btnNew.Click += self._new
         for c in (self.chkZones, self.chkMarks):
             c.Click += lambda s, e: self._draw()
         self.Closed += self._on_closed
@@ -333,7 +340,8 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
     def _plan(self):
         self.wings = L.plan_all(self.cfg)
         self.sp = self.wings[0].sp
-        self.checks = R.check_all(self.wings)
+        self.checks = R.check_all(self.wings) + list(self.model_checks) + [
+            p.check() for p in REC.proposals(self.cfg)]
 
     def recompute(self):
         try:
@@ -359,7 +367,18 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
                        mine if self.chkMarks.IsChecked else ())
 
     def _show_check(self, c):
-        """A click on a check's line: the piece it is about is selected in the drawing, and in Revit when placed."""
+        """A click on a check's line: the piece it is about is selected in the drawing, and in Revit when placed. A
+        proposal's line takes the usual option (Undo gives it back)."""
+        p = getattr(c, "proposal", None)
+        if p is not None:
+            self._undo.append((self.cfg, self.sel))
+            self.cfg = REC.apply(self.cfg, [p])
+            self._size()
+            self.form.load()
+            self.recompute()
+            self.say(u"Taken: the usual option. Undo gives the design back." +
+                     (u" Update puts it in the model." if self.opened else u""))
+            return
         keys = [k for k in (c.keys or ())]
         sp = self.sp
         segs = [g for g in sp.segs if g.kind in keys and g.blk] if sp is not None else []
@@ -416,8 +435,62 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         self.txtCalcs.Text = R.report_all(self.wings) + (u"\n\n" + u"\n".join(sp.notes) if sp.notes else u"") + (
             u"\n\nPlaced last\n" + u"\n\n".join(self.last) if self.last else u"")
         self.btnPlace.IsEnabled = not self.busy
+        self._mode()
         self._show_sel()
         self._draw()
+
+    def _mode(self):
+        """Place or Update: with a placed counter space open, Place becomes Update and New appears."""
+        on = self.opened is not None
+        self.btnPlace.Content = u"Update\u2026" if on else u"Place\u2026"
+        self.btnPlace.ToolTip = (u"Takes the placed counter space {0} out of the model and places this design in its "
+                                 u"stead: on the same line and level, with the same unit name. One undo step.".format(
+                                     self.opened["name"]) if on else PLACE_TIP)
+        self.btnNew.Visibility = Visibility.Visible if on else Visibility.Collapsed
+        if on:
+            self.txtHeadline.Text = u"{0}: {1}".format(self.opened["name"], self.txtHeadline.Text)
+
+    def _new(self, s, e):
+        self.opened, self.model_checks = None, []
+        self.say(u"A new counter space from this design: the placed one stays as it is.")
+        self.recompute()
+
+    def _open(self, s, e):
+        self._start(self._open_in_revit, u"Reading the model...")
+
+    def _open_in_revit(self):
+        doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+        every = B.spaces(doc)
+        if not every:
+            return (u"No counter space placed with this tool is in the model (one placed before this version cannot "
+                    u"be opened).")
+        ids = list(uidoc.Selection.GetElementIds())
+        s = B.space_of(doc, ids) if ids else None
+        if s is None and len(every) == 1:
+            s = every[0]
+        if s is None:
+            names = sorted(x["name"] for x in every)
+            pick = forms.SelectFromList.show(names, title=u"Open a placed counter space", multiselect=False)
+            s = [x for x in every if x["name"] == pick][0] if pick else None
+        if s is None:
+            return u"Nothing opened."
+        mc = REC.compare(s["rec"], s["now"])
+
+        def go():
+            self.opened, self.model_checks = s, mc
+            self.cfg = REC.config(s["rec"])
+            for k in ("clearances", "circuits", "panel"):
+                v = (s["rec"].get("opts") or {}).get(k)
+                if v is not None:
+                    setattr(self.opts, k, v)
+            self.base, self.sel, self._undo = None, None, []
+            self._size()
+            self.form.load()
+            self.recompute()
+        self.dispatch(go)
+        bad = [c for c in mc if not c.ok]
+        return u"{0} opened. {1}".format(s["name"], u"Changed in the model since it was placed: see Checks."
+                                         if bad else u"The model has it as it was placed.")
 
     # -- Revit --------------------------------------------------------------------------------------------------------
     def _finished(self, res, err):
@@ -466,7 +539,46 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         return note + u" Check the drawing, then Place."
 
     def _place(self, s, e):
+        if self.opened is not None:
+            self._start(self._update_in_revit, u"Updating in Revit...")
+            return
         self._start(self._place_in_revit, u"Working in Revit...")
+
+    def _update_in_revit(self):
+        doc = HOST_APP.doc
+        old = self.opened
+        now = B.space_of(doc, [B.eid(i) for i in old["ids"]]) if old["ids"] else None
+        if now is None or now["uid"] != old["uid"]:
+            return u"Not updated: {0} is no longer in the model. New places this design as a new one.".format(
+                old["name"])
+        sp, checks, wings = self.sp, self.checks, self.wings
+        self._save()
+        changed = [c for c in REC.compare(now["rec"], now["now"]) if not c.ok]
+        if changed and not forms.alert(u"{0} was changed by hand in the model:\n\n{1}\n\nUpdate puts it back as the "
+                                       u"design has it. Update?".format(old["name"], u"\n".join(c.text for c in changed)),
+                                       yes=True, no=True):
+            return u"Not updated."
+        bad = [c for c in checks if S.of(c) == S.FAIL]
+        if bad and not forms.alert(u"{0} to fix:\n\n{1}\n\nUpdate anyway?".format(
+                len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
+            return u"Not updated."
+        with forms.ProgressBar(title=u"Counter space families ({value} of {max_value})") as pb:
+            fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, wings,
+                                             lambda i, n, name: pb.update_progress(i + 1, n))
+        o = self.opts
+        res = B.update(doc, now, wings, B.Options(clearances=o.clearances, circuits=o.circuits,
+                                                  panel_id=o.panel or None), fams)
+        msg = summary(sp, res, failed)
+        msg[0] = msg[0].replace(u" placed:", u" updated:")
+        again = [x for x in B.spaces(doc) if x["uid"] == old["uid"]]
+
+        def go():
+            self.placed, self.last = res.get("ids", {}), msg
+            self.opened = again[0] if again else None
+            self.model_checks = REC.compare(again[0]["rec"], again[0]["now"]) if again else []
+            self.recompute()
+        self.dispatch(go)
+        return msg[0] + u" The Numbers tab has what was made."
 
     def _place_in_revit(self):
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
@@ -494,9 +606,15 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
                       B.Options(clearances=o.clearances, circuits=o.circuits, panel_id=o.panel or None), fams)
         msg = summary(sp, res, failed)
         self.placed, self.last = res.get("ids", {}), msg
+        try:
+            again = [x for x in B.spaces(doc) if x["uid"] == res["unit"]]
+        except Exception:
+            again = []
 
         def go():
-            self._render()
+            if again:                                     # open: the next Place is an Update of it
+                self.opened, self.model_checks = again[0], []
+            self.recompute()
         self.dispatch(go)
         return msg[0] + u" Select Unit and Remove Unit know it by that name. The Numbers tab has what was made" + (
             u", and what was not." if failed or res["missing"] or res["notes"] else u".")

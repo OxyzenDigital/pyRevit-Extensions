@@ -16,6 +16,10 @@
                 <TextBlock x:Name="txtChecks" Margin="0,2,0,0" TextWrapping="Wrap"/>
             </StackPanel>
             <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Top" Margin="10,0,0,0">
+                <Button x:Name="btnNew" Content="New" Margin="0,0,6,0" Visibility="Collapsed"
+                        ToolTip="Leaves the placed counter space as it is in the model and starts a new one from this design."/>
+                <Button x:Name="btnOpen" Content="Open placed…" Margin="0,0,6,0"
+                        ToolTip="Opens a counter space placed in the model (the one selected in Revit, or one of those listed): its design comes back here, the checks say what was taken out or moved in the model since, and Place becomes Update."/>
                 <Button x:Name="btnPlane" Content="Reference plane" Margin="0,0,6,0"
                         ToolTip="Opens Revit's Reference Plane tool: draw the line of the wall behind the back bar with every alignment and orthogonal snap, then Pick line... and pick that plane."/>
                 <Button x:Name="btnPick" Content="Pick line…" Margin="0,0,6,0"

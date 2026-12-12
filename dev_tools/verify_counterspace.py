@@ -18,6 +18,7 @@ from counterspace import arrange as AR  # noqa: E402
 from counterspace import catalog as C  # noqa: E402
 from counterspace import famspecs as F  # noqa: E402
 from counterspace import layout as L  # noqa: E402
+from counterspace import record as REC  # noqa: E402
 from counterspace import rules as R  # noqa: E402
 
 FAILS = []
@@ -271,6 +272,60 @@ check(len(hs) == 1 and len(sb) == 1 and sb[0].x0 <= hs[0].x0 and hs[0].x1 <= sb[
 spec = [s_ for n_, s_ in F.specs_for(fs).items() if n_ == F.base_name(sb[0])][0]
 check(max(pr[6] for pr in spec.prims if pr[0] == "box") <= sb[0].h + EPS, "the hand sink's cabinet stands no higher than a cabinet")
 check(not L.plan(L.Config()).of("hand_sink"), "no food service: no hand sink")
+
+# ---- the record of a placed counter space (Check and Update)
+import json  # noqa: E402
+
+
+class _O(object):
+    circuits, clearances, panel = True, True, 0
+
+
+for shape in ("straight", "L", "Linv", "island"):
+    cfg = L.sized(L.Config(shape=shape, food="service", store_sf=3400.0))
+    ws = L.plan_all(cfg)
+    its = REC.items_of(ws)
+    n = sum(len(w.sp.bases) + len(w.sp.tops) + len(w.sp.parts) for w in ws)
+    check(len(its) == n and len(set(t for t, _n in its)) == n, shape + ": every piece placed has a record tag of its own")
+    items = dict((t, (100 + k, (k * 1.0, 0.0, 0.0))) for k, (t, _n) in enumerate(its))
+    rec = json.loads(json.dumps(REC.pack(cfg, _O(), (1.0, 2.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0), 7, ws[0].sp.L,
+                                         "CT-TEST", items)))
+    back = REC.config(rec)
+    check(REC.good(rec) and all(getattr(back, k) == getattr(cfg, k) or (isinstance(getattr(cfg, k), (list, tuple)) and
+                                list(getattr(back, k)) == list(getattr(cfg, k))) for k in cfg.__dict__ if k != "wing"),
+          shape + ": the design read back from its record is the one placed")
+    check(len(L.plan_all(back)) == len(ws) and abs(L.plan_all(back)[0].sp.L - ws[0].sp.L) < EPS,
+          shape + ": the record plans the same counter space again")
+    now = dict((v[0], v[1]) for v in items.values())
+    check(all(c.ok for c in REC.compare(rec, now)), shape + ": nothing changed in the model: the model checks pass")
+    first = sorted(items.values())[0][0]
+    now2 = dict(now)
+    now2[first] = None
+    now2[first + 1] = (now[first + 1][0] + 1.0, now[first + 1][1], 0.0)
+    cs = REC.compare(rec, now2)
+    check([c.ok for c in cs] == [False, False] and all(c.group == REC.G_MODEL for c in cs),
+          shape + ": a piece taken out and one moved a foot are both said")
+    o2 = REC.origin_for(rec, ws[0].sp.L - 24.0)
+    if shape == "L":
+        check(abs(o2[0] - (1.0 + 2.0)) < EPS, "L: a run 24 in shorter keeps its corner (the left end) where it was")
+    else:
+        check(abs(o2[0] - 1.0) < EPS and abs(o2[1] - 2.0) < EPS, shape + ": a shorter run keeps its right end")
+
+bare = L.Config(store_sf=3400.0, auto=False, n_reg=1, n_tobacco=1, queue=24.0, aisle=30.0, safe=False, gate=False,
+                ledge=False, ceiling=False, lighting="none", shelf_light=False, cameras=False)
+ps = REC.proposals(bare)
+check(set(p.key for p in ps) >= set(["ceiling", "lighting", "shelf_light", "cameras", "ledge", "safe", "gate", "n_reg",
+                                     "n_tobacco", "queue", "aisle"]),
+      "a counter space missing what one usually has: each is proposed")
+for p in ps:
+    c = p.check()
+    after = REC.apply(bare, [p])
+    check(c.group == REC.G_PROPOSE and not c.ok and p.key not in [q.key for q in REC.proposals(after)] and
+          L.plan_all(after), "taking the proposal '%s' puts it in, and it is proposed no more" % p.key)
+check(not REC.proposals(REC.apply(bare, ps)), "with every proposal taken nothing more is proposed")
+check(not REC.proposals(L.sized(L.Config(store_sf=3400.0))), "the default design leaves nothing out")
+gap = L.sized(L.Config(shape="L", offset=24.0))
+check([p.key for p in REC.proposals(gap)] == ["offset"], "an opening under 36 in between the wings: joining them is proposed")
 
 # ---- shapes
 for shape in ("L", "Linv"):
