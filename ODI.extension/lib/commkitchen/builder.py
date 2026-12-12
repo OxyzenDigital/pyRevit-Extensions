@@ -496,7 +496,7 @@ def _guards(inst, it, fr, ang):
 
 
 def needed_families(sc, mp=None):
-    names = set(i.family for i in sc.insts if i.elem_id is None)
+    names = set(i.family for i in sc.insts if i.elem_id is None or getattr(i, "changed", False))
     if mp is not None:
         names |= set(d.family for d in mp.devices)
     return sorted(names)
@@ -514,6 +514,10 @@ def _place_all(doc, sc, fr, fams, t_wall, res):
             if inst is None:
                 continue
             try:
+                if getattr(it, "changed", False) and it.family and inst.Symbol.FamilyName != it.family:
+                    sym = first_symbol(doc, fams.get(it.family))      # the hood with another set of collars
+                    if sym is not None and sym.Id != inst.Symbol.Id:
+                        inst.ChangeTypeId(sym.Id)
                 if getattr(it, "changed", False) or it.eq.mount == C.BURIED and getattr(it, "kept", False):
                     base = S.base_of(it, sc.W, sc.D, sc.cfg.ceiling_h, R.roof_h(sc.cfg), t_wall)
                     _move(doc, inst, fr, base)

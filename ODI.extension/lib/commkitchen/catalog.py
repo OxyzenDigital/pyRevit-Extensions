@@ -8,6 +8,8 @@ mop basin, wall-hung gas tankless water heater. Code values that are set locally
 splash guard, aisle) are settings, with the usual value as default - confirm with the AHJ / health
 department.
 """
+import math
+import re
 
 # ---------------------------------------------------------------------------
 # Code reference values (defaults; most are user settings in the window)
@@ -25,6 +27,63 @@ DUTY_ORDER = ("light", "medium", "heavy", "extra")
 DUCT_V_MIN = 500.0           # IMC 506.3.4 / NFPA 96 8.2: 500 fpm min in grease duct
 DUCT_V_MAX = 2500.0          # NFPA 96 8.2.1.1 (older editions) upper design limit
 DUCT_V_DESIGN = 1500.0       # typical design velocity
+# Exhaust units (typical practice, the user's rule): one fan and hood collar per 2,500-3,000 cfm. A hood that needs
+# more is split into equal units, each with its own collar, grease duct and upblast fan. Each grease duct is the
+# smallest round size at 2,000 fpm or less (1,500-2,500 fpm design range; 500 fpm minimum, IMC 506.3.4).
+FAN_CFM_MAX = 3000.0
+FAN_CFM_TYPICAL = (2500.0, 3000.0)
+DUCT_V_TARGET = 2000.0
+DUCT_DIAS = (10.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0, 26.0, 28.0)
+HOOD_FAMILY = u"ODI - CK Type I Hood"
+FAN_FAMILY = u"ODI - CK Upblast Exhaust Fan"
+
+
+def exhaust_units(cfm):
+    """How many exhaust units (fan + collar + duct) a hood's cfm takes: 3,000 cfm each at most."""
+    return max(1, int(math.ceil(cfm / FAN_CFM_MAX - 1e-9))) if cfm else 1
+
+
+def grease_duct(cfm):
+    """Round grease duct (in) for one unit's cfm: the smallest at DUCT_V_TARGET fpm or less."""
+    for d in DUCT_DIAS:
+        if cfm / (math.pi * (d / 24.0) ** 2) <= DUCT_V_TARGET + 1e-6:
+            return d
+    return DUCT_DIAS[-1]
+
+
+def collar_spacing(hood_len, n):
+    """Collar to collar (in) on a hood of n units: the hood in n equal parts, a collar in the middle of each. The family
+    is built that long (n x spacing), so its collars stay where they are drawn."""
+    if n < 2:
+        return 0.0
+    return round(hood_len / float(n), 2)
+
+
+def collar_offsets(n, spacing):
+    """Collars along the hood from its middle (in)."""
+    return [(k - (n - 1) / 2.0) * spacing for k in range(n)]
+
+
+def hood_family(n, neck, spacing=0.0):
+    """The generated hood for n exhaust units with neck-inch collars (n > 1: built n x spacing long)."""
+    if n < 2:
+        return u"{0} {1:.0f}in".format(HOOD_FAMILY, neck)
+    return u"{0} {1}x{2:.0f}in {3:g}in apart".format(HOOD_FAMILY, n, neck, round(spacing, 2))
+
+
+def fan_family(neck):
+    return u"{0} {1:.0f}in".format(FAN_FAMILY, neck)
+
+
+def parse_exhaust_family(name):
+    """('hood', n, neck, spacing) / ('fan', 1, neck, 0) for a generated variant's name, else None."""
+    m = re.match(u"^" + re.escape(HOOD_FAMILY) + u" (?:(\\d+)x)?(\\d+)in(?: ([\\d.]+)in apart)?$", name or u"")
+    if m:
+        return ("hood", int(m.group(1) or 1), float(m.group(2)), float(m.group(3) or 0))
+    m = re.match(u"^" + re.escape(FAN_FAMILY) + u" (\\d+)in$", name or u"")
+    if m:
+        return ("fan", 1, float(m.group(1)), 0.0)
+    return None
 MUA_FRACTION = 0.85          # IMC 508.1: makeup air ~ equal to exhaust; 80-90 % dedicated MUA, rest transferred
 MUA_DIFFUSER_CFM = 600.0     # per 24"x24" perforated MUA diffuser at low throw
 MUA_MIN_FROM_HOOD = 72.0     # keep MUA supply 6 ft+ from the hood edge so it does not disturb capture (practice)

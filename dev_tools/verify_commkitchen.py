@@ -343,6 +343,75 @@ def test_rolled_wye():
                       "L open left: the drain enters at 45 degrees, {0:.1f}\" long".format(ln))
 
 
+def test_exhaust_units():
+    """Exhaust in units of 3,000 cfm at most: a collar, a grease duct sized for 2,000 fpm or less and a fan each."""
+    from commkitchen import choices as CH
+    from commkitchen import famspecs as FS
+    from commkitchen import mep as M
+    from commkitchen import replan as RP
+    from commkitchen import report as RT
+    check(C.exhaust_units(3000.0) == 1 and C.exhaust_units(3001.0) == 2 and C.exhaust_units(5600.0) == 2 and
+          C.exhaust_units(9100.0) == 4, "exhaust units: 3,000 cfm each at most")
+    for cfm in (1200.0, 2400.0, 2800.0, 3000.0):
+        d = C.grease_duct(cfm)
+        v = cfm / (math.pi * (d / 24.0) ** 2)
+        check(C.DUCT_V_MIN <= v <= C.DUCT_V_TARGET and (d == C.DUCT_DIAS[0] or
+              cfm / (math.pi * ((d - 2.0) / 24.0) ** 2) > C.DUCT_V_TARGET),
+              "grease duct for {0:.0f} cfm: {1:.0f}\" at {2:.0f} fpm, the smallest at 2,000 or less".format(cfm, d, v))
+    for n in (C.hood_family(1, 18.0), C.hood_family(2, 16.0, 84.0), C.fan_family(18.0)):
+        sp = FS.cached_specs().get(n)
+        ports = [p for p in FS.spec_ports(sp)] if sp else []
+        ex = [p for p in ports if p[0] == "ExhaustAir"]
+        want = C.parse_exhaust_family(n)
+        check(sp is not None and len(ex) == want[1] and all(abs(p[1] - want[2]) < 1e-6 for p in ex) and
+              any(p[0] == FS.VERSION_PARAM for p in sp.params), "sized family {0}: {1} collar(s)".format(n, len(ex)))
+    kw = [k for name, _d, k in CH.PRESETS if name == "Grill, larger"][0]
+    sc, _i = L.plan(L.Config(**kw))
+    h = R.hood_calc(sc.cfg, sc)
+    fans = sorted(sc.of("exh_fan"), key=lambda f: f.along)
+    check(h["exhaust_cfm"] > C.FAN_CFM_MAX and h["units"] == 2 and len(fans) == 2 and
+          sc.hood.family == C.hood_family(2, h["duct_round"], h["spacing"]) and
+          all(f.family == C.fan_family(h["duct_round"]) for f in fans),
+          "Grill: {0:,.0f} cfm in {1} units, {2} fans".format(h["exhaust_cfm"], h["units"], len(fans)))
+    check(all(abs(f.along - (sc.hood.along + o)) < 0.5 for f, o in zip(fans, C.collar_offsets(2, h["spacing"]))),
+          "Grill: a fan over each collar")
+    check(C.DUCT_V_MIN <= h["v_round"] <= C.DUCT_V_MAX, "Grill: {0:.0f}\" grease ducts at {1:,.0f} fpm".format(
+        h["duct_round"], h["v_round"]))
+    m = M.get(sc)
+    ex = [n for n in m.nets if n.key == "exhaust"]
+    check(len(ex) == 2 and all(len(n.edges) == 1 and abs(n.edges[0][2] - h["duct_round"]) < 1e-6 for n in ex),
+          "Grill: two grease ducts, straight up, {0:.0f}\"".format(h["duct_round"]))
+    ch = R.run(sc)
+    check(not [c for c in ch if c.severity in ("fail", "warn") and ("fan" in c.text.lower() or "duct" in c.text)],
+          "Grill: no fan or duct warning")
+    txt = RT.calc_text(sc.cfg, sc)
+    check(u"2 unit(s) of 2,800 cfm" in txt and u"3,000 cfm splits the hood" in txt, "Numbers shows the exhaust units")
+    r = RP.replan(as_model(sc))
+    check(len(r.of("exh_fan")) == 2 and r.hood.family == sc.hood.family and
+          not any(getattr(f, "changed", False) or f.elem_id is None for f in r.of("exh_fan")),
+          "Grill replan: both fans kept")
+    small, _i = L.plan(L.Config())
+    hs = R.hood_calc(small.cfg, small)
+    check(hs["units"] == 1 and len(small.of("exh_fan")) == 1 and C.parse_exhaust_family(small.hood.family)[1] == 1,
+          "default kitchen: one exhaust unit ({0:,.0f} cfm)".format(hs["exhaust_cfm"]))
+
+
+def test_arranged_hand_sink():
+    """Your arrangement with the one hand sink out of reach of the cook line: the plan adds the second on its own."""
+    from commkitchen import arrange as A
+    big = L.Config(W=360.0, D=150.0)
+    sc, _i = L.plan(big)
+    c = A.capture(big, sc)
+    for r in c.arrange["items"]:
+        if r[0] == "hand_sink":
+            r[1], r[2] = "front", 205.0
+    s2, _i = L.plan(c)
+    far = [x for x in R.run(s2) if x.ref == "FDA 5-204.11" and x.severity == "fail"]
+    check(A.active(c) and len(s2.of("hand_sink")) == 2 and not far and
+          any(u"Hand sink 2 added" in n for n in s2.notes), "arranged: second hand sink added, {0}".format(
+              [x.text for x in far][:1]))
+
+
 def test_window():
     """The window follows the ODI UI standard (docs/UI_STANDARD.md): every control the Python uses is in app.xaml; no
     style block and no colours in it (odishared.ui.theme); the kit's form, checks and bridge; the standard's words."""
@@ -896,7 +965,9 @@ def test_arrange():
             now = sorted(i.key for i in s1.insts if (i.solid and i.key != "baffle") or i.key == "hood")
             got = min([abs(i.along - r.sel[2]) for i in s1.insts if i.key == r.sel[0] and i.wall == r.sel[1]] or [99])
             bad = [x.text for x in R.r_fit(s1) + R.r_aisles(s1) if x.severity == "fail"]
-            if s1.failures or now != keys or got > 0.1 or bad:
+            lost = [k for k in now if k != "hand_sink"] != [k for k in keys if k != "hand_sink"] or \
+                now.count("hand_sink") < keys.count("hand_sink")     # a hand sink may be added (out of reach)
+            if s1.failures or lost or got > 0.1 or bad:
                 check(False, "arrange: random moves %s: %s %s %s" % (kw, r.text, s1.failures, bad))
                 break
         check(n > 8 and not s1.failures, "arrange: %d random moves in %s" % (n, kw))
@@ -932,6 +1003,8 @@ if __name__ == "__main__":
     test_window()
     test_long_galley()
     test_rolled_wye()
+    test_exhaust_units()
+    test_arranged_hand_sink()
     if "--png" in sys.argv:
         render("default", sc, R.run(sc))
         render("fixed_16x14", fx, R.run(fx))

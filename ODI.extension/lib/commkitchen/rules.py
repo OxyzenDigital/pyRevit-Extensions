@@ -66,15 +66,22 @@ def duty_of(insts):
 
 
 def hood_calc_len(cfg, hood_len, duty="medium"):
+    """Exhaust by IMC 507.13 (cfm per foot of wall canopy for the heaviest duty under it), in units of 3,000 cfm at
+    most (C.exhaust_units): each unit a collar, a round grease duct at 2,000 fpm or less (C.grease_duct) and an upblast
+    fan. duct_round / v_round are one unit's."""
     cfm = C.EXHAUST_CFM_PER_FT[duty] * hood_len / 12.0
-    area = cfm / C.DUCT_V_DESIGN
-    dia = 2.0 * math.ceil(math.sqrt(4.0 * area / math.pi) * 12.0 / 2.0)
+    n = C.exhaust_units(cfm)
+    unit = cfm / n
+    dia = C.grease_duct(unit)
+    area = unit / C.DUCT_V_TARGET
     side = 2.0 * math.ceil(math.sqrt(area) * 12.0 / 2.0)
-    v_round = cfm / (math.pi * (dia / 24.0) ** 2)
-    v_sq = cfm / ((side / 12.0) ** 2)
+    v_round = unit / (math.pi * (dia / 24.0) ** 2)
+    v_sq = unit / ((side / 12.0) ** 2)
     mua = cfm * cfg.mua_fraction
-    return {"duty": duty, "cfm_per_ft": C.EXHAUST_CFM_PER_FT[duty], "exhaust_cfm": cfm, "duct_round": dia,
-            "duct_square": side, "v_round": v_round, "v_square": v_sq, "mua_cfm": mua,
+    spacing = C.collar_spacing(hood_len, n)
+    return {"duty": duty, "cfm_per_ft": C.EXHAUST_CFM_PER_FT[duty], "exhaust_cfm": cfm, "units": n, "unit_cfm": unit,
+            "spacing": spacing, "hood_family": C.hood_family(n, dia, spacing), "fan_family": C.fan_family(dia),
+            "duct_round": dia, "duct_square": side, "v_round": v_round, "v_square": v_sq, "mua_cfm": mua,
             "transfer_cfm": cfm - mua, "diffusers": int(math.ceil(mua / C.MUA_DIFFUSER_CFM - 1e-9))}
 
 
@@ -194,18 +201,17 @@ def fan_calc(cfg, sc, duct_len_in=None):
     h = hood_calc(cfg, sc)
     if h is None:
         return None
-    cfm = h["exhaust_cfm"]
+    cfm = h["unit_cfm"]                             # one fan, its collar and its duct
     roof = roof_h(cfg)
     L_in = duct_len_in if duct_len_in is not None else max(roof - (C.HOOD_BOTTOM + C.HOOD_HEIGHT + 6.0), 12.0)
-    from commkitchen import famspecs as FS
-    d = FS.EXH_NECK                                 # the hood collar / duct as modeled
+    d = h["duct_round"]
     v = cfm / (math.pi * (d / 24.0) ** 2) if cfm else 0.0
     # ASHRAE friction (round, galvanised / welded black steel), in. w.c. per 100 ft
     f100 = 0.109136 * cfm ** 1.9 / d ** 5.02 if cfm else 0.0
     duct_sp = f100 * (L_in / 12.0) / 100.0
     vp = (v / 4005.0) ** 2
     sp = C.HOOD_SP + duct_sp + 0.5 * vp + 0.1         # hood, duct, entry / curb, discharge allowance
-    return {"cfm": cfm, "duct": d, "fpm": v, "duct_sp": duct_sp, "sp": sp, "len_in": L_in, "vp": vp}
+    return {"cfm": cfm, "duct": d, "fpm": v, "duct_sp": duct_sp, "sp": sp, "len_in": L_in, "vp": vp, "units": h["units"]}
 
 
 def roof_h(cfg):
@@ -424,13 +430,16 @@ def r_exhaust(sc):
     if h is None:
         return out
     c = hood_calc(sc.cfg, sc)
-    out.append(Check(True, "IMC 507.13", u"Exhaust {0:,.0f} cfm: {1} duty, {2:.0f} cfm/ft x {3}".format(
-        c["exhaust_cfm"], c["duty"], c["cfm_per_ft"], ft(h.w)), "info", group=u"Hood & exhaust"))
+    units = u"" if c["units"] < 2 else u"; {0} exhaust units of {1:,.0f} cfm (3,000 cfm each at most), collars " \
+        u"{2} apart".format(c["units"], c["unit_cfm"], ft(c["spacing"]))
+    out.append(Check(True, "IMC 507.13", u"Exhaust {0:,.0f} cfm: {1} duty, {2:.0f} cfm/ft x {3}{4}".format(
+        c["exhaust_cfm"], c["duty"], c["cfm_per_ft"], ft(h.w), units), "info", group=u"Hood & exhaust"))
     v = c["v_round"]
     out.append(Check(C.DUCT_V_MIN <= v <= C.DUCT_V_MAX, "IMC 506.3.4",
-                     u"Grease duct {0:.0f}\" round ({1:.0f}\"x{1:.0f}\"), {2:,.0f} fpm (500 fpm min); 16 ga steel, "
-                     u"liquid-tight welded, to an upblast fan 40\" above the roof, 10 ft from intakes and lot lines "
-                     u"(IMC 506.3.13)".format(c["duct_round"], c["duct_square"], v),
+                     u"Grease duct{3} {0:.0f}\" round ({1:.0f}\"x{1:.0f}\"), {2:,.0f} fpm (500 fpm min, 2,000 design); "
+                     u"16 ga steel, liquid-tight welded, to an upblast fan 40\" above the roof, 10 ft from intakes and "
+                     u"lot lines (IMC 506.3.13)".format(c["duct_round"], c["duct_square"], v,
+                                                        u" (each)" if c["units"] > 1 else u""),
                      "info" if C.DUCT_V_MIN <= v <= C.DUCT_V_MAX else "fail", group=u"Hood & exhaust"))
     out.append(Check(True, "IMC 508.1", u"Makeup air {0:,.0f} cfm ({1:.0f}%), {2:,.0f} cfm transferred from the "
                      u"store; MUA interlocked with the exhaust fan".format(
@@ -723,15 +732,16 @@ def r_mep(sc):
     if sc.hood is not None and sc.of("exh_fan"):
         f = fan_calc(sc.cfg, sc, d.get("exhaust_len"))
         okv = C.DUCT_V_MIN <= f["fpm"] <= C.DUCT_V_MAX
-        out.append(Check(okv, "IMC 506.3.4 / NFPA 96 8.2", u"Upblast exhaust fan on the roof: {0:,.0f} cfm at {1:.2f}\" w.c. "
+        out.append(Check(okv, "IMC 506.3.4 / NFPA 96 8.2", (u"{0} upblast exhaust fans on the roof, each: ".format(
+                         f["units"]) if f["units"] > 1 else u"Upblast exhaust fan on the roof: ") + u"{0:,.0f} cfm at {1:.2f}\" w.c. "
                          u"(hood {2:g} + {3:.0f}\" of {4:.0f}\" welded grease duct {5:.3f} + curb / discharge); duct "
                          u"{6:,.0f} fpm (500 min)".format(f["cfm"], f["sp"], C.HOOD_SP, f["len_in"], f["duct"],
                                                           f["duct_sp"], f["fpm"]),
                          "fail" if f["fpm"] < C.DUCT_V_MIN else "warn", keys=("exh_fan",), group=GX))
-        fan = sc.of("exh_fan")[0]
+        fans = sc.of("exh_fan")
         for k, what in (("mua_unit", u"makeup air unit"), ("rtu", u"rooftop cooling unit")):
             for u_ in sc.of(k):
-                dist = L.rect_dist(fan.body, u_.body)
+                dist = min(L.rect_dist(fan.body, u_.body) for fan in fans)
                 out.append(Check(dist >= C.INTAKE_SEP - TOL, "IMC 506.3.13.3 / NFPA 96 7.8.2",
                                  u"Exhaust fan {0} from the {1} intake (10 ft min)".format(ft(dist), what),
                                  keys=("exh_fan", k), group=GX))

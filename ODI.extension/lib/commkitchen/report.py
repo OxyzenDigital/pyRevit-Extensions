@@ -13,9 +13,15 @@ def calc_text(cfg, sc):
         lines += [u"EXHAUST (IMC 507.13)",
                   u"  {0:,.0f} cfm - {1} duty, {2:.0f} cfm/ft x {3}".format(h["exhaust_cfm"], h["duty"], h["cfm_per_ft"],
                                                                          C.fmt_ft_in(sc.hood.w)),
-                  u"  Grease duct {0:.0f}\" round or {1:.0f}\"x{1:.0f}\": {2:,.0f} fpm (500 min)".format(
-                      h["duct_round"], h["duct_square"], h["v_round"]),
-                  u"  Upblast fan 40\" above roof, 10 ft from intakes / lot lines",
+                  u"  Exhaust units: 2,500-3,000 cfm each (typical practice), more than 3,000 cfm splits the hood",
+                  u"  {0} unit(s) of {1:,.0f} cfm{2}".format(
+                      h["units"], h["unit_cfm"], u", collars {0} apart".format(C.fmt_ft_in(h["spacing"]))
+                      if h["units"] > 1 else u""),
+                  u"  Grease duct{3} {0:.0f}\" round or {1:.0f}\"x{1:.0f}\": {2:,.0f} fpm".format(
+                      h["duct_round"], h["duct_square"], h["v_round"], u" per unit" if h["units"] > 1 else u""),
+                  u"    smallest round at 2,000 fpm or less (1,500-2,500 design; 500 min, IMC 506.3.4)",
+                  u"  {0} 40\" above roof, 10 ft from intakes / lot lines".format(
+                      u"{0} upblast fans".format(h["units"]) if h["units"] > 1 else u"Upblast fan"),
                   u"MAKEUP AIR (IMC 508)",
                   u"  {0:,.0f} cfm dedicated ({1:.0f}%), {2:,.0f} cfm transferred".format(
                       h["mua_cfm"], cfg.mua_fraction * 100.0, h["transfer_cfm"]),

@@ -215,6 +215,15 @@ def _replan(sc, cfg=None, free=()):
             P.insts.append(h)
     elif ohood is not None and not getattr(ohood, "tool", False):
         P.insts.append(ohood)
+    hood = P.hood()
+    if hood is not None and L.ours(hood):           # a collar per exhaust unit, sized for its cfm
+        was = hood.family
+        L.size_hood(P.insts, cfg, hood)
+        if hood.family != was and hood.elem_id is not None:
+            hood.changed = True
+            dz = L.exhaust_design(P.insts, cfg, hood)
+            changes.append((u"resize", u"Hood exhaust: {0} unit(s) of {1:,.0f} cfm, {2:.0f}\" collars".format(
+                dz["units"], dz["unit_cfm"], dz["duct_round"])))
     P._n = -1
     if cfg.auto_baffle:
         baffles(P, cfg, W, D)
@@ -252,24 +261,32 @@ def _replan(sc, cfg=None, free=()):
             P.insts.append(f)
     _keep_ceiling(P, cfg, W, D, mine, R)
     hood = P.hood()
+    kept = []                                       # collars that keep their fan
     for it in [i for i in mine if i.key in ("exh_fan", "mua_unit", "rtu")]:
         if not cfg.roof_units:
             continue
         if it.key == "exh_fan":
-            at = S.wall_point(hood.wall, hood.along, 12.0, W, D) if hood is not None else None
-            if at is None or math.hypot(it.centre()[0] - at[0], it.centre()[1] - at[1]) > 1.5:
+            hit = None
+            for off, neck in (L.collars(hood) if hood is not None else []):
+                at = S.wall_point(hood.wall, L.fan_spot(hood, off), 12.0, W, D)
+                if math.hypot(it.centre()[0] - at[0], it.centre()[1] - at[1]) <= 1.5 and \
+                        not any(abs(off - k) < 1.5 for k in kept):
+                    got = C.parse_exhaust_family(it.family)
+                    if got is None or abs(got[2] - neck) < 0.5:          # a fan of another size is replaced
+                        hit = off
+                    break
+            if hit is None:
                 continue
+            kept.append(hit)
         elif not (cfg.mua and hood is not None if it.key == "mua_unit" else cfg.cooling):
             continue
         P.insts.append(it)
-    fan = next((i for i in P.insts if i.key == "exh_fan"), None)
-    if fan is None and hood is not None and cfg.roof_units:            # the units stay 10 ft from where the fan goes
-        e = C.EQUIP["exh_fan"]
-        fan = L.make("exh_fan", hood.wall, hood.along, W, D, cfg, y0=12.0 - e.d / 2.0)
-        P.insts.append(fan)
-    if fan is not None:
+    if hood is not None and cfg.roof_units:          # the units stay 10 ft from where the fans go
+        L.add_fans(P, cfg, W, D, hood, hood.wall, skip=kept)
+    fans = [i for i in P.insts if i.key == "exh_fan"]
+    if fans:
         P.insts = [i for i in P.insts if i.key not in ("mua_unit", "rtu") or not getattr(i, "tool", False) or
-                   L.rect_dist(i.body, fan.body) >= C.INTAKE_SEP - 1.0]
+                   min(L.rect_dist(i.body, f.body) for f in fans) >= C.INTAKE_SEP - 1.0]
     P._n = -1
     # 6. the rest as the build places it
     ogi = next((i for i in old if i.key == "grease_int"), None)

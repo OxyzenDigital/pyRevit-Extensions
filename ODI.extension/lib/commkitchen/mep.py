@@ -1716,13 +1716,19 @@ def _longest(net, start):
 # ---------------------------------------------------------------------------
 def _ducts(mp, sc, cfg, of, port, roof):
     hood = of("hood")
-    fan = of("exh_fan")
-    if hood and fan:
+    fans = of("exh_fan")
+    if hood and fans:
         hk, h = hood[0]
-        fk, f = fan[0]
-        hp = port(hk, "ExhaustAir")
-        fp = port(fk, "ExhaustAir")
-        if hp and fp:
+        collars = [p for p in [port(hk, "ExhaustAir", n) for n in range(4)] if p]
+        free = list(fans)
+        runs = []
+        for hp in collars:                          # each collar straight up to its own fan (one per exhaust unit)
+            got = [(fk, port(fk, "ExhaustAir")) for fk, _f in free]
+            got = [g for g in got if g[1]]
+            if not got:
+                break
+            fk, fp = min(got, key=lambda g: _dist(hp[2][:2], g[1][2][:2]))
+            free = [x for x in free if x[0] != fk]
             ex = Net("exhaust", "exh", DUCT, u"Grease exhaust duct (welded, IMC 506.3)")
             ex.path([hp[2], (hp[2][0], hp[2][1], fp[2][2])], hp[1], "grease duct")
             if _dist(hp[2][:2], fp[2][:2]) > TOL:
@@ -1730,7 +1736,9 @@ def _ducts(mp, sc, cfg, of, port, roof):
             ex.attach_to(hp[2], ("port", hk, hp[4]))
             ex.attach_to(fp[2], ("port", fk, fp[4]))
             mp.nets.append(ex)
-            mp.data["exhaust_len"] = ex.length()
+            runs.append(ex.length())
+        if runs:
+            mp.data["exhaust_len"] = max(runs)
     mau = of("mua_unit")
     if mau:
         mk, m = mau[0]

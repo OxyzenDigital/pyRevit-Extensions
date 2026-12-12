@@ -1039,6 +1039,9 @@ def _pack(cfg, W, D, full=True):
                 P.failures.append(("hand_sink", u"A food station is more than {0} from a hand sink".format(
                     C.fmt_ft_in(cfg.handsink_dist))))
 
+    if mine and full:                          # your arrangement: a hand sink more where a station is out of reach
+        cover_stations(P, cfg, W, D, move=False)
+
     if not full:
         sc = S.Scene(cfg, W, D, P.door, P.insts)
         sc.failures = P.failures
@@ -1175,6 +1178,8 @@ def add_companions(P, cfg, W, D):
         ceiling_layout(P, cfg, W, D, hood)
     if cfg.receptacles:
         place_receptacles(P, cfg, W, D)
+    if hood is not None:
+        size_hood(P.insts, cfg, hood)
     if cfg.roof_units:
         roof_layout(P, cfg, W, D, hood)
 
@@ -1899,16 +1904,67 @@ def place_receptacles(P, cfg, W, D):
             P.insts.append(r)
 
 
+def exhaust_design(insts, cfg, hood):
+    """rules.hood_calc_len for this hood: its length and the heaviest duty under it (units, duct, families)."""
+    from commkitchen import rules as R
+    under = [i for i in insts if i.solid and overlaps(i.body, hood.body) and i.eq.hood != "no"]
+    return R.hood_calc_len(cfg, hood.w, R.duty_of(under))
+
+
+def ours(hood):
+    """True for a hood this tool sizes: the generated ODI hood (any of its sizes), not a family you prepared."""
+    fam = hood.family or u""
+    return getattr(hood, "sizable", True) and (fam == C.HOOD_FAMILY or C.parse_exhaust_family(fam) is not None)
+
+
+def size_hood(insts, cfg, hood):
+    """The generated hood with a collar per exhaust unit and its grease duct's size (a hood you prepared stays)."""
+    dz = exhaust_design(insts, cfg, hood)
+    if ours(hood):
+        hood.family = dz["hood_family"]
+    return dz
+
+
+def collars(hood):
+    """[(offset from the hood's middle, neck)] of its exhaust collars, from its family's name (one 20\" collar in the
+    middle for a hood you prepared)."""
+    got = C.parse_exhaust_family(hood.family)
+    if got is None or got[0] != "hood":
+        from commkitchen import famspecs as FS
+        return [(0.0, FS.EXH_NECK)]
+    return [(off, got[2]) for off in C.collar_offsets(got[1], got[3])]
+
+
+def fan_spot(hood, off):
+    """Where the fan over a collar stands: (along the hood wall, 12\" off it)."""
+    return hood.along + off
+
+
+def add_fans(P, cfg, W, D, hood, wall="back", skip=()):
+    """An upblast fan over each hood collar, 12\" off the wall (one per exhaust unit, rules.hood_calc_len); none over
+    the collars at `skip` (offsets that already have one)."""
+    e = C.EQUIP["exh_fan"]
+    out = []
+    for off, neck in collars(hood):
+        if any(abs(off - s) < 1.5 for s in skip):
+            continue
+        f = make("exh_fan", wall, fan_spot(hood, off), W, D, cfg, y0=12.0 - e.d / 2.0)
+        if e.family == C.FAN_FAMILY:
+            f.family = C.fan_family(neck)
+        P.insts.append(f)
+        out.append(f)
+    return out
+
+
 def roof_layout(P, cfg, W, D, hood):
-    """Upblast exhaust fan over the hood collar; makeup air unit and kitchen rooftop unit 10 ft+ from it,
+    """Upblast exhaust fans over the hood collars; makeup air unit and kitchen rooftop unit 10 ft+ from them,
     as close as possible to what they serve (preferably over the kitchen)."""
-    fan = next((i for i in P.insts if i.key == "exh_fan"), None)
+    fans = [i for i in P.insts if i.key == "exh_fan"]
     have = lambda k: any(i.key == k for i in P.insts)
-    if hood is not None and fan is None:
-        e = C.EQUIP["exh_fan"]
-        fan = make("exh_fan", "back", hood.along, W, D, cfg, y0=12.0 - e.d / 2.0)   # collar 12" off the wall
-        P.insts.append(fan)
-    units = ([fan.body] if fan is not None else []) + [i.body for i in P.insts if i.key in ("mua_unit", "rtu")]
+    if hood is not None and not fans:
+        fans = add_fans(P, cfg, W, D, hood)
+    fan_bodies = [f.body for f in fans]
+    units = list(fan_bodies) + [i.body for i in P.insts if i.key in ("mua_unit", "rtu")]
 
     def put(key, target):
         e = C.EQUIP[key]
@@ -1918,10 +1974,10 @@ def roof_layout(P, cfg, W, D, hood):
             u = -96.0
             while u <= W + 96.0 + TOL:
                 r = (u - e.w / 2.0, v - e.d / 2.0, u + e.w / 2.0, v + e.d / 2.0)
-                ok = fan is None or rect_dist(r, fan.body) >= C.INTAKE_SEP - TOL
+                ok = all(rect_dist(r, fb) >= C.INTAKE_SEP - TOL for fb in fan_bodies)
                 if ok:
                     for b in units:
-                        if b is not (fan.body if fan else None) and rect_dist(r, b) < 36.0:
+                        if not any(b is fb for fb in fan_bodies) and rect_dist(r, b) < 36.0:
                             ok = False
                             break
                 if ok and key in risers:

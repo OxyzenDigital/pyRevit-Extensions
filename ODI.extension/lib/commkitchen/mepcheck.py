@@ -293,10 +293,17 @@ def check(sc, b):
         if not a:
             return None
         return any(q.key == key_b and q.comp == p.comp for p in a if p.connected for q in b.ports)
-    j = joined("hood", EXH, "exh_fan")
-    if j is not None:
-        out.append(Check(j, "IMC 506.3 / NFPA 96 7", u"Hood exhaust duct runs to the roof exhaust fan" if j else
-                         u"Hood exhaust duct does not reach an exhaust fan", group=G))
+    hx = [p for p in b.ports if p.key == "hood" and p.cls == EXH]
+    if hx:                                          # every collar (one per exhaust unit) to a fan of its own
+        ok = [p for p in hx if p.connected and any(q.key == "exh_fan" and q.comp == p.comp for q in b.ports)]
+        fans = set(p.comp for p in ok)
+        j = len(ok) == len(hx) and len(fans) == len(ok)
+        many = len(hx) > 1
+        out.append(Check(j, "IMC 506.3 / NFPA 96 7",
+                         (u"Each of the {0} hood collars has its own grease duct to a roof exhaust fan".format(len(hx))
+                          if many else u"Hood exhaust duct runs to the roof exhaust fan") if j else
+                         (u"{0} of the {1} hood collars reach an exhaust fan of their own".format(len(fans), len(hx))
+                          if many else u"Hood exhaust duct does not reach an exhaust fan"), group=G))
     j = joined("hood", SUP, "mua_unit")
     if j is not None:
         out.append(Check(j, "IMC 508.1", u"Hood makeup air plenum ducted to the makeup air unit" if j else

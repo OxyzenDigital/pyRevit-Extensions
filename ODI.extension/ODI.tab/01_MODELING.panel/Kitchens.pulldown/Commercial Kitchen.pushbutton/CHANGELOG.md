@@ -64,6 +64,19 @@
   bottom and in **Numbers** ("Placed last", "Updated last"), not in a message box. The only question left is
   **Place it anyway?** when checks still fail.
 - **Delete** on the plan takes the selected item out, as **Take out** does; **Esc** lets it go.
+- **Exhaust in units of 2,500-3,000 cfm**, as typical practice has it. The hood's exhaust is the IMC 507.13 rate for
+  the heaviest duty under it, per foot of wall canopy (light 200, medium 300, heavy 400, extra-heavy 550 cfm/ft; a
+  charbroiler makes it heavy). Up to 3,000 cfm it is one unit. More than that is split into equal units, each with its
+  own collar, grease duct and upblast fan, rather than one oversized fan. "Grill, larger" (14 ft, heavy duty,
+  5,600 cfm) is now two units of 2,800 cfm, collars 7'-0" apart.
+- **Grease duct and collar sized from the cfm**: the smallest round duct at 2,000 fpm or less for each unit's cfm,
+  inside the 1,500-2,500 fpm design range and over the 500 fpm minimum (IMC 506.3.4 / NFPA 96). It was a fixed 20".
+  The hood family is made with that many collars of that size (**ODI - CK Type I Hood 18in**, **...2x18in 84in
+  apart**), and the fan family with a matching inlet (**ODI - CK Upblast Exhaust Fan 18in**). **Numbers** shows the
+  rule, the units and each duct's speed. Update re-sizes the hood and adds or keeps a fan over each collar. A hood
+  you prepared yourself keeps its own collars.
+- **A second hand sink on its own.** When a station of your own arrangement is more than 20 ft walking from a hand
+  sink, the plan adds one, with a note, as it already did for an automatic layout.
 
 ### Fixed
 - **The largest cook line as a galley.** "Grill, larger" with both ends open found no room and fell back to
@@ -81,6 +94,7 @@
 - "Grill, larger" as an L keeps one duct clash to look at in Revit: the cooling supply's branch to one diffuser
   crosses the flex of another in the same column.
 - The pull station is shown at the door, with a note, where the door is closer than 10 ft to the hood.
+- Hood types other than the wall canopy (island, back shelf) are not offered, so only the wall-canopy rates are used.
 
 ## 1.5.0 — 2026-12-07
 

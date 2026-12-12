@@ -15,7 +15,7 @@ Connectors: (system, dia_in, prim_index, face_normal)
 
 from commkitchen import catalog as C
 
-FAMILY_VERSION = "7"
+FAMILY_VERSION = "8"
 VERSION_PARAM = "ODI Family Version"
 GENERATED_MAKER = "ODI Generic"
 DUCT_SYSTEMS = ("SupplyAir", "ReturnAir", "ExhaustAir")
@@ -289,30 +289,9 @@ def build_specs():
     eq = E["baffle"]
     specs[eq.family] = _spec(eq, [("box", -0.125, 0.125, -eq.d, 0.0, 30.0, eq.h, "steel", None)])
 
-    # Hood: parametric length (instance), fixed depth / height; filters, ANSUL nozzle bar, exhaust collar
+    # Hood: parametric length (instance), fixed depth / height; filters, ANSUL nozzle bar, exhaust collar(s)
     eq = E["hood"]
-    specs[eq.family] = FamSpec(eq.family, eq.cat, [
-        ("pbox", "wall", eq.w, eq.d, C.HOOD_BOTTOM, C.HOOD_BOTTOM + C.HOOD_HEIGHT, "steel",
-         "Hood Length", "Hood Depth", "Hood Bottom", "Hood Top"),
-        ("cylz", 0.0, -12.0, 8.0, C.HOOD_BOTTOM + C.HOOD_HEIGHT, C.HOOD_BOTTOM + C.HOOD_HEIGHT + 6.0, "steel", None),
-        ("cylz", 0.0, -36.0, MAU_NECK / 2.0, C.HOOD_BOTTOM + C.HOOD_HEIGHT,               # front-face supply plenum
-         C.HOOD_BOTTOM + C.HOOD_HEIGHT + 6.0, "steel", None),
-        ("box", -22.0, -18.0, -26.0, -22.0, C.HOOD_BOTTOM + C.HOOD_HEIGHT, C.HOOD_BOTTOM + C.HOOD_HEIGHT + 4.0,
-         "steel", None),                                                                 # junction box: lights, controls
-    ], params=[
-        ("Hood Length", "length", True, eq.w, None),
-        ("Hood Depth", "length", True, eq.d, None),
-        ("Hood Height", "length", False, C.HOOD_HEIGHT, None),
-        ("Hood Bottom", "length", True, C.HOOD_BOTTOM, None),
-        ("Hood Top", "length", True, C.HOOD_BOTTOM + C.HOOD_HEIGHT, "Hood Bottom + Hood Height"),
-        ("ODI Exhaust CFM", "text", True, "", None),
-        ("ODI Makeup Air CFM", "text", True, "", None),
-        ("ODI Duty", "text", True, "", None),
-        ("ODI Code Reference", "text", False, eq.ref + "; 6\" overhang (IMC 507.12); 18\" to combustibles "
-                                                     "(IMC 507.9)", None),
-        ("ODI Kitchen Item", "text", False, eq.key, None),
-    ], connectors=[("ExhaustAir", EXH_NECK, 1, (0, 0, 1)), ("SupplyAir", MAU_NECK, 2, (0, 0, 1)),
-                   (POWER, None, 3, (0, 0, 1))], desc=eq.Label)
+    specs[eq.family] = hood_spec(1, EXH_NECK, 0.0, eq.family)
 
     # Stainless wall finish: parametric width, 4" to 80" AFF
     eq = E["ss_panel"]
@@ -474,12 +453,7 @@ def build_specs():
                              [(POWER, None, 0, (0, 1, 0))])
     # roof units: centred on the origin, standing on the roof (z = 0 at the roof deck)
     eq = E["exh_fan"]
-    specs[eq.family] = _spec(eq, [("box", -15.0, 15.0, -15.0, 15.0, 0.0, C.FAN_CURB, "steel", None),
-                                  ("box", -18.0, 18.0, -18.0, 18.0, C.FAN_CURB, C.FAN_CURB + 2.0, "steel", None),
-                                  ("cylz", 0.0, 0.0, 15.0, C.FAN_CURB + 2.0, C.FAN_CURB + 18.0, "dark", None),
-                                  ("cylz", 0.0, 0.0, 10.0, C.FAN_CURB + 18.0, C.FAN_CURB + 22.0, "steel", None),
-                                  ("cylz", 0.0, 0.0, EXH_NECK / 2.0, -2.0, 0.0, "steel", None)],
-                             [("ExhaustAir", EXH_NECK, 4, (0, 0, -1)), (POWER, None, 0, (0, 1, 0))])
+    specs[eq.family] = fan_spec(EXH_NECK, eq.family)
     eq = E["mua_unit"]
     hw, hd = eq.w / 2.0, eq.d / 2.0
     specs[eq.family] = _spec(eq, [("box", -hw, hw, -hd, hd, 14.0, eq.h, "white", None),
@@ -497,11 +471,92 @@ def build_specs():
                               (POWER, None, 0, (0, 1, 0))])
 
     specs[TRAP_FAMILY] = trap_spec(3.0)
-    for sp in specs.values():
-        if any(c[0] == POWER for c in sp.connectors):     # the connector takes its volts, poles and load from these
-            sp.params += ELEC_PARAMS
-        sp.params.append((VERSION_PARAM, "text", False, FAMILY_VERSION, None))
-    return specs
+    out = _Specs()
+    for name, sp in specs.items():
+        out[name] = _finish(sp)
+    return out
+
+
+def _finish(sp):
+    """The parameters every generated family carries: its version, and power's volts / poles / load."""
+    if any(c[0] == POWER for c in sp.connectors):     # the connector takes its volts, poles and load from these
+        sp.params += ELEC_PARAMS
+    sp.params.append((VERSION_PARAM, "text", False, FAMILY_VERSION, None))
+    return sp
+
+
+def hood_spec(n=1, neck=EXH_NECK, spacing=0.0, name=None):
+    """Type I hood: parametric length (instance), fixed depth / height; a collar of `neck` inches per exhaust unit,
+    `spacing` apart about the middle (catalog.collar_offsets); the makeup air plenum on the front face."""
+    eq = C.EQUIP["hood"]
+    top = C.HOOD_BOTTOM + C.HOOD_HEIGHT
+    collars = [("cylz", off, -12.0, neck / 2.0, top, top + 6.0, "steel", None) for off in C.collar_offsets(n, spacing)]
+    length = n * spacing if n > 1 else eq.w          # drawn at its length: the collars are not tied to its ends
+    prims = [("pbox", "wall", length, eq.d, C.HOOD_BOTTOM, top, "steel",
+              "Hood Length", "Hood Depth", "Hood Bottom", "Hood Top")] + collars + [
+        ("cylz", 0.0, -36.0, MAU_NECK / 2.0, top, top + 6.0, "steel", None),           # front-face supply plenum
+        ("box", -22.0, -18.0, -26.0, -22.0, top, top + 4.0, "steel", None),            # junction box: lights, controls
+    ]
+    units = u"" if n < 2 else u"; {0} exhaust collars {1:.0f}\" apart".format(n, spacing)
+    return FamSpec(name or C.hood_family(n, neck, spacing), eq.cat, prims, params=[
+        ("Hood Length", "length", True, length, None),
+        ("Hood Depth", "length", True, eq.d, None),
+        ("Hood Height", "length", False, C.HOOD_HEIGHT, None),
+        ("Hood Bottom", "length", True, C.HOOD_BOTTOM, None),
+        ("Hood Top", "length", True, top, "Hood Bottom + Hood Height"),
+        ("ODI Exhaust CFM", "text", True, "", None),
+        ("ODI Makeup Air CFM", "text", True, "", None),
+        ("ODI Duty", "text", True, "", None),
+        ("ODI Code Reference", "text", False, eq.ref + "; 6\" overhang (IMC 507.12); 18\" to combustibles "
+                                                     "(IMC 507.9)" + units, None),
+        ("ODI Kitchen Item", "text", False, eq.key, None),
+    ], connectors=[("ExhaustAir", neck, 1 + k, (0, 0, 1)) for k in range(n)] + [
+        ("SupplyAir", MAU_NECK, n + 1, (0, 0, 1)), (POWER, None, n + 2, (0, 0, 1))], desc=eq.Label)
+
+
+def fan_spec(neck=EXH_NECK, name=None):
+    """Upblast grease exhaust fan on its curb, a `neck`-inch inlet below (one per exhaust unit)."""
+    eq = C.EQUIP["exh_fan"]
+    sp = _spec(eq, [("box", -15.0, 15.0, -15.0, 15.0, 0.0, C.FAN_CURB, "steel", None),
+                    ("box", -18.0, 18.0, -18.0, 18.0, C.FAN_CURB, C.FAN_CURB + 2.0, "steel", None),
+                    ("cylz", 0.0, 0.0, 15.0, C.FAN_CURB + 2.0, C.FAN_CURB + 18.0, "dark", None),
+                    ("cylz", 0.0, 0.0, 10.0, C.FAN_CURB + 18.0, C.FAN_CURB + 22.0, "steel", None),
+                    ("cylz", 0.0, 0.0, neck / 2.0, -2.0, 0.0, "steel", None)],
+               [("ExhaustAir", neck, 4, (0, 0, -1)), (POWER, None, 0, (0, 1, 0))])
+    if name or neck != EXH_NECK:
+        sp.name = name or C.fan_family(neck)
+    return sp
+
+
+def variant_spec(name):
+    """The spec of a sized hood or fan (catalog.hood_family / fan_family), finished; None for any other name."""
+    got = C.parse_exhaust_family(name)
+    if got is None:
+        return None
+    kind, n, neck, spacing = got
+    return _finish(hood_spec(n, neck, spacing, name) if kind == "hood" else fan_spec(neck, name))
+
+
+class _Specs(dict):
+    """The specs by family name; a sized hood or fan is made the first time it is asked for."""
+
+    def get(self, name, default=None):
+        if dict.__contains__(self, name):
+            return dict.__getitem__(self, name)
+        sp = variant_spec(name)
+        if sp is None:
+            return default
+        self[name] = sp
+        return sp
+
+    def __missing__(self, name):
+        sp = self.get(name)
+        if sp is None:
+            raise KeyError(name)
+        return sp
+
+    def __contains__(self, name):
+        return self.get(name) is not None
 
 
 
