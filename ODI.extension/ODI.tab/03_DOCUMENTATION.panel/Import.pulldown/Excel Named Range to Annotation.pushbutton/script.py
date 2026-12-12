@@ -24,27 +24,34 @@ import clr
 clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
-from System.Windows import SystemColors
-from System.Windows.Media import BrushConverter
+from System.Windows.Controls import TextBlock
+
+from odishared.ui import theme
 
 import data_model
 import excelextract
 
 # --- Debug Helper ---
+_logger = script.get_logger()
+
+
 def log(msg):
-    print("[Debug] " + str(msg))
+    """Trace for pyRevit's debug mode only: what a run did goes to the window's status line."""
+    _logger.debug(str(msg))
+
+
+# --- Last result, for the window's status line ---
+_RESULT = []
+
+
+def _report(msg, sev="info"):
+    """What an action found or did (in place of an alert): the window shows it in its status line."""
+    del _RESULT[:]
+    _RESULT.append((u" ".join(u"{0}".format(msg).split()), sev))
 
 # --- Constants ---
 FAMILY_PREFIX = "ODI_Excel_"
 EXCEL_TABLE_SCHEMA_GUID = System.Guid("A4E8C912-5B3D-4E7A-9C1F-8D2E6F0A3B5C")
-
-# --- Revit Theme Detection ---
-def is_dark_theme():
-    try:
-        from Autodesk.Revit.UI import UIThemeManager, UITheme
-        return UIThemeManager.CurrentTheme == UITheme.Dark
-    except Exception:
-        return False
 
 # --- Load Options ---
 class FamLoadOpt(DB.IFamilyLoadOptions, System.Object):
@@ -1175,19 +1182,25 @@ def perform_family_update(family, data, text_scale=1.0):
         return None
 
 def create_table(file_path, sheet_name, range_name, table_name, text_scale_percent=100.0, place_instance=True):
+    """Make the table (or update it when one has the name). What it did goes to _report; returns the new family
+    when it is to be placed in the view (the window closes for that), else None."""
     existing_fam = next((f for f in DB.FilteredElementCollector(revit.doc).OfClass(DB.Family).ToElements() if f.Name == table_name), None)
     
     clean_range = None if range_name == "<Entire Worksheet>" else range_name
     data = excelextract.get_excel_data(file_path, sheet_name, clean_range)
     if not data:
-        forms.alert("Failed to extract data from Excel file.")
-        return
+        _report("Could not read the range from the Excel file: is it open in Excel, or moved?", "fail")
+        return None
     
     scale_factor = text_scale_percent / 100.0
 
     if existing_fam:
-        res = forms.alert("Table '{}' already exists.\nUpdate it with new data?".format(table_name), options=["Update", "Cancel"])
-        if res == "Update":
+        # replaces the table's content: a question before it, as it cannot be taken back in one click
+        res = forms.alert("A table named '{}' is in the project.\nUpdate it with the new data?".format(table_name),
+                          options=["Update", "Cancel"])
+        if res != "Update":
+            _report("Nothing changed: the update was cancelled.", "info")
+        else:
             try:
                 revit.uidoc.Selection.SetElementIds(System.Collections.Generic.List[DB.ElementId]())
                 revit.uidoc.RefreshActiveView()
@@ -1200,21 +1213,26 @@ def create_table(file_path, sheet_name, range_name, table_name, text_scale_perce
                     TableDataManager.save_metadata(updated_fam, file_path, sheet_name, range_name, text_scale_percent, revit.doc)
                     log("Table updated successfully.")
                     tg.Assimilate()
+                    _report("Updated {}.".format(table_name), "ok")
                     revit.uidoc.RefreshActiveView()
                     try:
                         revit.uidoc.Selection.SetElementIds(System.Collections.Generic.List[DB.ElementId]([updated_fam.Id]))
                     except: pass
                 else:
                     tg.RollBack()
-                    forms.alert("Failed to update table. Check log for details.")
-        return
+                    _report("Could not update {}: nothing changed.".format(table_name), "fail")
+        return None
 
     template = FamilyGenerator.get_template_path()
-    if not template: return
+    if not template:
+        _report("No Generic Annotation family template: nothing made.", "warn")
+        return None
 
     app = revit.doc.Application
     fam_doc = app.NewFamilyDocument(template)
-    if not fam_doc: return
+    if not fam_doc:
+        _report("Could not start a family from the template: nothing made.", "fail")
+        return None
     
     # Embed compact metadata backup inside family
     try:
@@ -1233,35 +1251,51 @@ def create_table(file_path, sheet_name, range_name, table_name, text_scale_perce
     except Exception as e:
         log("Metadata embedding warning: " + str(e))
 
-    success = FamilyGenerator.draw_content(fam_doc, data, scale_factor)
-    
-    if success:
-        fam = FamilyGenerator.load_family_to_project(fam_doc, table_name)
-        if fam:
-            if fam.Name != table_name:
-                try:
-                    with revit.Transaction("Rename Table Family"):
-                        fam.Name = table_name
-                        for sid in fam.GetFamilySymbolIds():
-                            s = revit.doc.GetElement(sid)
-                            if s: s.Name = table_name
-                            break
-                except: pass
-            
-            TableDataManager.save_metadata(fam, file_path, sheet_name, range_name, text_scale_percent, revit.doc)
-            try:
-                revit.uidoc.Selection.SetElementIds(System.Collections.Generic.List[DB.ElementId]([fam.Id]))
-            except: pass
+    # load, rename and save the link: one undo step
+    fam = None
+    tg = DB.TransactionGroup(revit.doc, "Create Excel Table")
+    tg.Start()
+    try:
+        success = FamilyGenerator.draw_content(fam_doc, data, scale_factor)
 
-            if place_instance:
-                place_table_instance(fam)
+        if success:
+            fam = FamilyGenerator.load_family_to_project(fam_doc, table_name)
+            if fam:
+                if fam.Name != table_name:
+                    try:
+                        with revit.Transaction("Rename Table Family"):
+                            fam.Name = table_name
+                            for sid in fam.GetFamilySymbolIds():
+                                s = revit.doc.GetElement(sid)
+                                if s: s.Name = table_name
+                                break
+                    except: pass
+
+                TableDataManager.save_metadata(fam, file_path, sheet_name, range_name, text_scale_percent, revit.doc)
+            else:
+                try: fam_doc.Close(False)
+                except: pass
         else:
-            try: fam_doc.Close(False)
-            except: pass
+            fam_doc.Close(False)
+    except Exception:
+        if tg.HasStarted():
+            tg.RollBack()
+        raise
+    if fam:
+        tg.Assimilate()
     else:
-        fam_doc.Close(False)
+        tg.RollBack()
+        _report("Could not make the table family: nothing changed.", "fail")
+        return None
+
+    try:
+        revit.uidoc.Selection.SetElementIds(System.Collections.Generic.List[DB.ElementId]([fam.Id]))
+    except: pass
+    _report("Made {}.".format(fam.Name), "ok")
+    return fam if place_instance else None
 
 def update_table(family_or_instance, silent=False):
+    """Redraw one table from its Excel file. Unless silent, a problem goes to _report."""
     try:
         revit.uidoc.Selection.SetElementIds(System.Collections.Generic.List[DB.ElementId]())
         revit.uidoc.RefreshActiveView()
@@ -1276,24 +1310,24 @@ def update_table(family_or_instance, silent=False):
         fam = next((f for f in DB.FilteredElementCollector(revit.doc).OfClass(DB.Family).ToElements() if f.Name == str(family_or_instance)), None)
 
     if not fam:
-        if not silent: forms.alert("Could not locate family in project.")
+        if not silent: _report("The table family is not in the project.", "fail")
         return False
 
     meta = TableDataManager.get_metadata(fam, revit.doc)
     if not meta:
-        if not silent: forms.alert("Not a linked Excel Table (No settings found).")
+        if not silent: _report("This family is not a linked Excel table (no link saved).", "fail")
         return False
     
     source_path = meta.get("SourcePath", "")
     if not source_path or not os.path.exists(source_path):
-        if not silent: forms.alert("Source file missing: " + str(source_path))
+        if not silent: _report("The Excel file is missing: " + str(source_path), "fail")
         return False
         
     range_n = meta.get("RangeName")
     clean_range = None if range_n == "<Entire Worksheet>" else range_n
     data = excelextract.get_excel_data(source_path, meta.get("SheetName"), clean_range)
     if not data: 
-        if not silent: forms.alert("Failed to read Excel data. Check file path and permissions.")
+        if not silent: _report("Could not read the Excel file: is it open in Excel, or moved?", "fail")
         return False
     
     scale_pct = meta.get("TextScale", 80.0)
@@ -1311,12 +1345,12 @@ def update_table(family_or_instance, silent=False):
         return True
     else:
         log("Update failed for: " + fam.Name)
-        if not silent: forms.alert("Failed to update table family.")
+        if not silent: _report("Could not update the table family.", "fail")
         return False
 
 def batch_update_tables(linked_items):
     if not linked_items:
-        return
+        return None
 
     try:
         revit.uidoc.Selection.SetElementIds(System.Collections.Generic.List[DB.ElementId]())
@@ -1342,10 +1376,13 @@ def batch_update_tables(linked_items):
         tg.Assimilate()
 
     revit.uidoc.RefreshActiveView()
-    msg = "Batch update completed.\n\nUpdated: {}\nMissing File: {}\nFailed: {}".format(
-        updated_count, missing_count, failed_count
-    )
-    forms.alert(msg, title="Batch Update Results")
+    parts = ["Updated {} table{}.".format(updated_count, "" if updated_count == 1 else "s")]
+    if missing_count:
+        parts.append("{} with the Excel file missing.".format(missing_count))
+    if failed_count:
+        parts.append("{} could not be updated.".format(failed_count))
+    sev = "fail" if failed_count else "warn" if missing_count else "ok"
+    _report(" ".join(parts), sev)
 
 # --- Directory Helper ---
 def get_best_init_dir(*candidate_paths):
@@ -1376,12 +1413,10 @@ class ExcelScheduleWindow(forms.WPFWindow):
         self.initial_metadata = metadata
         self._suppress_recent_event = False
 
-        self.apply_revit_theme()
+        theme.apply(self)
         self.wire_events()
 
     def wire_events(self):
-        self.HeaderDrag.MouseLeftButtonDown += self.drag_window
-        self.Btn_WinClose.Click += self.Btn_Close_Click
         self.Btn_Close.Click += self.Btn_Close_Click
         self.Btn_Browse.Click += self.Btn_Browse_Click
         self.Btn_Import.Click += self.Btn_Import_Click
@@ -1395,48 +1430,23 @@ class ExcelScheduleWindow(forms.WPFWindow):
         self.Grid_LinkedTables.SelectionChanged += self.Grid_LinkedTables_SelectionChanged
         self.Loaded += self.window_loaded
 
-    def apply_revit_theme(self):
-        if is_dark_theme():
-            dark_palette = {
-                "WindowBrush": "#1F2937",
-                "ToolbarBrush": "#1F2937",
-                "ControlBrush": "#111827",
-                "FooterBrush": "#111827",
-                "AltRowBrush": "#1F2937",
-                "TextBrush": "#F9FAFB",
-                "TextLightBrush": "#9CA3AF",
-                "HeaderTextBrush": "#F9FAFB",
-                "BorderBrush": "#4B5563",
-                "ButtonBrush": "#374151",
-                "HoverBrush": "#374151",
-                "AccentBrush": "#3B82F6",
-                "SelectionBrush": "#1E3A8A",
-                "SelectionBorderBrush": "#3B82F6",
-                "SelectionTextBrush": "#FFFFFF",
-                "InactiveSelectionBrush": "#374151",
-                "CardBrush": "#374151",
-                "CardBorderBrush": "#4B5563",
-                "CardTextBrush": "#FFFFFF",
-                "CardSubTextBrush": "#D1D5DB",
-                "CardLabelBrush": "#9CA3AF",
-                "CardValueBrush": "#FFFFFF",
-                "CardAccentBrush": "#60A5FA",
-                "PrimaryButtonTextBrush": "#FFFFFF"
-            }
-            conv = BrushConverter()
-            for k, v in dark_palette.items():
-                self.Resources[k] = conv.ConvertFromString(v)
+    # status words of the view model, as odishared.ui.severity (None: plain text)
+    _STATUS_SEV = {"Missing file": "fail", "Hint only": "warn", "No link": "warn"}
 
-            self.Resources[SystemColors.HighlightBrushKey] = conv.ConvertFromString("#1E3A8A")
-            self.Resources[SystemColors.HighlightTextBrushKey] = conv.ConvertFromString("#FFFFFF")
-            self.Resources[SystemColors.InactiveSelectionHighlightBrushKey] = conv.ConvertFromString("#374151")
-            self.Resources[SystemColors.InactiveSelectionHighlightTextBrushKey] = conv.ConvertFromString("#F9FAFB")
+    def set_status(self, msg, sev=None):
+        """The status line: the text, in the severity colour (fail | warn | ok | info), or plain."""
+        self.vm.StatusText = msg
+        if sev is None:
+            sev = self._STATUS_SEV.get(msg)
+        if sev is None:
+            self.Lb_Status.ClearValue(TextBlock.ForegroundProperty)
+        else:
+            self.Lb_Status.Foreground = theme.sev_brush(sev, theme.is_dark(self))
 
-    def drag_window(self, sender, args):
-        try:
-            self.DragMove()
-        except Exception:
-            pass
+    def show_result(self):
+        """The last action's result (_report), in the status line."""
+        if _RESULT:
+            self.set_status(*_RESULT.pop())
 
     def window_loaded(self, sender, args):
         self.refresh_linked_tables(select_family_name=self.initial_family_name)
@@ -1464,8 +1474,8 @@ class ExcelScheduleWindow(forms.WPFWindow):
                 self.vm.LinkedFileHint = "Loaded last saved source: {}".format(first_recent)
                 self.refresh_data()
             else:
-                self.vm.LinkedFileHint = "Last saved source (missing): {}  (Click Browse to locate)".format(first_recent)
-                self.vm.StatusText = "Missing File"
+                self.vm.LinkedFileHint = "Last saved source (missing): {}  (Browse... to find it)".format(first_recent)
+                self.set_status("Missing file")
         else:
             self.Btn_Browse_Click(None, None)
 
@@ -1569,14 +1579,14 @@ class ExcelScheduleWindow(forms.WPFWindow):
             self.vm.Sheets = []
             self.vm.Ranges = []
             if path:
-                self.vm.StatusText = "Missing File"
-                self.vm.LinkedFileHint = "Missing original file: {}  (Click Browse to locate)".format(path)
+                self.set_status("Missing file")
+                self.vm.LinkedFileHint = "Missing original file: {}  (Browse... to find it)".format(path)
             elif eff_hint:
-                self.vm.StatusText = "Hint Only"
-                self.vm.LinkedFileHint = "Hint (nearest match / history): {}  (Select source or Browse to relink)".format(eff_hint)
+                self.set_status("Hint only")
+                self.vm.LinkedFileHint = "Hint (nearest match or history): {}  (choose a saved source, or Browse... to link it again)".format(eff_hint)
             else:
-                self.vm.StatusText = "No Link"
-                self.vm.LinkedFileHint = "No source file recorded for this table. Pick a Saved Source or click Browse."
+                self.set_status("No link")
+                self.vm.LinkedFileHint = "No source file saved for this table: choose a saved source, or Browse..."
 
         target_match = path or eff_hint
         if target_match and self.vm.RecentFiles:
@@ -1610,7 +1620,7 @@ class ExcelScheduleWindow(forms.WPFWindow):
             self.vm.SelectedRecentFile,
             TableDataManager.get_last_file_path(revit.doc)
         )
-        f = forms.pick_file(file_ext='xlsx', init_dir=init_dir, title="Select Excel File")
+        f = forms.pick_file(file_ext='xlsx', init_dir=init_dir, title="Choose the Excel file")
         if f:
             if sel_table and (not sel_table.FileExists or not sel_table.SourcePath):
                 self.vm.FilePath = f
@@ -1628,7 +1638,7 @@ class ExcelScheduleWindow(forms.WPFWindow):
         if not self.vm.FilePath or not os.path.exists(self.vm.FilePath):
             return
 
-        self.vm.StatusText = "Reading..."
+        self.set_status("Reading...")
         sheets = excelextract.get_sheet_names(self.vm.FilePath)
         self.vm.Sheets = sheets
 
@@ -1648,7 +1658,7 @@ class ExcelScheduleWindow(forms.WPFWindow):
         if range_items and not self.vm.SelectedRange:
             self.vm.SelectedRange = range_items[0]
 
-        self.vm.StatusText = "Ready"
+        self.set_status("Ready")
 
     def Cb_RecentFiles_SelectionChanged(self, sender, args):
         if self._suppress_recent_event:
@@ -1663,8 +1673,8 @@ class ExcelScheduleWindow(forms.WPFWindow):
             self.vm.LinkedFileHint = "Selected saved source: {}".format(picked)
             self.refresh_data()
         else:
-            self.vm.LinkedFileHint = "Saved source missing on disk: {}  (Click Browse to open nearest folder)".format(picked)
-            self.vm.StatusText = "Missing File"
+            self.vm.LinkedFileHint = "Saved source missing on disk: {}  (Browse... opens the nearest folder)".format(picked)
+            self.set_status("Missing file")
 
     def Cb_Sheets_SelectionChanged(self, sender, args):
         if self.vm.SelectedSheet and not self.vm.SelectedLinkedTable:
@@ -1706,20 +1716,21 @@ class ExcelScheduleWindow(forms.WPFWindow):
     def Btn_UpdateChecked_Click(self, sender, args):
         checked = [t for t in self.vm.LinkedTables if t.IsChecked]
         if not checked:
-            forms.alert("No linked tables selected for update.")
+            self.set_status("Tick the tables to update.", "warn")
             return
         batch_update_tables(checked)
         self.refresh_linked_tables()
+        self.show_result()
 
     def Btn_PlaceSelected_Click(self, sender, args):
         sel = self.vm.SelectedLinkedTable
         if not sel:
-            forms.alert("Please select a table from the list.")
+            self.set_status("Select a table in the list to place.", "warn")
             return
 
         fam = next((f for f in DB.FilteredElementCollector(revit.doc).OfClass(DB.Family).ToElements() if f.Name == sel.FamilyName), None)
         if not fam:
-            forms.alert("Table family '{}' not found in project.".format(sel.FamilyName))
+            self.set_status("The table family {} is not in the project.".format(sel.FamilyName), "fail")
             return
 
         self.Close()
@@ -1741,8 +1752,16 @@ class ExcelScheduleWindow(forms.WPFWindow):
 
         place_inst = self.vm.PlaceOnView
 
-        self.Close()
-        create_table(self.vm.FilePath, s, r, n, scale_pct, place_instance=place_inst)
+        self.set_status("Making {}...".format(n))
+        to_place = create_table(self.vm.FilePath, s, r, n, scale_pct, place_instance=place_inst)
+        if to_place:
+            # placing picks a point in the view: the window closes for it
+            self.Close()
+            place_table_instance(to_place)
+            return
+        self.refresh_linked_tables(select_family_name=n)
+        self.vm.evaluate_states()
+        self.show_result()
 
     def Btn_Close_Click(self, sender, args):
         self.Close()

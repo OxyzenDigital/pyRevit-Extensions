@@ -57,7 +57,7 @@ class NamedRangeItem(ReactiveBase):
     @property
     def DisplayMeta(self):
         if self._is_full_sheet:
-            return "Worksheet Range"
+            return "Whole worksheet"
         return "({})".format(self._sheet if self._sheet else "Global")
 
     # Backward compatibility properties
@@ -194,20 +194,20 @@ class LinkedTableItem(ReactiveBase):
         if self.FileExists:
             return "Ready"
         elif self._source_path:
-            return "Missing File"
+            return "Missing file"
         elif self._hint_path:
-            return "Hint Only"
-        return "No Link"
+            return "Hint only"
+        return "No link"
 
     @property
     def LinkHintToolTip(self):
         line1 = "Table: {}".format(self._family_name)
         if self._source_path:
-            line2 = "Original Path: {}".format(self._source_path)
+            line2 = "Original path: {}".format(self._source_path)
         elif self._hint_path:
-            line2 = "Hint Path: {}".format(self._hint_path)
+            line2 = "Hint path: {}".format(self._hint_path)
         else:
-            line2 = "Original Path: Not recorded"
+            line2 = "Original path: not saved"
         line3 = "Sheet / Range: {}".format(self.DisplaySource)
         line4 = "Status: {}".format(self.StatusText)
         return "{}\n{}\n{}\n{}".format(line1, line2, line3, line4)
@@ -226,13 +226,13 @@ class ExcelImportViewModel(ReactiveBase):
         self._status_text = "Ready"
         self._linked_tables = []
         self._selected_linked_table = None
-        self._linked_file_hint = "Select a table, choose a saved source, or browse for an Excel file."
+        self._linked_file_hint = "Select a table, choose a saved source, or Browse... for an Excel file."
         self._recent_files = []
         self._selected_recent_file = None
         self._can_import = False
         self._can_update_checked = False
         self._can_place_selected = False
-        self._import_button_text = "Create & Place Table"
+        self._import_button_text = "Create and place table"
         self.existing_family_names = set()
 
     @property
@@ -412,9 +412,9 @@ class ExcelImportViewModel(ReactiveBase):
         self.CanPlaceSelected = (self._selected_linked_table is not None)
 
         if self._table_name and self._table_name.strip() in self.existing_family_names:
-            self.ImportButtonText = "Update Existing Table"
+            self.ImportButtonText = "Update table"
         else:
-            self.ImportButtonText = "Create & Place Table" if self._place_on_view else "Create Table"
+            self.ImportButtonText = "Create and place table" if self._place_on_view else "Create table"
 
     def select_all_linked(self, state=True):
         for t in self._linked_tables:
