@@ -213,4 +213,103 @@
         <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
         <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
     </Style>
+
+    <!-- Lists, grids and trees (the utility windows, docs/UI_STANDARD.md section 9): the Properties palette's white
+         panel, grey category-bar headers, thin row lines. A selected row or item takes the selection brushes
+         odi_theme sets on the window (SystemColors.Highlight*), light or dark. -->
+    <Style TargetType="DataGrid">
+        <Setter Property="Background" Value="{DynamicResource KitPanel}"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="RowBackground" Value="{DynamicResource KitPanel}"/>
+        <Setter Property="AlternatingRowBackground" Value="{DynamicResource KitPanel}"/>
+        <Setter Property="GridLinesVisibility" Value="Horizontal"/>
+        <Setter Property="HorizontalGridLinesBrush" Value="{DynamicResource KitRowLine}"/>
+        <Setter Property="VerticalGridLinesBrush" Value="{DynamicResource KitRowLine}"/>
+        <Setter Property="HeadersVisibility" Value="Column"/>
+        <Setter Property="RowHeaderWidth" Value="0"/>
+    </Style>
+    <Style TargetType="DataGridColumnHeader">
+        <Setter Property="Background" Value="{DynamicResource KitCat}"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitCatLine}"/>
+        <Setter Property="BorderThickness" Value="0,0,1,1"/>
+        <Setter Property="Padding" Value="6,3"/>
+        <Setter Property="FontWeight" Value="SemiBold"/>
+        <Setter Property="HorizontalContentAlignment" Value="Left"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="DataGridColumnHeader">
+                    <Grid>
+                        <Border Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+                            <DockPanel>
+                                <TextBlock x:Name="sort" DockPanel.Dock="Right" FontSize="9" Margin="4,0,0,0" VerticalAlignment="Center"
+                                           Foreground="{DynamicResource KitTextLight}" Visibility="Collapsed"/>
+                                <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                                  VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                            </DockPanel>
+                        </Border>
+                        <Thumb x:Name="PART_LeftHeaderGripper" HorizontalAlignment="Left" Width="6" Opacity="0" Cursor="SizeWE"/>
+                        <Thumb x:Name="PART_RightHeaderGripper" HorizontalAlignment="Right" Width="6" Opacity="0" Cursor="SizeWE"/>
+                    </Grid>
+                    <ControlTemplate.Triggers>
+                        <Trigger Property="SortDirection" Value="Ascending">
+                            <Setter TargetName="sort" Property="Text" Value="&#x25B2;"/>
+                            <Setter TargetName="sort" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                        <Trigger Property="SortDirection" Value="Descending">
+                            <Setter TargetName="sort" Property="Text" Value="&#x25BC;"/>
+                            <Setter TargetName="sort" Property="Visibility" Value="Visible"/>
+                        </Trigger>
+                    </ControlTemplate.Triggers>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="DataGridRow">
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="MinHeight" Value="22"/>
+    </Style>
+    <Style TargetType="DataGridCell">
+        <Setter Property="BorderThickness" Value="0"/>
+        <Setter Property="Padding" Value="6,2"/>
+        <Setter Property="VerticalContentAlignment" Value="Center"/>
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="DataGridCell">
+                    <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                        <ContentPresenter VerticalAlignment="{TemplateBinding VerticalContentAlignment}"/>
+                    </Border>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+    <Style TargetType="TreeView">
+        <Setter Property="Background" Value="{DynamicResource KitPanel}"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
+        <Setter Property="BorderThickness" Value="1"/>
+        <Setter Property="Padding" Value="2"/>
+    </Style>
+    <Style TargetType="TreeViewItem">
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="Padding" Value="2,1"/>
+    </Style>
+    <Style TargetType="ToolTip">
+        <Setter Property="Background" Value="{DynamicResource KitPanel}"/>
+        <Setter Property="Foreground" Value="{DynamicResource KitText}"/>
+        <Setter Property="BorderBrush" Value="{DynamicResource KitLine}"/>
+        <Setter Property="Padding" Value="6,3"/>
+        <Setter Property="MaxWidth" Value="420"/>
+        <Setter Property="ContentTemplate">
+            <Setter.Value>
+                <DataTemplate>
+                    <TextBlock Text="{Binding}" TextWrapping="Wrap"/>
+                </DataTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 </ResourceDictionary>
