@@ -39,6 +39,11 @@
   Prepare and Use the ODI family again say how it went in the window's status line, with the details where the
   notes were, and Cancel becomes Close. Prepare is the last button.
 
+### Removed
+- The three restroom-only clearance families (`ODI - ADA Clear Floor Space`, `ODI - ADA Clearance Detail`,
+  `ODI - ADA Turning Space 60 Detail`) are gone from `_Resources`: clearances have been `ODI - Clearance Zone` since
+  1.4.0. Old ones still in a project are left alone by Check, and Update replaces them.
+
 ### Documentation
 - **`docs/ADARestroom/01_Design.md`**: what the tool makes, every check with its code section, placing, plumbing,
   and the limits as they stand now. Two of the 1.0.0 known limits no longer hold: out-swing doors are checked on the
