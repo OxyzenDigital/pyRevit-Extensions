@@ -29,7 +29,8 @@ PART = {"ledge": (120, 84, 60), "tobacco": (226, 214, 200), "novelty": (200, 216
         "shelf_light": (250, 204, 21), "gate": (160, 124, 96), "end_panel": (160, 124, 96),
         "dt_shelf": (192, 196, 200), "dt_window": (170, 210, 235)}
 SEG = {"pos": (71, 85, 105), "landing": (34, 139, 84), "lottery": (202, 138, 4), "display": (59, 130, 196),
-       "food": (217, 119, 6), "pickup": (34, 139, 84), "gate": (120, 84, 60)}
+       "food": (217, 119, 6), "pickup": (34, 139, 84), "gate": (120, 84, 60), "open": (148, 163, 184),
+       "gap": (190, 70, 60), "corner": (100, 116, 139)}
 
 
 def brush(rgb, a=255):
@@ -157,7 +158,7 @@ class Preview(object):
         dark = theme.is_dark(self.win) if self.win is not None else False
         ink, grey = self.ink, self.grey = ((229, 231, 235), (163, 168, 176)) if dark else (INK, GREY)
         self.spots = {}
-        front = [g for g in sp.segs if g.kind != "gate"]
+        front = [g for g in sp.segs if g.kind not in C.NO_TOP]
 
         def seg_at(p):
             """The piece of the front counter the part stands on, or None."""
@@ -249,7 +250,8 @@ class Preview(object):
                 self._text(ex(g.x), ez(g.h) - 14.0, u"accessible, {0:g}\"".format(g.h), 9.0, SEG["landing"], True,
                            width=g.w * s + 30.0)
         for g in front:
-            self._hit(ex(g.x0) + 1.0, ez(g.h + 24.0), ex(g.x1) - 1.0, ez(0), g)
+            if g.blk:
+                self._hit(ex(g.x0) + 1.0, ez(g.h + 24.0), ex(g.x1) - 1.0, ez(0), g)
         self._text(ex(0) - 32.0, ez(cfg.counter_h) - 7.0, C.fmt_ft_in(cfg.counter_h), 9.5, grey)
         self._text(ex(0) - 32.0, ez(cfg.back_h) - 7.0, C.fmt_ft_in(cfg.back_h), 9.5, grey)
         self._line(ex(0), floor + 9.0, ex(sp.L), floor + 9.0, grey, 0.6)
@@ -276,7 +278,7 @@ class Preview(object):
                            tip=C.BASE_NAMES[b.kind])
         for g in sp.segs:
             rgb = SEG[g.kind]
-            if g.kind != "gate":
+            if g.kind not in C.NO_TOP:
                 self._rect(ex(g.x0) + 1.0, pyy(cfg.yc) + 1.0, ex(g.x1) - 1.0, pyy(cfg.yf) - 1.0, rgb, None, a=26)
             self._text(ex(g.x), pyy(cfg.yf) + 3.0, u"{0}\n{1}".format(g.name, C.fmt_ft_in(g.w)), 9.0, rgb,
                        g.ada, width=max(g.w * s, 40.0))
@@ -293,10 +295,10 @@ class Preview(object):
                 self._rect(ex(p.x0), pyy(p.y0), ex(p.x1), pyy(p.y1), light(rgb), col, max(t, 1.2), tip=p.name)
         drawn = set(self.spots)
         for g in sp.segs:
-            if g.kind != "gate":
+            if g.blk:
                 self._hit(ex(g.x0) + 1.0, pyy(cfg.yc) + 1.0, ex(g.x1) - 1.0, pyy(cfg.yf) - 1.0, g)
             if g.kind not in drawn:               # a check about the piece itself (the accessible portion)
-                self._spot(g.kind, ex(g.x), pyy((cfg.yc + cfg.yf) / 2.0), g if g.kind != "gate" else None)
+                self._spot(g.kind, ex(g.x), pyy((cfg.yc + cfg.yf) / 2.0), g if g.blk else None)
         for b in sp.bays:
             if b.w * s > 40.0:
                 self._text(ex(b.x), pyy(cfg.back_d / 2.0) - 6.0, b.name, 9.0, grey, width=b.w * s)

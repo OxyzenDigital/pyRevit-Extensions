@@ -150,7 +150,7 @@ SIZED = {"tobacco": u"ODI - CT Tobacco Shelving", "novelty": u"ODI - CT Novelty 
          "dt_window": u"ODI - CT Drive-Through Window", "ledge": u"ODI - CT Transaction Ledge",
          "impulse": u"ODI - CT Counter Merchandiser", "slat": u"ODI - CT Slatwall Shelving",
          "shelf_light": u"ODI - CT Shelf Light", "pendant": u"ODI - CT Pendant Light",
-         "glazing": u"ODI - CT Security Glazing"}
+         "glazing": u"ODI - CT Security Glazing", "back_panel": u"ODI - CT Finished Back"}
 
 
 def part_name(p):
@@ -212,6 +212,10 @@ def part_spec(p):
              ("box", -x + 0.5, x - 0.5, -d + 0.25, -0.25, -0.1, 0.0, "white", None)]
         return _spec(part_name(p), it.cat, q, it.ref, it.label, [(POWER, None, 0, (0, 0, 1))],
                      kw=round(w / 12.0 * C.LIGHT_W_FT / 1000.0, 4))
+    if k == "back_panel":
+        return _spec(part_name(p), "casework", [("box", -x, x, -d, 0.0, 0.0, h, "ct_front", None)],
+                     u"The back bar's back where it stands free: finished, to the customers walking round",
+                     u"Finished back panel")
     if k == "pendant":                                  # shade at the bottom, the cord up to the ceiling, a canopy
         q = [("cylz", 0.0, -d / 2.0, 6.0, 0.0, 7.0, "ct_black", None),
              ("cylz", 0.0, -d / 2.0, 4.5, -0.25, 0.0, "white", None),

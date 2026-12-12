@@ -38,7 +38,7 @@ def move(cfg, blk, d):
     order = L.block_order(cfg)
     if blk not in order:
         return Result(False, cfg, None, u"")
-    step = -d if cfg.gate_end == "left" else d              # the drawing is mirrored with the gate on the left
+    step = -d if cfg.gate_side == "left" else d              # the drawing is mirrored with the gate on the left
     i = order.index(blk)
     j = i + step
     if j < 0 or j >= len(order):

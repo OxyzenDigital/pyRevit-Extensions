@@ -231,6 +231,33 @@ All of these are proposals; each is a choice in the window.
 Checks: the ceiling under 7 ft 6 in fails; less than 6 in between the top of the back bar's shelving and the ceiling,
 no lights over the counter, or no cameras each raise a warning.
 
+### Shapes
+
+| Shape | What it is |
+|---|---|
+| Straight | The run along one wall, as above. |
+| L | The main run along the picked line, and a second wing turning at the line's **left** end (as the customers see it) along the other wall. |
+| Inverted L | The same, the second wing at the **right** end. |
+| Island | The run stands free: the back bar's back is finished, and 44 in is kept clear behind it for the customers (IBC 1018.3 / ADA 403.5.1). No drive-through and no new wall; the end away from the gate is closed with a panel. |
+
+**How an L is laid out (Practice, proposed):**
+
+- The registers, the lottery, the tobacco and the gate stay on the main run; the gate is at the end away from the
+  corner. The food counter and its hand sink go to the second wing, with display counter after them. A store
+  without food gets a display wing.
+- At the corner the main run leaves the aisle open (back bar depth plus aisle) so the staff walk from one aisle into
+  the other; then a **corner top**, one counter deep, closes the outer corner.
+- **Each wing's length is measured along its wall from the inside corner.** The second wing is "as long as it needs"
+  (0) or the length given.
+- **The opening between the wings** is the gap between the corner top and the second wing's counter. 0 joins them.
+  36 in or more is a second way in for the staff (a gate in it keeps the customers out); between 0 and 36 in a check
+  fails, since nobody can pass it (ADA 403.5.1).
+- A drive-through at the closed end has no wall in an L (it is the corner): put it in the wall behind.
+- Both wings are one unit in the model, with one panel numbering for their circuits. The second wing has its own
+  ceiling beyond the main one's, its own lights, and no cameras (the registers are on the main run).
+- When the main wall's line is picked on a wall, its end is the wall's location line at the corner: draw a
+  reference plane from the corner's inside face instead, so the second wing stands against the face.
+
 ## 9. Arranging by hand, and the window
 
 The window follows `docs/UI_STANDARD.md` and is built with `lib/odishared/ui`: properties on the left, the

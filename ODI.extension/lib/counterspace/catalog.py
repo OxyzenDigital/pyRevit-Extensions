@@ -259,6 +259,12 @@ BACKINGS = (("wall", u"A wall that is there"), ("new", u"A new full-height wall"
 TOPS = (("solid", u"Solid surface, 1-1/2\" built-up edge"), ("quartz", u"Quartz, 3 cm"),
         ("steel", u"Stainless steel, 16 ga"), ("laminate", u"Plastic laminate"))
 TOP_NAMES = dict(TOPS)
+SHAPES = (("straight", u"Straight, against a wall"), ("L", u"L: a second wing at the left end"),
+          ("Linv", u"Inverted L: a second wing at the right end"), ("island", u"Island, free-standing"))
+L_SHAPES = ("L", "Linv")
+ROUTE_BEHIND = 44.0          # ADA 403.5.1 / IBC 1018.3: the route round an island, 44 in where it serves the floor
+SIDE_DISPLAY_W = 48.0        # the second wing's display counter, at least
+NO_TOP = ("gate", "open", "gap")      # front counter pieces with no top: the gate, the corner's way through, the offset
 LIGHTINGS = (("pendant", u"Pendants over the counter"), ("panel", u"Flat panels in the ceiling"),
              ("none", u"None: the store's own lights"))
 LIGHT_KEYS = ("shelf_light", "pendant", "panel")
@@ -270,7 +276,8 @@ DEPTH_CHOICES = tuple((d, u"{0:g} in{1}".format(d, {24.0: u": the smallest a reg
                                                     30.0: u": the usual", 36.0: u": the deepest goods pass across"
                                                     }.get(d, u""))) for d in DEPTHS)
 
-SEG_NAMES = {"pos": u"Register", "landing": u"Set-down counter", "lottery": u"Lottery", "display": u"Impulse displays",
+SEG_NAMES = {"open": u"Way through at the corner", "gap": u"Opening between the wings", "corner": u"Corner",
+             "pos": u"Register", "landing": u"Set-down counter", "lottery": u"Lottery", "display": u"Impulse displays",
              "food": u"Hot food case", "pickup": u"Food pickup", "gate": u"Staff gate"}
 BAY_NAMES = {"tobacco": u"Tobacco shelving", "novelty": u"Novelty shelving", "slat": u"Slatwall shelving", "sink": u"Hand sink",
              "dt": u"Drive-through window", "filler": u"Filler"}

@@ -50,6 +50,14 @@ SIZED = ("n_reg", "lottery_bins", "n_tobacco", "queue", "aisle")      # what the
 NO_SEL = u"Click a piece of the front counter to move it"
 
 
+class ViewOpts(object):
+    def __init__(self):
+        self.wing = "main"                 # the wing drawn: main | side
+
+
+WINGS = (("main", u"The main run"), ("side", u"The second wing"))
+
+
 class ModelOpts(object):
     def __init__(self):
         self.clearances = True
@@ -73,6 +81,7 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         self.cfg, self.opts = L.Config(), ModelOpts()
         self.base = None
         self.sp, self.checks = None, []
+        self.wings, self.vw = [], ViewOpts()
         self.sel, self._undo = None, []    # the selected block (layout.Seg.blk); (cfg, sel) before each move
         self._load()
         self.view = PV.Preview(self.cvPlan, self._picked, self)
@@ -102,6 +111,9 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
                 if hasattr(self.cfg, k) and k not in KEEP:
                     setattr(self.cfg, k, v)
             self.cfg.counter_d = C.depth_for(self.cfg.counter_d)
+            self.cfg.wing = "main"
+            if self.cfg.shape not in dict(C.SHAPES):
+                self.cfg.shape = "straight"
             for k in ("under_set", "under_lotto", "under_disp"):
                 if getattr(self.cfg, k) not in dict(C.BASES):
                     setattr(self.cfg, k, "showcase")
@@ -143,6 +155,20 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
                 u"format. Untick to set them yourself")
         f.info("format")
 
+        f.cat("shape", u"Shape")
+        f.combo(cfg, "shape", u"Shape", C.SHAPES,
+                u"L: the main run along the line you pick, and a second wing turning at its left end along the other "
+                u"wall (inverted L: at its right end), seen from the customers' side. The registers, lottery and "
+                u"tobacco stay on the main run; the food counter and its hand sink go to the second wing. Island: "
+                u"free-standing, a finished back, the route behind kept clear")
+        f.num(cfg, "wing2", u"Second wing (in)", u"Along its wall from the inside corner. 0: as long as it needs",
+              lo=0.0, hi=600.0)
+        f.num(cfg, "offset", u"Opening between the wings (in)",
+              u"The gap between the corner top and the second wing's counter. 0: the counters are joined; 36 in or "
+              u"more: a second way in for the staff", lo=0.0, hi=120.0)
+        f.combo(lambda: self.vw, "wing", u"Draw", WINGS, u"Which wing the drawing shows. Arranging by hand is on the "
+                                                         u"main run")
+
         f.cat("counter", u"Front counter")
         f.num(cfg, "n_reg", u"Registers", u"Each has a set-down counter beside it; the first one's is the accessible "
                                           u"portion (ADA 904.4.1)", lo=1, hi=8, whole=True)
@@ -164,7 +190,8 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         f.combo(cfg, "top_mat", u"Top", C.TOPS, u"The same top on the front counter and the back bar")
         f.check(cfg, "gate", u"A gate for the staff", u"ADA 404.2.3: 32 in clear; without one the staff walk round "
                                                       u"the open end")
-        f.combo(cfg, "gate_end", u"Gate", C.GATE_ENDS, u"The other end is the closed end")
+        f.combo(cfg, "gate_end", u"Gate", C.GATE_ENDS, u"The other end is the closed end. An L keeps the gate at the "
+                                                         u"end away from the corner")
         f.combo(cfg, "closed_end", u"Closed end", C.ENDS, u"What closes the end away from the gate")
         f.length(cfg, "length", u"Run there is", u"Blank: as long as it takes. Longer than needed: the rest is "
                                                  u"display space", blank=True)
@@ -265,6 +292,9 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
             self._apply(AR.move(self.cfg, self.sel, d))
 
     def _picked(self, seg):
+        if seg is not None and self._shown() is not self.sp:
+            self.say(u"Arranging by hand is on the main run: draw it to move its pieces.")
+            return
         self.sel = seg.blk if seg is not None else None
         self._show_sel(True)
         self._draw()
@@ -294,12 +324,22 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
             e.Handled = True
 
     # -- plan and show ------------------------------------------------------------------------------------------------
+    def _shown(self):
+        """The wing drawn: the second wing when it is asked for and there is one."""
+        if self.vw.wing == "side" and len(self.wings) > 1:
+            return self.wings[1].sp
+        return self.sp
+
+    def _plan(self):
+        self.wings = L.plan_all(self.cfg)
+        self.sp = self.wings[0].sp
+        self.checks = R.check_all(self.wings)
+
     def recompute(self):
         try:
-            self.sp = L.plan(self.cfg)
-            self.checks = R.check(self.sp)
+            self._plan()
         except Exception:
-            self.sp, self.checks = None, []
+            self.sp, self.checks, self.wings = None, [], []
             self.txtHeadline.Text = u"This cannot be laid out"
             self.txtChecks.Text = traceback.format_exc().splitlines()[-1]
             self.btnPlace.IsEnabled = False
@@ -308,12 +348,15 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         self._render()
 
     def _draw(self):
+        shown = self._shown()
+        k = 0 if shown is self.sp else 1
+        mine = [c for c in self.checks if getattr(c, "wing", 0) == k or (k == 1 and c.group == u"Shape")]
         bad = set()
-        for c in self.checks:
+        for c in mine:
             if S.of(c) == S.FAIL:
                 bad |= set(c.keys)
-        self.view.show(self.sp, bad, bool(self.chkZones.IsChecked), self.sel,
-                       self.checks if self.chkMarks.IsChecked else ())
+        self.view.show(shown, bad, bool(self.chkZones.IsChecked), self.sel if k == 0 else None,
+                       mine if self.chkMarks.IsChecked else ())
 
     def _show_check(self, c):
         """A click on a check's line: the piece it is about is selected in the drawing, and in Revit when placed."""
@@ -347,8 +390,10 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
     def _render(self):
         sp, cs = self.sp, self.checks
         f = sp.fmt
-        self.txtHeadline.Text = u"Counter space {0} long, {1} deep, {2} register(s): {3} store".format(
-            C.fmt_ft_in(sp.L), C.fmt_ft_in(sp.cfg.yf), len(sp.of("pos")), f.name.lower())
+        self.txtHeadline.Text = u"Counter space {0} long{1}, {2} deep, {3} register(s): {4} store".format(
+            C.fmt_ft_in(sp.L), u" and a second wing {0}".format(C.fmt_ft_in(self.wings[1].sp.L + sp.cfg.back_d))
+            if len(self.wings) > 1 else (u", an island" if sp.cfg.shape == "island" else u""),
+            C.fmt_ft_in(sp.cfg.yf), len(sp.of("pos")), f.name.lower())
         self.txtChecks.Text = UC.fill(self, self.pnlChecks, cs, on_pick=self._show_check)
         self.txtChecks.Foreground = UT.sev_brush(S.worst([c for c in cs if S.of(c) != S.INFO]), UT.is_dark(self))
         self.form.say("format", u"{0} format, {1}: {2} register(s), {3} ticket dispensers, {4} tobacco section(s), "
@@ -359,16 +404,16 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
             C.fmt_ft_in(sp.L), C.fmt_ft_in(sp.counter_len),
             u" and the gate" if sp.segs_of("gate") else u""))
         self.lbItems.Items.Clear()
-        for name, size, note in R.schedule(sp):
+        for name, size, note in R.schedule_all(self.wings):
             self._add(self.lbItems, u"{0}   {1}".format(name, size), bold=bool(note))
             if note:
                 self._add(self.lbItems, u"      " + note, True)
         self.lbCircuits.Items.Clear()
-        for c in R.circuits(sp):
+        for c in R.circuits_all(self.wings):
             num, label, volt, va, amps, br, note = c.row()
             self._add(self.lbCircuits, u"{0}   {1}".format(num, label), bold=True)
             self._add(self.lbCircuits, u"      {0}, {1}, {2}, breaker {3}. {4}".format(volt, va, amps, br, note), True)
-        self.txtCalcs.Text = R.report(sp) + (u"\n\n" + u"\n".join(sp.notes) if sp.notes else u"") + (
+        self.txtCalcs.Text = R.report_all(self.wings) + (u"\n\n" + u"\n".join(sp.notes) if sp.notes else u"") + (
             u"\n\nPlaced last\n" + u"\n\n".join(self.last) if self.last else u"")
         self.btnPlace.IsEnabled = not self.busy
         self._show_sel()
@@ -432,21 +477,20 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
             r = self._pick_in_revit()
             if self.base is None:
                 return r
-            self.sp = L.plan(self.cfg)
-            self.checks = R.check(self.sp)
-        sp, checks = self.sp, self.checks
+            self._plan()
+        sp, checks, wings = self.sp, self.checks, self.wings
         self._save()
         bad = [c for c in checks if S.of(c) == S.FAIL]
         if bad and not forms.alert(u"{0} to fix:\n\n{1}\n\nPlace it anyway?".format(
                 len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
             return u"Not placed."
-        origin, U, V = self.base.frame(sp.L * B.IN)
+        origin, U, V = frame_for(self.base, sp)
         self.base = None                                  # used: the next counter asks again
         with forms.ProgressBar(title=u"Counter space families ({value} of {max_value})") as pb:
-            fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, sp,
+            fams, failed = B.ensure_families(doc, HOST_APP.app, self.resources_dir, wings,
                                              lambda i, n, name: pb.update_progress(i + 1, n))
         o = self.opts
-        res = B.build(doc, sp, origin, U, V, level,
+        res = B.build(doc, wings, origin, U, V, level,
                       B.Options(clearances=o.clearances, circuits=o.circuits, panel_id=o.panel or None), fams)
         msg = summary(sp, res, failed)
         self.placed, self.last = res.get("ids", {}), msg
@@ -496,6 +540,18 @@ def wall_at(doc, level, base):
             if abs(base_z - level.Elevation) < 4.0 and (best is None or off < best[0]):
                 best = (off, w)
     return best[1] if best else None
+
+
+def frame_for(base, sp):
+    """(origin, U, V) of the main wing on the picked line. An L's corner is at the line's left end as the customers
+    see it, an inverted L's at its right end: the run is slid to that end when the line is longer than the run."""
+    cfg = sp.cfg
+    if base.length is None or cfg.shape not in C.L_SHAPES:
+        return base.frame(sp.L * B.IN)
+    origin, U, V = base.frame(base.length)
+    if cfg.shape == "Linv":
+        origin = origin + U * max(base.length - sp.L * B.IN, 0.0)
+    return origin, U, V
 
 
 def summary(sp, res, failed):

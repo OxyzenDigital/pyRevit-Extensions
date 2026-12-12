@@ -110,7 +110,16 @@ def _wall(doc, sp, fr, opts, notes):
         return []
     try:
         y = -wt.Width / IN / 2.0
-        w = Wall.Create(doc, Line.CreateBound(fr.pt(0.0, y), fr.pt(sp.L, y)), wt.Id, fr.level.Id,
+        x0, x1 = 0.0, sp.L
+        cfg = sp.cfg
+        if cfg.is_l:                       # the two walls of an L meet on their centrelines at the corner
+            reach = -y + (cfg.back_d if cfg.wing == "side" else 0.0)
+            corner_right = (cfg.wing == "side") == (cfg.shape == "L")
+            if corner_right:
+                x1 += reach
+            else:
+                x0 -= reach
+        w = Wall.Create(doc, Line.CreateBound(fr.pt(x0, y), fr.pt(x1, y)), wt.Id, fr.level.Id,
                         sp.cfg.ceiling_h * IN, 0.0, False, False)
         for k in (0, 1):
             WallUtils.DisallowWallJoinAtEnd(w, k)
@@ -167,13 +176,23 @@ def _ceiling(doc, sp, fr, notes):
 # ---------------------------------------------------------------------------------------------------------------------
 # Families
 # ---------------------------------------------------------------------------------------------------------------------
+def _spaces(sp):
+    """[Space] of a Space, a Wing or a list of them."""
+    if isinstance(sp, (list, tuple)):
+        return [getattr(w, "sp", w) for w in sp]
+    return [getattr(sp, "sp", sp)]
+
+
 def ensure_families(doc, app, resources_dir, sp, progress=None):
-    """Every family the space places, generated when missing. Outside a transaction. ({name: Family}, [failures])."""
+    """Every family the space (or the wings) places, generated when missing. Outside a transaction.
+    ({name: Family}, [failures])."""
     from commkitchen import famgen as FG
     FG.BIC.setdefault("casework", BuiltInCategory.OST_Casework)
     FG.BIC.setdefault("security", BuiltInCategory.OST_SecurityDevices)
     FG.BIC.setdefault("lightdev", BuiltInCategory.OST_LightingDevices)
-    specs = F.specs_for(sp)
+    specs = {}
+    for s in _spaces(sp):
+        specs.update(F.specs_for(s))
     tpl = FK.find_template(app)
     fams, failed = {}, []
     names = sorted(specs)
@@ -275,7 +294,7 @@ def _place_all(doc, sp, fr, fams, res, by_part):
 # ---------------------------------------------------------------------------------------------------------------------
 # Circuits
 # ---------------------------------------------------------------------------------------------------------------------
-def build_circuits(doc, sp, by_part, panel_id, notes):
+def build_circuits(doc, cs, by_part, panel_id, notes):
     """One power circuit per rules.circuits(sp), from its receptacle; on the panel when one is given. Returns
     {"made", "on_panel", "failed"}."""
     from System.Collections.Generic import List
@@ -291,7 +310,7 @@ def build_circuits(doc, sp, by_part, panel_id, notes):
             panel = doc.GetElement(ElementId(int(panel_id)))
     stats = {"made": 0, "on_panel": 0, "failed": 0}
     todo = []
-    for c in R.circuits(sp):
+    for c in cs:
         els = [by_part.get(id(m)) for m in c.members]
         els = [e for e in els if e is not None and EB.has_power(e)]
         for e in els:
@@ -360,12 +379,27 @@ def zone_list(sp, fr):
 # ---------------------------------------------------------------------------------------------------------------------
 # Build
 # ---------------------------------------------------------------------------------------------------------------------
+def wing_frames(ws, origin, U, V, level):
+    """[(Space, Frame)] of layout.Wing's placed from the main wing's frame (origin, U, V)."""
+    out = []
+    for w in ws:
+        sp = getattr(w, "sp", w)
+        o, u, v = getattr(w, "origin", (0.0, 0.0)), getattr(w, "u", (1.0, 0.0)), getattr(w, "v", (0.0, 1.0))
+        wo = origin + U * (o[0] * IN) + V * (o[1] * IN)
+        out.append((sp, Frame(wo, U * u[0] + V * u[1], U * v[0] + V * v[1], level, sp.L)))
+    return out
+
+
 def build(doc, sp, origin, U, V, level, opts, fams):
-    """Place the space. origin, U, V: odishared.placing's frame of the wall line, sp.L long. Returns a result dict."""
+    """Place the space: a Space, or the [Wing] of layout.plan_all, as one unit. origin, U, V: odishared.placing's
+    frame of the main wing's wall line, its sp.L long. Returns a result dict."""
+    from counterspace import rules as R
+    wings = sp if isinstance(sp, (list, tuple)) else [sp]
+    frames = wing_frames(wings, origin, U, V, level)
+    sp, fr = frames[0]
     cfg = sp.cfg
     notes = []
     res = {"notes": notes, "placed": 0, "missing": [], "unit": None, "zones": 0, "ids": {}, "circuits": None}   # ids: {key: [ElementId]}
-    fr = Frame(origin, U, V, level, sp.L)
     kit = CL.get_kit(doc, notes) if opts.clearances else None
     try:
         OP.ensure_item_params(doc, doc.Application)
@@ -379,29 +413,34 @@ def build(doc, sp, origin, U, V, level, opts, fams):
     tg.Start()
     try:
         made = []
-        if cfg.backing == "new":
+        if cfg.backing == "new" and cfg.shape != "island":
             t = Transaction(doc, "Counter space wall")
             t.Start()
-            made += _wall(doc, sp, fr, opts, notes)
+            for s_, f_ in frames:
+                made += _wall(doc, s_, f_, opts, notes)
             t.Commit()
 
         if cfg.ceiling:
             t = Transaction(doc, "Counter space ceiling")
             t.Start()
-            made += _ceiling(doc, sp, fr, notes)
+            for s_, f_ in frames:
+                if s_.ceiling_box is not None:
+                    made += _ceiling(doc, s_, f_, notes)
             t.Commit()
 
         t = Transaction(doc, "Counter space casework and equipment")
         t.Start()
         by_part = {}
-        made += _place_all(doc, sp, fr, fams, res, by_part)
+        for s_, f_ in frames:
+            made += _place_all(doc, s_, f_, fams, res, by_part)
         t.Commit()
 
-        if getattr(opts, "circuits", False) and (sp.of("recept") or sp.lights):
+        if getattr(opts, "circuits", False) and any(s_.of("recept") or s_.lights for s_, _f in frames):
             t = Transaction(doc, "Counter space circuits")
             t.Start()
             try:
-                res["circuits"] = build_circuits(doc, sp, by_part, getattr(opts, "panel_id", None), notes)
+                res["circuits"] = build_circuits(doc, R.circuits_all(wings) if len(wings) > 1 else R.circuits(sp),
+                                                 by_part, getattr(opts, "panel_id", None), notes)
                 t.Commit()
             except Exception as ex:
                 if t.HasStarted() and not t.HasEnded():
@@ -413,7 +452,10 @@ def build(doc, sp, origin, U, V, level, opts, fams):
         name = OU.default_name(uid)
         zones = []
         if kit is not None:
-            res["zones"] = CL.place_all(doc, kit, level, zone_list(sp, fr), notes, zones)
+            zl = []
+            for s_, f_ in frames:
+                zl += zone_list(s_, f_)
+            res["zones"] = CL.place_all(doc, kit, level, zl, notes, zones)
         bad = 0
         for e in made + zones:
             try:
@@ -433,6 +475,6 @@ def build(doc, sp, origin, U, V, level, opts, fams):
         raise
     if sp.of("dt_window"):
         notes.append(u"The drive-through window is a marker: cut the wall and place the window unit yourself.")
-    if any(b.kind == "back_sink" for b in sp.bases):
+    if any(b.kind == "back_sink" for s_, _f in frames for b in s_.bases):
         notes.append(u"The hand sink's water, waste and vent are not drawn.")
     return res

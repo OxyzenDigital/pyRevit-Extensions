@@ -103,6 +103,38 @@ def geometry(sp):
     return bad
 
 
+def boxes(w):
+    """(key, x0, x1, y0, y1, z0, z1) in the main wing's frame of everything solid a wing places."""
+    out = []
+    sp = w.sp
+    items = [(p.key, p.x0, p.x1, p.y0, p.y1, p.z0, p.z1) for p in sp.parts if p.key not in ("recept", "dt_window")]
+    items += [(b.kind, b.x0, b.x1, b.y0, b.y0 + b.d, 0.0, b.h) for b in sp.bases]
+    items += [("top", t.x0, t.x1, t.y0, t.y0 + t.d, t.h - sp.cfg.top_t, t.h) for t in sp.tops]
+    for k, x0, x1, y0, y1, z0, z1 in items:
+        a, b = w.to_main(x0, y0), w.to_main(x1, y1)
+        out.append((k, min(a[0], b[0]), max(a[0], b[0]), min(a[1], b[1]), max(a[1], b[1]), z0, z1))
+    return out
+
+
+def between(ws):
+    """Nothing of the second wing stands in the main wing, and the second wing's aisle meets the main one."""
+    if len(ws) < 2:
+        return []
+    bad = []
+    A, B = boxes(ws[0]), boxes(ws[1])
+    for a in A:
+        for b in B:
+            if (a[1] < b[2] - EPS and b[1] < a[2] - EPS and a[3] < b[4] - EPS and b[3] < a[4] - EPS and
+                    a[5] < b[6] - EPS and b[5] < a[6] - EPS):
+                bad.append("%s of the main run overlaps %s of the second wing" % (a[0], b[0]))
+    cfg = ws[0].sp.cfg
+    for k, x0, x1, y0, y1, z0, z1 in A:     # the way from the main aisle into the second wing's is clear
+        cx = (0.0, cfg.yc) if cfg.shape == "L" else (ws[0].sp.L - cfg.yc, ws[0].sp.L)
+        if x0 < cx[1] - EPS and cx[0] < x1 - EPS and y0 < cfg.yc - EPS and cfg.ya < y1 - EPS and z0 < 80.0:
+            bad.append("%s stands in the way into the second wing's aisle" % k)
+    return bad
+
+
 def families(sp):
     """Every base and part has a spec under the name the builder asks for; every box in it has a size."""
     bad = []
@@ -230,6 +262,38 @@ check(not nl.of("pendant", "panel", "camera") and len(warns(nl)) > len(warns(sp)
 low = L.plan(L.Config(clg_h=88.0))
 check(any(u"1208.2" in c.ref for c in fails(low)), "a ceiling under 7 ft 6 in fails")
 check(not geometry(L.plan(L.Config(clg_h=96.0, glazing=True, lighting="panel"))), "a low ceiling with panels and glazing still plans without a fault")
+# ---- shapes
+for shape in ("L", "Linv"):
+    for food in ("none", "case", "service"):
+        ws = L.plan_all(L.sized(L.Config(shape=shape, food=food, store_sf=3400.0)))
+        main, side = ws[0].sp, ws[1].sp
+        check(len(ws) == 2 and not between(ws) and not geometry(main) and not geometry(side),
+              "%s, food %s: two wings, nothing of one in the other, the way between the aisles clear" % (shape, food))
+        check(not main.segs_of("food") and (bool(side.segs_of("food")) == (food != "none")) and
+              (bool(side.bays_of("sink")) == (food == "service")) and not main.bays_of("sink"),
+              "%s, food %s: the food counter and its hand sink on the second wing" % (shape, food))
+        check(main.segs_of("pos") and not side.segs_of("pos") and not side.bays_of("tobacco") and
+              not side.segs_of("gate") and main.segs_of("gate"), "%s: registers, tobacco and the gate on the main run" % shape)
+        corner = main.segs_of("corner")[0]
+        far = corner.x0 if shape == "L" else main.L - corner.x1
+        check(abs(far - main.cfg.yc) < EPS and abs(corner.w - main.cfg.counter_d) < EPS,
+              "%s: the corner top past the way through, one counter deep" % shape)
+        a = ws[1].to_main(*((side.L, side.cfg.yf) if shape == "L" else (0.0, side.cfg.yf)))
+        check(abs(a[0] - (main.cfg.yf if shape == "L" else main.L - main.cfg.yf)) < EPS and abs(a[1] - main.cfg.back_d) < EPS,
+              "%s: the second wing starts at the main back bar, its counter in line with the corner top" % shape)
+        cs = R.circuits_all(ws)
+        check(len(set(tuple(c.slots) for c in cs)) == len(cs), "%s, food %s: one panel numbering for both wings" % (shape, food))
+w2 = L.plan_all(L.sized(L.Config(shape="L", wing2=240.0)))
+check(abs(w2[1].sp.L + w2[1].sp.cfg.back_d - 240.0) < EPS, "the second wing's length is measured from the inside corner")
+og = L.plan_all(L.Config(shape="L", offset=40.0))
+check(og[1].sp.segs_of("gap") and og[1].sp.segs_of("gap")[0].w == 42.0 and any(tuple(c.keys) == ("gap",) and c.severity == "ok" for c in R.check_all(og)),
+      "an opening of 36 in or more between the wings: a second way in, with a check")
+og = L.plan_all(L.Config(shape="L", offset=20.0))
+check(any(tuple(c.keys) == ("gap",) and c.severity == "fail" for c in R.check_all(og)), "an opening under 36 in between the wings fails")
+isl = L.plan_all(L.Config(shape="island", drive="back"))[0].sp
+check(isl.of("back_panel") and not isl.bays_of("dt") and isl.ceiling_box[2] == -C.ROUTE_BEHIND and
+      any(z.y1 <= 0.0 for z in isl.zones) and isl.of("end_panel"), "island: a finished back, a route behind, no drive-through, the end closed")
+check(len(L.plan_all(L.Config())) == 1 and L.plan_all(L.Config())[0].sp.L == L.plan(L.Config()).L, "straight: one wing, as before")
 sl = sp.of("slat")
 check(sl and not sp.of("novelty") and all(abs(p.d - 12.75) < EPS for p in sl), "default: 12 in open shelves on slatwall beside the tobacco")
 units_ = L.plan(L.Config(back_shelf="case"))
@@ -400,13 +464,14 @@ for area, food, drive, end, gate, gend, base, h in itertools.product(
     cfg = L.sized(L.Config(store_sf=area, food=food, drive=drive, closed_end=end, gate=gate, gate_end=gend,
                            under_set=base, under_lotto=base, under_disp=base, ledge=h != 34.0,
                            counter_h=h, lighting=C.LIGHTINGS[n % 3][0], glazing=n % 2 == 0, cameras=n % 5 != 0,
-                           ceiling=n % 7 != 0))
-    sp = L.plan(cfg)
+                           ceiling=n % 7 != 0, shape=C.SHAPES[n % 4][0], offset=(0.0, 0.0, 42.0)[n % 3]))
+    ws = L.plan_all(cfg)
     n += 1
-    for b in geometry(sp) + families(sp):
-        check(False, "%s: %s" % ((area, food, drive, end, gate, gend, base, h), b))
-    if fails(sp):
-        check(False, "%s: %s" % ((area, food, drive, end, gate, gend, base, h), fails(sp)[0].text))
+    for b in [f for w in ws for f in geometry(w.sp) + families(w.sp)] + between(ws):
+        check(False, "%s: %s" % ((area, food, drive, end, gate, gend, base, h, cfg.shape), b))
+    bad_ = [c for c in R.check_all(ws) if c.severity == "fail"]
+    if bad_:
+        check(False, "%s: %s" % ((area, food, drive, end, gate, gend, base, h, cfg.shape), bad_[0].text))
 check(n == 7 * 3 * 3 * 2 * 2 * 2 * len(C.BASES) * 3, "%d combinations planned, each without a geometry fault or a failing check" % n)
 
 # ---------------------------------------------------------------------------------------------------------------------

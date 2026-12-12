@@ -116,7 +116,8 @@ def schedule(sp):
     """[(name, size, note)] of what is placed."""
     rows = []
     for s in sp.segs:
-        rows.append((s.name, u"{0:g} long".format(s.w) + (u", top at {0:g}".format(s.h) if s.kind != "gate" else u""),
+        rows.append((s.name, u"{0:g} long".format(s.w) + (u", top at {0:g}".format(s.h) if s.kind not in C.NO_TOP
+                                                           else u""),
                      u"accessible portion" if s.ada else u""))
     for b in sp.bays:
         rows.append((b.name, u"{0:g} wide".format(b.w), u""))
@@ -309,11 +310,11 @@ def r_lottery(sp):
 
 def r_food(sp):
     cfg = sp.cfg
-    if cfg.food == "none":
+    if cfg.food_here == "none":
         return []
     out = [Check(True, C.REFS["hot"], u"The heated case holds wrapped food at 135 F or above, served by the staff "
                  u"from behind", "info", keys=["food_case"], group=u"Food")]
-    if cfg.food == "service":
+    if cfg.food_here == "service":
         out.append(Check(bool(sp.bays_of("sink")), C.REFS["handsink"], u"A hand sink in the back bar, within reach of "
                          u"where food is handed over. Its water, waste and vent are not drawn", keys=["back_sink"],
                          group=u"Food"))
@@ -326,21 +327,21 @@ def r_food(sp):
 
 def r_drive(sp):
     cfg = sp.cfg
-    if cfg.drive == "none":
+    if cfg.drive_here == "none":
         return []
     out = [Check(True, u"Practice", u"The drive-through window {0}, its sill {1} above the floor: 36\" to 42\" above "
                  u"the drive lane suits a car. The tool marks the window; cut the wall and place the window unit "
-                 u"yourself".format(u"in the wall behind" if cfg.drive == "back" else u"in the wall at the closed end",
+                 u"yourself".format(u"in the wall behind" if cfg.drive_here == "back" else u"in the wall at the closed end",
                                     C.fmt_ft_in(cfg.dt_sill)), "info", keys=["dt_window"], group=u"Drive-through")]
-    if cfg.drive == "end":
+    if cfg.drive_here == "end":
         ok = cfg.aisle >= C.AISLE_TWO - 0.01
         out.append(Check(ok, u"Practice", u"The window is at the end of the {0} aisle".format(C.fmt_ft_in(cfg.aisle)) + (
             u"" if ok else u": 48\" gives the window's cashier room to turn with a bag"), "warn",
             keys=["dt_window", "aisle"], group=u"Drive-through"))
-        if cfg.closed_end != "wall":
+        if cfg.closed_end != "wall":   # the window's wall closes the end whatever was chosen
             out.append(Check(True, u"Layout", u"The closed end is the wall the window is in", "info",
                              group=u"Drive-through"))
-    if cfg.food != "none":
+    if cfg.food_here != "none":
         out.append(Check(True, C.REFS["opening"], u"A self-closing window, or an air curtain over it, keeps insects "
                          u"out where food is served", "info", group=u"Drive-through"))
     return out
@@ -417,3 +418,83 @@ def check(sp):
     for r in RULES:
         out += r(sp)
     return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Shapes: the main run and the second wing of an L, or an island
+# ---------------------------------------------------------------------------------------------------------------------
+SIDE = u"Second wing: "
+
+
+def r_shape(ws):
+    main = ws[0].sp
+    cfg = main.cfg
+    g = u"Shape"
+    out = []
+    if cfg.shape == "island":
+        out.append(Check(True, C.REFS["route"], u"An island: the back bar stands free with a finished back, and {0} "
+                         u"is kept clear behind it for the customers to walk round".format(
+                             C.fmt_ft_in(C.ROUTE_BEHIND)), "info", keys=["back_panel"], group=g))
+        if cfg.drive != "none":
+            out.append(Check(False, u"Layout", u"No drive-through on an island: it has no wall for the window",
+                             "warn", group=g))
+    if len(ws) < 2:
+        return out
+    side = ws[1].sp
+    out.append(Check(True, u"Layout", u"{0}: the main run {1} along its wall and the second wing {2} along the other, "
+                     u"both from the inside corner; a corner top joins the two counters. {3}".format(
+                         u"An L" if cfg.shape == "L" else u"An inverted L", C.fmt_ft_in(main.L),
+                         C.fmt_ft_in(side.L + cfg.back_d),
+                         u"The food counter and its hand sink are on the second wing" if cfg.food != "none" else
+                         u"The second wing holds displays"), "info", group=g))
+    off = side.segs_of("gap")
+    w = off[0].w if off else 0.0
+    if w:
+        ok = w >= C.AISLE_ONE - 0.01
+        out.append(Check(ok, C.REFS["route"], u"An opening of {0} between the corner and the second wing's counter: {1}"
+                         .format(C.fmt_ft_in(w), u"a second way in for the staff; a gate in it keeps the customers out"
+                                 if ok else u"too narrow to pass (36\" at least): close it or widen it"),
+                         "warn" if ok else "fail", keys=["gap"], group=g))
+    if cfg.drive == "end":
+        out.append(Check(False, u"Layout", u"No drive-through window at the closed end of an L: that end is the corner. "
+                         u"Put it in the wall behind", "warn", group=g))
+    return out
+
+
+def check_all(ws):
+    """The checks of the main run, the food checks of an L's second wing (marked as such), and the shape's."""
+    out = check(ws[0].sp)
+    for w in ws[1:]:
+        for c in r_food(w.sp):
+            c.text = SIDE + c.text
+            c.wing = 1
+            out.append(c)
+    return out + r_shape(ws)
+
+
+def circuits_all(ws):
+    cs = []
+    for k, w in enumerate(ws):
+        for c in circuits(w.sp):
+            if k:
+                c.label = SIDE + c.label
+            cs.append(c)
+    E.number(cs)
+    return cs
+
+
+def schedule_all(ws):
+    rows = list(schedule(ws[0].sp))
+    for w in ws[1:]:
+        rows += [(SIDE + n, s, note) for n, s, note in schedule(w.sp)]
+    return rows
+
+
+def report_all(ws):
+    text = report(ws[0].sp)
+    for w in ws[1:]:
+        sp = w.sp
+        text += u"\nSecond wing  {0} along its wall from the corner, {1} of counter: {2}".format(
+            C.fmt_ft_in(sp.L + sp.cfg.back_d), C.fmt_ft_in(sp.counter_len),
+            u", ".join(s.name.lower() for s in sp.segs if s.kind not in C.NO_TOP))
+    return text

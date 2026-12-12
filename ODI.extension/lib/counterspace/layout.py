@@ -59,6 +59,10 @@ class Config(object):
         self.length = None                 # the run there is; None: as long as it takes
         self.backing, self.ceiling_h = "wall", 120.0
         self.dt_sill = 36.0
+        self.shape = "straight"            # straight | L | Linv | island
+        self.wing2 = 0.0                   # the second wing of an L, along its wall; 0: as long as it needs
+        self.offset = 0.0                  # the opening between the corner and the second wing's counter; 0: joined
+        self.wing = "main"                 # which wing this config plans: main | side (set by plan_all)
         self.order = None                  # the front counter's blocks arranged by hand (arrange.py); None: automatic
         self.removed = []                  # display spaces taken out by hand
         for k, v in kw.items():
@@ -87,6 +91,37 @@ class Config(object):
     def yf(self):
         """The customers' edge of the front counter."""
         return self.yc + self.counter_d
+
+    @property
+    def is_l(self):
+        return self.shape in C.L_SHAPES
+
+    @property
+    def food_here(self):
+        """The food counter: on the second wing of an L, else on this run."""
+        return "none" if (self.is_l and self.wing == "main") else self.food
+
+    @property
+    def drive_here(self):
+        if self.shape == "island" or self.wing == "side" or (self.is_l and self.drive == "end"):
+            return "none"
+        return self.drive
+
+    @property
+    def end_kind(self):
+        """What closes the aisle's end away from the gate: wall | panel | corner (an L's main wing) | window."""
+        if self.is_l and self.wing == "main":
+            return "corner"
+        if self.drive_here == "end":
+            return "window"
+        if self.shape == "island" or self.wing == "side":
+            return "panel"
+        return self.closed_end
+
+    @property
+    def gate_side(self):
+        """The end the gate is at, as drawn: an L keeps it away from the corner."""
+        return {"L": "right", "Linv": "left"}.get(self.shape, self.gate_end)
 
     @property
     def low_h(self):
@@ -240,13 +275,25 @@ class Space(object):
 
     @property
     def ceiling_box(self):
-        """(x0, x1, y0, y1) of the ceiling: the counter space and the customers' floor."""
-        return (0.0, self.L, 0.0, self.cfg.yf + self.cfg.queue)
+        """(x0, x1, y0, y1) of the ceiling: the counter space and the customers' floor (and the route behind an
+        island). The second wing of an L stops where the main wing's ceiling is; None when nothing is left."""
+        cfg = self.cfg
+        y0 = -C.ROUTE_BEHIND if cfg.shape == "island" else 0.0
+        x0, x1 = 0.0, self.L
+        if cfg.wing == "side":
+            cut = cfg.yf + cfg.queue - cfg.back_d
+            if cfg.gate_side == "left":
+                x0 = cut
+            else:
+                x1 = self.L - cut
+            if x1 - x0 < 12.0:
+                return None
+        return (x0, x1, y0, cfg.yf + cfg.queue)
 
     @property
     def counter_len(self):
         """The front counter without the gate."""
-        return sum(s.w for s in self.segs if s.kind != "gate")
+        return sum(s.w for s in self.segs if s.kind not in C.NO_TOP)
 
     @property
     def staff_sf(self):
@@ -283,11 +330,14 @@ def front_blocks(cfg):
     h, low = cfg.counter_h, cfg.low_h
     n_reg = max(1, int(cfg.n_reg))
     out = []
-    if cfg.food != "none":
+    if cfg.food_here != "none":
         segs = [Seg("food", C.FOOD_W, h)]
-        if cfg.food == "service":
+        if cfg.food_here == "service":
             segs.append(Seg("pickup", C.ADA_COUNTER_LEN, low, ada=True))
         out.append(("food", segs))
+    if cfg.wing == "side":                 # the second wing: the food counter, displays
+        out.append(("side", [Seg("display", C.SIDE_DISPLAY_W, h)]))
+        n_reg = 0
     for r in range(n_reg):
         num = r + 1 if n_reg > 1 else 0
         out.append(("reg{0}".format(r + 1), [
@@ -315,14 +365,20 @@ def front_sequence(cfg):
     """[Seg] from the closed end to the gate, not yet placed."""
     blocks = dict(front_blocks(cfg))
     seq = [s for b in block_order(cfg) for s in blocks[b]]
-    if cfg.gate:
+    if cfg.is_l and cfg.wing == "main":    # at the corner: the way through to the second wing's aisle, a corner top
+        seq = [Seg("open", cfg.yc, 0.0), Seg("corner", cfg.counter_d, cfg.counter_h)] + seq
+    if cfg.wing == "side":                 # toward the corner: the offset, then the main wing's corner and aisle
+        if cfg.offset > 0.01:
+            seq.append(Seg("gap", _up(cfg.offset, 6.0), 0.0))
+        seq.append(Seg("open", cfg.yf - cfg.back_d, 0.0))
+    elif cfg.gate:
         seq.append(Seg("gate", _up(max(cfg.gate_w, 24.0), 6.0), 0.0))
     return seq
 
 
 def back_need(cfg):
-    return (max(0, int(cfg.n_tobacco)) * C.TOBACCO_W + (C.DT_BAY_W if cfg.drive == "back" else 0.0) +
-            (C.SINK_BAY_W if cfg.food == "service" else 0.0))
+    return (max(0, int(cfg.n_tobacco)) * C.TOBACCO_W + (C.DT_BAY_W if cfg.drive_here == "back" else 0.0) +
+            (C.SINK_BAY_W if cfg.food_here == "service" else 0.0))
 
 
 def needed_length(cfg):
@@ -339,6 +395,13 @@ def _place_front(sp):
     sp.need = L
     if cfg.length and cfg.length > L:
         L = math.floor(cfg.length / 6.0 + 1e-9) * 6.0
+    sp.L = L
+    extra = L - front
+    if cfg.wing == "side":                 # wing2 is measured along its wall from the inside corner
+        L = _up(front, 6.0)
+        if cfg.wing2 and cfg.wing2 - cfg.back_d > L:
+            L = math.floor((cfg.wing2 - cfg.back_d) / 6.0 + 1e-9) * 6.0
+        sp.need = L
     sp.L = L
     extra = L - front
     grow = ([s for s in seq if s.kind == "display"][-1:] or [s for s in seq if s.kind == "lottery"] or
@@ -364,7 +427,7 @@ def _place_tops_and_bases(sp):
     cfg = sp.cfg
     run = None
     for s in sp.segs:
-        if s.kind == "gate":
+        if s.kind in C.NO_TOP:
             run = None
             continue
         if run is not None and abs(run.h - s.h) < 0.01 and abs(run.x1 - s.x0) < 0.01:
@@ -375,7 +438,7 @@ def _place_tops_and_bases(sp):
     sp.tops.append(Top("back", 0.0, sp.L, 0.0, cfg.back_d, cfg.back_base_h))
     runs = []                              # [kind, h, x0, x1]
     for s in sp.segs:
-        if s.kind == "gate":
+        if s.kind in C.NO_TOP:
             continue
         k = _under(cfg, s)
         if runs and runs[-1][0] == k and abs(runs[-1][1] - s.h) < 0.01 and abs(runs[-1][3] - s.x0) < 0.01:
@@ -396,9 +459,9 @@ def _place_tops_and_bases(sp):
 def _place_back(sp):
     cfg = sp.cfg
     bays = []
-    if cfg.drive == "back":
+    if cfg.drive_here == "back":
         bays.append(Bay("dt", C.DT_BAY_W, 0.0))
-    if cfg.food == "service":
+    if cfg.food_here == "service":
         bays.append(Bay("sink", C.SINK_BAY_W, 0.0))
     bays += [Bay("tobacco", C.TOBACCO_W, 0.0) for _k in range(max(0, int(cfg.n_tobacco)))]
     rest = sp.L - sum(b.w for b in bays)
@@ -477,7 +540,7 @@ def _place_parts(sp):
         for s in sp.segs:
             if s.kind == "pos" and s.h < C.LEDGE_H - 2.0:
                 sp.parts.append(Part("ledge", s.x0, s.x1, yf - C.LEDGE_D, yf, s.h, C.LEDGE_H, label=u"Ledge", n=s.n))
-    if cfg.drive == "end":                 # the wall at the closed end has the window; a shelf under it, a register
+    if cfg.drive_here == "end":                 # the wall at the closed end has the window; a shelf under it, a register
         ww, wh = C.DT_WINDOW
         ym = (cfg.ya + yc) / 2.0
         sp.parts.append(Part("dt_window", -4.0, 0.0, ym - ww / 2.0, ym + ww / 2.0, cfg.dt_sill, cfg.dt_sill + wh, "+x",
@@ -488,11 +551,13 @@ def _place_parts(sp):
         sp.parts.append(Part("dt_pos", 2.0, 2.0 + it.d, yc - 2.0 - it.w, yc - 2.0, cfg.counter_h, cfg.counter_h + it.h,
                              "+x"))
     _place_overhead(sp)
-    if cfg.closed_end == "panel" and cfg.drive != "end":
+    if cfg.shape == "island":              # no wall behind: the back bar's back is finished
+        sp.parts.append(Part("back_panel", 0.0, sp.L, -0.75, 0.0, 0.0, cfg.back_h, "-y", label=u"Finished back"))
+    if cfg.end_kind == "panel":
         sp.parts.append(Part("end_panel", 0.0, 2.0, cfg.ya, yc, 0.0, cfg.counter_h, "+x", label=u"End panel"))
     r = I["recept"]
     for p in list(sp.powered):
-        if p.key == "dt_pos" and cfg.drive == "back":
+        if p.key == "dt_pos" and cfg.drive_here == "back":
             q = Part("recept", p.x - r.w / 2.0, p.x + r.w / 2.0, 0.0, r.d, cfg.back_base_h + 6.0,
                      cfg.back_base_h + 6.0 + r.h, "+y", of=p)
         elif p.key == "dt_pos":
@@ -512,7 +577,7 @@ def _place_overhead(sp):
     """Lights, cameras and the glazing over the counter; the switches inside the gate. Before the mirror."""
     cfg = sp.cfg
     yc, yf, top = cfg.yc, cfg.yf, cfg.clg_h
-    front = [s for s in sp.segs if s.kind != "gate"]
+    front = [s for s in sp.segs if s.kind not in C.NO_TOP]
     x0, x1 = min(s.x0 for s in front), max(s.x1 for s in front)
     if cfg.lighting == "pendant":
         low = min(C.PENDANT_LOW, top - 12.0)
@@ -523,11 +588,12 @@ def _place_overhead(sp):
         y1 = min(yc + cfg.counter_d / 2.0 + 12.0, yf - 2.0)
         for x in _row(x0, x1, C.PANEL_PITCH):
             sp.parts.append(Part("panel", x - 24.0, x + 24.0, y1 - 24.0, y1, top - 3.0, top))
-    if cfg.lighting != "none" and cfg.queue >= 30.0:      # the customers' floor: a row of panels
+    fx0, fx1 = floor_x(sp)
+    if cfg.lighting != "none" and cfg.queue >= 30.0 and fx1 - fx0 >= 48.0:     # the customers' floor: a row of panels
         ym = yf + min(cfg.queue, 96.0) / 2.0
-        for x in _row(0.0, sp.L, C.PANEL_PITCH):
+        for x in _row(fx0, fx1, C.PANEL_PITCH):
             sp.parts.append(Part("panel", x - 24.0, x + 24.0, ym - 12.0, ym + 12.0, top - 3.0, top))
-    if cfg.cameras:
+    if cfg.cameras and sp.segs_of("pos"):
         ya = (cfg.ya + yc) / 2.0
         xs = [s.x for s in sp.segs_of("pos")]
         safe = [b for b in sp.bases if b.kind == "back_safe"]
@@ -545,6 +611,8 @@ def _place_overhead(sp):
                 z0 = s.h + C.PASS_H
             if top - z0 > 12.0:
                 sp.parts.append(Part("glazing", s.x0, s.x1, yf - 1.0, yf, z0, top, label=u"Security glazing", n=0))
+    if cfg.wing == "side":
+        return
     gate = sp.segs_of("gate")
     xg = gate[0].x0 - 8.0 if gate else sp.L - 8.0          # inside the gate, on the cashiers' side
     sp.parts.append(Part("switch", xg - 2.0, xg + 2.0, yc - 1.0, yc, C.SWITCH_Z[0], C.SWITCH_Z[1], "-y"))
@@ -553,10 +621,23 @@ def _place_overhead(sp):
 # ---------------------------------------------------------------------------------------------------------------------
 # 6. The clear floor
 # ---------------------------------------------------------------------------------------------------------------------
+def floor_x(sp):
+    """(x0, x1) of the customers' floor in front of this wing, before the mirror: an L's corner floor is the second
+    wing's; the second wing's is in front of its own counter."""
+    cfg = sp.cfg
+    x0 = cfg.yf + cfg.queue if (cfg.is_l and cfg.wing == "main") else 0.0
+    x1 = sp.L - (cfg.yf - cfg.back_d) if cfg.wing == "side" else sp.L
+    return x0, x1
+
+
 def _place_zones(sp):
     cfg = sp.cfg
     sp.zones.append(Zone(u"Cashiers' aisle", "info", 0.0, sp.L, cfg.ya, cfg.yc, C.REFS["work"]))
-    sp.zones.append(Zone(u"Customers' floor", "info", 0.0, sp.L, cfg.yf, cfg.yf + cfg.queue, C.REFS["route"]))
+    x0, x1 = floor_x(sp)
+    if x1 - x0 > 12.0:
+        sp.zones.append(Zone(u"Customers' floor", "info", x0, x1, cfg.yf, cfg.yf + cfg.queue, C.REFS["route"]))
+    if cfg.shape == "island":
+        sp.zones.append(Zone(u"Route behind the island", "info", 0.0, sp.L, -C.ROUTE_BEHIND, 0.0, C.REFS["route"]))
     w, d = C.ADA_CFS
     for s in sp.segs:
         if s.ada:
@@ -582,9 +663,41 @@ def plan(cfg):
     _place_back(sp)
     _place_parts(sp)
     _place_zones(sp)
-    if cfg.gate_end == "left":
+    if cfg.gate_side == "left":
         _mirror(sp)
     if cfg.length and cfg.length < sp.need - 0.01:
         sp.notes.append(u"What is asked for takes {0}; the run given is {1}.".format(
             C.fmt_ft_in(sp.need), C.fmt_ft_in(cfg.length)))
     return sp
+
+
+class Wing(object):
+    """A planned run and where it stands in the main wing's frame (inches): its origin, and its x and y directions
+    as (x, y) in the main frame. The main wing's place is the identity."""
+
+    def __init__(self, sp, origin=(0.0, 0.0), u=(1.0, 0.0), v=(0.0, 1.0)):
+        self.sp, self.origin, self.u, self.v = sp, origin, u, v
+
+    def to_main(self, x, y):
+        return (self.origin[0] + self.u[0] * x + self.v[0] * y, self.origin[1] + self.u[1] * x + self.v[1] * y)
+
+
+def side_cfg(cfg):
+    """The second wing of an L: the food counter (and its hand sink) and displays, slatwall behind; no registers."""
+    return cfg.copy(wing="side", n_tobacco=0, lottery_bins=0, safe=False, gate=False, length=None, order=None,
+                    removed=[], cameras=False)
+
+
+def plan_all(cfg):
+    """[Wing]: the main run, and the second wing of an L. The main wing's corner is at its end away from the gate;
+    the second wing runs from the main wing's back bar along the other wall, its counter facing the same floor."""
+    main = plan(cfg.copy(wing="main"))
+    out = [Wing(main)]
+    if cfg.is_l:
+        side = plan(side_cfg(cfg))
+        b = cfg.back_d
+        if cfg.shape == "L":               # corner at the main wing's x 0; the side wing's x = L at the corner
+            out.append(Wing(side, (0.0, b + side.L), (0.0, -1.0), (1.0, 0.0)))
+        else:                              # corner at the main wing's x = L; the side wing's x 0 at the corner
+            out.append(Wing(side, (main.L, b), (0.0, 1.0), (-1.0, 0.0)))
+    return out
