@@ -1,0 +1,414 @@
+{
+ "_about": "Typical summer outdoor design dry-bulb temperatures (about the ASHRAE 0.4% cooling value at the main airport), for a first guess from the project's site. Check the ASHRAE Handbook or the local code for the job. Add a city as {name, state, lat, lon, design_f}.",
+ "roof_add_f": 10,
+ "_roof": "The condensing unit's ambient on a roof: the outdoor design plus this much, for the sun on the roof.",
+ "far_mi": 150,
+ "cities": [
+  {
+   "name": "Albuquerque",
+   "state": "NM",
+   "lat": 35.04,
+   "lon": -106.61,
+   "design_f": 96
+  },
+  {
+   "name": "Anchorage",
+   "state": "AK",
+   "lat": 61.17,
+   "lon": -150.0,
+   "design_f": 73
+  },
+  {
+   "name": "Atlanta",
+   "state": "GA",
+   "lat": 33.64,
+   "lon": -84.43,
+   "design_f": 94
+  },
+  {
+   "name": "Austin",
+   "state": "TX",
+   "lat": 30.19,
+   "lon": -97.67,
+   "design_f": 100
+  },
+  {
+   "name": "Baltimore",
+   "state": "MD",
+   "lat": 39.18,
+   "lon": -76.67,
+   "design_f": 94
+  },
+  {
+   "name": "Birmingham",
+   "state": "AL",
+   "lat": 33.57,
+   "lon": -86.75,
+   "design_f": 96
+  },
+  {
+   "name": "Boise",
+   "state": "ID",
+   "lat": 43.57,
+   "lon": -116.22,
+   "design_f": 99
+  },
+  {
+   "name": "Boston",
+   "state": "MA",
+   "lat": 42.36,
+   "lon": -71.01,
+   "design_f": 91
+  },
+  {
+   "name": "Buffalo",
+   "state": "NY",
+   "lat": 42.94,
+   "lon": -78.74,
+   "design_f": 87
+  },
+  {
+   "name": "Charlotte",
+   "state": "NC",
+   "lat": 35.21,
+   "lon": -80.94,
+   "design_f": 95
+  },
+  {
+   "name": "Chicago",
+   "state": "IL",
+   "lat": 41.98,
+   "lon": -87.9,
+   "design_f": 92
+  },
+  {
+   "name": "Cincinnati",
+   "state": "OH",
+   "lat": 39.05,
+   "lon": -84.67,
+   "design_f": 92
+  },
+  {
+   "name": "Cleveland",
+   "state": "OH",
+   "lat": 41.41,
+   "lon": -81.85,
+   "design_f": 90
+  },
+  {
+   "name": "Columbia",
+   "state": "SC",
+   "lat": 33.94,
+   "lon": -81.12,
+   "design_f": 97
+  },
+  {
+   "name": "Columbus",
+   "state": "OH",
+   "lat": 39.99,
+   "lon": -82.88,
+   "design_f": 91
+  },
+  {
+   "name": "Dallas",
+   "state": "TX",
+   "lat": 32.9,
+   "lon": -97.04,
+   "design_f": 101
+  },
+  {
+   "name": "Denver",
+   "state": "CO",
+   "lat": 39.83,
+   "lon": -104.66,
+   "design_f": 95
+  },
+  {
+   "name": "Des Moines",
+   "state": "IA",
+   "lat": 41.53,
+   "lon": -93.65,
+   "design_f": 93
+  },
+  {
+   "name": "Detroit",
+   "state": "MI",
+   "lat": 42.21,
+   "lon": -83.35,
+   "design_f": 91
+  },
+  {
+   "name": "El Paso",
+   "state": "TX",
+   "lat": 31.81,
+   "lon": -106.38,
+   "design_f": 102
+  },
+  {
+   "name": "Fresno",
+   "state": "CA",
+   "lat": 36.78,
+   "lon": -119.72,
+   "design_f": 104
+  },
+  {
+   "name": "Hartford",
+   "state": "CT",
+   "lat": 41.94,
+   "lon": -72.68,
+   "design_f": 91
+  },
+  {
+   "name": "Honolulu",
+   "state": "HI",
+   "lat": 21.32,
+   "lon": -157.92,
+   "design_f": 89
+  },
+  {
+   "name": "Houston",
+   "state": "TX",
+   "lat": 29.98,
+   "lon": -95.36,
+   "design_f": 97
+  },
+  {
+   "name": "Indianapolis",
+   "state": "IN",
+   "lat": 39.72,
+   "lon": -86.29,
+   "design_f": 91
+  },
+  {
+   "name": "Jacksonville",
+   "state": "FL",
+   "lat": 30.49,
+   "lon": -81.69,
+   "design_f": 95
+  },
+  {
+   "name": "Kansas City",
+   "state": "MO",
+   "lat": 39.3,
+   "lon": -94.71,
+   "design_f": 98
+  },
+  {
+   "name": "Las Vegas",
+   "state": "NV",
+   "lat": 36.08,
+   "lon": -115.15,
+   "design_f": 110
+  },
+  {
+   "name": "Little Rock",
+   "state": "AR",
+   "lat": 34.73,
+   "lon": -92.24,
+   "design_f": 98
+  },
+  {
+   "name": "Los Angeles",
+   "state": "CA",
+   "lat": 33.94,
+   "lon": -118.41,
+   "design_f": 89
+  },
+  {
+   "name": "Louisville",
+   "state": "KY",
+   "lat": 38.17,
+   "lon": -85.74,
+   "design_f": 94
+  },
+  {
+   "name": "Memphis",
+   "state": "TN",
+   "lat": 35.06,
+   "lon": -89.99,
+   "design_f": 97
+  },
+  {
+   "name": "Miami",
+   "state": "FL",
+   "lat": 25.79,
+   "lon": -80.32,
+   "design_f": 92
+  },
+  {
+   "name": "Milwaukee",
+   "state": "WI",
+   "lat": 42.95,
+   "lon": -87.9,
+   "design_f": 90
+  },
+  {
+   "name": "Minneapolis",
+   "state": "MN",
+   "lat": 44.88,
+   "lon": -93.23,
+   "design_f": 91
+  },
+  {
+   "name": "Nashville",
+   "state": "TN",
+   "lat": 36.12,
+   "lon": -86.69,
+   "design_f": 95
+  },
+  {
+   "name": "New Orleans",
+   "state": "LA",
+   "lat": 29.99,
+   "lon": -90.25,
+   "design_f": 95
+  },
+  {
+   "name": "New York",
+   "state": "NY",
+   "lat": 40.78,
+   "lon": -73.88,
+   "design_f": 92
+  },
+  {
+   "name": "Oklahoma City",
+   "state": "OK",
+   "lat": 35.39,
+   "lon": -97.6,
+   "design_f": 100
+  },
+  {
+   "name": "Omaha",
+   "state": "NE",
+   "lat": 41.3,
+   "lon": -95.89,
+   "design_f": 96
+  },
+  {
+   "name": "Orlando",
+   "state": "FL",
+   "lat": 28.43,
+   "lon": -81.33,
+   "design_f": 95
+  },
+  {
+   "name": "Philadelphia",
+   "state": "PA",
+   "lat": 39.87,
+   "lon": -75.23,
+   "design_f": 93
+  },
+  {
+   "name": "Phoenix",
+   "state": "AZ",
+   "lat": 33.43,
+   "lon": -112.01,
+   "design_f": 111
+  },
+  {
+   "name": "Pittsburgh",
+   "state": "PA",
+   "lat": 40.5,
+   "lon": -80.23,
+   "design_f": 90
+  },
+  {
+   "name": "Portland",
+   "state": "OR",
+   "lat": 45.59,
+   "lon": -122.6,
+   "design_f": 93
+  },
+  {
+   "name": "Raleigh",
+   "state": "NC",
+   "lat": 35.89,
+   "lon": -78.78,
+   "design_f": 95
+  },
+  {
+   "name": "Reno",
+   "state": "NV",
+   "lat": 39.48,
+   "lon": -119.77,
+   "design_f": 98
+  },
+  {
+   "name": "Richmond",
+   "state": "VA",
+   "lat": 37.51,
+   "lon": -77.32,
+   "design_f": 95
+  },
+  {
+   "name": "Sacramento",
+   "state": "CA",
+   "lat": 38.7,
+   "lon": -121.59,
+   "design_f": 102
+  },
+  {
+   "name": "Salt Lake City",
+   "state": "UT",
+   "lat": 40.79,
+   "lon": -111.97,
+   "design_f": 99
+  },
+  {
+   "name": "San Antonio",
+   "state": "TX",
+   "lat": 29.53,
+   "lon": -98.46,
+   "design_f": 100
+  },
+  {
+   "name": "San Diego",
+   "state": "CA",
+   "lat": 32.73,
+   "lon": -117.18,
+   "design_f": 86
+  },
+  {
+   "name": "San Francisco",
+   "state": "CA",
+   "lat": 37.62,
+   "lon": -122.37,
+   "design_f": 84
+  },
+  {
+   "name": "Seattle",
+   "state": "WA",
+   "lat": 47.44,
+   "lon": -122.31,
+   "design_f": 87
+  },
+  {
+   "name": "St. Louis",
+   "state": "MO",
+   "lat": 38.75,
+   "lon": -90.37,
+   "design_f": 97
+  },
+  {
+   "name": "Tampa",
+   "state": "FL",
+   "lat": 27.96,
+   "lon": -82.54,
+   "design_f": 93
+  },
+  {
+   "name": "Tucson",
+   "state": "AZ",
+   "lat": 32.13,
+   "lon": -110.96,
+   "design_f": 107
+  },
+  {
+   "name": "Washington",
+   "state": "DC",
+   "lat": 38.85,
+   "lon": -77.04,
+   "design_f": 95
+  }
+ ]
+}

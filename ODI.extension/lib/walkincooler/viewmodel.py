@@ -1004,6 +1004,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         self._room_flags = {"FitRoom": True, "MoveWalls": False, "UseMinimums": False, "BeerCave": False}
         self.room_ref = None            # {"room", "wall", "dir"} of the room the cooler stands in (roomread.py)
         self._anchors = dict((n, {"from": "auto", "along": None, "back": None}) for n in self._ANCHORS)
+        self.ClimateText = u""          # where Outdoor design and Roof ambient came from (climate.py)
 
     def _get_sel(self, name):
         return self._sel[name]

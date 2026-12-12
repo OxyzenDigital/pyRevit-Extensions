@@ -4478,9 +4478,27 @@ def new_viewmodel(existing_ctx=None, options=None):
         notes = describe_relocations(existing_ctx)
         if notes:
             vm.StatusText = "Moved doors detected: {0} You will be asked to keep or restore them.".format(" ".join(notes))
+    if existing_ctx is None or not stored:
+        _ambient_from_site(vm)
     if not level_ok:
         vm.StatusText = "No Level found in the project: add one before placing a cooler."
     return vm, notes
+
+
+def _ambient_from_site(vm):
+    """A new cooler's Outdoor design and Roof ambient from the nearest city to the project's site (still editable)."""
+    try:
+        from walkincooler import climate as CLM
+        site = CLM.site_of(doc)
+        got = CLM.for_site(site[0], site[1]) if site else None
+    except Exception:
+        got = None
+    if got:
+        vm.ExteriorDesignF = u"{0:.0f}".format(got[0])
+        vm.RoofAmbientF = u"{0:.0f}".format(got[1])
+        vm.ClimateText = got[2]
+    else:
+        vm.ClimateText = u"Typical values: the project has no site location to look up"
 
 
 SUMMARY = (

@@ -401,6 +401,16 @@ def test_sources():
     picked = [w for w in wl if AB0._with_anchor(vl, w, RF.Drop("Right", False)).at is not None]
     check(len(wl) == 2 and len(picked) == 1 and picked[0].far == "Left",
           "anchor: on an L the drain anchor goes on the wing at that end of the box")
+    # design ambient from the project's site: the nearest city in climate.json
+    from walkincooler import climate as CLM
+    cl = CLM.load()
+    check(len(cl.cities) >= 50 and all(70 <= c["design_f"] <= 115 for c in cl.cities), "climate: a table of typical design temperatures")
+    got = CLM.for_site(29.42, -98.49, cl)
+    check(got[0] == 100.0 and got[1] == 110.0 and "San Antonio" in got[2], "climate: San Antonio site -> 100 F outdoor, 110 F roof")
+    check("far away" in CLM.for_site(51.5, -0.1, cl)[2], "climate: a site far from every city in the table says so")
+    vc = VM.CoolerAppViewModel()
+    vc.ExteriorDesignF = u"100"
+    check(vc.settings()["ExteriorDesignF"] == u"100" and vc.ClimateText == u"", "climate: the values stay editable text")
     # door frames: a vendor table; the default vendor's sizes are the drawing's
     frames, fkey = C.load_door_frames()
     check(fkey in frames and C.DOOR_FRAME.key == fkey, "door_frames.json: the default vendor is in the table")
