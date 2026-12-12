@@ -197,7 +197,33 @@ def _new_failures(state, base):
             if c.ref != COUNT_REF and (c.ref, tuple(sorted(c.keys or ()))) not in base]
 
 
-def place_new(state, kind, stall_kind="standard", step=2.0, tries=16, rooms=3):
+def _spots(st, key, kind, walls, mates, step):
+    """[(conflicts, distance to the nearest of its kind, state)] of every spot on these walls, best first. The grid
+    lines up with the others of its kind, so a spot exactly a spacing from one of them is on it."""
+    spots, seen = [], set()
+    for wall in walls:
+        s0 = st
+        if kind == "lav":
+            s0 = copy.deepcopy(st)
+            _find(s0, key)["wall"] = wall
+            on = [al for wl, al in mates if wl == wall]
+        else:
+            on = list(mates)
+        L_ = M.wall_len(wall, st["W"], st["D"])
+        a = (on[0] % step) if on else 0.0
+        while a <= L_ + 1e-6:
+            cand = move_to(s0, key, a)
+            p = round(position(cand, key), 1)
+            if (wall, p) not in seen:
+                seen.add((wall, p))
+                near = min([abs(p - m) for m in on]) if on else abs(p - L_ / 2.0)
+                spots.append((_conflicts_of(cand, key), near, cand))
+            a += step
+    spots.sort(key=lambda x: (x[0], x[1]))
+    return spots
+
+
+def place_new(state, kind, stall_kind="standard", step=2.0, tries=4, rooms=3):
     """A new lavatory, urinal or stall at a spot where no check fails that did not fail before: on its wall (a
     lavatory on any wall), nearest the others of its kind. When no spot is free, the others give way as little as
     it takes (make_room, never the new one). Returns (state, key, why): key None and why the reason when there is
@@ -218,41 +244,31 @@ def place_new(state, kind, stall_kind="standard", step=2.0, tries=16, rooms=3):
     else:
         st["lavs"].append({"key": key, "wall": "front", "along": 0.0})
         mates = [(x["wall"], x["along"]) for x in state["lavs"]]
-    walls = WALLS if kind == "lav" else (wall_of(st, key),)
-    # every spot, the clear ones first (cheap: conflicts only), nearest the others of its kind
-    spots, seen = [], set()
-    for wall in walls:
-        s0 = st
-        if kind == "lav":
-            s0 = copy.deepcopy(st)
-            _find(s0, key)["wall"] = wall
-        L_ = M.wall_len(wall, st["W"], st["D"])
-        a = 0.0
-        while a <= L_ + 1e-6:
-            cand = move_to(s0, key, a)
-            p = round(position(cand, key), 1)
-            if (wall, p) not in seen:
-                seen.add((wall, p))
-                if kind == "lav":
-                    near = min([abs(p - al) for wl, al in mates if wl == wall] or [1000.0 + abs(p - L_ / 2.0)])
-                else:
-                    near = min([abs(p - m) for m in mates] or [abs(p)])
-                spots.append((_conflicts_of(cand, key), near, cand))
-            a += step
-    spots.sort(key=lambda x: (x[0], x[1]))
-    worst = None
-    for _n, _near, cand in spots[:tries]:
-        for d in (0.0, -1.0, 1.0):                   # and the inch either side the grid steps over
-            c2 = cand if d == 0.0 else move(cand, key, d)
-            new = _new_failures(c2, base)
+    if kind == "lav":                  # the walls with lavatories first, the others only when those have no room
+        have = [w_ for w_ in WALLS if any(wl == w_ for wl, _a in mates)]
+        groups = [tuple(have), tuple(w_ for w_ in WALLS if w_ not in have)] if have else [WALLS]
+    else:
+        groups = [(wall_of(st, key),)]
+    worst, best_spot = None, None
+    for walls in groups:
+        spots = _spots(st, key, kind, walls, mates, step * 2.0 if kind == "lav" else step)   # lavs: no spacing rule
+        if best_spot is None and spots:
+            best_spot = spots[0][2]
+        for n, _near, cand in spots[:tries]:
+            if n:                            # in the way of something: a check fails there for sure
+                break
+            new = _new_failures(cand, base)
             if not new:
-                return c2, key, None
+                return cand, key, None
             if worst is None or len(new) < len(worst[0]):
-                worst = (new, c2)
-    for _n, _near, cand in spots[:rooms]:            # the others give way
-        moved, _labels = make_room(cand, key, keep=key)
-        if not _new_failures(moved, base):
+                worst = (new, cand)
+    if best_spot is not None:                # the others give way, once, for the best spot
+        moved, _labels = make_room(best_spot, key, rounds=rooms, keep=key)
+        new = _new_failures(moved, base)
+        if not new:
             return moved, key, None
+        if worst is None:
+            worst = (new, moved)
     why = u"it does not fit on the wall"
     if worst:
         own = [c for c in worst[0] if key in (c.keys or ()) or M.owner(key) in [M.owner(k) for k in (c.keys or ())]]
