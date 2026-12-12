@@ -716,8 +716,12 @@ def test_supply():
     check(abs(pl.feed["cw"][0] - (-12.0)) < 1e-6, "the mains are open past the row's feed end")
     hi = S.plan(row, -4.0, 96.0, 0.0, 170.0, feed="hi")
     check(hi.feed["cw"][0] > 170.0, "feed at the other end when the outlet is there")
-    close = S.plan([fx("a", lav, 10.0), fx("b", lav, 12.0)], -4.0, 96.0, 0.0, 40.0)
-    check(bool(close.problems), "branches closer than 4\" along a main are reported")
+    close = S.plan([fx("a", wc, 10.0), fx("b", lav, 14.0)], -4.0, 96.0, 0.0, 40.0)
+    tees = [r[1][0] for r in close.runs if r[0] == "cw" and r[4] == "sup_main"]
+    check(not close.problems and all(y - x >= S.MIN_GAP - 1e-6 for x, y in zip(tees, tees[1:])),
+          "branches too close along the main: the tee moves on {0:g}\" and the branch runs back".format(S.MIN_GAP))
+    for kind, key, at, role, idx in close.joints:
+        check(None not in idx and all(meets(close, i, at) for i in idx), "moved branch: {0} at {1} joins".format(kind, at))
 
 
 
@@ -780,6 +784,13 @@ def test_multistall():
     check({"Size", "ADA 304.3", "IPC 405.3.1"} <= refs, "a room too small fails size, turning space and spacing {0}".format(
         sorted(refs)))
     check(M.plan(M.Counts(2), wc=C.WATER_CLOSETS[1]).passed, "wall-hung WC: 56\" deep stall minimum")
+    for cnt in (M.Counts(2, 1, 2), M.Counts(3, 0, 2), M.Counts(4, 2, 3), M.Counts(8, 0, 3)):
+        back, _e = M.back_fixtures(cnt)
+        lays = M.plan(cnt)
+        near = min(abs(a - b) for a in lays.lavs for b in back)
+        check(near >= M.DRAIN_CLEAR - 1e-6 and all(y - x >= 30.0 for x, y in zip(lays.lavs, lays.lavs[1:])),
+              "lavatories set between the back-wall fixtures along the row ({0:g}\" from the nearest) for the "
+              "drain wyes".format(near))
 
 
 if __name__ == "__main__":

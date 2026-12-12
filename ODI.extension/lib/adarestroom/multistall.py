@@ -130,15 +130,50 @@ def _stall_widths(counts):
     return out
 
 
+DRAIN_CLEAR = 15.0             # a lavatory's drain this far along the row from a back-wall fixture's: the wyes fit
+
+
+def _wc_u(kind, u0, w):
+    return u0 + 17.0 if kind == "accessible" else u0 + w / 2.0
+
+
+def back_fixtures(counts):
+    """u of the WCs and urinals along the back wall (their drains join the main there)."""
+    out, u = [], 0.0
+    for kind, w in _stall_widths(counts):
+        out.append(_wc_u(kind, u, w))
+        u += w
+    out += [u + SIDE_MIN + URINAL_CC * i for i in range(counts.urinals)]
+    return out, u
+
+
+def lav_positions(counts, lav):
+    """Lavatory centrelines on the front wall: 30" apart or more, set along the row so that no lavatory's drain
+    meets the main within DRAIN_CLEAR of a WC's or urinal's (the wyes on the main need the room), as short a row
+    as that allows."""
+    back, _end = back_fixtures(counts)
+    base = max(URINAL_CC, lav.width + LAV_GAP)
+    first = max(SIDE_MIN, lav.width / 2.0 + 2.0)
+    best = None
+    for step in [base + 2.0 * i for i in range(13)]:
+        for s in [first + float(i) for i in range(61)]:
+            pos = [s + step * k for k in range(counts.lav)]
+            near = min([abs(a - b) for a in pos for b in back] or [DRAIN_CLEAR])
+            key = (-min(near, DRAIN_CLEAR), pos[-1])
+            if best is None or key < best[0]:
+                best = (key, pos)
+        if best[0][0] <= -DRAIN_CLEAR:
+            break
+    return best[1]
+
+
 def needed_size(counts, wc=None, lav=None, urinal=None):
     """(W, D) the room needs for these counts."""
     lav = lav or C.LAVATORIES[0]
-    back = sum(w for _k, w in _stall_widths(counts))
+    _b, back = back_fixtures(counts)
     if counts.urinals:
         back += SIDE_MIN + URINAL_CC * (counts.urinals - 1) + SIDE_MIN
-    step = max(URINAL_CC, lav.width + LAV_GAP)
-    first = max(SIDE_MIN, lav.width / 2.0 + 2.0)
-    last_edge = first + step * (counts.lav - 1) + lav.width / 2.0
+    last_edge = lav_positions(counts, lav)[-1] + lav.width / 2.0
     front = last_edge + LATCH_PUSH + ENTRY_LEAF + ENTRY_HINGE
     return max(back, front), STALL_D + AISLE + lav.depth
 
@@ -155,14 +190,12 @@ def plan(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men"):
     u = 0.0
     for n, (kind, w) in enumerate(_stall_widths(counts)):
         u0, u1 = u, u + w
-        if kind == "accessible":
-            wc_u = u0 + 17.0                              # 16-18 from the side wall
+        wc_u = _wc_u(kind, u0, w)
+        if kind == "accessible":                          # WC 16-18 from the side wall
             door = (u1 - PANEL - ACC_DOOR, u1 - PANEL, "out", u1 - PANEL)
-        elif kind == "ambulatory":
-            wc_u = u0 + w / 2.0                           # 17-19 from either side
+        elif kind == "ambulatory":                        # WC 17-19 from either side
             door = (u0 + PANEL, u0 + PANEL + AMB_DOOR, "out", u0 + PANEL)
         else:
-            wc_u = u0 + w / 2.0
             a = u0 + (w - STD_DOOR) / 2.0
             door = (a, a + STD_DOOR, "in", a)
         lay.stalls.append({"kind": kind, "u0": u0, "u1": u1, "depth": STALL_D, "wc_u": wc_u, "door": door,
@@ -172,9 +205,7 @@ def plan(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men"):
     for i in range(counts.urinals):
         lay.urinals.append(stalls_end + SIDE_MIN + URINAL_CC * i)
     lay.screens = [(a + b) / 2.0 for a, b in zip(lay.urinals, lay.urinals[1:])]
-    step = max(URINAL_CC, lav.width + LAV_GAP)
-    first = max(SIDE_MIN, lav.width / 2.0 + 2.0)
-    lay.lavs = [first + step * i for i in range(counts.lav)]
+    lay.lavs = lav_positions(counts, lav)
     e1 = W - ENTRY_HINGE
     e0 = e1 - ENTRY_LEAF
     lay.door = {"u0": e0, "u1": e1, "swing": "in", "leaf": ENTRY_LEAF,

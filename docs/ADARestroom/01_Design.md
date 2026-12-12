@@ -125,7 +125,7 @@ more WCs and urinals gets an ambulatory stall as well as the accessible one (ADA
 `multistall.py` lays out a men's or women's room from the fixture count (section 6). Along the back wall: the
 accessible stall in the corner, an ambulatory stall where the room has 6 or more WCs and urinals, the other stalls,
 then the urinals with screens between them. The lavatories stand on the front wall, the entry door at its right
-end. The size follows from what is in it, or a given size is checked.
+end; they are set along the row at least 15" from any WC's or urinal's drain, so the wyes on the drain main fit. The size follows from what is in it, or a given size is checked.
 
 | Part | Rule | Source |
 |---|---|---|
@@ -146,7 +146,9 @@ emergency light over the door. The power devices carry electrical connectors; ci
 
 ## 9. Limits
 
-- Multi-stall rooms are planned and checked (section 7); placing them in the model comes next.
+- Multi-stall rooms are planned, checked and placed by code (`multibuild.py`: base walls, entry door, fixtures,
+  partitions from the generated `ODI - Toilet Partition` family, grab bars, Room); the window does not offer them yet.
+- Multi-stall drains: a urinal at the end of the row can leave its trap-arm tee unmade (reported in the drain check).
 - A restroom inside a group can be checked but not updated; ungroup it first.
 
 ## 10. Files and tests

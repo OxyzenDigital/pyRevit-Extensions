@@ -18,7 +18,8 @@ KEYS = ("cw", "hw")
 MAIN_ABOVE = {"cw": 6.0, "hw": 9.0}      # above the plenum line (ceiling + 12"): HW passes over CW
 MAIN_OUT = {"cw": 6.0, "hw": 10.0}       # mains this far into the plenum from the wet wall's chase centre
 FEED_PAST = 12.0                         # the main goes on this far past the first branch, open for the supply
-MIN_GAP = 4.0                            # branches closer than this along one main cannot each have a tee
+MIN_GAP = 10.0                           # tees on one main at least this far apart (fittings of a 1-1/2" main)
+OFFSET_MIN = 6.0                         # a branch moved along the main: its run back to the riser at least this
 MIN_MAIN = {"cw": 0.75, "hw": 0.5}       # IPC 604: 3/4" building supply; hot main as its branches
 MAX_VEL = {"cw": P.MAX_VEL_COLD, "hw": P.MAX_VEL_HOT}
 
@@ -139,17 +140,22 @@ def plan(fixtures, p_main, ceiling_h, a_lo, a_hi, feed="lo"):
         z, pm = above + MAIN_ABOVE[key], p_main + MAIN_OUT[key]
         sign = 1.0 if feed != "hi" else -1.0                  # + : the water flows toward higher a
         taps = _taps(key, mine, sign)
-        for (x, g), (y, h) in zip(taps, taps[1:]):
-            if abs(y - x) < MIN_GAP:
-                pl.problems.append(u"{0}: branches of {1} closer than {2:g}\" along the main".format(
-                    key.upper(), u" and ".join(f.key for _r, gg in g + h for f in gg), MIN_GAP))
         start = taps[0][0] - sign * FEED_PAST
         start = min(start, a_lo - FEED_PAST) if feed != "hi" else max(start, a_hi + FEED_PAST)
         pl.feed[key] = (start, pm, z)
         prev, before = start, None
-        for i, (a, risers) in enumerate(taps):
+        for i, (a_r, risers) in enumerate(taps):
             served = [f for _a, rs in taps[i:] for _r, g in rs for f in g]
             dia, gpm = size_main(key, served)
+            # the tee on the main: under the riser, or moved on along the main when the last tee is too close (the
+            # branch then runs back along the wall to its riser)
+            a = a_r
+            if i and sign * (a_r - prev) < MIN_GAP:
+                a = prev + sign * max(MIN_GAP, sign * (a_r - prev) + OFFSET_MIN)
+                if len(risers) > 1:
+                    pl.problems.append(u"{0}: branches at {1:g}\" closer than {2:g}\" along the main - joined by "
+                                       u"hand".format(key.upper(), a_r, MIN_GAP))
+                    a = a_r
             main = pl.run(key, (prev, pm, z), (a, pm, z), dia, "sup_main")
             if before is not None:
                 j = pl.joints[before[0]]
@@ -172,13 +178,18 @@ def plan(fixtures, p_main, ceiling_h, a_lo, a_hi, feed="lo"):
                 size = size_main(key, served)[0] if len(served) > 1 else served[0].branch[key]
                 jogs.append(pl.run(key, here, (a, rp, z), size, "sup_branch"))
                 here = (a, rp, z)
+            first = jogs[0]
+            if abs(a - a_r) > 0.1:                      # moved: back along the wall to the riser
+                back = pl.run(key, here, (a_r, risers[0][0], z), size, "sup_branch")
+                pl.joint("elbow", key, here, "sup_branch", (jogs[-1], back))
+                jogs[-1] = back
             if last:
-                pl.joint("elbow", key, at, "sup_main", (main, jogs[0]))
+                pl.joint("elbow", key, at, "sup_main", (main, first))
             else:
-                pl.joints.append(("tee", key, at, "sup_main", (main, None, jogs[0])))
-                before = (len(pl.joints) - 1, main, jogs[0])
+                pl.joints.append(("tee", key, at, "sup_main", (main, None, first)))
+                before = (len(pl.joints) - 1, main, first)
             for k, (rp, g) in enumerate(risers):
-                _drop(pl, key, a, rp, z, g, jogs[k], jogs[k + 1] if k + 1 < len(jogs) else None)
+                _drop(pl, key, a_r, rp, z, g, jogs[k], jogs[k + 1] if k + 1 < len(jogs) else None)
     return pl
 
 

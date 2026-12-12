@@ -77,6 +77,7 @@ MATS = {
     "plastic": ("ODI - RR Plastic White", (240, 240, 236), 0),
     "sign": ("ODI - RR Sign Blue", (30, 70, 160), 0),
     "grille": ("ODI - RR Grille White", (235, 235, 235), 0),
+    "partition": ("ODI - RR Partition Grey", (170, 176, 182), 0),
 }
 
 
@@ -298,9 +299,22 @@ def build_specs():
 
     for sp in specs.values():
         sp.params.append((VERSION_PARAM, "text", False, FAMILY_VERSION, None))
+    # Toilet partitions (multi-stall rooms, multistall.py): one family for panels, pilasters, stall doors and urinal
+    # screens - a box Width long (instance), Thickness thick, from Bottom to Bottom + Height, centred on its point.
+    specs[PARTITION] = FamSpec(PARTITION, "specialty", [
+        ("pbox", "center", 60.0, 1.0, 12.0, 82.0, "partition", "Width", "Thickness", "Bottom", "Top"),
+    ], params=[
+        ("Width", "length", True, 60.0, None),
+        ("Thickness", "length", False, 1.0, None),
+        ("Bottom", "length", True, 12.0, None),
+        ("Height", "length", True, 70.0, None),
+        ("Top", "length", True, 82.0, "Bottom + Height"),
+    ] + _ada("ADA 604.8.1.4: 9\" toe clearance under the partitions; IPC 405.3.3 / 405.3.4"),
+        desc=u"Toilet partition panel, pilaster, door or urinal screen")
     return specs
 
 
+PARTITION = "ODI - Toilet Partition"
 SPECS = build_specs()               # made before your standards change the catalog sizes
 
 
