@@ -55,15 +55,21 @@ def _drawn(doc, view, data):
     return [e for e in els if e is not None and e.OwnerViewId == view.Id]
 
 
-def find_view(doc, cooler_id):
-    """(view, drawn elements) of this cooler's calculation view, or (None, [])."""
+def find_views(doc, cooler_id):
+    """{page: (view, drawn elements)} of this cooler's calculation views (page 1 for one drawn before pages)."""
+    out = {}
     for v in FilteredElementCollector(doc).OfClass(ViewDrafting):
         data = _stored(v)
         if data.get("calc") == cooler_id:
             els = _drawn(doc, v, data)
             if els:
-                return v, els
-    return None, []
+                out.setdefault(int(data.get("page", 1)), (v, els))
+    return out
+
+
+def find_view(doc, cooler_id):
+    """(view, drawn elements) of this cooler's first calculation page, or (None, [])."""
+    return find_views(doc, cooler_id).get(1, (None, []))
 
 
 def _text_type(doc, size_in, bold):
@@ -85,7 +91,7 @@ def _text_type(doc, size_in, bold):
     return t.Id
 
 
-def _new_view(doc, label):
+def _new_view(doc, label, page=1):
     vft = next((t for t in FilteredElementCollector(doc).OfClass(ViewFamilyType)
                 if t.ViewFamily == ViewFamily.Drafting), None)
     if vft is None:
@@ -94,7 +100,7 @@ def _new_view(doc, label):
     v.ViewTemplateId = ElementId.InvalidElementId
     v.Scale = 1
     names = set(B.get_element_name(x) for x in FilteredElementCollector(doc).OfClass(ViewDrafting))
-    base = name = u"Walk-In Cooler Calculations - {0}".format(label)
+    base = name = u"Walk-In Cooler Calculations - {0}{1}".format(label, u"" if page == 1 else u" (page {0})".format(page))
     n = 2
     while name in names:
         name = u"{0} ({1})".format(base, n)
@@ -164,21 +170,26 @@ def _title_block(doc):
     return t.Id if t is not None else None
 
 
-def _centre(doc, sheet):
-    tb = FilteredElementCollector(doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).FirstElement()
+BORDER_IN = (0.6, 0.6)          # from the title block's top-left corner to the drawing area
+STRIP_IN = (3.0, 1.6)           # width and height the border and title strip take from the sheet
+
+
+def _sheet_box(doc, sheet):
+    """(left, top, width, height) in feet of the sheet's drawing area: inside its title block, else an 11 x 17."""
+    tb = FilteredElementCollector(doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).FirstElement() \
+        if sheet is not None else None
     bb = tb.get_BoundingBox(sheet) if tb is not None else None
     if bb is None:
-        return XYZ(17.0 / 24.0, 11.0 / 24.0, 0.0)          # the middle of an 11 x 17 sheet
-    return XYZ(0.5 * (bb.Min.X + bb.Max.X), 0.5 * (bb.Min.Y + bb.Max.Y), 0.0)
+        x0, y1, w, h = 0.0, 11.0 * IN, 17.0 * IN, 11.0 * IN
+    else:
+        x0, y1, w, h = bb.Min.X, bb.Max.Y, bb.Max.X - bb.Min.X, bb.Max.Y - bb.Min.Y
+    return (x0 + BORDER_IN[0] * IN, y1 - BORDER_IN[1] * IN, max(4.0 * IN, w - STRIP_IN[0] * IN),
+            max(4.0 * IN, h - STRIP_IN[1] * IN))
 
 
-def place_on_sheet(doc, view, label):
-    """Put the calculation view on a new sheet with the project's title block, numbered after the project's own
-    mechanical sheets (inside the caller's transaction). A view already on a sheet stays there.
-    Returns (sheet, made, note)."""
-    on = sheet_of(doc, view)
-    if on is not None:
-        return on, False, u""
+def _new_sheet(doc, label, page, cooler_id=None):
+    """A new sheet with the project's title block, numbered after the project's own mechanical sheets.
+    (sheet, note)."""
     sheets = [s for s in FilteredElementCollector(doc).OfClass(ViewSheet) if not s.IsPlaceholder]
     number, how = next_number([s.SheetNumber for s in sheets])
     tb = _title_block(doc)
@@ -186,47 +197,107 @@ def place_on_sheet(doc, view, label):
     sheet.SheetNumber = number
     names = [s.Name for s in sheets]
     upper = names and sum(1 for n in names if n == n.upper()) * 2 > len(names)
-    name = u"{0} - {1}".format(SHEET_NAME, label)
+    name = u"{0} - {1}{2}".format(SHEET_NAME, label, u"" if page == 1 else u" (page {0})".format(page))
     sheet.Name = name.upper() if upper else name
+    ent = Entity(B._design_schema())                # marked as the tool's: only such a sheet is ever removed
+    ent.Set[System.String]("Data", json.dumps({"calc_sheet": cooler_id or NOT_PLACED, "page": page}))
+    sheet.SetEntity(ent)
     doc.Regenerate()
-    Viewport.Create(doc, sheet.Id, view.Id, _centre(doc, sheet))
     note = u"" if tb is not None else u" The project has no title block: the sheet has none."
-    return sheet, True, u"Numbered {0} ({1}).{2}".format(number, how, note)
+    return sheet, u"{0} ({1}).{2}".format(number, how, note)
+
+
+def _put(doc, sheet, view):
+    """The view on the sheet, its top-left corner at the drawing area's (inside the caller's transaction)."""
+    left, top, _w, _h = _sheet_box(doc, sheet)
+    vp = Viewport.Create(doc, sheet.Id, view.Id, XYZ(left, top, 0.0))
+    doc.Regenerate()
+    o = vp.GetBoxOutline()
+    vp.SetBoxCenter(vp.GetBoxCenter() + XYZ(left - o.MinimumPoint.X, top - o.MaximumPoint.Y, 0.0))
+    return vp
+
+
+def _drop_page(doc, view, cooler_id):
+    """A calculation page no longer needed: the view, and its sheet when the tool made that sheet for this cooler's
+    calculation and nothing else is on it. A sheet the user made stays, even empty."""
+    sheet = sheet_of(doc, view)
+    doc.Delete(view.Id)
+    if sheet is not None and sheet.IsValidObject and not list(sheet.GetAllViewports()) and \
+            _stored(sheet).get("calc_sheet") == cooler_id:
+        doc.Delete(sheet.Id)
 
 
 def draw(doc, cooler_id, label, tabs, head):
-    """(view, True when an existing view was redrawn, (sheet, made, note)). Opens its own transaction."""
+    """The calculation in drafting views, one per page, each on a sheet: the tables flow down columns that fit the
+    sheet's drawing area at the same text size, onto as many pages as they need. A page already on a sheet stays
+    there; a new page goes on a new sheet with the project's title block. Opens its own transaction.
+    (first view, True when it was drawn before, [(sheet, made, note)] per page)."""
     cooler_id = cooler_id or NOT_PLACED
-    texts, lines, _h = CS.layout(tabs, head)
-    view, old = find_view(doc, cooler_id)
-    redrawn = view is not None
+    name = label if cooler_id != NOT_PLACED else label + u", not placed"
+    old = find_views(doc, cooler_id)
+    redrawn = 1 in old
+    placed = []
     with Transaction(doc, "Walk-In Cooler: calculation view") as t:
         t.Start()
-        if redrawn:
-            for e in old:
+        first = old[1][0] if redrawn else None
+        sheet1 = sheet_of(doc, first) if first is not None else None
+        made1, note1 = False, u""
+        if sheet1 is None:
+            try:
+                sheet1, note1 = _new_sheet(doc, name, 1, cooler_id)
+                made1 = True
+            except Exception as ex:
+                note1 = u"Not put on a sheet: {0}.".format(ex)
+        _l, _t, w, h = _sheet_box(doc, sheet1)
+        pages = CS.pages(tabs, head, w / IN, h / IN)
+        views = []
+        for n, (texts, lines, _h) in enumerate(pages, 1):
+            view, els = old.get(n, (None, []))
+            if view is None:
+                view = _new_view(doc, name, n)
+            for e in els:
                 if e.IsValidObject:
                     doc.Delete(e.Id)
-        else:
-            view = _new_view(doc, label if cooler_id != NOT_PLACED else label + u", not placed")
-        k = IN * view.Scale                 # paper inches to view feet, also when the user changed the scale
-        ids = []
-        for x0, y0, x1, y1 in lines:
-            ids.append(doc.Create.NewDetailCurve(view, Line.CreateBound(XYZ(x0 * k, -y0 * k, 0.0),
-                                                                       XYZ(x1 * k, -y1 * k, 0.0))))
-        types = {}
-        for s in texts:
-            key = (s.size, s.bold)
-            if key not in types:
-                types[key] = _text_type(doc, *key)
-            opts = TextNoteOptions(types[key])
-            opts.HorizontalAlignment = HorizontalTextAlignment.Right if s.right else HorizontalTextAlignment.Left
-            ids.append(TextNote.Create(doc, view.Id, XYZ(s.x * k, -s.y * k, 0.0), s.text, opts))
-        ent = Entity(B._design_schema())
-        ent.Set[System.String]("Data", json.dumps({"calc": cooler_id, "drawn": [e.UniqueId for e in ids]}))
-        view.SetEntity(ent)
-        try:
-            placed = place_on_sheet(doc, view, label)
-        except Exception as ex:
-            placed = (None, False, u"Not put on a sheet: {0}.".format(ex))
+            _fill(doc, view, texts, lines, cooler_id, n)
+            sheet, made, note = sheet_of(doc, view), False, u""
+            if sheet is None:
+                try:
+                    if n == 1:
+                        sheet, made, note = sheet1, made1, note1
+                    else:
+                        sheet, note = _new_sheet(doc, name, n, cooler_id)
+                        made = True
+                except Exception as ex:
+                    sheet, note = None, u"Not put on a sheet: {0}.".format(ex)
+                if sheet is not None:
+                    _put(doc, sheet, view)
+            elif n == 1:
+                note = note1
+            placed.append((sheet, made, note))
+            views.append(view)
+        for n in sorted(old):
+            if n > len(pages) and old[n][0].IsValidObject:
+                _drop_page(doc, old[n][0], cooler_id)
         t.Commit()
-    return view, redrawn, placed
+    return views[0], redrawn, placed
+
+
+def _fill(doc, view, texts, lines, cooler_id, page):
+    """Draw one page in its view and remember what was drawn (inside the caller's transaction)."""
+    k = IN * view.Scale                 # paper inches to view feet, also when the user changed the scale
+    ids = []
+    for x0, y0, x1, y1 in lines:
+        ids.append(doc.Create.NewDetailCurve(view, Line.CreateBound(XYZ(x0 * k, -y0 * k, 0.0),
+                                                                   XYZ(x1 * k, -y1 * k, 0.0))))
+    types = {}
+    for s in texts:
+        key = (s.size, s.bold)
+        if key not in types:
+            types[key] = _text_type(doc, *key)
+        opts = TextNoteOptions(types[key])
+        opts.HorizontalAlignment = HorizontalTextAlignment.Right if s.right else HorizontalTextAlignment.Left
+        ids.append(TextNote.Create(doc, view.Id, XYZ(s.x * k, -s.y * k, 0.0), s.text, opts))
+    ent = Entity(B._design_schema())
+    ent.Set[System.String]("Data", json.dumps({"calc": cooler_id, "page": page,
+                                               "drawn": [e.UniqueId for e in ids]}))
+    view.SetEntity(ent)

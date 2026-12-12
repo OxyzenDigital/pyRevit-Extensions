@@ -273,3 +273,113 @@ def layout(tabs, head):
             texts.append(Text(0.0, y, s, TEXT_IN))
             y += pitch
     return texts, lines, y
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Pages: the tables flowed in columns over sheets of a given drawing area, at the same text size
+
+COL_MIN_W = 6.5               # the narrowest column; a table's own columns scale to the column width
+SHEET_11X17 = (14.0, 9.4)     # drawing area of an 11 x 17 sheet inside its border and title strip, inches
+
+
+def _blocks(t, col_w):
+    """The table as (title, header row, body rows) blocks of (texts, lines, height), drawn at x = y = 0."""
+    k = col_w / sum(c.width_in for c in t.cols)
+    cols = [Col(c.head, c.width_in * k, c.dec) for c in t.cols]
+    pitch = TEXT_IN * LINE_H
+
+    def row(cells_row, bold):
+        cells = [wrap(cell_text(v, c.dec), c.width_in - 2 * PAD) for v, c in zip(cells_row, cols)]
+        texts, x = [], 0.0
+        for c, ls in zip(cols, cells):
+            for i, s_ in enumerate(ls):
+                if s_:
+                    texts.append(Text(x + c.width_in - PAD if c.right else x + PAD, PAD + i * pitch, s_, TEXT_IN, bold,
+                                      c.right))
+            x += c.width_in
+        return texts, max(len(ls) for ls in cells) * pitch + 2 * PAD
+    head = row([c.head for c in cols], True)
+    body = [row(r, k_ in t.bold) for k_, r in enumerate(t.rows)]
+    return cols, head, body
+
+
+class _Flow(object):
+    """Places blocks down columns of a page, and on to the next column and page."""
+
+    def __init__(self, page_w, page_h, top):
+        n = max(1, int((page_w + GAP) / (COL_MIN_W + GAP)))
+        self.col_w = min(HALF_W, (page_w - (n - 1) * GAP) / n)
+        self.n, self.page_h, self.top = n, page_h, top
+        self.pages = [([], [], 0.0)]
+        self.col, self.y = 0, top
+
+    def x0(self):
+        return self.col * (self.col_w + GAP)
+
+    def room(self):
+        return self.page_h - self.y
+
+    def next(self):
+        self.col += 1
+        if self.col >= self.n:
+            self.pages.append(([], [], 0.0))
+            self.col = 0
+        self.y = 0.0 if len(self.pages) > 1 else self.top
+
+    def put(self, texts, lines, h, after=0.0):
+        x0, y0 = self.x0(), self.y
+        tx, ln, hh = self.pages[-1]
+        tx += [Text(t.x + x0, t.y + y0, t.text, t.size, t.bold, t.right) for t in texts]
+        ln += [(a + x0, b + y0, c + x0, d + y0) for a, b, c, d in lines]
+        self.y += h + after
+        self.pages[-1] = (tx, ln, max(hh, self.y - after))
+
+
+def pages(tabs, head, page_w=SHEET_11X17[0], page_h=SHEET_11X17[1]):
+    """[(texts, lines, height)]: the calculation flowed down columns as wide as the page allows (each at least
+    COL_MIN_W), on as many pages as it needs. A table too long for the room left goes on in the next column under
+    its title with "(continued)" and its header row again."""
+    pitch = TEXT_IN * LINE_H
+    top = [Text(0.0, 0.0, TITLE, TITLE_IN, True)]
+    y0 = TITLE_IN * LINE_H
+    for h in head:
+        top.append(Text(0.0, y0, h, TEXT_IN))
+        y0 += pitch
+    f = _Flow(page_w, page_h, y0 + 0.15)
+    f.put(top, [], 0.0)
+    title_h = HEAD_IN * LINE_H
+    for t in tabs:
+        cols, hrow, body = _blocks(t, f.col_w)
+        first = True
+        i = 0
+        while i < len(body) or first:
+            need = title_h + hrow[1] + (body[i][1] if i < len(body) else 0.0)
+            if f.room() < need and f.y > 0.2:
+                f.next()
+            texts = [Text(0.0, 0.0, t.title + (u"" if first else u" (continued)"), HEAD_IN, True)]
+            lines = [(0.0, title_h, f.col_w, title_h)]
+            y = title_h
+            rows = [hrow]
+            while i < len(body) and (y + hrow[1] + sum(r[1] for r in rows[1:]) + body[i][1] <= f.room() or len(rows) == 1):
+                rows.append(body[i])
+                i += 1
+            for tx, h in rows:
+                texts += [Text(a.x, a.y + y, a.text, a.size, a.bold, a.right) for a in tx]
+                y += h
+                lines.append((0.0, y, f.col_w, y))
+            x = 0.0
+            for w in [0.0] + [c.width_in for c in cols]:
+                x += w
+                lines.append((x, title_h, x, y))
+            f.put(texts, lines, y, 0.2)
+            first = False
+    for n in NOTES:
+        for s_ in wrap(n, f.col_w):
+            if f.room() < pitch:
+                f.next()
+            f.put([Text(0.0, 0.0, s_, TEXT_IN)], [], pitch)
+    out = []
+    for texts, lines, h in f.pages:
+        if texts:
+            out.append((texts, lines, h))
+    return out

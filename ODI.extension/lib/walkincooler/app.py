@@ -1492,13 +1492,20 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         self._say(u"Calculations saved: {0}".format(path))
 
     def _draw_calc(self, doc, cooler_id, label, tabs, head):
-        view, redrawn, (sheet, made, note) = CV.draw(doc, cooler_id, label, tabs, head)
+        view, redrawn, placed = CV.draw(doc, cooler_id, label, tabs, head)
+        sheets = [p[0] for p in placed if p[0] is not None]
+        notes = u" ".join(p[2] for p in placed if p[0] is None and p[2])
+        new = sum(1 for p in placed if p[1])
         where = u""
-        if sheet is not None:
-            where = u", {0} sheet {1} - {2}. {3}".format(u"on a new" if made else u"on", sheet.SheetNumber, sheet.Name,
-                                                       note).rstrip()
-        elif note:
-            where = u". " + note
+        if sheets:
+            where = u", {0} page{1} on sheet{1} {2}{3}.".format(len(placed), u"s" if len(placed) > 1 else u"",
+                                                             u", ".join(s.SheetNumber for s in sheets),
+                                                             u" ({0} new)".format(new) if new else u"")
+        if any(u"no title block" in p[2] for p in placed):
+            notes = (notes + u" The project has no title block: the sheets have none.").strip()
+        if notes:
+            where += u" " + notes
+        sheet = sheets[0] if sheets else None
         self._say(u"{0}: {1}{2}".format(u"Calculation view updated" if redrawn else u"Calculation view made",
                                         B.get_element_name(view), where))
         HOST_APP.uidoc.RequestViewChange(sheet if sheet is not None else view)

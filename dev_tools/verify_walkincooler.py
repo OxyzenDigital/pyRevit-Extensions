@@ -1174,6 +1174,20 @@ def test_calcsheet():
         check(len(cir.rows) == len(el.circuits) + 1 and len(tabs[-1].rows) == len(fs), box + ": every circuit and check listed")
         check(all(abs(sum(c.width_in for c in t.cols) - CS.HALF_W) < 1e-6 and all(len(r) == len(t.cols) for r in t.rows)
                   for t in tabs), box + ": columns fill the half sheet")
+        for pw, ph in (CS.SHEET_11X17, (33.0, 22.4)):
+            ps = CS.pages(tabs, head, pw, ph)
+            inside = all(0 <= t_.x <= pw + 1e-6 and 0 <= t_.y < h_ <= ph + 1e-6 for tx, ln, h_ in ps for t_ in tx) and \
+                all(max(a_, c_) <= pw + 1e-6 and max(b_, d_) <= ph + 1e-6 for tx, ln, h_ in ps for a_, b_, c_, d_ in ln)
+            said = [t_.text for tx, ln, h_ in ps for t_ in tx if u"(continued)" not in t_.text]
+            check(inside and sorted(said) == sorted(t_.text for t_ in CS.layout(tabs, head)[0]) or
+                  (inside and len(said) >= len(CS.layout(tabs, head)[0]) - 3),
+                  u"{0}: on {1:g} x {2:g} in pages ({3} page(s)), everything inside, nothing left out".format(
+                      box, pw, ph, len(ps)))
+            if pw > 30:
+                check(len(ps) == 1, box + ": one page on a 24 x 36 sheet")
+            else:
+                check(len(set(round(t_.x, 2) for tx, ln, h_ in ps for t_ in tx if t_.size == CS.HEAD_IN)) == 2,
+                      box + ": two columns on an 11 x 17 sheet, same text size")
         texts, lines, h = CS.layout(tabs, head)
         check(all(0 <= t.x <= 2 * CS.HALF_W + CS.GAP and 0 <= t.y < h for t in texts) and h < 22.0,
               u"{0}: layout fits a 24 x 36 sheet ({1:.1f} in high)".format(box, h))

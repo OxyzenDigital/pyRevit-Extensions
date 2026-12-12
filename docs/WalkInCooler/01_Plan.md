@@ -13,7 +13,9 @@ Phase 4 as built:
 Phase 5 as built:
 - **Export CSV** and **Calculation view** in the window header write what the window shows: the design settings, or in
   Check the cooler as it stands. Both come from the same tables (`calcsheet.py`).
-- The view (`calcview.py`) is a full-size drafting view, about 21.5" wide. One per cooler; drawing it again replaces
+- The views (`calcview.py`) are full-size drafting views, one per page: the tables flow down columns at least 6.5" wide
+  that fit the sheet's drawing area (two on an 11 x 17, about 9.4" high), at the same text size; a table that runs out
+  of room goes on in the next column "(continued)", and the next page goes on the next sheet. One set per cooler; drawing it again replaces
   only what the tool drew, so its sheet, its name and added notes stay.
 - *Decided: placed on a sheet.* The first time, the view goes on a new sheet with the title block most used on the
   project's sheets, numbered after the highest M sheet (M-102 -> M-103), else as an M sheet shaped like the others
