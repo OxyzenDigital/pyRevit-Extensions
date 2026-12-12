@@ -822,26 +822,44 @@ def build_circuits(doc, st, by_item, panel_id, notes):
     from commkitchen import elecbuild as EB
     cs = R.circuits(st)
     panel = doc.GetElement(eid(panel_id)) if panel_id else None
-    stats = {"made": 0, "on_panel": 0, "failed": 0}
+    stats = {"made": 0, "on_panel": 0, "failed": 0, "own": 0}
     todo = []
     for c in cs:
         els = [by_item.get(id(m)) for m in c.members]
         els = [e for e in els if e is not None and EB.has_power(e)]
+        item = getattr(c, "item", None)
+        mine = by_item.get(id(item)) if item is not None and OWN.of(st.cfg, item.key) else None
+        if mine is not None and not EB.has_power(mine):
+            mine = None
+        says = mine is not None and "kw" in OWN.util(OWN.of(st.cfg, item.key))
         for e in els:
             _set(e, KFS.P_POLES, int(c.poles))
             _set(e, KFS.P_VOLT, c.volts, UnitTypeId.Volts)
-            _set(e, KFS.P_VA, c.va / len(els), UnitTypeId.VoltAmperes)
+            _set(e, KFS.P_VA, 0.0 if says else c.va / len(els), UnitTypeId.VoltAmperes)   # the family carries its own
             _set(e, KFS.P_BREAKER, u"{0} A {1}P".format(c.breaker, c.poles))
-        if els:
-            todo.append((c, els))
+        if els or mine is not None:
+            todo.append((c, els, mine, says))
     doc.Regenerate()
     refused = {}
-    for c, els in todo:
-        try:
-            s = ElectricalSystem.Create(doc, List[ElementId]([e.Id for e in els]), ElectricalSystemType.PowerCircuit)
-        except Exception as ex:
-            s = None
-            notes.append(u"{0}: circuit not made ({1})".format(c.label, str(ex).split(u"\n")[0][:90]))
+    for c, els, mine, says in todo:
+        s = None
+        if mine is not None:                   # your own family's power connector, on its machine's circuit
+            try:
+                s = ElectricalSystem.Create(doc, List[ElementId]([e.Id for e in els + [mine]]),
+                                            ElectricalSystemType.PowerCircuit)
+                stats["own"] += 1
+            except Exception as ex:
+                notes.append(u"{0}: {1}'s power connector is not on the circuit ({2}); the receptacle is".format(
+                    c.label, MK.name_of(mine), str(ex).split(u"\n")[0][:90]))
+                if says:                       # the receptacle carries the load after all
+                    for e in els:
+                        _set(e, KFS.P_VA, c.va / len(els), UnitTypeId.VoltAmperes)
+                    doc.Regenerate()
+        if s is None and els:
+            try:
+                s = ElectricalSystem.Create(doc, List[ElementId]([e.Id for e in els]), ElectricalSystemType.PowerCircuit)
+            except Exception as ex:
+                notes.append(u"{0}: circuit not made ({1})".format(c.label, str(ex).split(u"\n")[0][:90]))
         if s is None:
             stats["failed"] += 1
             continue
@@ -867,7 +885,7 @@ def build_circuits(doc, st, by_item, panel_id, notes):
                 num = u"{0}-{1}".format(s.PanelName, s.CircuitNumber)
         except Exception:
             pass
-        for e in els:
+        for e in els + ([mine] if mine is not None else []):
             _set(e, KFS.P_CIRCUIT, num or u"(no panel)")
     for why, vs in refused.items():
         notes.append(u"{0} circuit(s) not taken by the panel ({1}): {2}".format(len(vs), u", ".join(sorted(set(vs))), why))

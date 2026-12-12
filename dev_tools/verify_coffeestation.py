@@ -638,6 +638,11 @@ check("util" not in quiet and L.plan(L.Config(own={"capp": quiet})).of("capp")[0
 pe = L.plan(L.Config(own={"capp": part})).of("capp")[0].eq
 check((pe.kw, pe.volts, pe.cw, pe.drain) == (cat.kw, cat.volts, 0.5, cat.drain) and pe.from_family == ["cw"] and
       OWN.util_text(part, C.fmt_pipe) == u"water 1/2\"", "one that says only its water size changes only that")
+volt = OWN.entry("C:/x/Volt.rfa", box, 1, util={"kw": 0.0, "volts": 208.0})
+ve = L.plan(L.Config(own={"capp": volt})).of("capp")[0].eq
+check((ve.kw, ve.volts) == (cat.kw, 208) and OWN.util_text(volt, C.fmt_pipe) == u"208 V" and
+      [c for c in R.circuits(L.plan(L.Config(own={"capp": volt}))) if "Cappuccino" in c.label][0].volts == 208,
+      "a family that gives its voltage but no load: its voltage, the catalog's load, and its circuit at that voltage")
 check(OWN.util({"util": {"kw": "x"}}) == {} and OWN.util({"util": {"cw": 40.0, "kw": -1}}) == {} and
       OWN.util(None) == {}, "values that make no sense are not taken")
 

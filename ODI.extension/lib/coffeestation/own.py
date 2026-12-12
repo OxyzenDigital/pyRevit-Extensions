@@ -32,8 +32,8 @@ def util(o):
     try:
         if u.get("kw") and float(u["kw"]) > 0.0:
             out["kw"] = round(float(u["kw"]), 3)
-            if u.get("volts") and float(u["volts"]) >= 100.0:
-                out["volts"] = int(round(float(u["volts"])))
+        if u.get("volts") and 100.0 <= float(u["volts"]) <= 600.0:     # its voltage stands even with no load given
+            out["volts"] = int(round(float(u["volts"])))
         for k in ("cw", "drain"):
             if u.get(k) and 0.1 <= float(u[k]) <= 4.0:
                 out[k] = round(float(u[k]), 4)
@@ -58,8 +58,9 @@ def util_text(o, fmt_pipe):
     """"3.2 kW 208 V, water 3/8", drain 3/4"" of what the family says, or u""."""
     u = util(o)
     t = []
-    if "kw" in u:
-        t.append(u"{0:g} kW".format(u["kw"]) + (u" {0} V".format(u["volts"]) if "volts" in u else u""))
+    if "kw" in u or "volts" in u:
+        t.append(u" ".join(([u"{0:g} kW".format(u["kw"])] if "kw" in u else []) +
+                           ([u"{0} V".format(u["volts"])] if "volts" in u else [])))
     if "cw" in u:
         t.append(u"water " + fmt_pipe(u["cw"]))
     if "drain" in u:

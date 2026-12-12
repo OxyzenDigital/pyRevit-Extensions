@@ -1007,8 +1007,9 @@ def summary(st, res, failed, done=u"placed"):
         msg.append(u"{0} of your own families placed, with the ODI parameters added.".format(res["own"]))
     c = res.get("circuits")
     if c:
-        msg.append(u"Circuits: {0} made, {1} on a panel{2}.".format(
-            c["made"], c["on_panel"], u"" if c["on_panel"] else u" (pick a panel, or assign them in Revit)"))
+        msg.append(u"Circuits: {0} made, {1} on a panel{2}{3}.".format(
+            c["made"], c["on_panel"], u"" if c["on_panel"] else u" (pick a panel, or assign them in Revit)",
+            u"; {0} with your own family's power connector on it".format(c["own"]) if c.get("own") else u""))
     if res.get("zones"):
         msg.append(u"{0} clearance zones (in the 'ODI Clearances' schedule).".format(res["zones"]))
     if failed:

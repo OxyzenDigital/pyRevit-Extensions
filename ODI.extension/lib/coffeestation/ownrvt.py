@@ -90,7 +90,7 @@ def utilities(fd):
                 cw = max(cw, dia)
             elif kind == MEPSystemClassification.Sanitary:
                 drain = max(drain, dia)
-    return {"kw": va / 1000.0, "volts": volts if va > 0.0 else 0.0, "cw": cw, "drain": drain}
+    return {"kw": va / 1000.0, "volts": volts, "cw": cw, "drain": drain}
 
 
 def find(doc, name):
@@ -144,7 +144,8 @@ def load(doc, o, eq=None, notes=None):
     fam = _load(doc, o)
     if eq is not None:
         try:
-            prepare(doc, fam, eq)
+            if prepare(doc, fam, eq):          # loaded again over itself: the Family object it was is gone
+                fam = find(doc, o["name"]) or fam
         except Exception as ex:
             if notes is not None:
                 notes.append(u"{0}: ODI parameters not added ({1})".format(o["name"], ex))

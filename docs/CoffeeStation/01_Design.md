@@ -138,11 +138,16 @@ The generated families are the default. Any machine on the counter can be replac
    one would. "Use the generated one" goes back.
 
 **Its own power, water and drain.** When the family is measured its connectors are read too (`ownrvt.utilities`):
-the load and voltage of its electrical connectors, and the diameter of its domestic cold water and sanitary
+the load and voltage of its electrical connectors (its voltage stands even when it gives no load), and the diameter of its domestic cold water and sanitary
 connectors. What the family says replaces the catalog's value for that kind (`own.equip`): the circuit, the water
 riser, the drain line and its checks, the schedule and the ODI parameters follow. What it does not say (a connector
 with no load set, no drain connector) stays the catalog's, and the status bar and the Numbers tab say which values
 came from the family. A family mapped before this was added is read when it is picked again.
+
+**Its power connector on the circuit.** A downloaded family with an electrical connector goes on its machine's
+circuit with the receptacle (`builder.build_circuits`). When the family states its own load, the receptacle carries
+none, so the load is counted once; when it does not, the receptacle carries the catalog's. If Revit refuses the two
+on one circuit (the family's voltage or poles do not match), the receptacle is circuited alone and a note says why.
 
 **Pipes joined to its connectors.** The planned pipes end where a generated family has its connections. Behind a
 downloaded family each open end is joined to the family's own connector by a flexible pipe, as a machine is hooked
@@ -152,8 +157,7 @@ hoses. A pipe stays loose, and is counted, when the family has no free connector
 project has no flexible pipe type to draw hoses with.
 
 Limits: only free-standing families placed on a level (not wall- or face-hosted). Families prepared with Prepare
-Family (section 10) are not read for their utilities: the catalog's stand. The electrical connector of a
-downloaded family is not put on a circuit by the tool. Coverage on KCL (December 2026): BUNN, Franke, Taylor,
+Family (section 10) are not read for their utilities: the catalog's stand. Coverage on KCL (December 2026): BUNN, Franke, Taylor,
 Merrychef and Nemco are indicated; Cornelius, Lancer and FBD could not be confirmed, nor Revit 2027 support of the
 KCL plugin. A family saved in an older Revit upgrades when loaded.
 
