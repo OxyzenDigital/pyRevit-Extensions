@@ -286,6 +286,12 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - **Fixture data:** lumens, length and watts come from the chosen lighting family type (its parameters, or the type
   catalog in `_Resources` before it is loaded); 4,000 lm and 4 ft when it gives none. The count, the row length and
   the footcandles on Check use them.
+- **An L arranged by hand (Box):** Wing 1 length and Wing 2 length (outside, along the doors; blank: as the doors
+  need) make a wing longer with solid panel at its free end; Doors shift and Wing 2 doors shift move a bank along its
+  wing (right as you face it). "Hold the floor area" keeps the clear area it has when ticked: wing 2's length then
+  follows wing 1's, and the Area row shows the area and whether it is held (wing 2 can't be shorter than its doors
+  need). All are stored with the unit; doors moved in the model are measured from this design, so a longer wing or a
+  typed shift is not read as a move.
 - **Changed by hand (Check):** ceiling lights lying across the aisle ("Turn along the aisle" / "Leave them") and parts
   moved from their place ("Put back as designed" / "Leave them"), each with a recommendation. What the user leaves
   is stored with the unit (`Accepted`) and shows as a note afterwards.

@@ -232,9 +232,70 @@ def wings(s, n=None, d=None, n2=None, d2=None):
     d2 = d2 if d2 is not None else (s.get_parsed_clear_depth_2_ft() or d)
     if not n2 or not d2:
         return []
+    lens = [_typed(s, "Wing1LengthFt"), _typed(s, "Wing2LengthFt")]
+    held = held_area(s)
+    if held:
+        lens[1] = _length_for_area(s, n, d, n2, d2, lens[0], held)
+    return _l_wings(s, n, d, n2, d2, lens)
+
+
+def _typed(s, name):
+    """A length the user typed (ft), or None when blank or not a number."""
+    try:
+        x = float((getattr(s, name, "") or "").strip())
+    except (TypeError, ValueError):
+        return None
+    return x
+
+
+def held_area(s):
+    """The clear floor area (sq ft) an L holds while the user changes wing 1, or None."""
+    return getattr(s, "HeldAreaSqFt", None) if getattr(s, "HoldArea", False) else None
+
+
+def clear_area(ws):
+    """Clear floor area (sq ft) inside the panels."""
+    return area(outline(ws, ws[0].t))
+
+
+def _length_for_area(s, n, d, n2, d2, l1, held):
+    """Wing 2's exterior length that gives the held clear area with wing 1 at l1 (the area is straight-line in it);
+    never shorter than its doors need (the area then comes out larger, and area_note says so)."""
+    least = _l_wings(s, n, d, n2, d2, [l1, None])
+    a0 = clear_area(least)
+    a1 = clear_area(_l_wings(s, n, d, n2, d2, [l1, least[1].length + 1.0]))
+    per_ft = a1 - a0
+    if per_ft <= 1e-9:
+        return None
+    return max(least[1].length, least[1].length + (held - a0) / per_ft)
+
+
+def area_note(s, ws, fmt):
+    """The Area row: the clear floor area, and whether the held one is kept."""
+    if not ws:
+        return u"\u2014"
+    a = clear_area(ws)
+    held = held_area(s) if len(ws) == 2 else None
+    if not held:
+        return u"{0:.0f} sq ft clear".format(a)
+    if abs(a - held) < 0.5:
+        return u"{0:.0f} sq ft clear, held (wing 2 is {1})".format(a, fmt(ws[1].length))
+    return u"{0:.0f} sq ft clear: {1:.0f} held, but wing 2 can't be shorter than its doors need ({2})".format(
+        a, held, fmt(ws[1].length))
+
+
+def _l_wings(s, n, d, n2, d2, lens):
+    """The two wings of an L; lens: exterior length of each wing along its door wall, None for what its doors need.
+    A longer wing gets the extra as solid panel at its free end; the door shifts move the doors along it."""
+    t, dw, fe = s.SelectedPanelThickness.thickness_ft, s.SelectedDoorSize.width_ft, s.FrameExtraFt
+    keep = getattr(s, "keep_door_layout", None) or {}
     turn, inside = s.SelectedTurn.key.capitalize(), s.SelectedDoorsFace.key == "inside"
     hinge, out = s.SelectedHingeSide, []
-    shifts, entry_bs = keep.get("shifts") or (0.0, 0.0), keep.get("entry_b")
+    shifts, entry_bs = list(keep.get("shifts") or (0.0, 0.0)), keep.get("entry_b")
+    for i, name in enumerate(("DoorShiftFt", "DoorShift2Ft")):
+        typed = _typed(s, name)           # a typed shift, plus a move by hand measured from it
+        if typed is not None:
+            shifts[i] = typed + (shifts[i] or 0.0)
     for i, (k, dep, other) in enumerate(((n, d, d2), (n2, d2, d))):
         corner = turn if i == 0 else ("Left" if turn == "Right" else "Right")
         acc = access(s, "Left" if corner == "Right" else "Right") if i == 0 else (None, 0.0)
@@ -250,6 +311,11 @@ def wings(s, n=None, d=None, n2=None, d2=None):
             while need * dw + fe + jc + je + (t if inside else 2 * t) + (do if inside else 0.0) - do < MIN_REACH_FT + t:
                 need += 1
             raise ShapeError(u"Wing {0} needs at least {1} doors to reach past the corner.".format(i + 1, need))
+        if lens[i] is not None:
+            if lens[i] < length - 0.01:
+                raise ShapeError(u"Wing {0} must be at least {1:.2f} ft long for its doors.".format(i + 1, length))
+            je += lens[i] - length
+            length = lens[i]
         sh = min(max(shifts[i] or 0.0, MIN_JAMB_FT - (jc if corner == "Left" else je)),
                  (je if corner == "Left" else jc) - MIN_JAMB_FT)
         jl, jr = (jc + sh, je - sh) if corner == "Left" else (je + sh, jc - sh)

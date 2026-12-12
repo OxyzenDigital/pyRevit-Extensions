@@ -401,6 +401,38 @@ def test_sources():
     picked = [w for w in wl if AB0._with_anchor(vl, w, RF.Drop("Right", False)).at is not None]
     check(len(wl) == 2 and len(picked) == 1 and picked[0].far == "Left",
           "anchor: on an L the drain anchor goes on the wing at that end of the box")
+    # arranging an L by hand: wing lengths, door shifts, a held floor area
+    va2 = VM.CoolerAppViewModel()
+    va2.select_key("Shape", "L")
+    w0 = SH0.wings(va2)
+    a0 = SH0.clear_area(w0)
+    va2.Wing1LengthFt = "{0:.3f}".format(w0[0].length + 4.0)
+    w1_ = SH0.wings(va2)
+    check(abs(w1_[0].length - w0[0].length - 4.0) < 0.01 and abs(w1_[0].bank0 - w0[0].bank0) < 1e-6
+          and SH0.clear_area(w1_) > a0 + 10.0,
+          "L by hand: a longer wing 1 gets solid panel at its free end; the doors stay where they were")
+    va2.Wing1LengthFt = ""
+    va2.Wing2LengthFt = "{0:.3f}".format(w0[1].length + 6.0)
+    a0 = SH0.clear_area(SH0.wings(va2))
+    va2.HoldArea = True
+    check(va2.HoldArea and abs(va2.HeldAreaSqFt - a0) < 1e-6, "L by hand: the area held is the one it has now")
+    va2.Wing1LengthFt = "{0:.3f}".format(w0[0].length + 3.0)
+    w2_ = SH0.wings(va2)
+    check(abs(SH0.clear_area(w2_) - a0) < 0.01 and abs(w2_[0].length - w0[0].length - 3.0) < 0.01
+          and w2_[1].length < w0[1].length + 6.0 and "held" in va2.AreaText,
+          "L by hand: wing 1 longer, wing 2 shorter, the clear area held")
+    va2.DoorShiftFt = "1.5"
+    w3_ = SH0.wings(va2)
+    check(abs(SH0.clear_area(w3_) - a0) < 0.01 and abs(w3_[0].bank0 - w2_[0].bank0 - 1.5) < 1e-6,
+          "L by hand: doors shifted 1.5 ft right, the area unchanged")
+    va2.Wing1LengthFt = "{0:.3f}".format(w0[0].length + 60.0)
+    check("can't be shorter" in va2.AreaText, "L by hand: an area wing 2 can't give back says so")
+    va2.Wing1LengthFt = "{0:.3f}".format(w0[0].length - 3.0)
+    check(u"at least" in (va2.ValidationMessage or u""), "L by hand: a wing shorter than its doors need is refused")
+    vb2 = VM.CoolerAppViewModel()
+    vb2.apply_settings(va2.settings())
+    check(vb2.HoldArea and abs(vb2.HeldAreaSqFt - a0) < 1e-6 and vb2.DoorShiftFt == "1.5",
+          "L by hand: lengths, shifts and the held area are stored with the cooler")
     # design ambient from the project's site: the nearest city in climate.json
     from walkincooler import climate as CLM
     cl = CLM.load()

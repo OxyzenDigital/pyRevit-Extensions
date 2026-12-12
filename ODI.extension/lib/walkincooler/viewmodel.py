@@ -972,13 +972,15 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
     _CHOICES = ("BoxType", "Product", "Usage", "Refrigerant", "Voltage", "FrontExposure", "BackExposure",
                 "SideExposure", "CeilingExposure", "FloorExposure", "DrainDrop", "FrontMode", "KeepTo",
                 "Shape", "Turn", "DoorsFace", "EntryEnd", "PanelFinish", "AccessDoor")
-    _SHAPE = ("Shape", "Turn", "DoorsFace", "EntryEnd", "DoorCount2", "ClearDepth2Ft")
+    _SHAPE = ("Shape", "Turn", "DoorsFace", "EntryEnd", "DoorCount2", "ClearDepth2Ft", "Wing1LengthFt", "Wing2LengthFt",
+              "DoorShiftFt", "DoorShift2Ft")
     _SWITCHES = ("AddBackShelving", "AddDoorShelving", "AddLights", "AddDoorLights", "AddDoorOutlets", "CreateCircuit",
                  "CreateDoorLightCircuit")
     _FLAGS = ("AddEquipment", "AddLines", "AddClearances", "FitRoom", "MoveWalls", "UseMinimums", "BeerCave")
     _ANCHORS = ("EntryAt", "DrainAt")    # {"from": "auto" | an end, "along": in, "back": in} (odishared.ui.form.anchor)
     _TEXTS = ("ExteriorDesignF", "RoofAmbientF", "LightHours", "SafetyPct", "MaxEvaporators", "RoofElevationFt",
-              "WallGapIn", "FrontClearIn", "EntryClearIn", "DoorCount2", "ClearDepth2Ft")
+              "WallGapIn", "FrontClearIn", "EntryClearIn", "DoorCount2", "ClearDepth2Ft", "Wing1LengthFt",
+              "Wing2LengthFt", "DoorShiftFt", "DoorShift2Ft")
 
     def __init__(self, *args, **kw):
         super(CoolerAppViewModel, self).__init__(*args, **kw)
@@ -998,7 +1000,10 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
                      "PanelFinish": PANEL_FINISHES[0], "AccessDoor": ACCESS_DOORS[0]}
         self._txt = {"ExteriorDesignF": "95", "RoofAmbientF": "105", "LightHours": "24", "SafetyPct": "10",
                      "MaxEvaporators": "2", "RoofElevationFt": "", "WallGapIn": "0", "FrontClearIn": "",
-                     "EntryClearIn": "", "DoorCount2": "5", "ClearDepth2Ft": ""}
+                     "EntryClearIn": "", "DoorCount2": "5", "ClearDepth2Ft": "", "Wing1LengthFt": "",
+                     "Wing2LengthFt": "", "DoorShiftFt": "", "DoorShift2Ft": ""}
+        self._hold_area = False
+        self.HeldAreaSqFt = None        # clear sq ft an L keeps while wing 1 changes (HoldArea)
         self._floor_insulated = True
         self._add_equipment = self._add_lines = self._add_clearances = True
         self._room_flags = {"FitRoom": True, "MoveWalls": False, "UseMinimums": False, "BeerCave": False}
@@ -1030,7 +1035,41 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
     def _shape_changed(self):
         self.OnPropertyChanged("IsL")
         self.OnPropertyChanged("IsRect")
+        self.OnPropertyChanged("AreaText")
         self._notify_summary_changed()
+
+    @property
+    def HoldArea(self):
+        """An L keeps its clear floor area: wing 2's length follows wing 1's (and the door counts)."""
+        return self._hold_area
+
+    @HoldArea.setter
+    def HoldArea(self, value):
+        value = bool(value)
+        if value == self._hold_area:
+            return
+        held = None
+        if value:
+            from walkincooler import shape as SH
+            try:
+                self._hold_area = False
+                ws = SH.wings(self) if self.IsL else []
+                held = SH.clear_area(ws) if len(ws) == 2 else None
+            except SH.ShapeError:
+                held = None
+        self._hold_area, self.HeldAreaSqFt = value and held is not None, held
+        self.OnPropertyChanged("HoldArea")
+        self._shape_changed()
+
+    @property
+    def AreaText(self):
+        if not self.IsL:
+            return u""
+        from walkincooler import shape as SH
+        try:
+            return SH.area_note(self, SH.wings(self), format_feet_inches)
+        except SH.ShapeError:
+            return u"\u2014"
 
     @property
     def IsL(self):
@@ -1065,6 +1104,14 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         d2 = self.get_parsed_clear_depth_2_ft()
         if txt and (d2 is None or d2 < MIN_CLEAR_DEPTH_FT):
             return "Clear depth of wing 2 must be at least 7.5 ft (7'-6\"), or blank for the depth of wing 1."
+        for name, what in (("Wing1LengthFt", u"Wing 1 length"), ("Wing2LengthFt", u"Wing 2 length"),
+                           ("DoorShiftFt", u"Doors shift"), ("DoorShift2Ft", u"Wing 2 doors shift")):
+            txt_ = self._txt[name].strip()
+            try:
+                if txt_:
+                    float(txt_)
+            except ValueError:
+                return u"{0} must be a number of feet, or blank.".format(what)
         if self.AddDoorShelving and d2 and self.get_door_shelf_spec()[0] / 12.0 + 3.0 > d2:
             return "Wing 2 is too shallow for the shelving plus a 3'-0\" aisle."
         return self._plan().message
@@ -1183,6 +1230,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         d["Accepted"] = list(getattr(self, "accepted", None) or [])     # Check findings the user chose to leave
         for n in self._ANCHORS:
             d[n] = dict(self._anchors[n])
+        d["HoldArea"], d["HeldAreaSqFt"] = self._hold_area, self.HeldAreaSqFt
         return d
 
     def apply_settings(self, d):
@@ -1210,6 +1258,10 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         for n in self._ANCHORS:
             if d.get(n):
                 setattr(self, n, d[n])
+        if d.get("HoldArea") and d.get("HeldAreaSqFt"):
+            self._hold_area, self.HeldAreaSqFt = True, d["HeldAreaSqFt"]
+            self.OnPropertyChanged("HoldArea")
+            self._shape_changed()
         if len(self.shared) > 1 and d.get("Depth"):                     # no side wall left to measure it from
             self.ClearDepthFt = d["Depth"]
 

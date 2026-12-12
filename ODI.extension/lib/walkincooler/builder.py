@@ -1119,7 +1119,7 @@ def build_signatures(vm, frame, level, door_n, dims, mullions, sel=None, eplan=N
         repr(sorted((getattr(vm, "keep_door_layout", None) or {}).items())), evap, cu, roof,
         vm.SelectedPanelFinish.key, vm.SelectedBoxType.key, vm.FloorInsulated, "one front wall",
         *((("in a room",) if getattr(vm, "room_ref", None) else ())
-          + (("L", vm.SelectedEntryEnd.key) if SH.is_l(vm) else ())))
+          + (("L", vm.SelectedEntryEnd.key, _l_lengths(vm)) if SH.is_l(vm) else ())))
     return {"all": everything, "door": door, "ceiling": ceiling, "ceil_lights": ceil_lights, "outlets": outlets,
             "evap": evap, "cu": cu}
 
@@ -2272,6 +2272,7 @@ def _measure_l(ctx, one, two):
            "depths": [x.Location.Curve.Length - t for x in (end1, end2)],
            "hinge": hinge,
            "shifts": [-off[0] if turn == "left" else off[0], off[1] if turn == "left" else -off[1]],
+           "gaps": gaps,
            "entry": None, "entry_b": None, "entry_shift": None}
     for k, x, end in ((0, one, end1), (1, two, end2)):
         pt = _get_element_xy(x["SIDE_DOOR"]) if x.get("SIDE_DOOR") is not None else None
@@ -2306,6 +2307,38 @@ def describe_relocations(ctx):
         notes.append("Side walk-in door is {0} {1} of the wall centre.".format(
             format_feet_inches(abs(s_shift)), "toward the back" if s_shift > 0 else "toward the front"))
     return notes
+
+
+def _l_lengths(vm):
+    """What sets an L's wing lengths and door places: the actual lengths and shifts (so a held area that comes out the
+    same is not a change)."""
+    try:
+        ws = SH.wings(vm)
+    except SH.ShapeError:
+        return None
+    return tuple((round(w.length, 3), round(w.left, 3), round(w.right, 3)) for w in ws)
+
+
+def _shifts_from_design(vm, ell):
+    """An L's measured door shifts, against the design stored with it (its wing lengths and typed shifts) instead of
+    the hinge side's jambs: a longer wing or a typed shift is not a move by hand."""
+    gaps = ell.get("gaps")
+    if not gaps:
+        return
+    keep, vm.keep_door_layout = getattr(vm, "keep_door_layout", None), None
+    try:
+        ws = SH.wings(vm)
+    except SH.ShapeError:
+        ws = []
+    finally:
+        vm.keep_door_layout = keep
+    if len(ws) != 2:
+        return
+    shifts = []
+    for w, g in zip(ws, gaps):
+        far = w.right if w.far == "Right" else w.left           # the jamb at the wing's free end, as designed
+        shifts.append(far - g if w.far == "Right" else g - far)
+    ell["shifts"] = shifts
 
 
 def kept_layout_l(ell):
@@ -4524,6 +4557,8 @@ def new_viewmodel(existing_ctx=None, options=None):
                 vm.apply_settings(json.loads(stored))
             except Exception:
                 pass
+        if stored and existing_ctx.get("l"):
+            _shifts_from_design(vm, existing_ctx["l"])
         notes = describe_relocations(existing_ctx)
         if notes:
             vm.StatusText = "Moved doors detected: {0} You will be asked to keep or restore them.".format(" ".join(notes))
