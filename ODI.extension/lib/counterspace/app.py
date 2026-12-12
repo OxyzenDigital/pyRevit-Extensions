@@ -197,6 +197,17 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
                                                     u"(304.3.1); each 24 in more holds one more in line",
               lo=24.0, hi=192.0)
 
+        f.cat("overhead", u"Overhead and security")
+        f.check(cfg, "ceiling", u"Ceiling", u"Over the counter and the customers' floor, drawn as a Revit ceiling")
+        f.num(cfg, "clg_h", u"Ceiling height (in)", u"7 ft 6 in at least (IBC 1208.2); 9 ft is usual. The lights "
+                                                    u"hang from it, ceiling or not", lo=84.0, hi=180.0)
+        f.combo(cfg, "lighting", u"Lights over the counter", C.LIGHTINGS,
+                u"Pendants hang to 7 ft, about one every 4 ft; flat panels sit in the ceiling. The customers' floor "
+                u"gets a row of flat panels either way. All on one lighting circuit, switched inside the gate")
+        f.check(cfg, "glazing", u"Security glazing", u"Along the front from the top to the ceiling, an opening at "
+                                                     u"each register and the accessible portion (ADA 904.6)")
+        f.check(cfg, "cameras", u"Cameras", u"A dome over each register and one on the back bar and the safe")
+
         f.cat("model", u"In the model")
         f.combo(cfg, "backing", u"Wall behind", C.BACKINGS, u"Picking the line on no wall chooses a new wall")
         f.num(cfg, "ceiling_h", u"New wall height (in)", u"Of the wall drawn behind the back bar when there is none",
@@ -204,7 +215,8 @@ class CounterApp(forms.WPFWindow, UW.Bridge):
         f.check(opt, "clearances", u"Draw the clearance zones", u"As model elements, listed in the 'ODI Clearances' "
                                                                 u"schedule")
         f.check(opt, "circuits", u"Make the circuits", u"One dedicated 120 V 20 A circuit for each register and "
-                                                       u"machine, from its receptacle (NEC 210.23)")
+                                                       u"machine, from its receptacle (NEC 210.23), and one for each "
+                                                       u"group of lights")
         f.combo(opt, "panel", u"Panel", self._panels(), u"The circuits go on this panel. None: they are made and "
                                                         u"left for you to assign")
 

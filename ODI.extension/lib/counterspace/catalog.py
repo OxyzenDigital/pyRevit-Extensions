@@ -51,6 +51,8 @@ REFS = {
     "hot": u"FDA 3-501.16",
     "opening": u"FDA 6-202.15",
     "glazing": u"ADA 904.6",
+    "ceiling": u"IBC 1208.2",
+    "reach": u"ADA 308",
     "circuit": u"NEC 210.19, 210.20, 210.23",
 }
 
@@ -116,6 +118,14 @@ BIN_TIER_D, BIN_TIER_H = 3.5, 5.0
 TOBACCO_W = 48.0             # Mfr: back bar tobacco fixtures come 2, 3 and 4 ft wide, 14" to 18" deep
 PACK_W, SHELF_PITCH = 2.25, 6.0       # a pack facing; shelf to shelf
 SLAT_SHELF_D, SLAT_PITCH = 12.0, 12.0       # Practice: 12 in open shelves on slatwall, a foot apart
+LIGHT_VA = {"pendant": 25.0, "panel": 40.0}  # Mfr: an LED pendant; an LED flat panel 2 x 4 ft
+PENDANT_LOW = 84.0           # Practice: pendants hang to 7 ft over the counter: over both heads, under the eye line
+PENDANT_PITCH = 48.0         # Practice: about one every 4 ft of counter
+PANEL_PITCH = 96.0           # Practice: flat panels about 8 ft apart in a row
+OVERHEAD = 80.0              # ADA 307.4: what is higher than this stands over people, not in their way
+CEILING_MIN = 90.0           # IBC 1208.2: 7 ft 6 in at least over an occupiable floor
+PASS_H = 12.0                # Practice: the opening under security glazing at a register, for goods and change
+SWITCH_Z = (28.0, 32.0)      # ADA 308: controls within 15 to 48 in of the floor
 LIGHT_W_FT = 4.0             # Mfr: LED shelf lighting draws about 4 W a foot
 DT_BAY_W = 60.0              # the back bar given up to a drive-through window in the wall behind
 DT_WINDOW = (48.0, 42.0)     # Mfr: pass-through units are 36" to 54" wide
@@ -218,6 +228,19 @@ _I = [
     Item("shelf_light", u"Shelf light, LED strip in a valance", "ODI - CT Shelf Light", 48.0, 2.0, 1.5, rgb=GOLD,
          cat="light", short=u"Shelf light",
          ref=u"Hard-wired LED, about 4 W a foot; all of them on one lighting circuit, switched at the gate"),
+    Item("pendant", u"Pendant light, LED", "ODI - CT Pendant Light", 12.0, 12.0, 12.0, rgb=GOLD, cat="light",
+         short=u"Pendant", ref=u"Over the counter, hung to 7 ft: it lights the transaction and stays over people"),
+    Item("panel", u"Flat panel light, LED 2 x 4 ft", "ODI - CT Flat Panel Light", 48.0, 24.0, 3.0, rgb=GOLD, cat="light",
+         short=u"Flat panel", ref=u"Recessed in the ceiling, about 40 W"),
+    Item("camera", u"Security camera, dome", "ODI - CT Security Camera", 6.0, 6.0, 5.0, rgb=DARK, cat="security",
+         short=u"Camera", ref=u"On the ceiling: one over each register on the cash drawer and the customer, one on "
+                              u"the back bar and the safe. Power over Ethernet: a data drop each"),
+    Item("switch", u"Light switches, marker", "ODI - CT Light Switch Marker", 4.0, 1.0, 4.0, rgb=DARK, cat="lightdev",
+         short=u"Switches", ref=u"Where the counter's lights are switched: inside the gate, on the cashiers' side, "
+                                u"within reach (ADA 308)"),
+    Item("glazing", u"Security glazing", "ODI - CT Security Glazing", 48.0, 1.0, 60.0, rgb=TEAL, cat="generic",
+         short=u"Security glazing", ref=u"Glazing along the counter's front from the top to the ceiling, an opening at "
+                                       u"each register; a speak-through at each (ADA 904.6)"),
     Item("recept", u"Receptacle, duplex 20 A", "ODI - CT Receptacle", 3.0, 0.5, 4.5, rgb=GOLD, cat="elec",
          short=u"Outlet", ref=u"One register or machine per circuit (NEC 210.23)"),
 ]
@@ -236,6 +259,9 @@ BACKINGS = (("wall", u"A wall that is there"), ("new", u"A new full-height wall"
 TOPS = (("solid", u"Solid surface, 1-1/2\" built-up edge"), ("quartz", u"Quartz, 3 cm"),
         ("steel", u"Stainless steel, 16 ga"), ("laminate", u"Plastic laminate"))
 TOP_NAMES = dict(TOPS)
+LIGHTINGS = (("pendant", u"Pendants over the counter"), ("panel", u"Flat panels in the ceiling"),
+             ("none", u"None: the store's own lights"))
+LIGHT_KEYS = ("shelf_light", "pendant", "panel")
 BACK_SHELVES = (("slat", u"12 in open shelves on slatwall"), ("case", u"Shelving units with closed sides"))
 BASES = (("showcase", u"Protected display: glass front, opened from the staff side"),
          ("open", u"Open shelves: the customers help themselves"),

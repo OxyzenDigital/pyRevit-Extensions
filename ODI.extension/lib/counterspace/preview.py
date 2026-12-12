@@ -165,7 +165,7 @@ class Preview(object):
                 return None
             got = [g for g in front if g.x0 - 0.01 <= p.x <= g.x1 + 0.01]
             return got[0] if got else None
-        top_h = min(max(cfg.back_h + 12.0, 96.0), 132.0)
+        top_h = min(max(cfg.back_h + 12.0, cfg.clg_h + 6.0, 96.0), 156.0)
         plan_d = cfg.yf + min(cfg.queue, 96.0) + 10.0
         pad = 34.0
         s = min((W - 2 * pad) / (sp.L + 8.0), (H - 3.4 * pad) / (top_h + 14.0 + plan_d))
@@ -223,11 +223,18 @@ class Preview(object):
         for t_ in sp.tops:
             if t_.row == "front":
                 self._rect(ex(t_.x0), ez(t_.h), ex(t_.x1), ez(t_.h - cfg.top_t), TOP[cfg.top_mat], ink, 1.0)
+        if cfg.ceiling:
+            self._line(ex(0) - 6.0, ez(cfg.clg_h), ex(sp.L) + 6.0, ez(cfg.clg_h), grey, 1.0, (6, 3))
+            self._text(ex(0) - 32.0, ez(cfg.clg_h) - 7.0, C.fmt_ft_in(cfg.clg_h), 9.5, grey)
         for p in sp.parts:
             if p in behind or p.key == "recept":
                 continue
             rgb = colour(p)
             col, t = self._edge(p.key, rgb)
+            if p.key == "glazing":                         # seen through
+                self._rect(ex(p.x0), ez(p.z1), ex(p.x1), ez(p.z0), rgb, col, max(t, 1.0), a=40, tip=p.name)
+                self._spot(p.key, ex(p.x0) + 10.0, ez(p.z1) + 10.0, seg_at(p))
+                continue
             self._spot(p.key, ex(p.x), ez(p.z1) - 9.0, seg_at(p))
             if p.face in ("+x", "-x"):                     # seen end on: the closed end
                 if p.key == "dt_window":
@@ -280,6 +287,8 @@ class Preview(object):
                 self._rect(ex(p.x0) - 1.0, pyy(p.y0) - 1.0, ex(p.x1) + 1.0, pyy(p.y1) + 1.0, (253, 224, 71), (161, 98, 7), 0.6)
             elif p.key in ("tobacco", "novelty", "slat"):
                 self._rect(ex(p.x0), pyy(p.y0), ex(p.x1), pyy(p.y1), light(rgb, 0.2), col, t, (3, 2), tip=p.name)
+            elif p.z0 >= C.OVERHEAD - 0.01:               # over the floor: outlined, as on a ceiling plan
+                self._rect(ex(p.x0), pyy(p.y0), ex(p.x1), pyy(p.y1), None, col, max(t, 0.9), (2, 2), tip=p.name)
             else:
                 self._rect(ex(p.x0), pyy(p.y0), ex(p.x1), pyy(p.y1), light(rgb), col, max(t, 1.2), tip=p.name)
         drawn = set(self.spots)

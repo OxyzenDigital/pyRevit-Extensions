@@ -123,6 +123,46 @@ def _wall(doc, sp, fr, opts, notes):
         return []
 
 
+def _ceiling_type(doc):
+    from Autodesk.Revit.DB import CeilingType
+    types = list(FilteredElementCollector(doc).OfClass(CeilingType))
+
+    def rank(t):
+        n = _name(t).lower()
+        return (0 if ("acoustic" in n or "act" in n or "2 x 4" in n or "2x4" in n or "600" in n) else
+                1 if "compound" in n else 2, n)
+    return min(types, key=rank) if types else None
+
+
+def _ceiling(doc, sp, fr, notes):
+    """A ceiling over the counter space and the customers' floor, at cfg.clg_h."""
+    from System.Collections.Generic import List
+    from Autodesk.Revit.DB import Ceiling, CurveLoop
+    ct = _ceiling_type(doc)
+    if ct is None:
+        notes.append(u"No ceiling type in the project: the ceiling is not drawn.")
+        return []
+    x0, x1, y0, y1 = sp.ceiling_box
+    pts = [fr.pt(x0, y0), fr.pt(x1, y0), fr.pt(x1, y1), fr.pt(x0, y1)]
+    loop = CurveLoop()
+    for a, b in zip(pts, pts[1:] + pts[:1]):
+        loop.Append(Line.CreateBound(a, b))
+    loops = List[CurveLoop]()
+    loops.Add(loop)
+    try:
+        c = Ceiling.Create(doc, loops, ct.Id, fr.level.Id)
+    except Exception as ex:
+        notes.append(u"Ceiling not made: {0}".format(str(ex).split(u"\n")[0][:120]))
+        return []
+    p = c.get_Parameter(BuiltInParameter.CEILING_HEIGHTABOVELEVEL_PARAM)
+    if p is not None and not p.IsReadOnly:
+        p.Set(sp.cfg.clg_h * IN)
+    p = c.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+    if p is not None:
+        p.Set(COMMENT + u"ceiling over the counter and the customers' floor")
+    return [c]
+
+
 # ---------------------------------------------------------------------------------------------------------------------
 # Families
 # ---------------------------------------------------------------------------------------------------------------------
@@ -130,6 +170,8 @@ def ensure_families(doc, app, resources_dir, sp, progress=None):
     """Every family the space places, generated when missing. Outside a transaction. ({name: Family}, [failures])."""
     from commkitchen import famgen as FG
     FG.BIC.setdefault("casework", BuiltInCategory.OST_Casework)
+    FG.BIC.setdefault("security", BuiltInCategory.OST_SecurityDevices)
+    FG.BIC.setdefault("lightdev", BuiltInCategory.OST_LightingDevices)
     specs = F.specs_for(sp)
     tpl = FK.find_template(app)
     fams, failed = {}, []
@@ -340,6 +382,12 @@ def build(doc, sp, origin, U, V, level, opts, fams):
             t = Transaction(doc, "Counter space wall")
             t.Start()
             made += _wall(doc, sp, fr, opts, notes)
+            t.Commit()
+
+        if cfg.ceiling:
+            t = Transaction(doc, "Counter space ceiling")
+            t.Start()
+            made += _ceiling(doc, sp, fr, notes)
             t.Commit()
 
         t = Transaction(doc, "Counter space casework and equipment")

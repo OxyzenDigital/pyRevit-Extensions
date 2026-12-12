@@ -43,18 +43,21 @@ def circuits(sp):
         c.item = p
         c.breaker = max(c.breaker, 20)     # a 5-20R is on a 20 A breaker
         out.append(c)
-    lights = sp.lights
-    if lights:
-        c = E.Circuit(u"Back bar shelf lights ({0})".format(len(lights)), int(VOLTS), 1,
-                      sum(light_va(p) for p in lights), "light", lights, u"hard-wired LED, switched at the gate")
-        c.item = None
-        c.breaker = max(c.breaker, 20)
-        out.append(c)
+    for name, keys in ((u"Back bar shelf lights", ("shelf_light",)), (u"Counter and customer lights", ("pendant", "panel"))):
+        lights = sp.of(*keys)
+        if lights:
+            c = E.Circuit(u"{0} ({1})".format(name, len(lights)), int(VOLTS), 1, sum(light_va(p) for p in lights),
+                          "light", lights, u"hard-wired LED, switched inside the gate")
+            c.item = None
+            c.breaker = max(c.breaker, 20)
+            out.append(c)
     E.number(out)
     return out
 
 
 def light_va(p):
+    if p.key in C.LIGHT_VA:
+        return C.LIGHT_VA[p.key]
     return p.w / 12.0 * C.LIGHT_W_FT
 
 
@@ -65,7 +68,8 @@ def calcs(sp):
             "footprint_sf": sp.footprint_sf, "registers": len(sp.of("pos")), "queue_people": queue_people(sp),
             "facings": tobacco_facings(sp), "tobacco": len(sp.bays_of("tobacco")),
             "novelty_len": sum(b.w for b in sp.bays_of("novelty", "slat")),
-            "slat": bool(sp.bays_of("slat")), "lights": len(sp.lights),
+            "slat": bool(sp.bays_of("slat")), "lights": len([c for c in cs if c.kind == "light"]),
+            "cameras": len(sp.of("camera")), "glazing": sum(p.w for p in sp.of("glazing")),
             "bins": C.bin_columns(cfg.lottery_bins) * C.BIN_TIERS if cfg.lottery_bins > 0 else 0,
             "showcase_len": sum(b.w for b in sp.bases if b.kind == "showcase"),
             "open_len": sum(b.w for b in sp.bases if b.kind == "open"),
@@ -96,8 +100,15 @@ def report(sp):
     if c["bins"]:
         out.append(u"Lottery  a terminal and {0} scratch ticket dispensers".format(c["bins"]))
     out.append(u"Power  {0} 120 V 20 A circuits, {1:.1f} kVA connected{2}; two data drops at each register".format(
-        c["circuits"], c["va"] / 1000.0, u", one of them the {0} shelf lights".format(c["lights"]) if c["lights"]
+        c["circuits"], c["va"] / 1000.0, u", {0} of them for lights".format(c["lights"]) if c["lights"]
         else u""))
+    out.append(u"Overhead  {0}{1}; {2}".format(
+        u"a ceiling at {0} over the counter and the customers' floor".format(C.fmt_ft_in(cfg.clg_h)) if cfg.ceiling
+        else u"no ceiling drawn", u", {0} pendants".format(len(sp.of("pendant"))) if sp.of("pendant") else u"",
+        u"{0} flat panels".format(len(sp.of("panel"))) if sp.of("panel") else u"no lights of its own"))
+    if c["cameras"] or c["glazing"]:
+        out.append(u"Security  {0} camera(s){1}".format(c["cameras"], u", {0} of glazing along the front".format(
+            C.fmt_ft_in(c["glazing"])) if c["glazing"] else u""))
     return u"\n".join(out)
 
 
@@ -339,9 +350,10 @@ def r_power(sp):
     cs = circuits(sp)
     plugs = [c for c in cs if c.kind == "plug"]
     out = []
-    if sp.lights:
+    shelf = sp.of("shelf_light")
+    if shelf:
         out.append(Check(True, u"Practice", u"An LED valance lights each section of back bar shelving: {0} on one "
-                         u"lighting circuit, {1:.0f} VA".format(len(sp.lights), sum(light_va(p) for p in sp.lights)),
+                         u"lighting circuit, {1:.0f} VA".format(len(shelf), sum(light_va(p) for p in shelf)),
                          "info", keys=["shelf_light"], group=u"Power"))
     elif sp.of("tobacco", "novelty", "slat"):
         out.append(Check(False, u"Practice", u"No shelf lighting: goods on the back bar sell from light. Tick "
@@ -355,7 +367,49 @@ def r_power(sp):
                   u"the slab to the counter before the floor is poured", "info", group=u"Power")]
 
 
-RULES = [r_size, r_counter, r_customers, r_staff, r_tobacco, r_lottery, r_food, r_drive, r_power]
+def r_overhead(sp):
+    cfg = sp.cfg
+    g = u"Overhead and security"
+    out = []
+    top = max([p.z1 for p in sp.parts if p.z0 < C.OVERHEAD and p.key != "glazing"] + [cfg.back_h])
+    if cfg.ceiling:
+        out.append(Check(cfg.clg_h >= C.CEILING_MIN - 0.01, C.REFS["ceiling"], u"The ceiling at {0} over the counter "
+                         u"and the customers' floor (7 ft 6 in at least)".format(C.fmt_ft_in(cfg.clg_h)),
+                         keys=["queue"], group=g))
+    out.append(Check(cfg.clg_h >= top + 6.0, u"Practice", u"{0} between the top of the back bar's shelving and its light "
+                     u"and the {1}".format(C.fmt_ft_in(max(cfg.clg_h - top, 0.0)), u"ceiling" if cfg.ceiling
+                                           else u"lights' mounting height") +
+                     (u"" if cfg.clg_h >= top + 6.0 else u": raise it, or lower the shelving"), "warn",
+                     keys=["tobacco", "slat", "novelty"], group=g))
+    if cfg.lighting == "none":
+        out.append(Check(False, u"Practice", u"No lights over the counter: the transaction is lit by the store's own "
+                         u"lights. Pendants or flat panels give the counter about 50 fc", "warn", group=g))
+    else:
+        pend = sp.of("pendant")
+        out.append(Check(True, u"Practice", (u"{0} pendants over the counter, hung to {1:g}\" above the floor".format(
+            len(pend), pend[0].z0) if pend else u"{0} flat panels over the counter".format(
+            len([p for p in sp.of("panel") if p.y0 < cfg.yf]))) + u", a row of flat panels over the customers' floor; "
+            u"on one lighting circuit", "info", keys=["pendant", "panel"], group=g))
+    out.append(Check(True, C.REFS["reach"], u"The switches for the counter's lights inside the gate on the cashiers' "
+                     u"side, {0:g}\" to {1:g}\" above the floor (15\" to 48\")".format(*C.SWITCH_Z), "info",
+                     keys=["switch"], group=g))
+    if cfg.glazing:
+        out.append(Check(True, C.REFS["glazing"], u"Security glazing along the front with a {0:g}\" opening at each "
+                         u"register and at the accessible portion. Give each a speak-through or an intercom, with "
+                         u"an assistive listening option".format(C.PASS_H), "info", keys=["glazing"], group=g))
+    if cfg.cameras:
+        out.append(Check(True, u"Practice", u"{0} dome cameras: one over each register on the cash drawer and the "
+                         u"customer, one on the back bar and the safe. Each needs a data drop (Power over Ethernet) "
+                         u"back to the recorder".format(len(sp.of("camera"))), "info", keys=["camera"], group=g))
+    else:
+        out.append(Check(False, u"Practice", u"No cameras: a camera over each register and on the back bar is the "
+                         u"usual, and the lottery and the insurer often ask for them", "warn", group=g))
+    out.append(Check(True, u"Practice", u"Height strips on the frame of the store's entrance door: not drawn here, "
+                     u"the tool does not know the door", "info", group=g))
+    return out
+
+
+RULES = [r_size, r_counter, r_customers, r_staff, r_tobacco, r_lottery, r_food, r_drive, r_power, r_overhead]
 
 
 def check(sp):

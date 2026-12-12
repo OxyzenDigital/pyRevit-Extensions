@@ -50,6 +50,11 @@ class Config(object):
         self.safe = True
         self.back_shelf = "slat"           # above the back bar beside the tobacco: slatwall shelves | shelving units
         self.shelf_light = True            # an LED valance over each section of shelving
+        self.ceiling = True                # a ceiling over the counter and the customers' floor
+        self.clg_h = 108.0                 # its height
+        self.lighting = "pendant"          # over the counter: pendant | panel | none (the customers' floor: panels)
+        self.glazing = False               # security glazing along the counter's front
+        self.cameras = True                # dome cameras on the ceiling
         self.queue = 60.0
         self.length = None                 # the run there is; None: as long as it takes
         self.backing, self.ceiling_h = "wall", 120.0
@@ -226,8 +231,17 @@ class Space(object):
 
     @property
     def lights(self):
-        """The hard-wired lights: no receptacle, one circuit for all of them."""
-        return [p for p in self.parts if p.key == "shelf_light"]
+        """The hard-wired lights: no receptacle; on lighting circuits."""
+        return [p for p in self.parts if p.key in C.LIGHT_KEYS]
+
+    @property
+    def overhead(self):
+        return [p for p in self.parts if p.z0 >= C.OVERHEAD - 0.01]
+
+    @property
+    def ceiling_box(self):
+        """(x0, x1, y0, y1) of the ceiling: the counter space and the customers' floor."""
+        return (0.0, self.L, 0.0, self.cfg.yf + self.cfg.queue)
 
     @property
     def counter_len(self):
@@ -473,7 +487,8 @@ def _place_parts(sp):
         it = I["dt_pos"]
         sp.parts.append(Part("dt_pos", 2.0, 2.0 + it.d, yc - 2.0 - it.w, yc - 2.0, cfg.counter_h, cfg.counter_h + it.h,
                              "+x"))
-    elif cfg.closed_end == "panel":
+    _place_overhead(sp)
+    if cfg.closed_end == "panel" and cfg.drive != "end":
         sp.parts.append(Part("end_panel", 0.0, 2.0, cfg.ya, yc, 0.0, cfg.counter_h, "+x", label=u"End panel"))
     r = I["recept"]
     for p in list(sp.powered):
@@ -486,6 +501,53 @@ def _place_parts(sp):
         else:                              # in the counter's back, under the top
             q = Part("recept", p.x - r.w / 2.0, p.x + r.w / 2.0, yc - r.d, yc, C.OUTLET_Z, C.OUTLET_Z + r.h, "-y", of=p)
         sp.parts.append(q)
+
+
+def _row(x0, x1, pitch):
+    n = max(1, int(round((x1 - x0) / pitch)))
+    return [x0 + (x1 - x0) * (k + 0.5) / n for k in range(n)]
+
+
+def _place_overhead(sp):
+    """Lights, cameras and the glazing over the counter; the switches inside the gate. Before the mirror."""
+    cfg = sp.cfg
+    yc, yf, top = cfg.yc, cfg.yf, cfg.clg_h
+    front = [s for s in sp.segs if s.kind != "gate"]
+    x0, x1 = min(s.x0 for s in front), max(s.x1 for s in front)
+    if cfg.lighting == "pendant":
+        low = min(C.PENDANT_LOW, top - 12.0)
+        ym = (yc + yf) / 2.0
+        for x in _row(x0, x1, C.PENDANT_PITCH):
+            sp.parts.append(Part("pendant", x - 6.0, x + 6.0, ym - 6.0, ym + 6.0, low, top))
+    elif cfg.lighting == "panel":
+        y1 = min(yc + cfg.counter_d / 2.0 + 12.0, yf - 2.0)
+        for x in _row(x0, x1, C.PANEL_PITCH):
+            sp.parts.append(Part("panel", x - 24.0, x + 24.0, y1 - 24.0, y1, top - 3.0, top))
+    if cfg.lighting != "none" and cfg.queue >= 30.0:      # the customers' floor: a row of panels
+        ym = yf + min(cfg.queue, 96.0) / 2.0
+        for x in _row(0.0, sp.L, C.PANEL_PITCH):
+            sp.parts.append(Part("panel", x - 24.0, x + 24.0, ym - 12.0, ym + 12.0, top - 3.0, top))
+    if cfg.cameras:
+        ya = (cfg.ya + yc) / 2.0
+        xs = [s.x for s in sp.segs_of("pos")]
+        safe = [b for b in sp.bases if b.kind == "back_safe"]
+        xb = safe[0].x if safe else sp.L / 2.0
+        xs.append(xb if min(abs(xb - x) for x in xs) > 24.0 else min(xb + 48.0, sp.L - 6.0))
+        for k, x in enumerate(xs):
+            yy = ya if k < len(xs) - 1 else min(cfg.back_d / 2.0 + 6.0, ya - 6.0)
+            sp.parts.append(Part("camera", x - 3.0, x + 3.0, yy - 3.0, yy + 3.0, top - 5.0, top, n=k + 1))
+    if cfg.glazing:
+        for s in front:
+            z0 = s.h
+            if s.kind == "pos":
+                z0 = max(s.h, C.LEDGE_H if cfg.ledge else s.h) + C.PASS_H
+            elif s.ada:
+                z0 = s.h + C.PASS_H
+            if top - z0 > 12.0:
+                sp.parts.append(Part("glazing", s.x0, s.x1, yf - 1.0, yf, z0, top, label=u"Security glazing", n=0))
+    gate = sp.segs_of("gate")
+    xg = gate[0].x0 - 8.0 if gate else sp.L - 8.0          # inside the gate, on the cashiers' side
+    sp.parts.append(Part("switch", xg - 2.0, xg + 2.0, yc - 1.0, yc, C.SWITCH_Z[0], C.SWITCH_Z[1], "-y"))
 
 
 # ---------------------------------------------------------------------------------------------------------------------

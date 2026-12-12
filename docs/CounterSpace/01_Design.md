@@ -213,6 +213,24 @@ circuit from each receptacle, named after what it feeds, and puts it on the pane
 With no panel picked the circuits are made and left for you to assign in Revit. The Circuits tab lists them as
 they would fill a panel.
 
+### Overhead and security
+
+All of these are proposals; each is a choice in the window.
+
+| Piece | Proposed | Basis |
+|---|---|---|
+| Ceiling | over the counter space and the customers' floor, 9 ft, drawn as a Revit ceiling | IBC 1208.2: 7 ft 6 in at least |
+| Lights over the counter | LED pendants, about one every 4 ft of counter, hung to 7 ft (or flat panels 2 x 4 ft in the ceiling, or none) | Practice: about 50 fc on the counter; 7 ft keeps them over people |
+| Lights over the customers' floor | a row of 2 x 4 ft flat panels about 8 ft apart | Practice |
+| Lighting circuits | the counter's and the customers' lights on one 20 A circuit, the back bar's shelf lights on another | NEC 210.23 |
+| Switches | a marker inside the gate on the cashiers' side, 28 to 32 in up | ADA 308: 15 to 48 in |
+| Cameras | a dome on the ceiling over each register (the cash drawer and the customer) and one on the back bar and the safe; a data drop each (Power over Ethernet) | Practice |
+| Security glazing | off; when chosen, along the front from the top to the ceiling, with a 12 in opening above the ledge at each register and above the accessible portion | ADA 904.6: a speak-through or intercom with assistive listening |
+| Height strips | a check only: they go on the frame of the store's entrance door, which the tool does not know | Practice |
+
+Checks: the ceiling under 7 ft 6 in fails; less than 6 in between the top of the back bar's shelving and the ceiling,
+no lights over the counter, or no cameras each raise a warning.
+
 ## 9. Arranging by hand, and the window
 
 The window follows `docs/UI_STANDARD.md` and is built with `lib/odishared/ui`: properties on the left, the

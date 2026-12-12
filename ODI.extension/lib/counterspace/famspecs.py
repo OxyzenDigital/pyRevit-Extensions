@@ -149,7 +149,8 @@ SIZED = {"tobacco": u"ODI - CT Tobacco Shelving", "novelty": u"ODI - CT Novelty 
          "end_panel": u"ODI - CT End Panel", "dt_shelf": u"ODI - CT Pass Shelf",
          "dt_window": u"ODI - CT Drive-Through Window", "ledge": u"ODI - CT Transaction Ledge",
          "impulse": u"ODI - CT Counter Merchandiser", "slat": u"ODI - CT Slatwall Shelving",
-         "shelf_light": u"ODI - CT Shelf Light"}
+         "shelf_light": u"ODI - CT Shelf Light", "pendant": u"ODI - CT Pendant Light",
+         "glazing": u"ODI - CT Security Glazing"}
 
 
 def part_name(p):
@@ -211,6 +212,33 @@ def part_spec(p):
              ("box", -x + 0.5, x - 0.5, -d + 0.25, -0.25, -0.1, 0.0, "white", None)]
         return _spec(part_name(p), it.cat, q, it.ref, it.label, [(POWER, None, 0, (0, 0, 1))],
                      kw=round(w / 12.0 * C.LIGHT_W_FT / 1000.0, 4))
+    if k == "pendant":                                  # shade at the bottom, the cord up to the ceiling, a canopy
+        q = [("cylz", 0.0, -d / 2.0, 6.0, 0.0, 7.0, "ct_black", None),
+             ("cylz", 0.0, -d / 2.0, 4.5, -0.25, 0.0, "white", None),
+             ("cylz", 0.0, -d / 2.0, 0.2, 7.0, h - 0.75, "steel", None),
+             ("cylz", 0.0, -d / 2.0, 2.5, h - 0.75, h, "steel", None)]
+        return _spec(part_name(p), it.cat, q, it.ref, it.label, [(POWER, None, 3, (0, 0, 1))],
+                     kw=C.LIGHT_VA["pendant"] / 1000.0)
+    if k == "panel":
+        q = [("box", -x, x, -d, 0.0, 0.5, h, "steel", None), ("box", -x + 0.5, x - 0.5, -d + 0.5, -0.5, 0.0, 0.5,
+                                                               "white", None)]
+        return _spec(it.family, it.cat, q, it.ref, it.label, [(POWER, None, 0, (0, 0, 1))],
+                     kw=C.LIGHT_VA["panel"] / 1000.0)
+    if k == "camera":
+        q = [("cylz", 0.0, -d / 2.0, 3.0, h - 1.0, h, "white", None),
+             ("cylz", 0.0, -d / 2.0, 2.4, 1.0, h - 1.0, "ct_black", None),
+             ("cylz", 0.0, -d / 2.0, 1.2, 0.0, 1.0, "ct_black", None)]
+        return _spec(it.family, it.cat, q, it.ref, it.label)
+    if k == "switch":
+        q = [("box", -x, x, -d, 0.0, 0.0, h, "white", None),
+             ("box", -0.4, 0.4, -d - 0.3, -d, h / 2.0 - 0.6, h / 2.0 + 0.6, "ct_black", None)]
+        return _spec(it.family, it.cat, q, it.ref, it.label)
+    if k == "glazing":
+        f = 1.0
+        q = [("box", -x, x, -d, 0.0, 0.0, f, "steel", None), ("box", -x, x, -d, 0.0, h - f, h, "steel", None),
+             ("box", -x, -x + f, -d, 0.0, f, h - f, "steel", None), ("box", x - f, x, -d, 0.0, f, h - f, "steel", None),
+             ("box", -x + f, x - f, -d / 2.0 - 0.3, -d / 2.0 + 0.3, f, h - f, "glass", None)]
+        return _spec(part_name(p), it.cat, q, it.ref, it.label)
     if k == "ledge":
         q = [("box", -x, x, -d, -d + 0.75, 0.0, h - 1.5, "ct_front", None),
              ("box", -x, x, -d, 0.0, h - 1.5, h, "ct_solid", None)]

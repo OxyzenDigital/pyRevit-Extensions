@@ -83,7 +83,9 @@ def geometry(sp):
     for p in solid:
         if p.x0 < -EPS or p.x1 > sp.L + EPS:
             bad.append("%s is off the end" % p.key)
-        if cfg.ya + EPS < p.y1 and p.y0 < cfg.yc - EPS and p.key not in ("dt_shelf", "dt_pos", "end_panel"):
+        if p.z0 >= C.OVERHEAD - EPS:              # over people's heads
+            continue
+        if cfg.ya + EPS < p.y1 and p.y0 < cfg.yc - EPS and p.key not in ("dt_shelf", "dt_pos", "end_panel", "switch"):
             bad.append("%s stands in the cashiers' aisle" % p.key)
         if p.y1 > cfg.yf + EPS:
             bad.append("%s stands on the customers' floor" % p.key)
@@ -196,17 +198,49 @@ check(under(mix, "landing") == set(["showcase"]) and under(mix, "lottery") == se
       "below the top is chosen per kind of bay; a register keeps its cabinet")
 safe = [b for b in sp.bases if b.kind == "back_safe"]
 check(len(safe) == 1 and safe[0].x0 <= sp.segs_of("pos")[0].x <= safe[0].x1, "default: the drop safe is behind the first register")
+# ---- overhead and security
+ov = sp.overhead
+check(sp.of("pendant") and all(abs(p.z0 - C.PENDANT_LOW) < EPS and abs(p.z1 - cfg.clg_h) < EPS and cfg.yc < p.y < cfg.yf for p in sp.of("pendant")),
+      "default: pendants over the counter, hung to 7 ft from the ceiling")
+check(len(sp.of("pendant")) == max(1, int(round(sp.counter_len / 48.0))), "default: about one pendant every 4 ft of counter")
+check([p for p in sp.of("panel") if p.y0 >= cfg.yf], "default: a row of flat panels over the customers' floor")
+cc = [c for c in R.circuits(sp) if c.kind == "light" and c.members[0].key in ("pendant", "panel")]
+check(len(cc) == 1 and len(cc[0].members) == len(sp.of("pendant", "panel")) and
+      abs(cc[0].va - 25.0 * len(sp.of("pendant")) - 40.0 * len(sp.of("panel"))) < 0.01, "the counter's and the customers' lights: one lighting circuit")
+check(len(sp.of("camera")) == len(sp.of("pos")) + 1 and all(abs(p.z1 - cfg.clg_h) < EPS for p in sp.of("camera")),
+      "default: a camera over each register and one on the back bar, on the ceiling")
+sw = sp.of("switch")
+check(len(sw) == 1 and C.SWITCH_Z[0] >= 15.0 and C.SWITCH_Z[1] <= 48.0 and abs(sw[0].y1 - cfg.yc) < EPS and
+      abs(sw[0].x - (sp.segs_of("gate")[0].x0 - 8.0)) < EPS, "default: the switches inside the gate, on the cashiers' side, within reach")
+check(not sp.of("glazing") and all(p.z0 >= C.OVERHEAD for p in ov), "default: no glazing; what is overhead is over 80 in")
+check(sp.ceiling_box == (0.0, sp.L, 0.0, cfg.yf + cfg.queue), "the ceiling covers the counter space and the customers' floor")
+gl = L.plan(L.Config(glazing=True))
+glz = gl.of("glazing")
+check(len(glz) == len([s for s in gl.segs if s.kind != "gate"]) and all(abs(p.y1 - gl.cfg.yf) < EPS and abs(p.z1 - gl.cfg.clg_h) < EPS for p in glz),
+      "glazing: along the front, from the top to the ceiling, not at the gate")
+check(all(any(abs(p.z0 - (C.LEDGE_H + C.PASS_H)) < EPS and abs(p.x - s.x) < EPS for p in glz) for s in gl.segs_of("pos")) and
+      all(any(abs(p.z0 - (s.h + C.PASS_H)) < EPS and abs(p.x - s.x) < EPS for p in glz) for s in gl.segs if s.ada),
+      "glazing: an opening above the ledge at each register and above the accessible portion")
+check(any(u"904.6" in c.ref for c in R.check(gl)), "glazing: the speak-through check (ADA 904.6)")
+check(not warns(gl) or not any(u"ceiling" in c.text for c in warns(gl)), "glazing up to the ceiling is not shelving that reaches it")
+pn = L.plan(L.Config(lighting="panel"))
+check(not pn.of("pendant") and [p for p in pn.of("panel") if p.y1 <= pn.cfg.yf], "flat panels over the counter, when chosen")
+nl = L.plan(L.Config(lighting="none", cameras=False))
+check(not nl.of("pendant", "panel", "camera") and len(warns(nl)) > len(warns(sp)), "no lights and no cameras: nothing overhead, and checks to look at")
+low = L.plan(L.Config(clg_h=88.0))
+check(any(u"1208.2" in c.ref for c in fails(low)), "a ceiling under 7 ft 6 in fails")
+check(not geometry(L.plan(L.Config(clg_h=96.0, glazing=True, lighting="panel"))), "a low ceiling with panels and glazing still plans without a fault")
 sl = sp.of("slat")
 check(sl and not sp.of("novelty") and all(abs(p.d - 12.75) < EPS for p in sl), "default: 12 in open shelves on slatwall beside the tobacco")
 units_ = L.plan(L.Config(back_shelf="case"))
 check(units_.of("novelty") and not units_.of("slat"), "shelving units instead of slatwall, when chosen")
-lt = sp.lights
+lt = sp.of("shelf_light")
 check(len(lt) == len(sp.of("tobacco", "slat")) and all(abs(p.z0 - cfg.back_h) < EPS for p in lt), "default: a light valance over each section of shelving")
-lc = [c for c in R.circuits(sp) if c.kind == "light"]
+lc = [c for c in R.circuits(sp) if c.kind == "light" and c.members[0].key == "shelf_light"]
 check(len(lc) == 1 and len(lc[0].members) == len(lt) and abs(lc[0].va - sum(p.w for p in lt) / 12.0 * C.LIGHT_W_FT) < 0.01 and lc[0].breaker == 20,
       "shelf lights: one lighting circuit for all of them, 4 W a foot")
 dark = L.plan(L.Config(shelf_light=False))
-check(not dark.lights and not [c for c in R.circuits(dark) if c.kind == "light"] and any("shelf lighting" in c.text for c in warns(dark)),
+check(not dark.of("shelf_light") and not [c for c in R.circuits(dark) if c.kind == "light" and c.members[0].key == "shelf_light"] and any("shelf lighting" in c.text for c in warns(dark)),
       "no shelf lights: no lighting circuit, and a check to look at")
 check(all(p.z1 <= cfg.back_h + EPS and p.z0 >= cfg.back_base_h for p in sp.of("tobacco", "novelty", "slat")),
       "default: the shelving stands on the back bar, up to the height asked")
@@ -365,7 +399,8 @@ for area, food, drive, end, gate, gend, base, h in itertools.product(
         [k for k, _ in C.ENDS], (True, False), [k for k, _ in C.GATE_ENDS], [k for k, _ in C.BASES], (34.0, 36.0, 42.0)):
     cfg = L.sized(L.Config(store_sf=area, food=food, drive=drive, closed_end=end, gate=gate, gate_end=gend,
                            under_set=base, under_lotto=base, under_disp=base, ledge=h != 34.0,
-                           counter_h=h))
+                           counter_h=h, lighting=C.LIGHTINGS[n % 3][0], glazing=n % 2 == 0, cameras=n % 5 != 0,
+                           ceiling=n % 7 != 0))
     sp = L.plan(cfg)
     n += 1
     for b in geometry(sp) + families(sp):
