@@ -269,7 +269,9 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
   line is one Revit piping system with its equipment, named after the unit (`WIC-<id> Suction`, `Liquid`,
   `Condensate`). Suction is insulated (3/4" cooler, 1" freezer), a freezer's drain 1/2". Revit has no refrigerant
   calculation: sizes come from the tool's tables and are on the calculation sheet. Wing 2's lines of an L end beside the
-  unit (it has two connections). Valves, drier and sight glass are not placed (no families).
+  unit (it has two connections). On the liquid line, the filter-drier, sight glass and liquid solenoid valve
+  (`accessory_family.py`, generic pipe accessories, typical sizes) are cut into its straight run nearest the condensing
+  unit, 12" from its top, in flow order with 3" between them; they are drawn again with the pipes.
 - **Units side by side:** panels of two units back to back are found on Check ("Share one panel"), or select the two
   panels and open the tool. The thicker panel stays (the first one picked when equal); the other unit stores that its
   wall is the neighbour's and is not built again. With a door, the freezer of the two is entered through the shared

@@ -811,6 +811,24 @@ def test_asbuilt():
     check([z.key for z in b.zones] == ["aisle", "evap", "cu"] and all(z.status == "Clear" for z in b.zones),
           "three clearance zones")
     check(len(b.nets) == 3 and b.plan.pipes, "suction, liquid and condensate planned")
+    import ast as _ast2
+    with io.open(os.path.join(LIB_DIR, "walkincooler", "reader.py"), encoding="utf-8") as fh:
+        rsrc = fh.read()
+    ns2 = {}
+    for node in _ast2.parse(rsrc).body:
+        if isinstance(node, _ast2.FunctionDef) and node.name == "_accessory_edge":
+            exec(compile(_ast2.Module([node], []), "reader", "exec"), ns2)
+    liq = [n for n in b.nets if n.system == "liquid"][0]
+    ed = ns2["_accessory_edge"](liq, (12.0 + 18.5 + 6.0) / 12.0)
+    top = max(p_[2] for p_ in liq.pts)
+    check(ed is not None and liq.pts[ed[0]][2] >= liq.pts[ed[1]][2] and
+          max(liq.pts[ed[0]][2], liq.pts[ed[1]][2]) >= top - 3.0,
+          "liquid line: the drier, sight glass and valve go on the run nearest the condensing unit, in flow order")
+    with io.open(os.path.join(LIB_DIR, "walkincooler", "accessory_family.py"), encoding="utf-8") as fh:
+        asrc = fh.read()
+    check(asrc.index("DRIER_FAMILY, u") < asrc.index("SIGHT_FAMILY, u") < asrc.index("SOLENOID_FAMILY, u") and
+          "OST_PipeAccessory" in asrc and "PlumbingUtils.BreakCurve" in rsrc,
+          "liquid line: filter-drier, sight glass, solenoid valve as pipe accessories, cut into the pipe")
     check(keys.get("drain_drop") == R.INFO, "drain drop reported")
     vm.select_key("DrainDrop", "out_left")
     vm9 = VM.CoolerAppViewModel()
