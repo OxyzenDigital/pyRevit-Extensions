@@ -544,12 +544,13 @@ def wall_at(doc, level, base):
 
 def frame_for(base, sp):
     """(origin, U, V) of the main wing on the picked line. An L's corner is at the line's left end as the customers
-    see it, an inverted L's at its right end: the run is slid to that end when the line is longer than the run."""
+    see it, an inverted L's at its right end: the run is slid to that end when the line is longer than the run.
+    (The frame's origin is the customers' right end; U runs to their left.)"""
     cfg = sp.cfg
     if base.length is None or cfg.shape not in C.L_SHAPES:
         return base.frame(sp.L * B.IN)
     origin, U, V = base.frame(base.length)
-    if cfg.shape == "Linv":
+    if cfg.shape == "L":
         origin = origin + U * max(base.length - sp.L * B.IN, 0.0)
     return origin, U, V
 

@@ -382,11 +382,20 @@ def zone_list(sp, fr):
 def wing_frames(ws, origin, U, V, level):
     """[(Space, Frame)] of layout.Wing's placed from the main wing's frame (origin, U, V)."""
     out = []
+    main = None
     for w in ws:
         sp = getattr(w, "sp", w)
-        o, u, v = getattr(w, "origin", (0.0, 0.0)), getattr(w, "u", (1.0, 0.0)), getattr(w, "v", (0.0, 1.0))
-        wo = origin + U * (o[0] * IN) + V * (o[1] * IN)
-        out.append((sp, Frame(wo, U * u[0] + V * u[1], U * v[0] + V * v[1], level, sp.L)))
+        if main is None:
+            main = Frame(origin, U, V, level, sp.L)
+            out.append((sp, main))
+            continue
+        o, u, v = w.origin, w.u, w.v       # in the main wing's space: its x runs along main.X, its y along main.V
+        X = main.X * u[0] + main.V * u[1]
+        Uw = X.Negate()
+        Vw = main.X * v[0] + main.V * v[1]
+        x0 = main.pt(o[0], o[1])           # the wing's x = 0, its customers' left end
+        wo = XYZ(x0.X, x0.Y, 0.0) - Uw * (sp.L * IN)
+        out.append((sp, Frame(wo, Uw, Vw, level, sp.L)))
     return out
 
 
