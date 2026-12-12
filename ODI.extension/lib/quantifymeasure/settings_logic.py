@@ -98,6 +98,11 @@ except Exception:
     except Exception:
         odi_theme = None
 
+try:
+    from odishared.ui import theme as ui_theme
+except Exception:
+    ui_theme = None
+
 
 _WPFWindowBase = (
     forms.WPFWindow
@@ -618,14 +623,14 @@ class SettingsViewModel(ViewModelBase):
 
         for cat in self.Categories:
             if sel in cat.Groups:
-                if self._confirm("Delete Group '{}'?".format(sel.Name)):
+                if self._confirm("Delete the group '{}'?".format(sel.Name)):
                     cat.Groups.Remove(sel)
                     self.SelectedItem = None
                     return True
                 return False
             for grp in cat.Groups:
                 if sel in grp.Types:
-                    if self._confirm("Delete Type '{}'?".format(sel.Name)):
+                    if self._confirm("Delete the material type '{}'?".format(sel.Name)):
                         grp.Types.Remove(sel)
                         self.SelectedItem = None
                         return True
@@ -637,8 +642,8 @@ class SettingsViewModel(ViewModelBase):
             return self._prompt_func()
         if forms is not None and hasattr(forms, "ask_for_string"):
             return forms.ask_for_string(
-                prompt="Enter Field Name (e.g. 'Waste Factor (%)'):",
-                title="Add Field",
+                prompt="Field name (for example 'Waste factor (%)'):",
+                title="Add field",
             )
         return "New Field"
 
@@ -677,11 +682,12 @@ class SettingsViewModel(ViewModelBase):
         data = {
             "categories": [c.to_dict() for c in self.Categories]
         }
+        self.SaveError = u""
         try:
             calculators.save_settings_dict(data)
             return True
         except Exception as e:
-            print("Error saving settings: {}".format(e))
+            self.SaveError = _to_str(e)
             return False
 
 
@@ -714,8 +720,6 @@ class SettingsWindow(_WPFWindowBase):
         self._wire_ui_events()
 
     def _wire_ui_events(self):
-        if hasattr(self, "Btn_Close") and self.Btn_Close is not None:
-            self.Btn_Close.Click += self._close_click
         if hasattr(self, "Btn_Cancel") and self.Btn_Cancel is not None:
             self.Btn_Cancel.Click += self._close_click
         if hasattr(self, "Btn_Save") and self.Btn_Save is not None:
@@ -751,7 +755,7 @@ class SettingsWindow(_WPFWindowBase):
     def _reset_defaults_click(self, sender, args):
         if forms is not None and hasattr(forms, "alert"):
             if not forms.alert(
-                "Reset all calculation settings to bundled defaults?",
+                "Put back the calculation settings that come with the tool? Your own groups, types and fields are replaced.",
                 yes=True,
                 no=True,
             ):
@@ -765,9 +769,23 @@ class SettingsWindow(_WPFWindowBase):
         if self.ViewModel.save_data():
             self.Saved = True
             self.Close()
+        else:
+            err = getattr(self.ViewModel, "SaveError", u"")
+            self.say(u"Could not save the settings: {}".format(err) if err else u"Could not save the settings.", "fail")
+
+    def say(self, text, sev=None):
+        """The status line, coloured by severity ("fail" | "warn" | "ok" | "info"); plain for None."""
+        txt = getattr(self, "Txt_Status", None)
+        if txt is None:
+            return
+        txt.Text = _to_str(text)
+        if sev is None or ui_theme is None:
+            txt.ClearValue(txt.ForegroundProperty)
+        else:
+            txt.Foreground = ui_theme.sev_brush(sev, ui_theme.is_dark(self))
 
     def apply_theme(self, is_dark=None):
-        """Apply AGENTS.md Semantic Brush Dictionary and SystemColors overrides."""
+        """The ODI look (odishared.ui.theme); is_dark None keeps the last theme, else follows Revit."""
         if is_dark is None:
             is_dark = getattr(self, "_resolved_is_dark", None)
         if is_dark is None:
@@ -776,5 +794,5 @@ class SettingsWindow(_WPFWindowBase):
             else:
                 is_dark = revit_io.is_dark_theme()
         self._resolved_is_dark = bool(is_dark)
-        if odi_theme is not None:
-            odi_theme.apply_window_theme(self, self._resolved_is_dark)
+        if ui_theme is not None and _WPFWindowBase is not object:
+            ui_theme.apply(self, self._resolved_is_dark)

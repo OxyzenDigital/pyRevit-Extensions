@@ -814,8 +814,8 @@ class QuantifyMeasureViewModel(ViewModelBase):
         self._summary_estimate_text = u"-"
         self._summary_estimate_sub = u"No preset"
 
-        self._header_title = u"No Elements Loaded"
-        self._header_type_label = u"SCOPE"
+        self._header_title = u"No elements loaded"
+        self._header_type_label = u"Scope"
         self._header_breadcrumb = u"Selection"
         self._header_count_text = u"0 items"
         self._header_total_text = u""
@@ -854,7 +854,7 @@ class QuantifyMeasureViewModel(ViewModelBase):
             return doc_title
         if view_name:
             return view_name
-        return u"No Active Model"
+        return u"No active model"
 
     @property
     def ThemeMode(self):
@@ -932,7 +932,7 @@ class QuantifyMeasureViewModel(ViewModelBase):
 
     @property
     def LockButtonText(self):
-        return u"Locked" if self._is_selection_locked else u"Lock Selection"
+        return u"Locked" if self._is_selection_locked else u"Lock selection"
 
     @property
     def CanLockSelection(self):
@@ -1212,18 +1212,18 @@ class QuantifyMeasureViewModel(ViewModelBase):
     @property
     def EmptyStateTitle(self):
         if self.HasSearchText and self.HasData:
-            return u"No Matching Elements"
+            return u"No matching elements"
         if self.ScopeIsSelection:
-            return u"Select Elements in Revit"
-        return u"No Quantifiable Elements in View"
+            return u"Select elements in Revit"
+        return u"No quantifiable elements in the view"
 
     @property
     def EmptyStateSubtitle(self):
         if self.HasSearchText and self.HasData:
             return u"Clear or refine the search filter to view quantified elements."
         if self.ScopeIsSelection:
-            return u"Select elements in the active Revit model or switch Scope to Active View."
-        return u"Click Refresh to scan visible elements in the active view."
+            return u"Select elements in the model, or switch to Active view."
+        return u"Click Refresh to read the visible elements of the active view."
 
     # ------------------------------------------------------------------
     # Color & Action Enable Flags & Footer Status
@@ -1816,9 +1816,9 @@ class QuantifyMeasureViewModel(ViewModelBase):
         node = self._selected_tree_node
         if node is None:
             el_count = len(self._filtered_elements)
-            self._header_title = u"All Quantified Elements" if el_count > 0 else u"No Elements Loaded"
-            self._header_type_label = u"SCOPE"
-            self._header_breadcrumb = u"Active View" if self.ScopeIsView else u"Selection"
+            self._header_title = u"All quantified elements" if el_count > 0 else u"No elements loaded"
+            self._header_type_label = u"Scope"
+            self._header_breadcrumb = u"Active view" if self.ScopeIsView else u"Selection"
             self._header_count_text = u"{} items".format(el_count)
             self._header_total_text = u""
             self._show_preset_selector = False
@@ -1826,7 +1826,7 @@ class QuantifyMeasureViewModel(ViewModelBase):
             self._selected_preset = u"(None)"
         else:
             self._header_title = node.Name
-            self._header_type_label = node.Type.upper()
+            self._header_type_label = node.Type
             self._header_breadcrumb = node.Breadcrumb
             self._header_count_text = node.CountText
             self._header_total_text = node.DisplayValue

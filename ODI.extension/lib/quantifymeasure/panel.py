@@ -22,14 +22,12 @@ try:
     clr.AddReference("PresentationFramework")
     clr.AddReference("WindowsBase")
     import System
-    from System.Windows import Clipboard, Thickness, WindowState
+    from System.Windows import Clipboard
     from System.Windows.Controls import ContextMenu, MenuItem, Separator
     _HAS_WPF = True
 except Exception:
     System = None
     Clipboard = None
-    Thickness = None
-    WindowState = None
     ContextMenu = None
     MenuItem = None
     Separator = None
@@ -83,6 +81,11 @@ except Exception:
         from .. import odi_theme
     except Exception:
         odi_theme = None
+
+try:
+    from odishared.ui import theme as ui_theme
+except Exception:
+    ui_theme = None
 
 
 ENVVAR_WINDOW_KEY = "ODI_QUANTIFYMEASURE_WINDOW"
@@ -169,12 +172,6 @@ class QuantifyMeasurePanel(_WPFWindowBase):
 
     def _wire_ui_events(self):
         try:
-            if hasattr(self, "Btn_Theme") and self.Btn_Theme is not None:
-                self.Btn_Theme.Click += self.on_theme_clicked
-            if hasattr(self, "Btn_Minimize") and self.Btn_Minimize is not None:
-                self.Btn_Minimize.Click += self.on_minimize_clicked
-            if hasattr(self, "Btn_Maximize") and self.Btn_Maximize is not None:
-                self.Btn_Maximize.Click += self.on_maximize_clicked
             if hasattr(self, "Btn_Close") and self.Btn_Close is not None:
                 self.Btn_Close.Click += self.on_close_clicked
 
@@ -228,8 +225,8 @@ class QuantifyMeasurePanel(_WPFWindowBase):
             if hasattr(self, "Btn_CopySummary") and self.Btn_CopySummary is not None:
                 self.Btn_CopySummary.Click += self.on_copy_summary_clicked
 
-            if hasattr(self, "StateChanged"):
-                self.StateChanged += self.on_window_state_changed
+            if hasattr(self.vm, "add_PropertyChanged"):
+                self.vm.add_PropertyChanged(self._on_vm_changed)
             if hasattr(self, "Closed"):
                 self.Closed += self.on_window_closed
         except Exception:
@@ -247,48 +244,38 @@ class QuantifyMeasurePanel(_WPFWindowBase):
 
             if hasattr(self, "QuantitiesTree") and self.QuantitiesTree is not None:
                 tree_menu = ContextMenu()
-                tree_menu.Items.Add(_make_item(u"Zoom to Elements", self.on_tree_double_click))
-                tree_menu.Items.Add(_make_item(u"Isolate / Unisolate", self.on_isolate_clicked))
+                tree_menu.Items.Add(_make_item(u"Zoom to elements", self.on_tree_double_click))
+                tree_menu.Items.Add(_make_item(u"Isolate or unisolate", self.on_isolate_clicked))
                 if Separator is not None:
                     tree_menu.Items.Add(Separator())
-                tree_menu.Items.Add(_make_item(u"Colorize Selection", self.on_colorize_clicked))
-                tree_menu.Items.Add(_make_item(u"Reset Colors", self.on_reset_colors_clicked))
+                tree_menu.Items.Add(_make_item(u"Colorize selection", self.on_colorize_clicked))
+                tree_menu.Items.Add(_make_item(u"Reset colors", self.on_reset_colors_clicked))
                 if Separator is not None:
                     tree_menu.Items.Add(Separator())
-                tree_menu.Items.Add(_make_item(u"Copy Value", self.on_copy_value_clicked))
+                tree_menu.Items.Add(_make_item(u"Copy value", self.on_copy_value_clicked))
                 self.QuantitiesTree.ContextMenu = tree_menu
 
             if hasattr(self, "ItemsGrid") and self.ItemsGrid is not None:
                 grid_menu = ContextMenu()
-                grid_menu.Items.Add(_make_item(u"Zoom to Selected", self.on_grid_double_click))
-                grid_menu.Items.Add(_make_item(u"Isolate / Unisolate", self.on_isolate_clicked))
+                grid_menu.Items.Add(_make_item(u"Zoom to selected", self.on_grid_double_click))
+                grid_menu.Items.Add(_make_item(u"Isolate or unisolate", self.on_isolate_clicked))
                 if Separator is not None:
                     grid_menu.Items.Add(Separator())
-                grid_menu.Items.Add(_make_item(u"Colorize Selection", self.on_colorize_clicked))
-                grid_menu.Items.Add(_make_item(u"Reset Colors", self.on_reset_colors_clicked))
+                grid_menu.Items.Add(_make_item(u"Colorize selection", self.on_colorize_clicked))
+                grid_menu.Items.Add(_make_item(u"Reset colors", self.on_reset_colors_clicked))
                 if Separator is not None:
                     grid_menu.Items.Add(Separator())
-                grid_menu.Items.Add(_make_item(u"Copy Value", self.on_copy_value_clicked))
+                grid_menu.Items.Add(_make_item(u"Copy value", self.on_copy_value_clicked))
                 self.ItemsGrid.ContextMenu = grid_menu
         except Exception:
             pass
 
     def apply_theme(self):
-        """Resolve Auto/Light/Dark theme and apply AGENTS.md Semantic Brush Dictionary."""
-        mode = getattr(self.vm, "ThemeMode", u"Auto")
-        if odi_theme is not None:
-            is_dark = bool(odi_theme.resolve_is_dark(mode))
-            self._resolved_is_dark = is_dark
-            odi_theme.apply_window_theme(self, is_dark)
+        """The ODI look (odishared.ui.theme), light or dark as Revit. Safe to call again on a theme change."""
+        if ui_theme is not None:
+            self._resolved_is_dark = bool(ui_theme.apply(self))
         else:
-            mode_str = _to_str(mode)
-            if mode_str == u"Dark":
-                is_dark = True
-            elif mode_str == u"Light":
-                is_dark = False
-            else:
-                is_dark = bool(revit_io.is_dark_theme())
-            self._resolved_is_dark = is_dark
+            self._resolved_is_dark = bool(revit_io.is_dark_theme())
 
     def _attach_revit_theme_listener(self):
         if odi_theme is not None:
@@ -304,15 +291,45 @@ class QuantifyMeasurePanel(_WPFWindowBase):
         if odi_theme is not None:
             odi_theme.detach_revit_theme_listener(HOST_APP, events, handler)
 
-    def _safe_set_status(self, msg):
+    def _safe_set_status(self, msg, sev="fail"):
+        """A failure (or another severity) in the status line, never raising."""
         try:
             if getattr(self, "vm", None) is not None:
-                self.vm.StatusMessage = _to_str(msg)
+                self.say(_to_str(msg), sev)
+        except Exception:
+            pass
+
+    def say(self, text, sev=None):
+        """The status line, coloured by severity ("fail" | "warn" | "ok" | "info"); plain for None."""
+        self._saying = True
+        try:
+            self.vm.StatusMessage = _to_str(text)
+        finally:
+            self._saying = False
+        self._paint_status(sev)
+
+    def _paint_status(self, sev):
+        txt = getattr(self, "Txt_Status", None)
+        if txt is None:
+            return
+        try:
+            if sev is None or ui_theme is None:
+                txt.ClearValue(txt.ForegroundProperty)
+            else:
+                txt.Foreground = ui_theme.sev_brush(sev, ui_theme.is_dark(self))
+        except Exception:
+            pass
+
+    def _on_vm_changed(self, sender, args):
+        # a status the view model sets itself ("Loaded 12 element(s).") is plain text
+        try:
+            if args.PropertyName == "StatusMessage" and not getattr(self, "_saying", False):
+                self._paint_status(None)
         except Exception:
             pass
 
     def _on_revit_theme_changed(self):
-        if not self._closing and self.vm.ThemeMode == u"Auto":
+        if not self._closing:
             self.apply_theme()
 
     def _restore_window_bounds(self):
@@ -437,7 +454,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
         if doc is None:
             self.vm.BannerVisible = True
             self.vm.BannerMessage = u"No active Revit project document."
-            self.vm.StatusMessage = u"No active Revit document."
+            self.say(u"No active Revit document.", "warn")
             return
 
         mode = "view" if self.vm.ScopeIsView else "selection"
@@ -454,7 +471,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
         self.vm.BannerMessage = u""
         if HOST_APP is not None and hasattr(HOST_APP, "is_older_than") and HOST_APP.is_older_than(2023):
             self.vm.BannerVisible = True
-            self.vm.BannerMessage = u"Live Selection tracking requires Revit 2023+. Use Refresh to grab the current selection."
+            self.vm.BannerMessage = u"Live selection needs Revit 2023 or later. Use Refresh to read the current selection."
         self.vm.load_harvest(harvest, preserve_checks=False)
 
     def on_revit_selection_changed(self, sender, args):
@@ -599,7 +616,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                     def _no_doc():
                         self.vm.BannerVisible = True
                         self.vm.BannerMessage = u"No active Revit project document."
-                        self.vm.StatusMessage = u"No active Revit document."
+                        self.say(u"No active Revit document.", "warn")
                     self._dispatch_ui(_no_doc)
                     return
 
@@ -628,7 +645,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not switch scope."
+                self.say(u"Revit is busy; could not switch scope.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Scope switch failed: {}".format(ex))
 
@@ -645,7 +662,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                     def _no_doc():
                         self.vm.BannerVisible = True
                         self.vm.BannerMessage = u"No active Revit project document."
-                        self.vm.StatusMessage = u"No active Revit document."
+                        self.say(u"No active Revit document.", "warn")
                     self._dispatch_ui(_no_doc)
                     return
 
@@ -676,7 +693,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not refresh."
+                self.say(u"Revit is busy; could not refresh.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Refresh failed: {}".format(ex))
 
@@ -785,9 +802,9 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.dimmed_ids = new_dimmed
                     if errors:
-                        self.vm.StatusMessage = u" | ".join(errors)
+                        self.say(u" | ".join(errors), "fail")
                     elif ids:
-                        self.vm.StatusMessage = u"Selected {} element(s).".format(len(ids))
+                        self.say(u"Selected {} element(s).".format(len(ids)))
 
                 self._dispatch_ui(_ui_done)
 
@@ -852,9 +869,9 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.dimmed_ids = new_dimmed
                     if errors:
-                        self.vm.StatusMessage = u" | ".join(errors)
+                        self.say(u" | ".join(errors), "fail")
                     elif ids:
-                        self.vm.StatusMessage = u"Selected {} element(s).".format(len(ids))
+                        self.say(u"Selected {} element(s).".format(len(ids)))
 
                 self._dispatch_ui(_ui_done)
 
@@ -936,7 +953,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.dimmed_ids = new_dimmed
                     if err_msg:
-                        self.vm.StatusMessage = err_msg
+                        self.say(err_msg, "fail")
 
                 self._dispatch_ui(_ui_done)
 
@@ -1009,9 +1026,9 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.dimmed_ids = new_dimmed
                     if err_msg:
-                        self.vm.StatusMessage = err_msg
+                        self.say(err_msg, "fail")
                     else:
-                        self.vm.StatusMessage = u"Dim transparency set to {}%.".format(transparency)
+                        self.say(u"Dim transparency set to {}%.".format(transparency))
 
                 self._dispatch_ui(_ui_done)
 
@@ -1028,7 +1045,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
         if not visible_filters:
             return []
         if TaskDialog is not None and TaskDialogCommonButtons is not None and TaskDialogResult is not None:
-            td = TaskDialog("Active View Filters Detected")
+            td = TaskDialog("Active view filters")
             td.MainInstruction = (
                 "The active view has {} visible view filter(s) that may override element colors.".format(
                     len(visible_filters)
@@ -1054,7 +1071,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
             target_ids = self.vm.get_target_element_ids()
             color_opt = self.vm.SelectedColorOption
             if not target_ids or color_opt is None:
-                self.vm.StatusMessage = u"Select or check elements and choose a color first."
+                self.say(u"Select or check elements and choose a color first.", "warn")
                 return
 
             rgb = color_opt.RgbTuple
@@ -1071,12 +1088,12 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.apply_color_map_updates(rgb_by_id)
                     self._record_disabled_filters(hide_filters)
-                    self.vm.StatusMessage = u"Colorized {} element(s) with {}.".format(count, color_opt.Name)
+                    self.say(u"Colorized {} element(s) with {}.".format(count, color_opt.Name), "ok")
 
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not colorize elements."
+                self.say(u"Revit is busy; could not colorize elements.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Colorize failed: {}".format(ex))
 
@@ -1086,7 +1103,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
             if not target_nodes:
                 target_nodes = list(self.vm._all_type_nodes)
             if not target_nodes:
-                self.vm.StatusMessage = u"No element types available to auto-color."
+                self.say(u"No element types available to auto-color.", "warn")
                 return
 
             palette = [opt.RgbTuple for opt in self.vm.ColorOptions]
@@ -1114,14 +1131,14 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.apply_color_map_updates(rgb_by_id)
                     self._record_disabled_filters(hide_filters)
-                    self.vm.StatusMessage = u"Auto-colored {} type(s) ({} element(s)).".format(
+                    self.say(u"Auto-colored {} type(s) ({} element(s)).".format(
                         len(target_nodes), count
-                    )
+                    ), "ok")
 
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not auto-color types."
+                self.say(u"Revit is busy; could not auto-color types.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Auto-color failed: {}".format(ex))
 
@@ -1130,7 +1147,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
             target_ids = self.vm.get_target_element_ids()
             if not target_ids:
                 if not self.vm.persistent_rgb_map:
-                    self.vm.StatusMessage = u"No applied colors to reset."
+                    self.say(u"No applied colors to reset.", "warn")
                     return
                 if forms is not None and hasattr(forms, "alert"):
                     confirmed = forms.alert(
@@ -1161,12 +1178,12 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                     self.vm.clear_color_map_updates(target_ids)
                     if restore_filters:
                         self.vm.disabled_filter_ids = []
-                    self.vm.StatusMessage = u"Reset color overrides for {} element(s).".format(len(target_ids))
+                    self.say(u"Reset color overrides for {} element(s).".format(len(target_ids)), "ok")
 
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not reset colors."
+                self.say(u"Revit is busy; could not reset colors.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Reset colors failed: {}".format(ex))
 
@@ -1179,9 +1196,10 @@ class QuantifyMeasurePanel(_WPFWindowBase):
 
                     def _ui_done():
                         self.vm.IsIsolated = False
-                        self.vm.StatusMessage = (
-                            u"Restored view isolation." if ok else u"Could not unisolate view."
-                        )
+                        if ok:
+                            self.say(u"Restored view isolation.", "ok")
+                        else:
+                            self.say(u"Could not unisolate view.", "fail")
 
                     self._dispatch_ui(_ui_done)
 
@@ -1196,7 +1214,7 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                     if int(el.get("id", -1)) >= 0
                 ]
             if not target_ids:
-                self.vm.StatusMessage = u"No elements to isolate."
+                self.say(u"No elements to isolate.", "warn")
                 return
 
             def _worker_isolate():
@@ -1206,9 +1224,9 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 def _ui_done():
                     if ok:
                         self.vm.IsIsolated = True
-                        self.vm.StatusMessage = u"Isolated {} element(s) in active view.".format(len(target_ids))
+                        self.say(u"Isolated {} element(s) in active view.".format(len(target_ids)), "ok")
                     else:
-                        self.vm.StatusMessage = u"Could not isolate elements."
+                        self.say(u"Could not isolate elements.", "fail")
 
                 self._dispatch_ui(_ui_done)
 
@@ -1224,11 +1242,11 @@ class QuantifyMeasurePanel(_WPFWindowBase):
         try:
             rows = self.vm.build_csv_rows()
             if len(rows) <= 1:
-                self.vm.StatusMessage = u"No rows to export."
+                self.say(u"No rows to export.", "warn")
                 return
 
             if forms is None or not hasattr(forms, "save_file"):
-                self.vm.StatusMessage = u"File save dialog unavailable."
+                self.say(u"File save dialog unavailable.", "warn")
                 return
 
             dest_file = forms.save_file(file_ext="csv", default_name="Quantify_Export.csv")
@@ -1258,9 +1276,9 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 except Exception:
                     pass
 
-            self.vm.StatusMessage = u"Exported {} row(s) to {}.".format(
+            self.say(u"Exported {} row(s) to {}.".format(
                 len(rows) - 1, os.path.basename(dest_file)
-            )
+            ), "ok")
         except Exception as ex:
             self._safe_set_status(u"CSV export failed: {}".format(ex))
 
@@ -1291,13 +1309,13 @@ class QuantifyMeasurePanel(_WPFWindowBase):
                 text = _to_str(getattr(self.vm.SelectedTreeNode, "DisplayValue", u""))
 
             if not text:
-                self.vm.StatusMessage = u"Select a node or row to copy its value."
+                self.say(u"Select a node or row to copy its value.", "warn")
                 return
 
             if self._set_clipboard_text(text):
-                self.vm.StatusMessage = u"Copied '{}' to clipboard.".format(text)
+                self.say(u"Copied '{}' to clipboard.".format(text), "ok")
             else:
-                self.vm.StatusMessage = u"Clipboard unavailable."
+                self.say(u"Clipboard unavailable.", "fail")
         except Exception as ex:
             self._safe_set_status(u"Copy value failed: {}".format(ex))
 
@@ -1307,9 +1325,9 @@ class QuantifyMeasurePanel(_WPFWindowBase):
             if not summary:
                 return
             if self._set_clipboard_text(summary):
-                self.vm.StatusMessage = u"Copied summary to clipboard."
+                self.say(u"Copied summary to clipboard.", "ok")
             else:
-                self.vm.StatusMessage = u"Clipboard unavailable."
+                self.say(u"Clipboard unavailable.", "fail")
         except Exception as ex:
             self._safe_set_status(u"Copy summary failed: {}".format(ex))
 
@@ -1323,46 +1341,9 @@ class QuantifyMeasurePanel(_WPFWindowBase):
         except Exception as ex:
             self._safe_set_status(u"Settings failed: {}".format(ex))
 
-    def on_theme_clicked(self, sender, e):
-        try:
-            self.vm.cycle_theme_mode()
-            self.apply_theme()
-            self._save_preferences(self.vm.export_preferences())
-        except Exception as ex:
-            self._safe_set_status(u"Theme change failed: {}".format(ex))
-
-    def on_minimize_clicked(self, sender, e):
-        try:
-            if WindowState is not None:
-                self.WindowState = WindowState.Minimized
-        except Exception:
-            pass
-
-    def on_maximize_clicked(self, sender, e):
-        try:
-            if WindowState is not None:
-                if self.WindowState == WindowState.Maximized:
-                    self.WindowState = WindowState.Normal
-                else:
-                    self.WindowState = WindowState.Maximized
-        except Exception:
-            pass
-
     def on_close_clicked(self, sender, e):
         try:
             self.Close()
-        except Exception:
-            pass
-
-    def on_window_state_changed(self, sender, e):
-        try:
-            if Thickness is None or WindowState is None:
-                return
-            if hasattr(self, "RootBorder") and self.RootBorder is not None:
-                if self.WindowState == WindowState.Maximized:
-                    self.RootBorder.Padding = Thickness(6)
-                else:
-                    self.RootBorder.Padding = Thickness(0)
         except Exception:
             pass
 
