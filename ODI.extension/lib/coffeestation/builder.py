@@ -171,68 +171,151 @@ NOT_IN_THE_WAY = ("OST_Floors", "OST_Ceilings", "OST_Roofs", "OST_Rooms", "OST_A
 
 
 def around(doc, s, st):
-    """What stands in front of a placed station in the model: {run: [{"name", "kind", "poly", "id"}]} for
-    record.room_checks. s: one of stations(); st: its design, planned. Walls by their footprint, doors by the square
-    their leaf can sweep on either side, everything else by its box, between 2 in and 80 in above the floor. Reads
+    """What stands in front of a placed station in the model and in the models linked into it: {run: [{"name",
+    "kind", "poly", "id"}]} for record.room_checks. s: one of stations(); st: its design, planned. Walls by their
+    footprint, doors by the space their leaf sweeps (on the side it opens to, read from its plan lines), everything
+    else by its box, between 2 in and 80 in above the floor. What is in a link has the link's id, to select. Reads
     only."""
-    from Autodesk.Revit.DB import BoundingBoxIntersectsFilter, CategoryType, Outline
+    from Autodesk.Revit.DB import RevitLinkInstance, Transform
     rec = s["rec"]
     level = doc.GetElement(eid(rec["level"]))
     if level is None:
         return None
     own = set(s["ids"])
     z0, z1 = level.Elevation + SEE_LOW * IN, level.Elevation + SEE_HIGH * IN
+    sources = [(doc, Transform.Identity, None, _plan_view(doc, level.Elevation))]
+    for li in FilteredElementCollector(doc).OfClass(RevitLinkInstance):
+        try:
+            ld, xf = li.GetLinkDocument(), li.GetTotalTransform()
+        except Exception:
+            continue
+        if ld is None:                                     # unloaded
+            continue
+        sources.append((ld, xf, li, _plan_view(ld, xf.Inverse.OfPoint(XYZ(0, 0, level.Elevation)).Z)))
     out = {}
     for n, (g, f) in enumerate(frames(st, XYZ(*rec["origin"]), XYZ(*rec["U"]), XYZ(*rec["V"]), level)):
         def to(p, f=f):
             d = p - f.o
             return (round((d.X * f.X.X + d.Y * f.X.Y) / IN, 2), round((d.X * f.V.X + d.Y * f.V.Y) / IN, 2))
         cs = [f.pt(x, y) for x in (g.front[0], g.front[1]) for y in (g.D, g.D + REC.PROBE)]
-        box = Outline(XYZ(min(p.X for p in cs), min(p.Y for p in cs), z0), XYZ(max(p.X for p in cs), max(p.Y for p in cs), z1))
+        cs = [XYZ(p.X, p.Y, z) for p in cs for z in (z0, z1)]
         seen = []
-        for e in FilteredElementCollector(doc).WhereElementIsNotElementType().WherePasses(BoundingBoxIntersectsFilter(box)):
-            cat = e.Category
-            if cat is None or eid_val(e.Id) in own or e.ViewSpecific:
-                continue
-            try:
-                if cat.CategoryType != CategoryType.Model or str(cat.BuiltInCategory) in NOT_IN_THE_WAY:
-                    continue
-            except Exception:
-                continue
-            if CL.is_zone(e):
-                continue
-            bb = e.get_BoundingBox(None)
-            if bb is None or bb.Max.Z < z0 or bb.Min.Z > z1:
-                continue
-            kind, poly = "object", None
-            name = u"{0} ({1})".format(cat.Name, MK.name_of(e)) if MK.name_of(e) else cat.Name
-            c = getattr(e.Location, "Curve", None)
-            if isinstance(e, Wall) and isinstance(c, Line):
-                a, b = c.GetEndPoint(0), c.GetEndPoint(1)
-                d = (b - a).Normalize()
-                nrm = XYZ(-d.Y, d.X, 0.0) * (e.Width / 2.0)
-                poly, kind = [to(a + nrm), to(b + nrm), to(b - nrm), to(a - nrm)], "wall"
-                name = u"the wall ({0})".format(MK.name_of(e))
-            elif str(cat.BuiltInCategory) == "OST_Doors" and getattr(e, "Host", None) is not None and \
-                    getattr(e.Location, "Point", None) is not None:
-                hc = getattr(e.Host.Location, "Curve", None)
-                w = 0.0
-                for el in (e, getattr(e, "Symbol", None)):
-                    p = el.get_Parameter(BuiltInParameter.DOOR_WIDTH) if el is not None else None
-                    if p is not None and p.HasValue and p.AsDouble() > w:
-                        w = p.AsDouble()
-                if isinstance(hc, Line) and w > 0.0:
-                    d = (hc.GetEndPoint(1) - hc.GetEndPoint(0)).Normalize()
-                    nrm, o = XYZ(-d.Y, d.X, 0.0) * (w + getattr(e.Host, "Width", 0.0) / 2.0), e.Location.Point
-                    h = d * (w / 2.0)
-                    poly, kind = [to(o - h + nrm), to(o + h + nrm), to(o + h - nrm), to(o - h - nrm)], "door"
-                    name = u"the swing of a door ({0})".format(MK.name_of(e))
-            if poly is None:
-                a, b = bb.Min, bb.Max
-                poly = [to(XYZ(a.X, a.Y, 0)), to(XYZ(b.X, a.Y, 0)), to(XYZ(b.X, b.Y, 0)), to(XYZ(a.X, b.Y, 0))]
-            seen.append({"name": name, "kind": kind, "poly": [list(p) for p in poly], "id": eid_val(e.Id)})
-        out[n] = sorted(seen, key=lambda o: o["id"])
+        for sd, xf, li, view in sources:
+            for o in _in_box(sd, xf, cs, view, z0, z1, own if li is None else ()):
+                o["poly"] = [list(to(p)) for p in o["poly"]]
+                if li is not None:
+                    o["name"] += u" in the link {0}".format(MK.name_of(li) or u"")
+                    o["id"] = eid_val(li.Id)
+                seen.append(o)
+        out[n] = sorted(seen, key=lambda o: (o["id"], o["name"]))
     return out
+
+
+def _plan_view(doc, z):
+    """A floor plan of `doc` at the level nearest elevation z (feet), not a template: where a door's swing is drawn.
+    None when it has none."""
+    from Autodesk.Revit.DB import ViewPlan, ViewType
+    best = None
+    for v in FilteredElementCollector(doc).OfClass(ViewPlan):
+        try:
+            if v.IsTemplate or v.ViewType != ViewType.FloorPlan or v.GenLevel is None:
+                continue
+            d = abs(v.GenLevel.Elevation - z)
+        except Exception:
+            continue
+        if d < 4.0 and (best is None or d < best[0]):
+            best = (d, v)
+    return best[1] if best else None
+
+
+def _in_box(sd, xf, cs, view, z0, z1, own):
+    """[{"name", "kind", "poly": [XYZ in the host], "id"}] of the model elements of `sd` (the host or a linked
+    model, placed by xf) in the box around the host points cs, between z0 and z1 in the host."""
+    from Autodesk.Revit.DB import BoundingBoxIntersectsFilter, CategoryType, Outline
+    inv = xf.Inverse
+    ps = [inv.OfPoint(p) for p in cs]
+    box = Outline(XYZ(min(p.X for p in ps), min(p.Y for p in ps), min(p.Z for p in ps)),
+                  XYZ(max(p.X for p in ps), max(p.Y for p in ps), max(p.Z for p in ps)))
+    flat = lambda p: XYZ(p.X, p.Y, 0.0)
+    put = lambda p: flat(xf.OfPoint(p))
+    out = []
+    for e in FilteredElementCollector(sd).WhereElementIsNotElementType().WherePasses(BoundingBoxIntersectsFilter(box)):
+        cat = e.Category
+        if cat is None or eid_val(e.Id) in own or e.ViewSpecific:
+            continue
+        try:
+            if cat.CategoryType != CategoryType.Model or str(cat.BuiltInCategory) in NOT_IN_THE_WAY:
+                continue
+        except Exception:
+            continue
+        if CL.is_zone(e):
+            continue
+        bb = e.get_BoundingBox(None)
+        if bb is None:
+            continue
+        zs = [xf.OfPoint(p).Z for p in (bb.Min, bb.Max)]
+        if max(zs) < z0 or min(zs) > z1:
+            continue
+        kind, poly = "object", None
+        name = u"{0} ({1})".format(cat.Name, MK.name_of(e)) if MK.name_of(e) else cat.Name
+        c = getattr(e.Location, "Curve", None)
+        if isinstance(e, Wall) and isinstance(c, Line):
+            a, b = put(c.GetEndPoint(0)), put(c.GetEndPoint(1))
+            d = (b - a).Normalize()
+            nrm = XYZ(-d.Y, d.X, 0.0) * (e.Width / 2.0)
+            poly, kind = [a + nrm, b + nrm, b - nrm, a - nrm], "wall"
+            name = u"the wall ({0})".format(MK.name_of(e))
+        elif str(cat.BuiltInCategory) == "OST_Doors" and getattr(e, "Host", None) is not None and \
+                getattr(e.Location, "Point", None) is not None:
+            poly = _door(e, view, put)
+            if poly is not None:
+                kind, name = "door", u"the swing of a door ({0})".format(MK.name_of(e))
+        if poly is None:
+            a, b = bb.Min, bb.Max
+            poly = [put(XYZ(a.X, a.Y, 0)), put(XYZ(b.X, a.Y, 0)), put(XYZ(b.X, b.Y, 0)), put(XYZ(a.X, b.Y, 0))]
+        out.append({"name": name, "kind": kind, "poly": poly, "id": eid_val(e.Id)})
+    return out
+
+
+def _door(e, view, put):
+    """The plan footprint (host points) of the space a door's leaf sweeps: as wide as the door, on the side its plan
+    lines reach to (record.swing_side), as deep as they reach. None for a door in a wall that is not straight."""
+    from Autodesk.Revit.DB import Arc, Curve, GeometryInstance, Options
+    hc = getattr(e.Host.Location, "Curve", None)
+    w = 0.0
+    for el in (e, getattr(e, "Symbol", None)):
+        p = el.get_Parameter(BuiltInParameter.DOOR_WIDTH) if el is not None else None
+        if p is not None and p.HasValue and p.AsDouble() > w:
+            w = p.AsDouble()
+    if not isinstance(hc, Line) or w <= 0.0:
+        return None
+    o = put(e.Location.Point)
+    d = (put(hc.GetEndPoint(1)) - put(hc.GetEndPoint(0))).Normalize()
+    n = XYZ(-d.Y, d.X, 0.0)
+    half = getattr(e.Host, "Width", 0.0) / 2.0
+    offs = []
+    if view is not None:
+        try:
+            opt = Options()
+            opt.View = view
+            todo = list(e.get_Geometry(opt) or [])
+            while todo:
+                g = todo.pop()
+                if isinstance(g, GeometryInstance):
+                    todo.extend(list(g.GetInstanceGeometry()))
+                elif isinstance(g, Curve):
+                    pts = list(g.Tessellate()) if isinstance(g, Arc) else [g.GetEndPoint(0), g.GetEndPoint(1)]
+                    for p in pts:
+                        q = put(p) - o
+                        if abs(q.X * d.X + q.Y * d.Y) <= w:        # the door's own lines, not a tag or a frame
+                            offs.append(q.X * n.X + q.Y * n.Y)
+        except Exception:
+            offs = []
+    h = d * (w / 2.0)
+    side = REC.swing_side(offs, half, w)
+    lo = min(0.0, min(k * dep for k, dep in side))
+    hi = max(0.0, max(k * dep for k, dep in side))
+    return [o - h + n * hi, o + h + n * hi, o + h + n * lo, o - h + n * lo]
 
 
 def default_wall(doc):

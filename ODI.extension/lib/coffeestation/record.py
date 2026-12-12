@@ -153,6 +153,22 @@ def _reach(poly, x0, x1, y0, y1):
     return top is not None and -top[0] > y0
 
 
+def swing_side(offsets, half, width):
+    """[(side, depth)] a door leaf sweeps, from the offsets (feet, signed along the wall's normal, from its centre
+    line) of the door's plan lines: +1 and/or -1 with how far past the centre line it reaches. A side is swept when
+    the lines reach past the wall's face (`half`) by more than a few inches. No lines, or none past a face: both
+    sides, the door's `width` deep, as nothing better is known."""
+    out = []
+    past = half + 3.0 / 12.0
+    hi = max(offsets) if offsets else 0.0
+    lo = min(offsets) if offsets else 0.0
+    if hi > past:
+        out.append((1, hi))
+    if -lo > past:
+        out.append((-1, -lo))
+    return out or [(1, half + width), (-1, half + width)]
+
+
 def _near(leg, x):
     its = leg.counter
     return [min(its, key=lambda i: abs(i.x - x))] if its else []

@@ -279,12 +279,15 @@ forward again. Check only reads; Edit opens the station in Create.
 in the model within 8 ft in front of the counter, between 2 in and 80 in above the floor, leaving out the station's
 own parts, floors, ceilings, lights and clearance zones:
 
-- walls by their true footprint (also at an angle), doors by the square their leaf can sweep on either side of the
-  wall, everything else by its box;
+- walls by their true footprint (also at an angle), doors by the space their leaf sweeps on the side it opens to
+  (read from the door's own lines in a floor plan of that level, `record.swing_side`; both sides for a
+  double-acting door, or when the family draws no swing), everything else by its box;
+- the same in every loaded linked model, placed where the link is (`builder._in_box`); what is in a link is named
+  with the link, and a click selects the link;
 - **the clear width**: from the counter's front edge to the nearest of them, judged by the design's rule (36 in an
   accessible route, 48 in two pass, 60 in a queue forms), and compared with the width the design was given;
 - **the clear floor spaces**: each 30 x 48 in space in front of a group of machines must have nothing standing in it.
 
 Each check has a marker at the item nearest to what is in the way, and a click selects that item and the thing in
-the way in Revit. What touches the ends of a run or stands behind its front edge is not counted. Not read: linked
-models, and the swing side of a door (both sides are taken).
+the way in Revit. What touches the ends of a run or stands behind its front edge is not counted. Not read: a link
+that is not loaded.

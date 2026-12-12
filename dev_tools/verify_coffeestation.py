@@ -607,6 +607,12 @@ rc = REC.room_checks(ell, {"0": [], "1": [dict(shelf, poly=rect(20, 40, ell.ret.
 check(len(rc) >= 3 and [c for c in rc if not c.ok and "the return" in c.text and all(i.leg == 1 for i in c.items)],
       "on an L each run is measured on its own, and what is in the way of the return is marked on the return")
 
+check(REC.swing_side([0.1, -0.2, 3.1, 2.0], 0.33, 3.0) == [(1, 3.1)] and
+      REC.swing_side([-0.1, -3.0], 0.33, 3.0) == [(-1, 3.0)] and
+      REC.swing_side([2.5, -2.5], 0.33, 2.5) == [(1, 2.5), (-1, 2.5)] and
+      REC.swing_side([], 0.33, 3.0) == [(1, 3.33), (-1, 3.33)] and REC.swing_side([0.3, -0.3], 0.33, 3.0)[0][1] == 3.33,
+      "a door sweeps the side its plan lines reach to; both sides for a double-acting one, or when nothing is drawn")
+
 # ---------------------------------------------------------------------------------------------------------------------
 # A downloaded family's own power, water and drain values stand in for the catalog's
 # ---------------------------------------------------------------------------------------------------------------------
