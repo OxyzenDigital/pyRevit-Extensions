@@ -3,14 +3,14 @@ __title__ = "Manage Text Notes"
 __author__ = "Oxyzen Digital Inc"
 
 import os
-from pyrevit import forms, revit, HOST_APP
+from pyrevit import forms, revit
 from System.Collections.Generic import List
 import clr
 clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
-from System.Windows.Media import SolidColorBrush, Colors
-from System.Windows.Media import Color as WpfColor
+from System.Windows.Controls import TextBlock
+from odishared.ui import theme
 from view_model import ManageTextNotesViewModel
 
 doc = revit.doc
@@ -20,13 +20,15 @@ class ManageTextNotesWindow(forms.WPFWindow):
     def __init__(self, xaml_file_name):
         forms.WPFWindow.__init__(self, xaml_file_name)
         
+        theme.apply(self)
         self.vm = ManageTextNotesViewModel()
         self.DataContext = self.vm
-        self.apply_revit_theme()
+        self.vm.StatusCallback = self.colour_status
+        self.colour_status(self.vm.StatusSev)
 
-        # Bind header/window actions
-        self.HeaderDrag.MouseLeftButtonDown += self.drag_window
-        self.Btn_WinClose.Click += self.close_window
+        # Window buttons
+        self.Btn_Close.Click += self.close_window
+        self.Btn_Replace.Click += self.replace_selected
 
         # Main Toolbar
         self.Btn_ScanActive.Click += self.scan_active
@@ -67,43 +69,17 @@ class ManageTextNotesWindow(forms.WPFWindow):
         self.vm.ActionCallback = self.update_action_buttons
         self.update_action_buttons()
 
-    def apply_revit_theme(self):
-        """Detects Revit theme and updates window resources if Dark."""
-        is_dark = False
+    def colour_status(self, sev):
+        """The status line in the colour of its severity ("fail" | "warn" | "ok" | "info"), or plain (None)."""
         try:
-            if int(HOST_APP.version) >= 2024:
-                from Autodesk.Revit.UI import UIThemeManager, UITheme
-                if UIThemeManager.CurrentTheme == UITheme.Dark:
-                    self._is_dark = is_dark = True
-        except: pass
-        
-        if is_dark:
-            res = self.Resources
-            res["WindowBrush"] = SolidColorBrush(WpfColor.FromRgb(45, 52, 64))
-            res["ToolbarBrush"] = SolidColorBrush(WpfColor.FromRgb(31, 41, 55))
-            res["ControlBrush"] = SolidColorBrush(WpfColor.FromRgb(35, 41, 51))
-            res["CardBrush"] = SolidColorBrush(WpfColor.FromRgb(55, 65, 81))
-            res["CardBorderBrush"] = SolidColorBrush(WpfColor.FromRgb(75, 85, 100))
-            res["TextBrush"] = SolidColorBrush(WpfColor.FromRgb(240, 240, 240))
-            res["TextLightBrush"] = SolidColorBrush(WpfColor.FromRgb(160, 165, 175))
-            res["HeaderTextBrush"] = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-            res["BorderBrush"] = SolidColorBrush(WpfColor.FromRgb(75, 85, 100))
-            res["ButtonBrush"] = SolidColorBrush(WpfColor.FromRgb(60, 68, 82))
-            res["HoverBrush"] = SolidColorBrush(WpfColor.FromRgb(70, 85, 105))
-            res["SelectionBrush"] = SolidColorBrush(WpfColor.FromRgb(30, 58, 138))
-            res["SelectionBorderBrush"] = SolidColorBrush(WpfColor.FromRgb(59, 130, 246))
-            res["SelectionTextBrush"] = SolidColorBrush(Colors.White)
-            res["CheckedBrush"] = SolidColorBrush(WpfColor.FromRgb(30, 58, 138))
-            res["CheckedTextBrush"] = SolidColorBrush(Colors.White)
-            res["TracedBrush"] = SolidColorBrush(WpfColor.FromRgb(75, 85, 100))
-            res["TracedBorderBrush"] = SolidColorBrush(WpfColor.FromRgb(156, 163, 175))
-            res["TracedTextBrush"] = SolidColorBrush(Colors.White)
+            if sev:
+                self.txtStatus.Foreground = theme.sev_brush(sev, theme.is_dark(self))
+            else:
+                self.txtStatus.ClearValue(TextBlock.ForegroundProperty)
+        except Exception:
+            pass
 
     # --- UI Events ---
-
-    def drag_window(self, sender, args):
-        try: self.DragMove()
-        except: pass
 
     def close_window(self, sender, args):
         self.Close()
@@ -114,7 +90,7 @@ class ManageTextNotesWindow(forms.WPFWindow):
         if not selected_notes:
             selected_notes = self.vm.get_notes_from_checked_sheets()
         if not selected_notes:
-            forms.alert("No project notes selected in the center pane, and no sheets are checked.")
+            self.vm.report("Select notes in the middle list, or check sheets, first.", "warn")
             return
         self.vm.export_selected_to_new_file(selected_notes)
         self.clear_grid_selection()
@@ -130,11 +106,13 @@ class ManageTextNotesWindow(forms.WPFWindow):
     def clear_canvas(self, sender, args):
         try:
             if len(self.vm.MasterNotes) > 0:
-                res = forms.alert("This will clear all notes from the canvas.\n\nContinue?", yes=True, no=True)
+                res = forms.alert("Take all {} notes out of the list?\n\n"
+                                  "The notes file itself changes only when you save.".format(len(self.vm.MasterNotes)),
+                                  title="Manage Text Notes", yes=True, no=True)
                 if not res: return
             self.vm.MasterNotes = []
             self.vm.filter_master_notes()
-            self.vm.StatusText = "Canvas cleared."
+            self.vm.StatusText = "The notes file list is empty."
             self.update_action_buttons()
         except Exception: pass
 
@@ -170,14 +148,14 @@ class ManageTextNotesWindow(forms.WPFWindow):
             if not selected_notes: return
             
             if len(selected_notes) > 1:
-                res = forms.alert("You are about to replace {} notes with this Master Note.\n\nContinue?".format(len(selected_notes)), yes=True, no=True)
+                res = forms.alert("Replace {} notes on the sheets with this note?".format(len(selected_notes)),
+                                  title="Manage Text Notes", yes=True, no=True)
                 if not res: return
                 
             self.vm.replace_selected_project_notes(selected_notes)
             self.clear_grid_selection()
         except Exception as e:
-            import traceback
-            forms.alert(traceback.format_exc())
+            self.vm.report("The notes were not replaced: {}".format(e), "fail")
 
     def BtnEditNote_Click(self, sender, args):
         try:
@@ -291,6 +269,10 @@ class ManageTextNotesWindow(forms.WPFWindow):
         # We also need to update the VM's property for RelativeSource bindings
         self.vm.CanReplaceSelected = has_grid_target
         self.vm.CanReplaceAll = has_checked_sheets
+        try:
+            self.Btn_Replace.IsEnabled = has_grid_target and has_master_note
+        except Exception:
+            pass
         
         self.Btn_SaveFile.IsEnabled = len(self.vm.MasterNotes) > 0
         self.Btn_SaveAsFile.IsEnabled = len(self.vm.MasterNotes) > 0
@@ -320,22 +302,24 @@ class ManageTextNotesWindow(forms.WPFWindow):
         try:
             master_note = self.vm.SelectedMasterNote
             if not master_note:
-                forms.alert("Please select a Master Note from the Right Pane first.")
+                self.vm.report("Select the note to use in the notes file on the right first.", "warn")
                 return
                 
             checked_notes = [n for n in self.vm.CurrentNotes if n.IsChecked]
             selected_notes = list(dict.fromkeys(checked_notes + list(self.Grid_Notes.SelectedItems)))
-            if not selected_notes: return
+            if not selected_notes:
+                self.vm.report("Select the notes to replace in the middle list first.", "warn")
+                return
             
             if len(selected_notes) > 1:
-                res = forms.alert("You are about to replace {} notes with this Master Note.\n\nContinue?".format(len(selected_notes)), yes=True, no=True)
+                res = forms.alert("Replace {} notes on the sheets with this note?".format(len(selected_notes)),
+                                  title="Manage Text Notes", yes=True, no=True)
                 if not res: return
                 
             self.vm.replace_selected_project_notes(selected_notes)
             self.clear_grid_selection()
         except Exception as e:
-            import traceback
-            forms.alert(traceback.format_exc())
+            self.vm.report("The notes were not replaced: {}".format(e), "fail")
 
     # --- Navigation ---
 
@@ -386,12 +370,12 @@ class ManageTextNotesWindow(forms.WPFWindow):
         ctx_menu = ContextMenu()
         
         item_zoom = MenuItem()
-        item_zoom.Header = "Zoom to Sheet"
+        item_zoom.Header = "Zoom to sheet"
         item_zoom.Click += self.ctx_tree_zoom
         ctx_menu.Items.Add(item_zoom)
         
         item_isolate = MenuItem()
-        item_isolate.Header = "Isolate Sheet (Uncheck Others)"
+        item_isolate.Header = "Check only this sheet"
         item_isolate.Click += self.ctx_tree_isolate
         ctx_menu.Items.Add(item_isolate)
         
@@ -416,7 +400,7 @@ class ManageTextNotesWindow(forms.WPFWindow):
         ctx_menu = ContextMenu()
         
         item_find = MenuItem()
-        item_find.Header = "Locate Identical Notes in Views Pane"
+        item_find.Header = "Select the same notes in the middle list"
         item_find.Click += self.ctx_master_locate_in_views
         ctx_menu.Items.Add(item_find)
         
@@ -440,9 +424,9 @@ class ManageTextNotesWindow(forms.WPFWindow):
             self.Grid_Notes.Items.Refresh()
             self.update_action_buttons()
             if matching_count > 0:
-                self.vm.StatusText = "Selected {} identical notes in the current view.".format(matching_count)
+                self.vm.StatusText = "Selected {} notes with the same text in the middle list.".format(matching_count)
             else:
-                self.vm.StatusText = "No identical notes found in the currently displayed view."
+                self.vm.report("No note in the middle list has the same text.", "info")
         except Exception: pass
 
     def setup_grid_context_menu(self):
@@ -450,32 +434,32 @@ class ManageTextNotesWindow(forms.WPFWindow):
         ctx_menu = ContextMenu()
         
         item_locate_canvas = MenuItem()
-        item_locate_canvas.Header = "Locate in Canvas"
+        item_locate_canvas.Header = "Find in the notes file"
         item_locate_canvas.Click += self.ctx_grid_locate_in_canvas
         ctx_menu.Items.Add(item_locate_canvas)
         
         item_find = MenuItem()
-        item_find.Header = "Isolate Identical Notes in Project"
+        item_find.Header = "List the same notes across the project"
         item_find.Click += self.ctx_select_identical
         ctx_menu.Items.Add(item_find)
         
         item_unisolate = MenuItem()
-        item_unisolate.Header = "Unisolate (Restore View)"
+        item_unisolate.Header = "List the sheet's notes again"
         item_unisolate.Click += self.ctx_unisolate
         ctx_menu.Items.Add(item_unisolate)
         
         item_apply = MenuItem()
-        item_apply.Header = "Replace with Selected Note from Master"
+        item_apply.Header = "Replace with the note selected in the notes file"
         item_apply.Click += self.replace_selected
         ctx_menu.Items.Add(item_apply)
         
         item_parent = MenuItem()
-        item_parent.Header = "Locate Parent Sheet in Tree"
+        item_parent.Header = "Find its sheet"
         item_parent.Click += self.ctx_select_parent
         ctx_menu.Items.Add(item_parent)
         
         item_highlight = MenuItem()
-        item_highlight.Header = "Isolate Parent Sheet Notes"
+        item_highlight.Header = "Select all notes of its sheet"
         item_highlight.Click += self.ctx_highlight_children
         ctx_menu.Items.Add(item_highlight)
         
@@ -493,11 +477,9 @@ class ManageTextNotesWindow(forms.WPFWindow):
                 for m in self.vm.MasterNotes: m.IsSelected = False
                 match.IsSelected = True
                 self.vm.SelectedMasterNote = match
-                self.vm.StatusText = "Located note in Canvas."
+                self.vm.StatusText = "Found the note in the notes file."
             else:
-                res = forms.alert("Note not found in Canvas. Add it now?", yes=True, no=True)
-                if res:
-                    self.vm.append_project_notes_to_master([selected_items[0]])
+                self.vm.report(u"The note is not in the notes file: add it with \u25B6 or Add to notes file.", "info")
         except Exception: pass
 
     def ctx_select_identical(self, sender, args):
@@ -517,7 +499,7 @@ class ManageTextNotesWindow(forms.WPFWindow):
             self.vm.CurrentNotes = matching_notes
             self.Grid_Notes.Items.Refresh()
             self.update_action_buttons()
-            self.vm.StatusText = "Isolated {} identical notes across the project.".format(len(matching_notes))
+            self.vm.StatusText = "Listed {} notes with the same text across the project.".format(len(matching_notes))
         except Exception: pass
 
     def ctx_unisolate(self, sender, args):
@@ -525,7 +507,7 @@ class ManageTextNotesWindow(forms.WPFWindow):
             selected_node = self.systemTree.SelectedItem
             self.vm.update_selected_sheet(selected_node)
             self.update_action_buttons()
-            self.vm.StatusText = "Restored notes view."
+            self.vm.StatusText = "Listed the sheet's notes again."
         except Exception: pass
 
     def ctx_select_parent(self, sender, args):

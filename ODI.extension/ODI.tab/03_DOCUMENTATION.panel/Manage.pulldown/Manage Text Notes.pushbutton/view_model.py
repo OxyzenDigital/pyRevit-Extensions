@@ -44,6 +44,11 @@ class ManageTextNotesViewModel(forms.Reactive):
         self._can_replace_all = False
         
         self.ActionCallback = None
+        # the window colours the status line by severity ("fail" | "warn" | "ok" | "info"; None: plain)
+        self.StatusCallback = None
+        self.StatusSev = None
+        self._next_sev = None
+        self._update_errors = []
         
         self.initialize_data()
 
@@ -104,7 +109,15 @@ class ManageTextNotesViewModel(forms.Reactive):
     @StatusText.setter
     def StatusText(self, value):
         self._status_text = value
+        self.StatusSev, self._next_sev = self._next_sev, None
         self.OnPropertyChanged('StatusText')
+        if self.StatusCallback:
+            self.StatusCallback(self.StatusSev)
+
+    def report(self, text, sev=None):
+        """Show a result or a problem in the window's status line, in the colour of its severity."""
+        self._next_sev = sev
+        self.StatusText = text
 
     @property
     def FilePath(self): return self._file_path
@@ -278,9 +291,9 @@ class ManageTextNotesViewModel(forms.Reactive):
                                 loaded_notes.append(MasterNote(key, text, parent, ""))
                                 
             self.MasterNotes = loaded_notes
-            self.StatusText = "Loaded {} master notes.".format(len(self.MasterNotes))
+            self.StatusText = "Opened {} notes from {}.".format(len(self.MasterNotes), os.path.basename(filepath))
         except Exception as e:
-            self.StatusText = "Error loading file: {}".format(str(e))
+            self.report("The notes file was not read: {}".format(str(e)), "fail")
 
 
 
@@ -305,10 +318,9 @@ class ManageTextNotesViewModel(forms.Reactive):
         try:
             with io.open(filepath, 'w', encoding='utf-8') as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
-            self.StatusText = "Exported {} notes to {}.".format(len(selected_notes), os.path.basename(filepath))
-            forms.alert("Successfully exported to:\n" + filepath)
+            self.report("Exported {} notes to {}.".format(len(selected_notes), filepath), "ok")
         except Exception as e:
-            forms.alert("Error exporting file: {}".format(str(e)))
+            self.report("The notes were not exported: {}".format(str(e)), "fail")
 
     def save_master_file(self, save_as=False):
         filepath = self.FilePath
@@ -342,9 +354,9 @@ class ManageTextNotesViewModel(forms.Reactive):
                 })
             with io.open(filepath, 'w', encoding='utf-8') as f:
                 json.dump(data, f, ensure_ascii=False, indent=4)
-            self.StatusText = "Successfully saved {} notes to {}.".format(len(self.MasterNotes), os.path.basename(filepath))
+            self.report("Saved {} notes to {}.".format(len(self.MasterNotes), os.path.basename(filepath)), "ok")
         except Exception as e:
-            forms.alert("Error saving file: {}".format(str(e)))
+            self.report("The notes file was not saved: {}".format(str(e)), "fail")
 
     def pick_file(self):
         filepath = forms.pick_file(file_ext='json', title="Select Notes File")
@@ -374,7 +386,7 @@ class ManageTextNotesViewModel(forms.Reactive):
         self.filter_master_notes()
         self.expand_all_master(True)
         self.SelectedMasterNote = new_note
-        self.StatusText = "Added new note."
+        self.StatusText = "Added a note."
 
     def add_note_below(self, master_note):
         try:
@@ -387,12 +399,12 @@ class ManageTextNotesViewModel(forms.Reactive):
             self.filter_master_notes()
             self.expand_all_master(True)
             self.SelectedMasterNote = new_note
-            self.StatusText = "Added new note."
+            self.StatusText = "Added a note."
         except Exception as e:
-            forms.alert("Could not add note: " + str(e))
+            self.report("The note was not added: " + str(e), "fail")
 
     def delete_specific_master_note(self, master_note):
-        res = forms.alert("Are you sure you want to delete this note from the Notes File?", yes=True, no=True)
+        res = forms.alert("Take this note out of the notes file?", title="Manage Text Notes", yes=True, no=True)
         if res:
             try:
                 self.MasterNotes.remove(master_note)
@@ -401,9 +413,9 @@ class ManageTextNotesViewModel(forms.Reactive):
                     self.SelectedMasterNote = None
                 self.filter_master_notes()
                 self.expand_all_master(True)
-                self.StatusText = "Deleted note."
+                self.StatusText = "Took the note out."
             except Exception as e:
-                forms.alert("Could not delete note: " + str(e))
+                self.report("The note was not taken out: " + str(e), "fail")
 
     def append_project_notes_to_master(self, note_items):
         count = 0
@@ -421,9 +433,9 @@ class ManageTextNotesViewModel(forms.Reactive):
             self.MasterNotes = list(self.MasterNotes)
             self.filter_master_notes()
             self.expand_all_master(True)
-            self.StatusText = "Appended {} new notes to Master Database.".format(count)
+            self.report("Added {} notes to the notes file.".format(count), "ok")
         else:
-            self.StatusText = "No new unique notes appended."
+            self.report("Nothing added: the notes file has these notes already.", "info")
 
     def get_notes_from_checked_sheets(self):
         notes = []
@@ -469,7 +481,7 @@ class ManageTextNotesViewModel(forms.Reactive):
     def scan_active(self):
         active_view = doc.ActiveView
         if isinstance(active_view, DB.ViewSheet):
-            self.StatusText = "Scanning active sheet..."
+            self.StatusText = "Reading the active sheet..."
             root = SheetSetNode("Current View")
             s_node = self.build_sheet_node(active_view)
             if s_node:
@@ -478,13 +490,13 @@ class ManageTextNotesViewModel(forms.Reactive):
             self.Sheets = [root]
             self.inject_callbacks(self.Sheets)
             self.evaluate_states()
-            self.StatusText = "Scanned active sheet."
+            self.StatusText = "Read the active sheet: {} notes.".format(len(self.get_all_notes_in_nodes(self.Sheets)))
         else:
-            forms.alert("The active view is not a Sheet.\n\nFalling back to scanning the entire project for sheets...", warn_icon=True)
             self.scan_project()
+            self.report("The active view is not a sheet, so every sheet was read. " + self.StatusText, "info")
 
     def scan_project(self):
-        self.StatusText = "Scanning project for sheets with Text Notes..."
+        self.StatusText = "Reading every sheet with text notes..."
         tree_nodes = []
         
         # All Sheets Node
@@ -516,7 +528,7 @@ class ManageTextNotesViewModel(forms.Reactive):
         self.Sheets = tree_nodes
         self.inject_callbacks(tree_nodes)
         self.evaluate_states()
-        self.StatusText = "Scanned {} sheet sets.".format(len(tree_nodes)-1)
+        self.StatusText = "Read {} sheet sets.".format(len(tree_nodes)-1)
 
     def get_all_notes_in_nodes(self, nodes):
         notes = []
@@ -713,7 +725,7 @@ class ManageTextNotesViewModel(forms.Reactive):
                     uidoc.ShowElements(elem_ids)
                 
         except Exception as e:
-            forms.alert("Could not zoom to note: {}".format(str(e)))
+            self.report("Could not zoom to the note: {}".format(str(e)), "warn")
 
     def update_note(self, note_item, master_note):
         # Kept for single-updates if needed elsewhere, but using transaction outside.
@@ -731,29 +743,37 @@ class ManageTextNotesViewModel(forms.Reactive):
             note_item.Text = new_text.replace('\r', ' ').replace('\n', ' ')
             return True
         except Exception as e:
-            forms.alert("Error updating note: {}".format(str(e)))
+            self._update_errors.append(str(e))
             return False
 
     def replace_selected_project_notes(self, selected_notes):
         if not self.SelectedMasterNote:
-            forms.alert("Please select a Master Note from the Right Pane.")
+            self.report("Select the note to use in the notes file on the right first.", "warn")
             return
             
         count = 0
+        self._update_errors = []
         try:
             with revit.Transaction("Batch Update Text Notes"):
                 for note_item in selected_notes:
                     if self.update_note(note_item, self.SelectedMasterNote):
                         count += 1
         except Exception as e:
-            import traceback
-            forms.alert("Transaction Error:\n" + traceback.format_exc())
+            self.report("The notes were not replaced: {}".format(e), "fail")
+            return
                 
-        self.StatusText = "Successfully replaced {} selected notes.".format(count)
+        self._report_replaced("Replaced {} notes.".format(count))
+
+    def _report_replaced(self, text):
+        errors = getattr(self, "_update_errors", None) or []
+        if errors:
+            self.report("{} {} notes were not changed: {}".format(text, len(errors), errors[0]), "warn")
+        else:
+            self.report(text, "ok")
 
     def replace_all_checked_sheets(self):
         if not self.SelectedMasterNote:
-            forms.alert("Please select a Master Note from the Right Pane.")
+            self.report("Select the note to use in the notes file on the right first.", "warn")
             return
 
         checked_sheets = []
@@ -769,14 +789,15 @@ class ManageTextNotesViewModel(forms.Reactive):
         unique_sheets = {s.Id: s for s in checked_sheets}.values()
 
         if not unique_sheets:
-            forms.alert("No sheets are checked in the Tree View.")
+            self.report("Check the sheets first.", "warn")
             return
 
         count = 0
+        self._update_errors = []
         with revit.TransactionGroup("Batch Replace Text Notes"):
             for sheet in unique_sheets:
                 for note in sheet.Notes:
                     if self.update_note(note, self.SelectedMasterNote):
                         count += 1
                         
-        self.StatusText = "Successfully replaced {} notes across {} sheets.".format(count, len(unique_sheets))
+        self._report_replaced("Replaced {} notes on {} sheets.".format(count, len(unique_sheets)))
