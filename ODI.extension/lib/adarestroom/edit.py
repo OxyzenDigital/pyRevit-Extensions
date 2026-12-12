@@ -718,6 +718,10 @@ def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_wall
     notes = []
     infos = all_infos(doc, level_fallback)
     sel = [i for i in infos if i.gid == sel.gid][0]
+    held = (sel.settings or {}).get("held_wc")              # a WC that stood there before the restroom: it stays
+    if held and doc.GetElement(MS.eid(held)) is not None:
+        keep["wc"] = held
+        own.add("wc")
     same = alike(sel, infos)
     targets = [sel] + [i for i in same if i.gid != sel.gid] if all_copies else [sel]
     upd_ids = set(i.gid for i in targets)

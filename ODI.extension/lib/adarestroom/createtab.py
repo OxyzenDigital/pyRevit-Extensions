@@ -2440,9 +2440,10 @@ def build_in_room(doc, lay, frame, opts, fams, calc, settings, sp):
                 B.tag(e, pr.rid, role)
         return [room.Id]
     held = getattr(lay.cfg, "held_wc", None)
-    if held is not None:                    # not placed again
+    if held is not None:                    # not placed again, and kept by every Update (edit.update)
         opts = copy.copy(opts)
         opts.keep = set(opts.keep or ()) | {"wc"}
+        settings = dict(settings or {}, held_wc=int(held))
     return B.build(doc, lay, frame[0], frame[1], frame[2], sp["level"], opts, fams, calc, settings=settings,
                    after=finish)
 
