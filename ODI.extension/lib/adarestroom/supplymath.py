@@ -129,8 +129,10 @@ def _taps(key, fixtures, sign):
     return taps
 
 
-def plan(fixtures, p_main, ceiling_h, a_lo, a_hi, feed="lo"):
-    """The network for these fixtures (Fixture). feed: 'lo' / 'hi', the end of the row the supply comes from."""
+def plan(fixtures, p_main, ceiling_h, a_lo, a_hi, feed="lo", reach=None):
+    """The network for these fixtures (Fixture). feed: 'lo' / 'hi', the end of the row the supply comes from.
+    reach: {key: a} - the main starts at least that far out (the tie-in it is routed to)."""
+    reach = reach or {}
     pl = Plan()
     above = ceiling_h + 12.0
     for key in KEYS:
@@ -142,6 +144,8 @@ def plan(fixtures, p_main, ceiling_h, a_lo, a_hi, feed="lo"):
         taps = _taps(key, mine, sign)
         start = taps[0][0] - sign * FEED_PAST
         start = min(start, a_lo - FEED_PAST) if feed != "hi" else max(start, a_hi + FEED_PAST)
+        if key in reach and sign * (taps[0][0] - reach[key]) > 0.5:
+            start = reach[key]                                # to the tie-in, not past it
         pl.feed[key] = (start, pm, z)
         prev, before = start, None
         for i, (a_r, risers) in enumerate(taps):

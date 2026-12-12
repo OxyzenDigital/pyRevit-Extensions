@@ -2549,7 +2549,7 @@ def _run_dwv(doc, win, restroom_ids, extra_rids=None, resources_dir=None):
             lines += [u"", u"DWV network failed:", traceback.format_exc()]
     if win.chk("chkPipes"):
         from adarestroom import supply as SUP
-        opt = dict(_dwv_options(win), extra_rids=extra_rids)
+        opt = dict(_dwv_options(win), extra_rids=extra_rids, app=HOST_APP.app)
         try:
             lines += [u"", u"Domestic water network:"]
             for r in SUP.build(doc, restroom_ids, opt):

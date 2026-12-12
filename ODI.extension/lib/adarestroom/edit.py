@@ -120,9 +120,10 @@ def _tagged(doc):
 
 
 def _contents(e):
-    """True for what stands in the room or makes its finishes (not base walls, the door, the Room, drains)."""
+    """True for what stands in the room or makes its finishes (not base walls, the door, the Room, the drains and
+    the water network: those are rebuilt up to their tie-ins, see tiein.py)."""
     role = B.parse_tag(e)[1] or ""
-    return role not in NOT_INSIDE and not role.startswith("dwv_")
+    return role not in NOT_INSIDE and not role.startswith(("dwv_", "sup_"))
 
 
 def all_infos(doc, level_fallback=None):
@@ -821,9 +822,11 @@ def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_wall
         placed = []
         for job in jobs:
             fr = B.RoomFrame(new_origin[job.inf.gid], job.inf.frame[1], job.inf.frame[2], job.inf.level, t_new)
+            old = TR.record(doc.GetElement(job.inf.gid)) or {}
+            carry = dict((k, old[k]) for k in TR.CARRY if k in old)
             pr = _rebuild(doc, job, fr, lay, opts, fams, calc, dets[job.inf.gid], notes,
                           (jobs[0], placed[0]) if placed else None)
-            B.store_settings(doc, pr, lay, settings, design)
+            B.store_settings(doc, pr, lay, settings, design, carry)
             placed.append(pr)
         if others:
             notes.append(u"{0} other restroom(s) built alike keep the old layout.".format(len(others)))

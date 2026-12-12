@@ -84,6 +84,8 @@ def _dwv_score(doc, pt):
     s = 0
     if n == DWV_TYPE_NAME.upper():
         s += 100
+    if n == u"PVC - DWV":                           # Revit's own (copied from the Plumbing template)
+        s += 150
     for k in ("DWV", "SANIT", "CAST IRON", "PVC", "ABS", "WASTE", "SOIL"):
         if k in n:
             s += 10
@@ -545,8 +547,8 @@ class Net(object):
         from Autodesk.Revit.DB.Plumbing import Pipe
         from Autodesk.Revit.DB import Connector
         doc, tid, lid = self.doc, self.ss["ptype"].Id, self.rf.level.Id
-        pa = a.Origin if isinstance(a, Connector) else self.rf.xyz(a)
-        pb = b.Origin if isinstance(b, Connector) else self.rf.xyz(b)
+        pa = a.Origin if isinstance(a, Connector) else (a if isinstance(a, XYZ) else self.rf.xyz(a))
+        pb = b.Origin if isinstance(b, Connector) else (b if isinstance(b, XYZ) else self.rf.xyz(b))
         if pa.DistanceTo(pb) < 0.02:
             return None
         try:
@@ -578,6 +580,16 @@ class Net(object):
             self.failed.append(u"{0} bend at {1}: {2}".format(role, _fmt(at), ex))
             return None
 
+    def elbow_at(self, p1, p2, pt, role):
+        """A bend joining two pipes meeting at pt (model XYZ)."""
+        if p1 is None or p2 is None:
+            return None
+        try:
+            return self.keep(self.doc.Create.NewElbowFitting(_near(p1, pt), _near(p2, pt)), role)
+        except Exception as ex:
+            self.failed.append(u"{0} bend at the tie-in route: {1}".format(role, ex))
+            return None
+
     def tee(self, run1, run2, branch, at, role):
         pt = self.rf.xyz(at)
         if None in (run1, run2, branch):
@@ -586,7 +598,13 @@ class Net(object):
             f = self.doc.Create.NewTeeFitting(_near(run1, pt), _near(run2, pt), _near(branch, pt))
             return self.keep(f, role)
         except Exception as ex:
-            self.failed.append(u"{0} tee at {1}: {2}".format(role, _fmt(at), ex))
+            lens = []
+            for p in (run1, run2, branch):
+                try:
+                    lens.append(u"{0:.1f}".format(p.Location.Curve.Length * 12.0))
+                except Exception:
+                    lens.append(u"?")
+            self.failed.append(u"{0} tee at {1}: {2} (pipes {3} in)".format(role, _fmt(at), ex, u" / ".join(lens)))
             return None
 
     def cross(self, run1, run2, b1, b2, at, role):
@@ -767,8 +785,24 @@ def _main_dia_ok(ss, d, notes, what):
         notes.append(u'{0} {1:g}" is not a size of the pipe type\'s segment; Revit rounds it.'.format(what, d))
 
 
-def build_row(doc, row, wye_sym, opt, rid=None):
-    """Plan and build one row's network. Inside a transaction. Returns dict(res, ids, notes, failed, log)."""
+def _tie_invert(res, rf, tie, kw):
+    """Invert (in below floor) that lets the main's outlet end reach the stored tie-in at the slope, or None when
+    the plan reaches it already."""
+    if tie is None or "out_end" not in res:
+        return None
+    t = rf.apz(XYZ(*tie["pt"]))
+    e = res["out_end"]
+    run = abs(t[0] - e[0]) + abs(t[1] - e[1])
+    need_z = t[2] + kw.get("slope", 0.25) / 12.0 * (run + STRAIGHT)
+    if e[2] >= need_z - 0.05:
+        return None
+    return res["invert"] - (need_z - e[2])
+
+
+def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
+    """Plan and build one row's network. Inside a transaction. Returns dict(res, ids, notes, failed, log).
+    ties: {'san' / 'vent': tie-in dict} - the outlet and the vent riser end there (tiein)."""
+    ties = ties or {}
     notes = []
     rf, fixtures, kw, gnotes, ref = gather(doc, row, opt.get("ceiling_h", 96.0))
     notes += gnotes
@@ -780,6 +814,12 @@ def build_row(doc, row, wye_sym, opt, rid=None):
         if ex.note():
             notes.append(ex.note())
     res = D.plan(fixtures, D.Options(**kw))
+    inv = _tie_invert(res, rf, ties.get("san"), kw)
+    if inv is not None and inv >= res.get("invert_needed", 0.0) - 1e-6:
+        kw["invert"] = inv                          # the main stays high enough to reach the tie-in
+        res = D.plan(fixtures, D.Options(**kw))
+        notes.append(u'Drain main set to reach the tie-in: invert {0:g}" below floor at the outlet.'.format(
+            round(inv, 2)))
     out = {"res": res, "ids": [], "notes": notes, "failed": [], "rf": rf, "log": []}
     if "main" not in res:
         return out
@@ -810,7 +850,13 @@ def build_row(doc, row, wye_sym, opt, rid=None):
     if placed:
         net.pipe("san", placed[-1][3], co_c[0], m, "dwv_main")
     sewer = u'Connect to building sewer: {0:g}" at invert {1:g}" below floor'.format(m, res["invert"])
-    if ex is None or not ex.turn:
+    if ties.get("san"):                             # to the tie-in: straight on, then along the room to it
+        o1 = net.pipe("san", co_c[1], res["out_end"], m, "dwv_outlet", sewer)
+        if o1 is not None:
+            from adarestroom import tiein as TI
+            TI.to_tie(net, _near(o1, rf.xyz(res["out_end"])), ties["san"], "san", m, "dwv_outlet",
+                      kw.get("slope", 0.25))
+    elif ex is None or not ex.turn:
         net.pipe("san", co_c[1], res["out_end"], m, "dwv_outlet", sewer)
     else:                                           # straight on past the cleanout, one bend, then toward the sewer
         bend, leg = out_leg(res["out_end"], ex, kw.get("slope", 0.25))
@@ -943,6 +989,10 @@ def build_row(doc, row, wye_sym, opt, rid=None):
     vrise = net.pipe("vent", vr, (vr[0], vr[1], vr[2] + 24.0), vh, "dwv_vent_riser",
                      u'Vent {0:g}" to the building vent / VTR'.format(vh))
     net.elbow(prev_pipe, vrise, vr, "dwv_vent_riser")
+    if ties.get("vent") and vrise is not None:
+        from adarestroom import tiein as TI
+        TI.to_tie(net, _near(vrise, rf.xyz((vr[0], vr[1], vr[2] + 24.0))), ties["vent"], "vent", vh,
+                  "dwv_vent_riser")
 
     net.settle_systems()
     out.update({"ids": net.ids, "failed": net.failed, "log": net.log, "boundaries": net.boundaries})
@@ -981,7 +1031,11 @@ def report(r):
         lines += [u"  {0} {1}: {2}".format(u"FAIL" if c.severity == "fail" else u"check", c.ref, c.text) for c in bad]
     else:
         lines.append(u"  All {0} DWV checks pass.".format(len(res["checks"])))
-    lines.append(u"  {0} pipes / fittings placed (ODI Item Key dwv_*).".format(len(r["ids"])))
+    lines.append(u"  {0} pipes / fittings placed (ODI Item Key dwv_*){1}.".format(
+        len(r["ids"]), u"; {0} removed first, up to the tie-ins".format(r["purged"]) if r.get("purged") else u""))
+    if r.get("clean_lines"):
+        lines.append(u"  Clean result:")
+        lines += [u"  " + x for x in r["clean_lines"]]
     lines += [u"  - " + n for n in r["notes"]]
     return lines
 
@@ -1003,8 +1057,12 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
     """Own transaction. Builds (or rebuilds) the network of every row containing one of the restrooms (edit.Info.gid).
     opt: outlet ('hi' / 'lo'), invert (in or None), slope, vent_run_ft, pipe_type (name), ceiling_h."""
     from Autodesk.Revit.DB import Transaction, TransactionStatus
+    from adarestroom import pipetypes as PT
+    from adarestroom import tiein as TI
     fam, how = FT.ensure_wye(doc, app, resources_dir)          # outside the transaction (loads a family)
     sym = doc.GetElement(list(fam.GetFamilySymbolIds())[0])
+    type_notes = []
+    PT.ensure(doc, app, type_notes, (PT.DWV,))                 # outside the transaction (opens the template)
     infos = _infos(doc)
     rows = row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
     results = []
@@ -1012,8 +1070,15 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
     t.Start()
     try:
         for row in rows:
-            remove_network(doc, [i.rid for i in row] + list(extra_rids or []))
-            results.append(build_row(doc, row, sym, opt))
+            R = TI.Row(doc, row, extra_rids or ())
+            pnotes = list(type_notes)
+            ties, n_del, kept = TI.purge(doc, R, ("san", "vent"), pnotes)
+            remove_network(doc, list(R.rids))                  # anything tagged the purge did not reach
+            r = build_row(doc, row, sym, opt, ties=dict((k, v) for k, v in ties.items() if v))
+            fin = TI.finish(doc, R, ("san", "vent"), pnotes)
+            r["notes"] = pnotes + r["notes"]
+            r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])
+            results.append(r)
         t.Commit()
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:

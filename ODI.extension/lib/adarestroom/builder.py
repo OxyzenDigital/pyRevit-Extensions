@@ -1121,7 +1121,7 @@ def _pipe_setup(doc):
     from Autodesk.Revit.DB import MEPSystemClassification as MSC
     def _score(pt):
         n = elem_name(pt).upper()
-        return sum(k in n for k in ("COPPER", "PEX", "DOMESTIC", "WATER", "STANDARD")) - \
+        return 3 * (n == "STANDARD") + sum(k in n for k in ("COPPER", "PEX", "DOMESTIC", "WATER", "STANDARD")) - \
             sum(k in n for k in ("DWV", "SANIT", "CHILLED", "DEFAULT"))
     types = list(FilteredElementCollector(doc).OfClass(PipeType))
     ptype = max(types, key=_score) if types else None
@@ -1407,7 +1407,7 @@ def door_spec(lay):
     return {"pos": lay.door_pos, "swing": d["swing"], "leaf": d["leaf"], "off": lay.cfg.hinge_off}
 
 
-def store_settings(doc, placed, lay, settings, design):
+def store_settings(doc, placed, lay, settings, design, carry=None):
     """Save the dialog settings, the size, what was built and where on the room's U marker. design: the ID the
     rooms that were built alike share (edit: 'update all of them')."""
     d = dict(settings or {})
@@ -1419,7 +1419,9 @@ def store_settings(doc, placed, lay, settings, design):
     for i in placed.ids:
         e = doc.GetElement(i)
         if isinstance(e, ReferencePlane) and parse_tag(e)[1] == FRAME_U:
-            TR.set_record(e, {"role": FRAME_U, "id": placed.rid, "settings": d})
+            rec = {"role": FRAME_U, "id": placed.rid, "settings": d}
+            rec.update(carry or {})
+            TR.set_record(e, rec)
             return
 
 

@@ -98,6 +98,36 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
 - The **waste-water compass** says which way the waste leaves the row; past the end of the row the main bends toward
   it at 22.5°, 45° or 90°.
 - A floor drain, if chosen, goes where nobody walks, with a trap primer line from the lavatory's cold water.
+- **Pipe types**: Revit's own, copied once from the Plumbing template of the running Revit
+  (`Templates/English-Imperial/Plumbing-Default.rte`, opened read-only, closed unsaved): "PVC - DWV" (PVC Sch 40:
+  bend, sanitary tee, reducer, coupling, plug) for the drains and vents, "Standard" (copper) for the water. A type of
+  that name already in the project is used as it is; without the template the project's own types are used, and the
+  tool says so (`pipetypes.py`).
+
+### Tie-ins and Update (`tiein.py`, `pipegraph.py`)
+
+- A **tie-in** is where one of the row's networks leaves the room as a single line: the drain's outlet end (building
+  sewer), the vent riser's top, each water main's feed end. After every build the four are stored on the row's first
+  room (its U marker, carried over when the room is rebuilt). A room placed before they were stored gets them found
+  from the pipes: from the fixtures out through the connectors to where the network leaves (a joint to a pipe that
+  is not the room's before an open end; the drain's lowest end, the vent's highest, the water main's largest, the one
+  farthest from the fixtures).
+- **Update**, per system: the region is everything joined to the row's fixtures and the pieces tagged with the
+  row's IDs, up to the tie-in and never past it, never into another room's pieces; an untagged pipe that leads
+  elsewhere stays (it is listed in Check), and Revit's own reducers and couplings between the room's pieces go with
+  them. A pipe you lengthened past the tie-in is cut there and the outer part becomes yours. The region and the row's
+  loose pieces are deleted, the network is built anew and its end routed to the tie-in along the room's axes (the
+  drain falling at its slope, its main set low enough to reach it) and joined to what goes on there. When a tie-in
+  cannot be reached (higher than the drain can fall, behind the new end) it is left open and said.
+- **Clean result**, after every build and in the Check tab, per system: open ends (other than the tie-in and the
+  drain / vent boundary at each sanitary tee), fittings with an open connector, pipes shorter than 1/8", pipes
+  lying over each other, ends at one point not joined, separate networks (one when clean), the row's pieces in no
+  network, and whether every fixture of that system reaches the tie-in.
+- **System names**: one Revit system per network, named "<abbreviation> <level>-<room number> <room name>" (the
+  system type's abbreviation, else SAN / V / DCW / DHW): "SAN L1-104 MEN'S RESTROOM"; several rooms: "SAN
+  L1-104/105/106 RESTROOMS" (their name when they share one), "SAN L1-104 TO 106 RESTROOMS" past 60 characters.
+  Upper case, made unique with " (2)". A network that goes on into a building system past the tie-in keeps that
+  system's name, and Check says so.
 
 ## 6. Fixture count
 
@@ -180,10 +210,13 @@ emergency light over the door. The power devices carry electrical connectors; ci
   Room, and places its contents again; there is no "keep what you changed" per item as in single-user rooms (what
   you moved in Revit is read into the arrangement first, so it stays where it is).
 - A restroom inside a group can be checked but not updated; ungroup it first.
+- Pipes: the wye is still the ODI wye (`ODI - Wye - DWV`); Revit's own single wye is not in its template. A water
+  fixture added past the tie-in's place along the main leaves the main's end open at the tie-in (join it by hand).
 
 ## 10. Files and tests
 
 - `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
-  `dwvmath.py`, `supplymath.py` (pure Python); `builder.py`, `dwv.py`, `supply.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`,
+  `dwvmath.py`, `supplymath.py`, `pipegraph.py` (pure Python); `builder.py`, `dwv.py`, `supply.py`, `tiein.py`,
+  `pipetypes.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`,
   `settings.py`, `planview.py` (window); `prepare.py` (Prepare Family).
 - Tests: `python dev_tools/verify_adarestroom.py`, `verify_clearance.py`, `verify_flow.py`.

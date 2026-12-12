@@ -134,14 +134,20 @@ def remove_stubs(doc, rids):
     return len(ids)
 
 
-def build_row(doc, row, opt):
-    """Draw one row's network. Inside a transaction. Returns {ids, plan, notes, failed}."""
+def build_row(doc, row, opt, ties=None):
+    """Draw one row's network. Inside a transaction. Returns {ids, plan, notes, failed}. ties: {'cw' / 'hw':
+    tie-in dict}: the main's feed end is routed there (tiein)."""
+    ties = ties or {}
     notes = []
     rf, _fx, kw, gnotes, ref = DWV.gather(doc, row, opt.get("ceiling_h", 96.0))
     fixtures, cons, fnotes = gather(doc, row, rf, kw["p_main"])
     notes += [n for n in gnotes if n.startswith(u"No wall behind")] + fnotes
     feed = "hi" if opt.get("outlet") == "hi" else "lo"
-    pl = S.plan(fixtures, kw["p_main"], opt.get("ceiling_h", 96.0), kw["a_lo"], kw["a_hi"], feed)
+    reach = {}
+    for k, t in (ties or {}).items():                    # the main starts out at the tie-in, never past it
+        if t:
+            reach[k] = rf.apz(XYZ(*t["pt"]))[0]
+    pl = S.plan(fixtures, kw["p_main"], opt.get("ceiling_h", 96.0), kw["a_lo"], kw["a_hi"], feed, reach)
     ss = setup(doc, notes)
     if ss is None or not pl.runs:
         if not pl.runs:
@@ -170,6 +176,16 @@ def build_row(doc, row, opt):
         else:
             net.tee(got[0], got[1], got[2], at, tag)
     doc.Regenerate()
+    if ties:
+        from adarestroom import tiein as TI
+        for key, at in pl.feed.items():
+            t = ties.get(key)
+            if not t:
+                continue
+            start = TI.open_end_near(doc, rf.xyz(at), net.ids)
+            dia = max([r[3] for r in pl.runs if r[0] == key and r[4] == "sup_main"] or [1.0])
+            TI.to_tie(net, start, t, key, dia, ROLE + key + "_main")
+        doc.Regenerate()
     for o in DWV._auto_fittings(doc, net.ids):
         net.keep(o, ROLE + "reducer")
     from Autodesk.Revit.DB.Plumbing import Pipe
@@ -191,6 +207,11 @@ def build(doc, restroom_ids, opt):
     """Own transaction. Builds (or rebuilds) the water network of every row containing one of the restrooms.
     opt: ceiling_h, outlet ('lo' / 'hi': the feed end; the drains' outlet end by default)."""
     from Autodesk.Revit.DB import Transaction, TransactionStatus
+    from adarestroom import pipetypes as PT
+    from adarestroom import tiein as TI
+    type_notes = []
+    if opt.get("app") is not None:
+        PT.ensure(doc, opt["app"], type_notes, (PT.WATER,))  # outside the transaction (opens the template)
     infos = DWV._infos(doc)
     rows = DWV.row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
     results = []
@@ -198,10 +219,17 @@ def build(doc, restroom_ids, opt):
     t.Start()
     try:
         for row in rows:
-            rids = [i.rid for i in row] + list(opt.get("extra_rids") or [])
+            R = TI.Row(doc, row, opt.get("extra_rids") or ())
+            pnotes = list(type_notes)
+            ties, n_del, kept = TI.purge(doc, R, ("cw", "hw"), pnotes)
+            rids = list(R.rids)
             remove_network(doc, rids)
             remove_stubs(doc, rids)
-            results.append(build_row(doc, row, opt))
+            r = build_row(doc, row, opt, dict((k, v) for k, v in ties.items() if v))
+            fin = TI.finish(doc, R, ("cw", "hw"), pnotes)
+            r["notes"] = pnotes + r["notes"]
+            r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])
+            results.append(r)
         t.Commit()
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:
@@ -217,6 +245,11 @@ def report(r):
     lines.append(u"  {0} pipes / fittings placed (ODI Item Key sup_*); CW {1:.0f} ft, HW {2:.0f} ft. The mains end open "
                  u"at the row's end for the building supply.".format(
                      len(r["ids"]), S.total_length_ft(pl, "cw"), S.total_length_ft(pl, "hw")))
+    if r.get("purged"):
+        lines.append(u"  {0} removed first, up to the tie-ins.".format(r["purged"]))
+    if r.get("clean_lines"):
+        lines.append(u"  Clean result:")
+        lines += [u"  " + x for x in r["clean_lines"]]
     lines += [u"  - " + n for n in r["notes"]]
     lines += [u"  Not connected: " + x for x in r["failed"]]
     return lines

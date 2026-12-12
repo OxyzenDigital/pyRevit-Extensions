@@ -227,9 +227,12 @@ def update(doc, info, lay, opts, fams, settings=None, door_symbol=None):
     tx.Start()
     try:
         TR.ensure(doc, notes)
-        walls, gone, door_sym, rooms = {}, [], None, []
+        walls, gone, door_sym, rooms, carry = {}, [], None, [], {}
         for e in members(doc, rid):
             role = B.parse_tag(e)[1]
+            if role == B.FRAME_U:
+                old = TR.record(e) or {}
+                carry = dict((k, old[k]) for k in TR.CARRY if k in old)
             if role in STAYS:
                 if role == "room":
                     rooms.append(e.Id)
@@ -254,7 +257,9 @@ def update(doc, info, lay, opts, fams, settings=None, door_symbol=None):
         _place_items(doc, fr, lay, opts, fams, keep, notes)
         st = _settings(settings, lay, t_in, rid)
         st["design"] = info.design or rid
-        TR.set_record(marks[0], {"role": B.FRAME_U, "id": rid, "settings": st})
+        rec = {"role": B.FRAME_U, "id": rid, "settings": st}
+        rec.update(carry)
+        TR.set_record(marks[0], rec)
         tx.Commit()
     except Exception:
         if tx.GetStatus() == TransactionStatus.Started:

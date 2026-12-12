@@ -884,6 +884,82 @@ def test_multistall():
               "drain wyes".format(near))
 
 
+def test_pipegraph():
+    """Tie-ins and the clean result, on a hand-made graph: two fixtures, a tee, the main out to the tie-in, your
+    pipe going on past it, another room's pipe beside it."""
+    from adarestroom import pipegraph as G
+    N, C = G.Node, G.Conn
+
+    def g0():
+        g = G.Graph()
+        g.add(N(1, "fixture", conns={1: C((0, 0, 0), "san")}))
+        g.add(N(2, "fixture", conns={1: C((4, 0, 0), "san")}))
+        g.add(N(10, "pipe", "R1", "san", "dwv_arm", {1: C((0, 0, 0)), 2: C((2, 0, 0))}, ((0, 0, 0), (2, 0, 0))))
+        g.add(N(11, "pipe", "R1", "san", "dwv_arm", {1: C((4, 0, 0)), 2: C((2, 0, 0))}, ((4, 0, 0), (2, 0, 0))))
+        g.add(N(20, "fitting", "R1", "san", "dwv_tee", {1: C((2, 0, 0)), 2: C((2, 0, 0)), 3: C((2, 0, 0))}))
+        g.add(N(12, "pipe", "R1", "san", "dwv_outlet", {1: C((2, 0, 0)), 2: C((2, 5, 0), out=(0, 1, 0))},
+                ((2, 0, 0), (2, 5, 0))))
+        g.add(N(30, "pipe", None, "san", None, {1: C((2, 5, 0)), 2: C((2, 9, 0))}, ((2, 5, 0), (2, 9, 0))))
+        g.add(N(31, "fixture", conns={1: C((2, 9, 0), "san")}))
+        g.add(N(40, "pipe", "R9", "san", "dwv_main", {1: C((9, 9, 0)), 2: C((9, 12, 0))}, ((9, 9, 0), (9, 12, 0))))
+        g.link(1, 1, 10, 1)
+        g.link(2, 1, 11, 1)
+        g.link(10, 2, 20, 1)
+        g.link(11, 2, 20, 2)
+        g.link(20, 3, 12, 1)
+        g.link(12, 2, 30, 1)
+        g.link(30, 2, 31, 1)
+        return g
+    g = g0()
+    fx = (1, 2)
+    inside, kept = G.region(g, [1, 2, 10, 11, 12, 20], {"R1"}, fx, None, "san")
+    check(inside == {10, 11, 12, 20} and dict(kept).get(30), "pipegraph: the region stops at your pipe going on")
+    ex = G.exits(g, inside, fx)
+    tie = G.pick_tie(g, ex, "san")
+    check(tie == (12, 2), "pipegraph: the tie-in is where the outlet joins your pipe (%r)" % (tie,))
+    check(G.find_tie(g, inside, (2, 5, 0)) == (12, 2), "pipegraph: a stored tie-in found by its point")
+    res = G.clean(g, inside, tie, (), fx, [10, 11, 12, 20])
+    check(G.is_clean(res) and res["networks"] == 1 and not res["unreached"], "pipegraph: clean as built (%r)" % (
+        G.summary(res, "SAN"),))
+    # dirt: an open tee hub, a loose piece of the row's, a zero-length pipe, two pipes over each other
+    g.nodes[20].conns[4] = C((2, 0, 0))
+    g.add(N(50, "pipe", "R1", "san", "dwv_main", {1: C((7, 7, 0)), 2: C((7, 8, 0))}, ((7, 7, 0), (7, 8, 0))))
+    g.add(N(51, "pipe", "R1", "san", "dwv_main", {1: C((2, 1, 0)), 2: C((2, 1.0001, 0))}, ((2, 1, 0), (2, 1.0001, 0))))
+    g.add(N(52, "pipe", "R1", "san", "dwv_main", {1: C((2, 1, 0)), 2: C((2, 4, 0))}, ((2, 1, 0), (2, 4, 0))))
+    g.link(12, 1, 51, 1)
+    inside, kept = G.region(g, [1, 2, 10, 11, 12, 20, 50, 51, 52], {"R1"}, fx, (12, 2), "san")
+    res = G.clean(g, inside, (12, 2), (), fx, [10, 11, 12, 20, 50, 51, 52])
+    check(res["fittings"] == [20] and 51 in res["zero"] and (12, 52) in [tuple(sorted(x)) for x in res["overlaps"]]
+          and res["networks"] > 1 and not G.is_clean(res),
+          "pipegraph: open fitting, zero-length pipe, overlap and loose pieces found (%s)" % G.summary(res, "SAN"))
+    # never into another room's pipe; a pipe lengthened past the tie-in is found to be cut
+    g = g0()
+    g.link(12, 2, 40, 1)
+    inside, kept = G.region(g, [1, 2, 10, 11, 12, 20], {"R1"}, fx, None, "san")
+    check(40 not in inside and dict(kept).get(40) == u"another room's", "pipegraph: another room's pipe is not entered")
+    g = g0()
+    g.nodes[12].ends = ((2, 0, 0), (2, 8, 0))
+    check(G.pipe_through(g, [12], (2, 5, 0)) == 12 and G.pipe_through(g, [12], (2, 8, 0)) is None,
+          "pipegraph: a pipe lengthened past the tie-in is found")
+    # system names
+    check(G.level_short(u"Level 1") == u"L1" and G.level_short(u"L2") == u"L2", "pipegraph: level short names")
+    check(G.system_name(u"SAN", [(u"L1", u"104", u"Men's Restroom")]) == u"SAN L1-104 MEN'S RESTROOM",
+          "pipegraph: one room's system name")
+    check(G.system_name(u"V", [(u"L1", u"104", u"Restroom"), (u"L1", u"105", u"Restroom")]) == u"V L1-104/105 RESTROOM",
+          "pipegraph: rooms sharing a name")
+    nm = G.system_name(u"DCW", [(u"L1", str(100 + i), u"Restroom %d" % i) for i in range(12)])
+    check(nm.startswith(u"DCW L1-100 TO 111 RESTROOMS") and len(nm) <= 60, "pipegraph: many rooms (%r)" % nm)
+    check(len(G.system_name(u"SAN", [(u"L1", u"104", u"X" * 90)])) <= 60, "pipegraph: long names cut")
+    check(G.unique(u"A", {u"A", u"A (2)"}) == u"A (3)", "pipegraph: unique names")
+    # water: two open main ends alike - the one away from the fixtures (the feed end) is the tie-in
+    g = G.Graph()
+    g.add(N(1, "fixture", conns={1: C((5, 1, 0), "cw")}))
+    g.add(N(10, "pipe", "R1", "cw", "sup_cw_main", {1: C((0, 0, 9)), 2: C((5, 0, 9))}, ((0, 0, 9), (5, 0, 9))))
+    g.add(N(11, "pipe", "R1", "cw", "sup_cw_main", {1: C((5, 0, 9)), 2: C((6, 0, 9))}, ((5, 0, 9), (6, 0, 9))))
+    g.link(10, 2, 11, 1)
+    ex = [(10, 1, "open"), (11, 2, "open")]
+    check(G.pick_tie(g, ex, "cw", {10: 1.0, 11: 1.0}, [1]) == (10, 1), "pipegraph: water tie-in at the feed end")
+
 if __name__ == "__main__":
     test_formatting()
     test_geometry()
@@ -912,6 +988,7 @@ if __name__ == "__main__":
     test_multistall()
     test_urinal_riser_over_main()
     test_multiedit()
+    test_pipegraph()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

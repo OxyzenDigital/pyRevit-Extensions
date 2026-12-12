@@ -3,6 +3,15 @@
 ## Unreleased
 
 ### Added
+- **Clean plumbing on Update.** Each network's tie-in (the drain's outlet end, the vent riser's top, each water
+  main's feed end) is stored with the room; older rooms get theirs found from the pipes. Update removes only what
+  lies inside the tie-ins (never another room's pipes or yours going on past them), builds the network again and
+  routes its end to the tie-in, joined to what continues there. A pipe you lengthened past a tie-in is cut there.
+  After every build, and in the Check tab, each system is checked: open ends, fittings left open, zero-length or
+  overlapping pipes, ends not joined, separate networks, fixtures not reaching the tie-in.
+- **Revit's own pipe types**: "PVC - DWV" and "Standard" (copper), with their fittings, are copied from Revit's
+  Plumbing template when the project lacks them.
+- **System names** after the rooms: "SAN L1-104 MEN'S RESTROOM", "DCW L1-104/105 RESTROOMS"; one system per network.
 - **Multi-user (multi-stall) rooms.** Under Room type, set Users to Multi-user and pick Men or Women. The room comes
   from the fixture count: the accessible stall in a corner, an ambulatory stall when 6 or more WCs and urinals are
   needed, the other stalls, then urinals with screens along the back wall; lavatories and the entry door on the

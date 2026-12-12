@@ -199,6 +199,12 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             err = traceback.format_exc()
             self._dispatch(lambda: self._set_status(u"Could not read the room:\n" + err))
             return
+        if self.rr.ok and self.rr.rid:
+            try:
+                from adarestroom import tiein as TI
+                self.rr.checks = list(self.rr.checks) + TI.room_checks(doc, self.rr.rid)
+            except Exception:
+                pass
         self.room_id = self.rr.room_id
         self.doc_key = self._doc_key(doc)
         self.restroom = E.belongs(doc, [_eid(f.elem_id) for f in self.rr.found if f.source == "tag"])

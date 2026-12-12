@@ -26,6 +26,7 @@ SOURCE = u"ADA Restroom"
 TAG_KEY = "ODI_RESTROOM_ID"          # Comments tag of restrooms placed before the parameters
 SCHEMA_GUID = System.Guid(U.RESTROOM_RECORD)      # odishared.units reads it too (a copied restroom's planes)
 FRAME_U, FRAME_V = "frame_u", "frame_v"
+CARRY = ("tieins",)          # what a rebuilt U marker takes over from the old one (the pipes' tie-ins)
 EXTRA_CATS = ("OST_Walls", "OST_Floors", "OST_Ceilings", "OST_PipeCurves", "OST_PipeFitting", "OST_Rooms")
 PARAMS = [P.RESTROOM_ID, P.ITEM_KEY, P.ITEM_SOURCE]
 
