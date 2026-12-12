@@ -206,6 +206,7 @@ try:
         DirectShape,
         DirectShapeType,
         Transaction,
+        TransactionGroup,
         TransactionStatus,
         IFailuresPreprocessor,
         FailureProcessingResult,
@@ -224,6 +225,7 @@ try:
     HAS_REVIT_DB = True
 except ImportError:
     HAS_REVIT_DB = False
+    TransactionGroup = None
     IFailuresPreprocessor = object
     ISelectionFilter = object
     OperationCanceledException = Exception
@@ -280,12 +282,11 @@ except ImportError:
     PreviewControl = None
     HAS_PREVIEW_CONTROL = False
 
-# Revit 2024+ Theme Detection
+# The ODI UI kit's look (light or dark as Revit); None offline
 try:
-    from Autodesk.Revit.UI import UIThemeManager, UITheme
-    HAS_THEME = True
-except ImportError:
-    HAS_THEME = False
+    from odishared.ui import theme
+except Exception:
+    theme = None
 
 try:
     from pyrevit import revit, forms
@@ -1458,9 +1459,6 @@ class ScanToBimWindow(forms.WPFWindow):
         self._default_btn_style = self.Btn_TabElementsGrid.Style if hasattr(self, "Btn_TabElementsGrid") else None
 
         # Wire UI Events
-        self.HeaderDrag.MouseLeftButtonDown += self.on_drag_window
-        if hasattr(self, "Btn_WinMaximize"):
-            self.Btn_WinMaximize.Click += self.on_maximize_clicked
         self.Btn_WinClose.Click += self.on_close_clicked
         if hasattr(self, "Btn_ToggleLeftPane"):
             self.Btn_ToggleLeftPane.Click += self.on_toggle_left_pane_clicked
@@ -1576,6 +1574,9 @@ class ScanToBimWindow(forms.WPFWindow):
 
     def on_vm_property_changed(self, sender, args):
         prop = getattr(args, "PropertyName", "")
+        if prop == "StatusMessage":
+            self._paint_status()
+            return
         if prop in (
             "SelectedPlanSlice",
             "SelectedClosedLoop",
@@ -1642,129 +1643,36 @@ class ScanToBimWindow(forms.WPFWindow):
             handler.Execute(FakeUIApp())
 
     def apply_theme(self):
-        """
-        Strictly applies the 22 semantic brushes defined in AGENTS.md §3.
-        Injects WPF SystemColors keys for dark mode DataGrid readability (AGENTS.md §2).
-        """
+        """The look: odishared.ui.theme (the kit's styles and brushes, light or dark as Revit)."""
         self._is_dark = False
-        if HAS_THEME:
+        if theme is not None:
             try:
-                self._is_dark = (UIThemeManager.CurrentTheme == UITheme.Dark)
+                self._is_dark = theme.apply(self)
             except Exception:
                 pass
 
-        res = self.Resources
-        if self._is_dark:
-            # ── Dark Theme (Gray / Blue Palette per AGENTS.md §3) ──
-            res["WindowBrush"]             = hex_to_brush("#1F2937")
-            res["ToolbarBrush"]            = hex_to_brush("#1F2937")
-            res["ControlBrush"]            = hex_to_brush("#111827")
-            res["FooterBrush"]             = hex_to_brush("#111827")
-            res["AltRowBrush"]             = hex_to_brush("#1F2937")
+    # the status line's colour: odishared.ui.severity (fail | warn | ok | info); None: plain text
+    _status = (None, None)
 
-            res["TextBrush"]               = hex_to_brush("#F9FAFB")
-            res["TextLightBrush"]          = hex_to_brush("#9CA3AF")
+    def set_status(self, msg, sev=None):
+        """A result or an input problem, in the status line (in place of an alert), coloured by severity."""
+        self._status = (msg, sev)
+        self.view_model.StatusMessage = msg
+        self._paint_status()
 
-            res["BorderBrush"]             = hex_to_brush("#4B5563")
-            res["ButtonBrush"]             = hex_to_brush("#374151")
-            res["HoverBrush"]              = hex_to_brush("#374151")
-
-            res["AccentBrush"]             = hex_to_brush("#3B82F6")
-            res["SelectionBrush"]          = hex_to_brush("#1E3A8A")
-            res["SelectionBorderBrush"]    = hex_to_brush("#3B82F6")
-            res["SelectionTextBrush"]      = hex_to_brush("#FFFFFF")
-            res["InactiveSelectionBrush"]  = hex_to_brush("#374151")
-
-            res["CardBrush"]               = hex_to_brush("#374151")
-            res["CardBorderBrush"]         = hex_to_brush("#4B5563")
-            res["CardTextBrush"]           = hex_to_brush("#FFFFFF")
-            res["CardSubTextBrush"]        = hex_to_brush("#D1D5DB")
-            res["CardLabelBrush"]          = hex_to_brush("#9CA3AF")
-            res["CardValueBrush"]          = hex_to_brush("#FFFFFF")
-            res["CardAccentBrush"]         = hex_to_brush("#60A5FA")
-
-            # DataGrid selection unreadability fix per AGENTS.md §2
-            try:
-                res[SystemColors.HighlightBrushKey]                    = hex_to_brush("#1E3A8A")
-                res[SystemColors.HighlightTextBrushKey]                = hex_to_brush("#FFFFFF")
-                res[SystemColors.InactiveSelectionHighlightBrushKey]    = hex_to_brush("#374151")
-                res[SystemColors.InactiveSelectionHighlightTextBrushKey]= hex_to_brush("#F9FAFB")
-                res[SystemColors.ControlBrushKey]                      = hex_to_brush("#111827")
-                res[SystemColors.WindowBrushKey]                       = hex_to_brush("#1F2937")
-                res[SystemColors.WindowTextBrushKey]                   = hex_to_brush("#F9FAFB")
-                res[SystemColors.ControlTextBrushKey]                  = hex_to_brush("#F9FAFB")
-            except Exception:
-                pass
-        else:
-            # ── Light Theme (WPF Base per AGENTS.md §3) ──
-            res["WindowBrush"]             = hex_to_brush("#F3F3F3")
-            res["ToolbarBrush"]            = hex_to_brush("#EBF4FA")
-            res["ControlBrush"]            = hex_to_brush("#FFFFFF")
-            res["FooterBrush"]             = hex_to_brush("#EFEFEF")
-            res["AltRowBrush"]             = hex_to_brush("#FAFAFA")
-
-            res["TextBrush"]               = hex_to_brush("#333333")
-            res["TextLightBrush"]          = hex_to_brush("#888888")
-
-            res["BorderBrush"]             = hex_to_brush("#CCCCCC")
-            res["ButtonBrush"]             = hex_to_brush("#DDDDDD")
-            res["HoverBrush"]              = hex_to_brush("#E5E5E5")
-
-            res["AccentBrush"]             = hex_to_brush("#0078D7")
-            res["SelectionBrush"]          = hex_to_brush("#CCE8FF")
-            res["SelectionBorderBrush"]    = hex_to_brush("#0078D7")
-            res["SelectionTextBrush"]      = hex_to_brush("#000000")
-            res["InactiveSelectionBrush"]  = hex_to_brush("#E0E0E0")
-
-            res["CardBrush"]               = hex_to_brush("#FFFFFF")
-            res["CardBorderBrush"]         = hex_to_brush("#DCDCDC")
-            res["CardTextBrush"]           = hex_to_brush("#000000")
-            res["CardSubTextBrush"]        = hex_to_brush("#666666")
-            res["CardLabelBrush"]          = hex_to_brush("#888888")
-            res["CardValueBrush"]          = hex_to_brush("#000000")
-            res["CardAccentBrush"]         = hex_to_brush("#0078D7")
-
-            try:
-                res[SystemColors.HighlightBrushKey]                    = hex_to_brush("#CCE8FF")
-                res[SystemColors.HighlightTextBrushKey]                = hex_to_brush("#000000")
-                res[SystemColors.InactiveSelectionHighlightBrushKey]    = hex_to_brush("#E0E0E0")
-                res[SystemColors.InactiveSelectionHighlightTextBrushKey]= hex_to_brush("#333333")
-                res[SystemColors.ControlBrushKey]                      = hex_to_brush("#FFFFFF")
-                res[SystemColors.WindowBrushKey]                       = hex_to_brush("#F3F3F3")
-                res[SystemColors.WindowTextBrushKey]                   = hex_to_brush("#333333")
-                res[SystemColors.ControlTextBrushKey]                  = hex_to_brush("#333333")
-            except Exception:
-                pass
-
-    def on_drag_window(self, sender, args):
-        if hasattr(args, "ClickCount") and args.ClickCount == 2:
-            self.on_maximize_clicked(sender, args)
+    def _paint_status(self):
+        """Colour the status line: the severity of the message set_status gave, else plain text."""
+        lbl = getattr(self, "statusLabel", None)
+        if lbl is None or theme is None:
             return
         try:
-            self.DragMove()
-        except Exception:
-            pass
-
-    def on_maximize_clicked(self, sender=None, args=None):
-        try:
-            if self.WindowState == WindowState.Maximized:
-                try:
-                    self.MaxHeight = Double.PositiveInfinity
-                    self.MaxWidth = Double.PositiveInfinity
-                except Exception:
-                    pass
-                self.WindowState = WindowState.Normal
-                if hasattr(self, "Btn_WinMaximize"):
-                    self.Btn_WinMaximize.Content = "▢"
+            msg, sev = self._status
+            if msg != self.view_model.StatusMessage:
+                sev = None
+            if sev is None:
+                lbl.ClearValue(TextBlock.ForegroundProperty)
             else:
-                try:
-                    self.MaxHeight = SystemParameters.MaximizedPrimaryScreenHeight
-                    self.MaxWidth = SystemParameters.MaximizedPrimaryScreenWidth
-                except Exception:
-                    pass
-                self.WindowState = WindowState.Maximized
-                if hasattr(self, "Btn_WinMaximize"):
-                    self.Btn_WinMaximize.Content = "❐"
+                lbl.Foreground = theme.sev_brush(sev, theme.is_dark(self))
         except Exception:
             pass
 
@@ -1789,7 +1697,7 @@ class ScanToBimWindow(forms.WPFWindow):
         if hasattr(self, "ElementsGridPane"):
             self.ElementsGridPane.Visibility = Visibility.Collapsed
         try:
-            accent_style = self.FindResource("AccentButtonStyle")
+            accent_style = self.FindResource("Chip")
             default_style = getattr(self, "_default_btn_style", None)
             if hasattr(self, "Btn_Tab3DStudio") and accent_style:
                 self.Btn_Tab3DStudio.Style = accent_style
@@ -1816,7 +1724,7 @@ class ScanToBimWindow(forms.WPFWindow):
         if hasattr(self, "ElementsGridPane"):
             self.ElementsGridPane.Visibility = Visibility.Visible
         try:
-            accent_style = self.FindResource("AccentButtonStyle")
+            accent_style = self.FindResource("Chip")
             default_style = getattr(self, "_default_btn_style", None)
             if hasattr(self, "Btn_TabElementsGrid") and accent_style:
                 self.Btn_TabElementsGrid.Style = accent_style
@@ -1827,7 +1735,7 @@ class ScanToBimWindow(forms.WPFWindow):
 
     def on_launch_webgl_studio_clicked(self, sender=None, args=None):
         if StudioHttpServer is None:
-            forms.alert("WebGL 3D Studio module is not available.", title="Module Missing")
+            self.set_status("The WebGL 3D studio module is not available.", "fail")
             return
         if self.webgl_server is None:
             self.webgl_server = StudioHttpServer(
@@ -2641,8 +2549,11 @@ class ScanToBimWindow(forms.WPFWindow):
 
         if not sel_slice and not preview_lines and not active_slice:
             tb = TextBlock()
-            tb.Text = "Run 'Scan Active View' to inspect 1-inch MRI Z/X/Y slices & cut-plane preview."
-            tb.Foreground = hex_to_brush("#9CA3AF")
+            tb.Text = "Scan active view, then step through the 1-inch MRI Z / X / Y slices and the cut-plane preview here."
+            try:
+                tb.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
+            except Exception:
+                tb.Foreground = hex_to_brush("#9CA3AF")
             tb.FontSize = 12.0
             tb.FontWeight = FontWeights.SemiBold
             Canvas.SetLeft(tb, 24)
@@ -3847,7 +3758,7 @@ class ScanToBimWindow(forms.WPFWindow):
     def do_focus_zone(self, uidoc_live, doc_live):
         """Focuses working 3D section box view on selected macro-zone."""
         if not self.view_model.SelectedScanZone:
-            forms.alert("Please select a Scan Zone first.", title="No Zone Selected")
+            self.set_status("Choose a zone first.", "warn")
             return
         bounds = self.view_model.SelectedScanZone.Bounds
         if not bounds or len(bounds) < 6:
@@ -3888,15 +3799,12 @@ class ScanToBimWindow(forms.WPFWindow):
                 "bounds": list(z.Bounds)
             })
         if not zones_list:
-            forms.alert("No macro-zones are loaded to create views from.", title="No Zones Available")
+            self.set_status("No zones are loaded to make views from.", "warn")
             return
         created_names = save_macro_zone_views(doc_live, zones_list, max_views=8)
         if created_names:
-            msg = "Created/updated {} macro-zone 3D views in Project Browser:\n\n• {}".format(
-                len(created_names), "\n• ".join(created_names)
-            )
-            self.view_model.StatusMessage = "Saved {} macro-zone 3D views.".format(len(created_names))
-            forms.alert(msg, title="Macro-Zone Views")
+            self.set_status("Saved {} zone 3D views in the Project Browser: {}.".format(
+                len(created_names), ", ".join(created_names)), "ok")
         else:
             self.view_model.StatusMessage = "Saved macro-zone views."
 
@@ -3905,7 +3813,7 @@ class ScanToBimWindow(forms.WPFWindow):
         if not self.pc:
             self.pc = get_point_cloud(uidoc_live, doc_live)
             if not self.pc:
-                forms.alert("Please link or select a Point Cloud (.rcp/.rcs) in the model.", title="No Point Cloud")
+                self.set_status("Link or select a point cloud (.rcp/.rcs) in the model.", "fail")
                 return
             self.view_model.PointCloudName = get_element_name(self.pc)
 
@@ -4040,15 +3948,14 @@ class ScanToBimWindow(forms.WPFWindow):
                     self.view_model.StatusMessage = self.preview_mgr.last_preview_errors[0]
 
         except Exception as ex:
-            self.view_model.StatusMessage = "Scan error: {}".format(ex)
-            forms.alert("Point cloud extraction error:\n\n{}".format(traceback.format_exc()), title="Extraction Error")
+            self.set_status("Could not read the point cloud: {}".format(ex), "fail")
 
     def do_pick_wall(self, uidoc_live, doc_live):
         """Interactively detects and fits a single wall from user pick box."""
         if not self.pc:
             self.pc = get_point_cloud(uidoc_live, doc_live)
             if not self.pc:
-                forms.alert("Please link or select a Point Cloud (.rcp/.rcs) in the model.", title="No Point Cloud")
+                self.set_status("Link or select a point cloud (.rcp/.rcs) in the model.", "fail")
                 return
             self.view_model.PointCloudName = get_element_name(self.pc)
 
@@ -4165,7 +4072,7 @@ class ScanToBimWindow(forms.WPFWindow):
         if not self.pc:
             self.pc = get_point_cloud(uidoc_live, doc_live)
             if not self.pc:
-                forms.alert("Please link or select a Point Cloud (.rcp/.rcs) in the model.", title="No Point Cloud")
+                self.set_status("Link or select a point cloud (.rcp/.rcs) in the model.", "fail")
                 return
             self.view_model.PointCloudName = get_element_name(self.pc)
 
@@ -4283,7 +4190,7 @@ class ScanToBimWindow(forms.WPFWindow):
         candidate_dicts = self.view_model.build_candidate_dicts()
         total_cand = sum(len(v) for v in candidate_dicts.values())
         if total_cand == 0:
-            forms.alert("No elements are currently checked for preview.", title="Selection Empty")
+            self.set_status("Tick the elements to preview.", "warn")
             return
         try:
             active_view = doc_live.ActiveView if doc_live else None
@@ -4345,19 +4252,35 @@ class ScanToBimWindow(forms.WPFWindow):
                 candidate_dicts["walls"] = preview_walls
         total_cand = sum(len(v) for v in candidate_dicts.values())
         if total_cand == 0:
-            forms.alert("No elements are selected to bake.", title="Nothing to Bake")
+            self.set_status("Tick the elements to bake.", "warn")
             return
 
-        self.view_model.StatusMessage = "Baking {} elements into native Revit model...".format(total_cand)
+        self.view_model.StatusMessage = "Baking {} elements into the model...".format(total_cand)
 
+        # the bake and the clean-up of the previews: one undo step
+        tg = None
+        if doc_live is not None and TransactionGroup is not None:
+            try:
+                tg = TransactionGroup(doc_live, "Scan to BIM: Bake Elements")
+                tg.Start()
+            except Exception:
+                tg = None
         try:
             bake_res = bake_checked_candidates(doc_live, candidate_dicts)
             active_view = doc_live.ActiveView if doc_live else None
-            self.preview_mgr.clear_preview_and_restore(doc_live, active_view)
-            if doc_live:
-                self.preview_mgr.toggle_region_boundaries_in_revit(doc_live, active_view, [], enable=False)
-            if hasattr(self, "_preview_manager") and self._preview_manager:
-                self._preview_manager.clear_preview_model_lines(doc_live)
+            # a clean-up error must not undo a bake that worked
+            cleanup_err = None
+            try:
+                self.preview_mgr.clear_preview_and_restore(doc_live, active_view)
+                if doc_live:
+                    self.preview_mgr.toggle_region_boundaries_in_revit(doc_live, active_view, [], enable=False)
+                if hasattr(self, "_preview_manager") and self._preview_manager:
+                    self._preview_manager.clear_preview_model_lines(doc_live)
+            except Exception as cex:
+                cleanup_err = cex
+            if tg is not None:
+                tg.Assimilate()
+                tg = None
             self.view_model.IsIsolateActive = False
             self.view_model.IsNoisePreviewActive = False
             self.view_model.IsRevitRegionsVisible = False
@@ -4370,15 +4293,24 @@ class ScanToBimWindow(forms.WPFWindow):
             equip_cnt = bake_res.get("created_equipment", 0)
             total_created = lvl_cnt + wall_cnt + flr_cnt + clg_cnt + equip_cnt
 
-            msg = "Baked {} elements ({} Levels, {} Walls, {} Floors, {} Ceilings, {} Equipment Boxes).".format(
+            msg = "Baked {} elements: {} levels, {} walls, {} floors, {} ceilings, {} equipment boxes.".format(
                 total_created, lvl_cnt, wall_cnt, flr_cnt, clg_cnt, equip_cnt
             )
-            self.view_model.StatusMessage = msg
             self.render_3d_viewport(fast_drag=False)
-            forms.alert(msg, title="Bake Complete")
+            if cleanup_err is not None:
+                self.set_status("{} The previews were not all cleared: {}".format(msg, cleanup_err), "warn")
+            else:
+                self.set_status(msg, "ok")
         except Exception as ex:
-            self.view_model.StatusMessage = "Bake transaction failed: {}".format(ex)
-            forms.alert("Error during Revit element creation:\n\n{}".format(traceback.format_exc()), title="Bake Failed")
+            if tg is not None:
+                try:
+                    if tg.HasStarted():
+                        tg.RollBack()
+                except Exception:
+                    pass
+                self.set_status("Could not bake the elements: {}. Nothing was made.".format(ex), "fail")
+            else:
+                self.set_status("Could not finish the bake: {}".format(ex), "fail")
 
     def do_zoom_candidate(self, uidoc_live, doc_live, item=None):
         """Auto-zooms the active view to center on the selected candidate item."""
@@ -4458,7 +4390,7 @@ class ScanToBimWindow(forms.WPFWindow):
             for r in self.view_model.ClusterRegions
         ]
         if not regions_dicts:
-            forms.alert("No regions are currently loaded.", title="No Regions")
+            self.set_status("No regions are loaded.", "warn")
             return
 
         self._dispose_revit_preview_control()
@@ -4484,7 +4416,7 @@ class ScanToBimWindow(forms.WPFWindow):
     def do_refit_regions(self, uidoc_live, doc_live):
         """Re-runs plane extraction excluding marked exclusion zones, preserving custom user boxes."""
         if not self.last_scan_points:
-            forms.alert("Please run 'Scan Active View' first to acquire point cloud points.", title="No Points")
+            self.set_status("Scan active view first, to read the point cloud.", "warn")
             return
 
         self.view_model.StatusMessage = "Re-fitting elements with active exclusion zones..."

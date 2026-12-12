@@ -2157,7 +2157,7 @@ def test_v7_2_enclosure_cage_and_modeless_wiring(catalog):
     assert by_name["Btn_ToggleRevitPreviewControl"].attrib.get("Visibility") != "Collapsed", "Btn_ToggleRevitPreviewControl should be un-collapsed"
 
     assert any("Slices" in h for h in collapsed_headers), "Slices & Regions TabItem should be Collapsed"
-    assert by_name["Btn_PreviewModelLines"].attrib.get("Content") == "Preview Enclosure Cage"
+    assert by_name["Btn_PreviewModelLines"].attrib.get("Content") == "Preview enclosure cage"
     assert "enclosure cage" in by_name["Btn_PreviewModelLines"].attrib.get("ToolTip", "").lower()
     assert by_name["planSliceCanvas"].attrib.get("Visibility") == "Visible"
     assert by_name["Cmb_MriAxis"] is not None and by_name["Slider_MriSlice"] is not None
