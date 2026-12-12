@@ -117,6 +117,7 @@ LEDGE_H, LEDGE_D = 42.0, 6.0          # Practice: the raised ledge on the custom
 BIN_TIER_D, BIN_TIER_H = 3.5, 5.0
 TOBACCO_W = 48.0             # Mfr: back bar tobacco fixtures come 2, 3 and 4 ft wide, 14" to 18" deep
 PACK_W, SHELF_PITCH = 2.25, 6.0       # a pack facing; shelf to shelf
+SINK_BOWL_DROP, FAUCET_H = 5.0, 8.0          # Mfr: a drop-in hand sink's bowl below the top; its faucet above
 SLAT_SHELF_D, SLAT_PITCH = 12.0, 12.0       # Practice: 12 in open shelves on slatwall, a foot apart
 LIGHT_VA = {"pendant": 25.0, "panel": 40.0}  # Mfr: an LED pendant; an LED flat panel 2 x 4 ft
 PENDANT_LOW = 84.0           # Practice: pendants hang to 7 ft over the counter: over both heads, under the eye line
@@ -241,6 +242,10 @@ _I = [
     Item("glazing", u"Security glazing", "ODI - CT Security Glazing", 48.0, 1.0, 60.0, rgb=TEAL, cat="generic",
          short=u"Security glazing", ref=u"Glazing along the counter's front from the top to the ceiling, an opening at "
                                        u"each register; a speak-through at each (ADA 904.6)"),
+    Item("hand_sink", u"Hand sink, drop-in, with a gooseneck faucet", "ODI - CT Hand Sink", 16.0, 18.0, 13.0, rgb=BLUE,
+         cat="plumbing", short=u"Hand sink", ref=u"Set in the back bar's top, within reach of where food is handed "
+                                               u"over (FDA 5-203.11); soap, towels and a sign. Water, waste and vent "
+                                               u"by the plumber"),
     Item("recept", u"Receptacle, duplex 20 A", "ODI - CT Receptacle", 3.0, 0.5, 4.5, rgb=GOLD, cat="elec",
          short=u"Outlet", ref=u"One register or machine per circuit (NEC 210.23)"),
 ]

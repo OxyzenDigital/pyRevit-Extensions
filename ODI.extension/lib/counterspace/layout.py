@@ -490,6 +490,10 @@ def _place_back(sp):
             if cfg.shelf_light:
                 it = C.ITEMS["shelf_light"]
                 sp.parts.append(Part("shelf_light", b.x0 + 1.0, b.x1 - 1.0, d - it.d, d, cfg.back_h, cfg.back_h + it.h))
+    for b in sp.bays_of("sink"):           # the bowl set in the back bar's top, its faucet standing above it
+        top = cfg.back_base_h
+        sp.parts.append(Part("hand_sink", b.x - 8.0, b.x + 8.0, 2.4, cfg.back_d - cfg.overhang - 3.0,
+                             top - C.SINK_BOWL_DROP, top + C.FAUCET_H, label=u"Hand sink"))
     for b in sp.bays_of("dt"):
         ww, wh = C.DT_WINDOW
         sp.parts.append(Part("dt_window", b.x - ww / 2.0, b.x + ww / 2.0, -4.0, 0.0, cfg.dt_sill, cfg.dt_sill + wh,

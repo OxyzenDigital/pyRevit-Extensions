@@ -262,6 +262,16 @@ check(not nl.of("pendant", "panel", "camera") and len(warns(nl)) > len(warns(sp)
 low = L.plan(L.Config(clg_h=88.0))
 check(any(u"1208.2" in c.ref for c in fails(low)), "a ceiling under 7 ft 6 in fails")
 check(not geometry(L.plan(L.Config(clg_h=96.0, glazing=True, lighting="panel"))), "a low ceiling with panels and glazing still plans without a fault")
+# ---- the hand sink: a fixture set in the back bar's top, its cabinet a cabinet
+fs = L.plan(L.sized(L.Config(food="service", store_sf=3400.0)))
+hs, sb = fs.of("hand_sink"), [b for b in fs.bases if b.kind == "back_sink"]
+check(len(hs) == 1 and len(sb) == 1 and sb[0].x0 <= hs[0].x0 and hs[0].x1 <= sb[0].x1 and
+      abs(hs[0].z0 - (fs.cfg.back_base_h - C.SINK_BOWL_DROP)) < EPS and abs(hs[0].z1 - (fs.cfg.back_base_h + C.FAUCET_H)) < EPS
+      and hs[0].item.cat == "plumbing", "food service: a hand sink set in the back bar's top over its cabinet, a plumbing fixture")
+spec = [s_ for n_, s_ in F.specs_for(fs).items() if n_ == F.base_name(sb[0])][0]
+check(max(pr[6] for pr in spec.prims if pr[0] == "box") <= sb[0].h + EPS, "the hand sink's cabinet stands no higher than a cabinet")
+check(not L.plan(L.Config()).of("hand_sink"), "no food service: no hand sink")
+
 # ---- shapes
 for shape in ("L", "Linv"):
     for food in ("none", "case", "service"):

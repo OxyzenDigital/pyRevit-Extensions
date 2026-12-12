@@ -134,10 +134,6 @@ def base_spec(b):
         if k == "back_safe":
             p.append(("box", -9.0, 9.0, -d - 0.5, -d, T + 2.0, T + 22.0, "dark", None))
             p.append(("box", -2.0, 2.0, -d - 1.0, -d - 0.5, T + 14.0, T + 16.0, "steel", None))
-        elif k == "back_sink":
-            top = h + 1.5
-            p.append(("box", -8.0, 8.0, -d + 3.0, -4.0, top - 5.0, top + 0.25, "steel", None))
-            p.append(("cylz", 0.0, -3.0, 0.6, top, top + 8.0, "steel", None))
     return _spec(base_name(b), "casework", p, BASE_REF.get(k, u"Smooth, sealed, cleanable surfaces"), C.BASE_NAMES[k])
 
 
@@ -150,7 +146,8 @@ SIZED = {"tobacco": u"ODI - CT Tobacco Shelving", "novelty": u"ODI - CT Novelty 
          "dt_window": u"ODI - CT Drive-Through Window", "ledge": u"ODI - CT Transaction Ledge",
          "impulse": u"ODI - CT Counter Merchandiser", "slat": u"ODI - CT Slatwall Shelving",
          "shelf_light": u"ODI - CT Shelf Light", "pendant": u"ODI - CT Pendant Light",
-         "glazing": u"ODI - CT Security Glazing", "back_panel": u"ODI - CT Finished Back"}
+         "glazing": u"ODI - CT Security Glazing", "back_panel": u"ODI - CT Finished Back",
+         "hand_sink": u"ODI - CT Hand Sink"}
 
 
 def part_name(p):
@@ -212,6 +209,11 @@ def part_spec(p):
              ("box", -x + 0.5, x - 0.5, -d + 0.25, -0.25, -0.1, 0.0, "white", None)]
         return _spec(part_name(p), it.cat, q, it.ref, it.label, [(POWER, None, 0, (0, 0, 1))],
                      kw=round(w / 12.0 * C.LIGHT_W_FT / 1000.0, 4))
+    if k == "hand_sink":                               # the bowl set in the top, the faucet at its back
+        bowl = C.SINK_BOWL_DROP + 0.25
+        q = [("box", -x, x, -d, -1.2, 0.0, bowl, "steel", None),
+             ("cylz", 0.0, -0.6, 0.6, bowl - 0.25, h, "steel", None)]
+        return _spec(part_name(p), it.cat, q, it.ref, it.label)
     if k == "back_panel":
         return _spec(part_name(p), "casework", [("box", -x, x, -d, 0.0, 0.0, h, "ct_front", None)],
                      u"The back bar's back where it stands free: finished, to the customers walking round",
