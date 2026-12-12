@@ -60,6 +60,7 @@ class Net(object):
         self.pts, self.edges = [], []
         self.od_in = None
         self.wing = 0
+        self.tee = None                 # condensate: (P, Q, unit id): it turns down at Q into a wye at P on that drop
 
     def pt(self, p):
         for i, q in enumerate(self.pts):
@@ -189,6 +190,8 @@ class Drop(object):
         self.tail = None                # ft of pipe from the trap to that sink, once drawn
         self.join = None                # (u, v, top z, low z): the drop of the unit beside, to tee into
         self.join_name = u""            # ... that unit's name
+        self.join_id = None             # ... and its cooler id
+        self.at = None                  # (end "Left" / "Right", ft along from that end, ft off the back wall or None)
         self.joined = False             # the drain tees into it: no trap of its own
 
     def text(self):
@@ -218,6 +221,7 @@ def tail_to(end, sink, ahead):
     return pts
 
 
+WYE_IN = 6.0 * IN               # the drain's last leg turns down at 45 degrees this far (across and down) before the wye
 JOIN_V_FT = 0.25                # the other unit's drop is on this drain's line behind the box within this
 
 
@@ -251,6 +255,18 @@ def condensate(units, wall, ext_w, ext_d, panel_t, drop, back=None):
         ends["Right"] if u1 >= ext_w - panel_t - 1e-6 else u1 - off)
     toward = (1.0 if drop.side == "Left" else -1.0) if getattr(drop, "toward", False) and not drop.inside else 0.0
     foot = (foot + toward * 2.0 * DRAIN_LEG, v_run)
+    at = getattr(drop, "at", None)
+    if at is not None:                          # Drain drop place: the user's own spot for the drop
+        toward = 0.0
+        drop.side = at[0]
+        u = at[1] if at[0] == "Left" else ext_w - at[1]
+        if drop.inside:
+            u = min(max(u, ends["Left"]), ends["Right"])
+            if at[2] is not None:
+                v_run = min(max(ext_d - panel_t - at[2], ext_d - 0.5 * ext_d), ext_d - panel_t - DRAIN_IN)
+        elif at[2] is not None:
+            v_run = ext_d + max(at[2], DRAIN_IN)
+        foot = (u, v_run)
     if wall == "Back":
         taps = [((u, v_run), (u, v, z)) for u, v, z in units]
         taps.sort(key=lambda x: -abs(x[0][0] - foot[0]))
@@ -258,7 +274,8 @@ def condensate(units, wall, ext_w, ext_d, panel_t, drop, back=None):
     else:                                       # along the side wall to the back wall first
         taps = [((ends[wall], v), (u, v, z)) for u, v, z in units]
         taps.sort(key=lambda x: x[0][1])
-        route = [t[0] for t in taps] + [(ends[wall], v_run)] + ([foot] if wall != drop.side or toward else [])
+        route = [t[0] for t in taps] + [(ends[wall], v_run)] + (
+            [foot] if wall != drop.side or toward or at is not None else [])
 
     def gap(p, q):
         return abs(p[0] - q[0]) + abs(p[1] - q[1])
@@ -278,13 +295,16 @@ def condensate(units, wall, ext_w, ext_d, panel_t, drop, back=None):
     if len(taps) > 1:                                                   # every branch drops into the line from above
         top = min(z - DRAIN_LEG + x * DRAIN_SLOPE for z, x in zip(low, along))
     drop.joined = False
-    if join is not None:                        # it tees into the side of the other drop, between its top and its trap
-        end = top - along[-1] * DRAIN_SLOPE
-        high = join[2] - DRAIN_LEG              # a fitting's length below where the other line turns down
-        if end > high:
-            top -= end - high
-            end = high
-        if end >= join[3] + DRAIN_LEG:
+    last = gap(route[-2], route[-1]) if join is not None else 0.0
+    if join is not None and last >= WYE_IN + DRAIN_LEG:
+        # its last WYE_IN turns down at 45 degrees into a wye on the other drop (IPC 706.3), between that drop's
+        # top (a fitting's length below where the other line turns down) and its trap
+        pz = top - along[-1] * DRAIN_SLOPE + WYE_IN * DRAIN_SLOPE - WYE_IN
+        high = join[2] - DRAIN_LEG
+        if pz > high:
+            top -= pz - high
+            pz = high
+        if pz >= join[3] + DRAIN_LEG:
             drop.joined = True
         else:                                           # the outlets are too low for it: a trap of its own
             route.pop()
@@ -303,11 +323,20 @@ def condensate(units, wall, ext_w, ext_d, panel_t, drop, back=None):
     for (t, o), z, q in zip(taps, low, line):
         net.add(o, t + (z,), size)
         net.add(t + (z,), q, size)
-    for p, q in zip(line, line[1:]):
-        net.add(p, q, size)
-    if drop.joined:                             # the tee into the other unit's drop is its trap and its floor sink
+    if drop.joined:                             # the wye into the other unit's drop is its trap and its floor sink
+        e = [(a - b) / last for a, b in zip(route[-1], route[-2])]
+        qz = line[-1][2] + WYE_IN * DRAIN_SLOPE
+        q = (route[-1][0] - e[0] * WYE_IN, route[-1][1] - e[1] * WYE_IN, qz)
+        p = (route[-1][0], route[-1][1], qz - WYE_IN)
+        line[-1] = q
+        for a, b in zip(line, line[1:]):
+            net.add(a, b, size)
+        net.add(q, p, size)
+        net.tee = (p, q, getattr(drop, "join_id", None))
         drop.tail = None
         return net
+    for p, q in zip(line, line[1:]):
+        net.add(p, q, size)
     # trap: down, across, up, across, down; along the side wall inside the box, along the back wall outside it
     du, dv = (0.0, -1.0) if drop.inside else ((1.0 if drop.side == "Left" else -1.0), 0.0)
     if toward:

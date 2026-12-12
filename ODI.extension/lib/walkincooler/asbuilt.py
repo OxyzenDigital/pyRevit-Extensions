@@ -302,7 +302,17 @@ def drain_drop(vm, d, w, wings=()):
                 drop.sink = (a, b)
             return _with_join(vm, w, drop)
     away_from = w.entry if w.corner is None else (w.entry or other[w.far])
-    return _with_join(vm, w, RF.drop_for(vm.SelectedDrainDrop.key, d.bt.frozen, away_from))
+    return _with_join(vm, w, _with_anchor(vm, w, RF.drop_for(vm.SelectedDrainDrop.key, d.bt.frozen, away_from)))
+
+
+def _with_anchor(vm, w, drop):
+    """Drain drop place: the drop where the user anchored it, on a rectangular unit (its end is the anchor's)."""
+    from walkincooler.viewmodel import anchored
+    a = anchored(getattr(vm, "DrainAt", None))
+    if a is not None and w.corner is None:
+        drop.side = a[0].capitalize()
+        drop.at = (drop.side,) + a[1:]
+    return drop
 
 
 def _with_join(vm, w, drop):
@@ -310,7 +320,7 @@ def _with_join(vm, w, drop):
     the box: this drain tees into the other's (reader.py found its drop), for one trap and one floor sink."""
     j = (getattr(vm, "drain_join", None) or {}).get(drop.side)
     if w.corner is None and j is not None and not drop.inside:
-        drop.join, drop.join_name = w.to_ab(j[0], j[1]) + (j[2], j[3]), j[4]
+        drop.join, drop.join_name, drop.join_id = w.to_ab(j[0], j[1]) + (j[2], j[3]), j[4], j[5]
     return drop
 
 

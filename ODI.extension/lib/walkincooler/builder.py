@@ -3361,6 +3361,7 @@ def wings_for(vm, door_n, dims):
     if keep and keep.get("side_door_v") is not None:
         # Keep the user's relocated position, clear of the box corners
         w.entry_b = min(max(keep["side_door_v"], panel_t + 1.5), w.depth - panel_t - 1.5)
+    SH.entry_anchor(vm, w)                      # the user's own place for it wins
     return [w]
 
 

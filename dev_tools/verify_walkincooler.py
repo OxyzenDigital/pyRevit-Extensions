@@ -328,7 +328,7 @@ def test_sources():
     check(all(r[4] for c in FV.SPEC for r in c[3] if r[0] != "info"), "formview: every row has a tooltip")
     shown = set(name for _c, _k, name in rows)
     stored = set(VM.CoolerAppViewModel._CHOICES + VM.CoolerAppViewModel._TEXTS + VM.CoolerAppViewModel._SWITCHES
-                 + VM.CoolerAppViewModel._FLAGS)
+                 + VM.CoolerAppViewModel._FLAGS + VM.CoolerAppViewModel._ANCHORS)
     check(not (stored - shown), "formview: every stored setting has a row ({0})".format(sorted(stored - shown)))
     check(set(c[0] for c in FV.SPEC) >= set(["box", "doors", "shelving", "lighting", "refrigeration"]),
           "formview: the categories the plan opens")
@@ -367,6 +367,32 @@ def test_sources():
     dl.join = (-1.0, V, 6.88, 0.67)
     RF.condensate([(14.79, 4.42, 7.0)], "Right", 16.2, 8.83, 4.0 / 12.0, dl)
     check(not dl.joined, "drain does not tee into a drop at its other end")
+    # anchors: the entry door and the drain drop where the user puts them
+    from walkincooler import shape as SH0
+    va = VM.CoolerAppViewModel()
+
+    sd = [o for o in va.SideDoorOptions if getattr(o, "wall", None) == "Left"]
+    if sd:
+        va.SelectedSideDoor = sd[0]
+    seen = []
+    va.add_PropertyChanged(lambda s_, e_: seen.append(getattr(e_, "PropertyName", e_)))
+    va.EntryAt = {"from": "front", "along": 30.0, "back": None}
+    wa = SH0.wings(va)[0]
+    check("EntryAt" in seen and abs(wa.entry_b - 2.5) < 1e-9, "anchor: entry door centre 30 in from the front corner")
+    va.EntryAt = {"from": "back", "along": 30.0, "back": None}
+    check(abs(SH0.wings(va)[0].entry_b - (wa.depth - 2.5)) < 1e-9, "anchor: ... or from the back corner")
+    va.EntryAt = {"from": "front", "along": 0.0, "back": None}
+    check(SH0.wings(va)[0].entry_b >= wa.t + 1.5 - 1e-9, "anchor: the entry door stays clear of the corner")
+    va.EntryAt = {"from": "auto", "along": 30.0, "back": None}
+    check(abs(SH0.wings(va)[0].entry_b - 0.5 * wa.depth) < 1e-9, "anchor: Where the tool puts it")
+    vs = VM.CoolerAppViewModel()
+    vs.apply_settings(dict(va.settings(), EntryAt={"from": "back", "along": 24.0, "back": None}))
+    check(vs.EntryAt["from"] == "back" and vs.EntryAt["along"] == 24.0, "anchor: stored with the design")
+    dd = RF.Drop("Right", False)
+    dd.at = ("Left", 4.0, 1.0)
+    nd = RF.condensate([(14.79, 4.42, 7.0)], "Right", 16.2, 8.83, 4.0 / 12.0, dd)
+    low = min(nd.pts, key=lambda q: q[2])
+    check(abs(low[1] - (8.83 + 1.0)) < 1e-6 and 3.0 < low[0] < 5.5, "anchor: drain drop 4 ft from the left end, 1 ft off the back wall")
     # door frames: a vendor table; the default vendor's sizes are the drawing's
     frames, fkey = C.load_door_frames()
     check(fkey in frames and C.DOOR_FRAME.key == fkey, "door_frames.json: the default vendor is in the table")

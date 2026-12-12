@@ -24,6 +24,7 @@ from Autodesk.Revit.DB import (
     FamilyInstanceFilter,
     FamilySymbol,
     FilteredElementCollector,
+    Line,
     FindReferenceTarget,
     CurveLoop,
     GeometryCreationUtilities,
@@ -296,18 +297,175 @@ def _drain_fed(r):
 
 
 def _drain_joins(r):
-    """{side: (u, v, top z, low z, name)} of the drain drop of the unit beside this one, where this unit's side panel
+    """{side: (u, v, top z, low z, name, cooler id)} of the drain drop of the unit beside this one, where this unit's side panel
     is that unit's (it lost its own when they came to share one): this drain tees into it. z above this unit's level."""
     out = {}
     for n in r.beside:
         if n["shared"] != "theirs" or n["side"] not in ("Left", "Right"):
             continue
-        best = _main_drop(_condensate_pipes(n["their_id"]))
-        if best is not None:
+        pipes = _condensate_pipes(n["their_id"])
+        best = _main_drop(pipes)
+        if best is not None:                    # a drop already cut for a wye is still one drop: all of it counts
+            top, low = best
+            for a, b in pipes:
+                if abs(a.X - b.X) + abs(a.Y - b.Y) < 1e-3 and abs(a.X - top.X) + abs(a.Y - top.Y) < 0.02:
+                    top = max((top, a, b), key=lambda q: q.Z)
+                    low = min((low, a, b), key=lambda q: q.Z)
+            best = (top, low)
             rel = best[0] - r.frame.origin
             out[n["side"]] = (rel.DotProduct(r.frame.right_vec), rel.DotProduct(r.frame.back_vec),
-                              best[0].Z - r.level.Elevation, best[1].Z - r.level.Elevation, n["their_name"])
+                              best[0].Z - r.level.Elevation, best[1].Z - r.level.Elevation, n["their_name"],
+                              n["their_id"])
     return out
+
+
+WYE_FAMILY = "ODI - Wye - DWV"      # odishared.dwvfit
+
+
+def _wye_due(r):
+    """The drain is planned into the drop of the unit beside, and its wye there is missing or not joined to all
+    three pipes (that unit's drain was drawn again since): the pipes are due."""
+    if not any(n.tee for n in r.built.nets):
+        return False
+    for e in r.drawn[LINE_ROLE]:
+        try:
+            if e.Symbol.FamilyName == WYE_FAMILY:
+                return not all(c.IsConnected for c in MK.connectors(e))
+        except Exception:
+            continue
+    return True
+
+
+def ensure_wye(doc):
+    """The ODI wye in the project, before the transaction that draws the pipes: the ADA Restroom's _Resources copy
+    when it is there (read only), else built by odishared.dwvfit in the temp folder. Returns a note, or None."""
+    import os
+    try:
+        from odishared import dwvfit as DF, famkit as FK
+        if FK.find_family(doc, WYE_FAMILY) is None:
+            here = os.path.dirname(os.path.abspath(__file__))
+            rfa = os.path.normpath(os.path.join(here, "..", "..", "ODI.tab", "01_MODELING.panel", "Restrooms.pulldown",
+                                                "_Resources", WYE_FAMILY + ".rfa"))
+            if os.path.isfile(rfa):
+                FK.load_rfa(doc, rfa)
+        DF.ensure_wye(doc, doc.Application, None)
+        return None
+    except Exception as ex:
+        return u"The wye for the shared drain was not loaded ({0}): the drain ends at the other drop.".format(ex)
+
+
+def _wye_symbol(doc):
+    from Autodesk.Revit.DB import FamilySymbol
+    for s in FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeFitting):
+        if s.FamilyName == WYE_FAMILY:
+            return s
+    return None
+
+
+def _ends(pipe):
+    c = pipe.Location.Curve
+    return c.GetEndPoint(0), c.GetEndPoint(1)
+
+
+def _vertical_at(pipes, p):
+    out = []
+    for e in pipes:
+        a, b = _ends(e)
+        if abs(a.X - b.X) + abs(a.Y - b.Y) < 1e-3 and abs(a.X - p.X) + abs(a.Y - p.Y) < 0.02:
+            out.append(e)
+    return sorted(out, key=lambda e: -max(q.Z for q in _ends(e)))
+
+
+def _recount(cooler_id, delta):
+    """The other unit's pipes stay "drawn as planned" when its drop is cut for a wye (one piece more) or mended (one
+    less): the number of pieces in their signature follows."""
+    for e in B.tagged_elements(cooler_id):
+        if B._parse_cooler_tag(e)[1] != LINE_ROLE:
+            continue
+        head, _s, n = (B._parse_cooler_sig(e) or u"").rpartition("-")
+        if head and n.isdigit():
+            B._tag_element(e, cooler_id, LINE_ROLE, "{0}-{1}".format(head, int(n) + delta), B.wing_of(e))
+
+
+def _mend(doc, pieces, cooler_id=None):
+    """One pipe again where a drop was cut for a wye that is gone: the upper piece runs down to the lower one's end
+    and takes over what that end was joined to."""
+    while len(pieces) > 1:
+        up, low = pieces[0], pieces[1]
+        top = max(_ends(up), key=lambda q: q.Z)
+        bottom = min(_ends(low), key=lambda q: q.Z)
+        others = []
+        for c in MK.connectors(low):
+            if abs(c.Origin.Z - bottom.Z) < 1e-3:
+                others = [o for o in c.AllRefs if o.Owner.Id != low.Id]
+        doc.Delete(low.Id)
+        if cooler_id:
+            _recount(cooler_id, -1)
+        up.Location.Curve = Line.CreateBound(top, bottom)
+        doc.Regenerate()
+        mine = MK.nearest(up, bottom)[0]
+        for o in others:
+            try:
+                mine.ConnectTo(o)
+            except Exception:
+                pass
+        pieces = [up] + pieces[2:]
+    return pieces[0] if pieces else None
+
+
+def _wye_into(doc, r, net, made, notes):
+    """The drain's last leg into a wye cut into the drop of the unit beside (inside the caller's transaction)."""
+    from Autodesk.Revit.DB.Plumbing import PlumbingUtils
+    from Autodesk.Revit.DB.Structure import StructuralType
+    from odishared.dwvfit import orient
+    (pu, pv, pz), (qu, qv, qz), their = net.tee
+    P = r.frame.to_world(pu, pv, r.level.Elevation + pz)
+    Q = r.frame.to_world(qu, qv, r.level.Elevation + qz)
+    sym = _wye_symbol(doc)
+    branch = next((e for e in made if isinstance(e, Pipe) and min(q.DistanceTo(P) for q in _ends(e)) < 0.01), None)
+    drops = _vertical_at([e for e in B.tagged_elements(their) if isinstance(e, Pipe)], P) if their else []
+    host = _mend(doc, drops, their) if drops else None
+    if sym is None or branch is None or host is None:
+        notes.append(u"Drain: the wye into the other unit's drop was not made; the pipe ends at that drop.")
+        return
+    a, b = _ends(host)
+    if not (min(a.Z, b.Z) + 2.0 / 12.0 < P.Z < max(a.Z, b.Z) - 2.0 / 12.0):
+        notes.append(u"Drain: the other unit's drop does not reach the wye's height; the pipe ends beside it.")
+        return
+    comment = host.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS).AsString()
+    other = doc.GetElement(PlumbingUtils.BreakCurve(doc, host.Id, P))
+    if other is not None and comment:
+        p = other.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+        if not p.AsString():
+            p.Set(comment)                          # the new piece is still the other unit's
+        _recount(their, 1)
+    pieces = _vertical_at([host, other], P)
+    if len(pieces) != 2:
+        notes.append(u"Drain: the other unit's drop could not be cut for the wye.")
+        return
+    upper, lower = pieces
+    if not sym.IsActive:
+        sym.Activate()
+    inst = doc.Create.NewFamilyInstance(P, sym, StructuralType.NonStructural)
+    for nm, v in (("Nominal Radius", 0.5 * host.Diameter), ("Branch Diameter", branch.Diameter)):
+        q = inst.LookupParameter(nm)
+        if q is not None and not q.IsReadOnly:
+            q.Set(v)
+    doc.Regenerate()
+    y = XYZ(Q.X - P.X, Q.Y - P.Y, 0.0).Normalize()
+    orient(doc, inst, P, XYZ(0.0, 0.0, -1.0), y)
+    wc = MK.connectors(inst)
+    for pipe, toward in ((upper, P + XYZ(0, 0, 0.4)), (lower, P - XYZ(0, 0, 0.4)), (branch, P + (Q - P).Normalize() * 0.4)):
+        c = min(wc, key=lambda w: w.Origin.DistanceTo(toward))
+        wc = [w for w in wc if w is not c]
+        e0, e1 = _ends(pipe)
+        far = e0 if e0.DistanceTo(P) > e1.DistanceTo(P) else e1
+        pipe.Location.Curve = Line.CreateBound(far, c.Origin) if far is e0 else Line.CreateBound(c.Origin, far)
+        doc.Regenerate()
+        mine = MK.nearest(pipe, c.Origin)[0]
+        if mine is not None:
+            mine.ConnectTo(c)
+    made.append(inst)
 
 
 def _sleeves_due(r):
@@ -494,6 +652,7 @@ def read(ctx, check=True):
     r.vm.drain_fed = _drain_fed(r)
     r.vm.sink = _sink(r)
     r.built = AB.evaluate(r.vm, r.found, _site(r), _blocked(r, cooler_vals))
+    r.sleeves_due = r.sleeves_due or _wye_due(r)
     b, fr = r.built, r.frame
     at = [B._rnd(x) for x in (fr.origin.X, fr.origin.Y, fr.origin.Z, fr.right_vec.X, fr.right_vec.Y)]
     if b.nets and r.vm.AddLines:
@@ -706,6 +865,11 @@ def _draw_net(doc, r, net, ptype, system, notes):
         except Exception:
             missed += 1
     n = _connect_units(doc, r, ends, pts)
+    if net.tee:
+        try:
+            _wye_into(doc, r, net, made, notes)
+        except Exception as ex:
+            notes.append(u"Drain: the wye into the other unit's drop was not made ({0}).".format(ex))
     if net.system != "condensate":
         want = len([f for f in r.found if f.role == "EVAP" and f.wing == net.wing]) + 1
         if n < want:
@@ -805,6 +969,10 @@ def sync(r):
     if r.due(LINE_ROLE) or r.due(ZONE_ROLE):
         B.ensure_unit_params()
     if r.due(LINE_ROLE):
+        if any(n.tee for n in r.built.nets) and r.want.get(LINE_ROLE):
+            note = ensure_wye(doc)
+            if note:
+                out.append(note)
         del MK.DROPPED[:]
         with Transaction(doc, "Walk-In Cooler: refrigerant lines") as t:
             t.Start()

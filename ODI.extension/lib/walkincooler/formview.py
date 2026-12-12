@@ -13,6 +13,7 @@ SPEC is plain data (CPython reads it in dev_tools/verify_walkincooler.py); build
 
 A row: (kind, name, label, content, tip, when)
     combo   Selected<name> of <name>Options
+    anchor  the anchor <name> (odishared.ui.form.anchor); content: {"along", "back", "ends"}
     text    the text setting <name>, kept as typed
     check   the switch <name>; content is the words beside the box
     info    a grey line the view model works out: "<label>: <name>"
@@ -86,6 +87,8 @@ SPEC = (
          u'The side wall with the walk-in entry door. None: the way in is an end display door', 'rect'),
         ('combo', 'AccessDoor', u'Access without it', None,
          u'Used only when Entry door is None: this end display door is made 36 in wide as the way in, and the shelving unit behind it is on casters. On an L it is the door at the free end of wing 1.', 'rect'),
+        ('anchor', 'EntryAt', u'Entry door place', {"along": u"To its centre", "back": None, "ends": "entry"},
+         u'Where the walk-in entry door sits in its wall: where the tool puts it, or its centre this far from the front or the back corner of the box. It stays clear of the corners.', None),
         ('combo', 'SideDoorFamily', u'Entry door family', None,
          u'The door family of the walk-in entry door', None),
     )),
@@ -162,6 +165,8 @@ SPEC = (
          u'Draw the refrigerant lines to the roof and the condensate drain', None),
         ('combo', 'DrainDrop', u'Drain drop', None,
          u'The unit coolers drain into one line along the back wall; it drops here through a trap, open 6" above the floor. Automatic: the end away from the entry door, inside a cooler, outside a freezer. Left and right are the unit\'s own, seen from outside its doors.', None),
+        ('anchor', 'DrainAt', u'Drain drop place', {"along": u"Along the back wall", "back": u"Off the back wall", "ends": "drain"},
+         u'Where the drain comes down: where the tool puts it, or this far from the left or right end of the box (seen from outside its doors), to the drop, and this far off the back wall (inside or outside the box, as Drain drop says). A rectangular unit only.', 'rect'),
         ('button', 'btnPickSink', u'Floor sink', u'Pick floor sink\u2026',
          u"Pick the floor sink or floor drain in the model that this unit's drain runs to. The drain comes down at the end of the back wall nearest to it and its open end stops over the sink. Without a pick, the nearest floor sink in the model is used.", None),
         ('check', 'AddClearances', u'Clearances', u'Clearance zones',
@@ -176,6 +181,10 @@ SPEC = (
 )
 
 
+ANCHOR_ENDS = {"entry": [("front", u"From the front corner"), ("back", u"From the back corner")],
+               "drain": [("left", u"From the left end"), ("right", u"From the right end")]}
+
+
 def rows():
     """Every (category key, kind, name) of SPEC."""
     return [(cat[0], r[0], r[1]) for cat in SPEC for r in cat[3]]
@@ -183,7 +192,7 @@ def rows():
 
 def attr(kind, name):
     """The view model attribute a row shows."""
-    return "Selected" + name if kind == "combo" else name
+    return "Selected" + name if kind == "combo" else name     # an anchor: the attribute itself
 
 
 class View(object):
@@ -223,7 +232,11 @@ def build(win, vm, panel, room_panel, on_button=None, open_cats=None):
 
     panel.Children.Clear()
     room_panel.Children.Clear()
-    f = FM.Form(win, panel, lambda: None)
+    def changed():                                      # the kit's own rows (anchors) store on a change
+        for _ld, st in f.fields:
+            if st is not None:
+                st()
+    f = FM.Form(win, panel, changed)
     view = View(f)
     open_cats = open_cats or {}
 
@@ -293,6 +306,9 @@ def build(win, vm, panel, room_panel, on_button=None, open_cats=None):
                 ctl = text(name, label, tip)
             elif kind == "check":
                 ctl = check(name, label, content, tip)
+            elif kind == "anchor":
+                ctl = f.anchor(lambda: vm, name, label, along=content["along"], back=content["back"],
+                               ends=ANCHOR_ENDS[content["ends"]], tip=tip)
             elif kind == "info":
                 ctl = None
                 border = f.info(name).Parent

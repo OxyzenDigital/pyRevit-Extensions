@@ -976,6 +976,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
     _SWITCHES = ("AddBackShelving", "AddDoorShelving", "AddLights", "AddDoorLights", "AddDoorOutlets", "CreateCircuit",
                  "CreateDoorLightCircuit")
     _FLAGS = ("AddEquipment", "AddLines", "AddClearances", "FitRoom", "MoveWalls", "UseMinimums", "BeerCave")
+    _ANCHORS = ("EntryAt", "DrainAt")    # {"from": "auto" | an end, "along": in, "back": in} (odishared.ui.form.anchor)
     _TEXTS = ("ExteriorDesignF", "RoofAmbientF", "LightHours", "SafetyPct", "MaxEvaporators", "RoofElevationFt",
               "WallGapIn", "FrontClearIn", "EntryClearIn", "DoorCount2", "ClearDepth2Ft")
 
@@ -1002,6 +1003,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         self._add_equipment = self._add_lines = self._add_clearances = True
         self._room_flags = {"FitRoom": True, "MoveWalls": False, "UseMinimums": False, "BeerCave": False}
         self.room_ref = None            # {"room", "wall", "dir"} of the room the cooler stands in (roomread.py)
+        self._anchors = dict((n, {"from": "auto", "along": None, "back": None}) for n in self._ANCHORS)
 
     def _get_sel(self, name):
         return self._sel[name]
@@ -1178,6 +1180,8 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         d["Serves"] = dict(getattr(self, "serves", None) or {})         # {wall role: unit that relies on this panel}
         d["Depth"] = self.ClearDepthFt
         d["Accepted"] = list(getattr(self, "accepted", None) or [])     # Check findings the user chose to leave
+        for n in self._ANCHORS:
+            d[n] = dict(self._anchors[n])
         return d
 
     def apply_settings(self, d):
@@ -1202,6 +1206,9 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         self.drain_sink = d.get("DrainSink")
         self.shared, self.serves = dict(d.get("Shared") or {}), dict(d.get("Serves") or {})
         self.accepted = list(d.get("Accepted") or [])
+        for n in self._ANCHORS:
+            if d.get(n):
+                setattr(self, n, d[n])
         if len(self.shared) > 1 and d.get("Depth"):                     # no side wall left to measure it from
             self.ClearDepthFt = d["Depth"]
 
@@ -1239,6 +1246,29 @@ def _add_text(name):
     setattr(CoolerAppViewModel, name, property(get, set_))
 
 
+def _add_anchor(name):
+    def get(self):
+        return self._anchors[name]
+
+    def set_(self, value):
+        value = {"from": (value or {}).get("from") or "auto", "along": (value or {}).get("along"),
+                 "back": (value or {}).get("back")}
+        if value != self._anchors[name]:
+            self._anchors[name] = value
+            self.OnPropertyChanged(name)
+    setattr(CoolerAppViewModel, name, property(get, set_))
+
+
+def anchored(a):
+    """The anchor's (end, along ft, back ft or None) when the user placed the item, else None."""
+    if not a or a.get("from", "auto") == "auto" or a.get("along") is None:
+        return None
+    back = a.get("back")
+    return a["from"], float(a["along"]) / 12.0, (float(back) / 12.0 if back is not None else None)
+
+
+for _n in CoolerAppViewModel._ANCHORS:
+    _add_anchor(_n)
 for _n in ("FitRoom", "MoveWalls", "UseMinimums", "BeerCave"):
     _add_room_flag(_n)
 for _n in CoolerAppViewModel._CHOICES:

@@ -26,6 +26,17 @@ DOOR_HANDLE_FT = 2.0 * IN         # an open glass door needs its width plus this
 MIN_REACH_FT = 3.0                # least a wing sticks out past the corner square, inside
 
 
+def entry_anchor(s, w):
+    """The entry door where the user anchored it (Entry door place): its centre this far along its wall from the
+    front or the back corner of the box, clear of the corners. Not when the wing has no entry door."""
+    from walkincooler.viewmodel import anchored
+    a = anchored(getattr(s, "EntryAt", None))
+    if a is None or not w.entry:
+        return
+    b = a[1] if a[0] == "front" else w.depth - a[1]
+    w.entry_b = min(max(b, w.t + 1.5), w.depth - w.t - 1.5)
+
+
 def is_l(s):
     o = getattr(s, "SelectedShape", None)
     return o is not None and o.key == "L"
@@ -214,6 +225,7 @@ def wings(s, n=None, d=None, n2=None, d2=None):
         w.entry = sd.wall if sd is not None and sd.wall in ("Left", "Right") else None
         if keep.get("side_door_v") is not None:
             w.entry_b = min(max(keep["side_door_v"], t + 1.5), w.depth - t - 1.5)
+        entry_anchor(s, w)
         return [w]
 
     n2 = n2 if n2 is not None else s.get_parsed_door_count_2()
@@ -263,6 +275,8 @@ def wings(s, n=None, d=None, n2=None, d2=None):
     else:
         w2.o = (w1.length - w2.depth, w1.depth) if inside else (w1.length, 0.0)
     w2.A, w2.B = ((0.0, 1.0), (-1.0, 0.0)) if (turn == "Left") == inside else ((0.0, -1.0), (1.0, 0.0))
+    for w in out:
+        entry_anchor(s, w)
     return out
 
 
