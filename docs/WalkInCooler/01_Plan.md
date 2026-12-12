@@ -13,8 +13,12 @@ Phase 4 as built:
 Phase 5 as built:
 - **Export CSV** and **Calculation view** in the window header write what the window shows: the design settings, or in
   Check the cooler as it stands. Both come from the same tables (`calcsheet.py`).
-- The view (`calcview.py`) is a full-size drafting view, about 21.5" wide, that the user puts on a sheet. One per cooler;
-  drawing it again replaces only what the tool drew, so its sheet, its name and added notes stay.
+- The view (`calcview.py`) is a full-size drafting view, about 21.5" wide. One per cooler; drawing it again replaces
+  only what the tool drew, so its sheet, its name and added notes stay.
+- *Decided: placed on a sheet.* The first time, the view goes on a new sheet with the title block most used on the
+  project's sheets, numbered after the highest M sheet (M-102 -> M-103), else as an M sheet shaped like the others
+  (A101 -> M601), else M-601; named "Walk-In Cooler Calculations - <unit>" (upper case when most sheet names are).
+  A view already on a sheet stays where it is.
 
 Tool today: `ODI.tab/01_MODELING.panel/Coolers.pulldown/Cooler Doors.pushbutton` (modal `ui.xaml`, one
 2,750-line `script.py`, `data_model.py`, `camshelving_family.py`).

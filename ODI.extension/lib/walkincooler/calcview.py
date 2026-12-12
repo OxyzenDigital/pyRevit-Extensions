@@ -9,6 +9,7 @@ import json
 
 import System
 from Autodesk.Revit.DB import (
+    BuiltInCategory,
     BuiltInParameter,
     ElementId,
     ElementTypeGroup,
@@ -19,6 +20,8 @@ from Autodesk.Revit.DB import (
     TextNoteOptions,
     TextNoteType,
     Transaction,
+    ViewSheet,
+    Viewport,
     ViewDrafting,
     ViewFamily,
     ViewFamilyType,
@@ -100,8 +103,99 @@ def _new_view(doc, label):
     return v
 
 
+SHEET_NAME = u"Walk-In Cooler Calculations"
+DEFAULT_PREFIX = u"M-"        # no sheets to follow: a mechanical sheet
+DEFAULT_FIRST = u"601"
+
+
+def sheet_of(doc, view):
+    """The sheet the view is placed on, or None."""
+    for vp in FilteredElementCollector(doc).OfClass(Viewport):
+        if vp.ViewId == view.Id:
+            return doc.GetElement(vp.SheetId)
+    return None
+
+
+def _split(number):
+    """(prefix, digits, suffix) around the last run of digits in a sheet number, or None."""
+    import re
+    m = re.match(r"^(.*?)(\d+)(\D*)$", number or u"")
+    return (m.group(1), m.group(2), m.group(3)) if m else None
+
+
+def next_number(numbers):
+    """The project's next mechanical sheet number, following how its sheets are numbered: after the highest sheet
+    whose number starts with M (M-101, M1.01, M201...), else the first one in the M series shaped like the
+    project's other numbers, else M-601. (number, how it was chosen)."""
+    taken = set(numbers)
+    parts = [(n, _split(n)) for n in numbers]
+    parts = [(n, p) for n, p in parts if p]
+    mech = [(n, p) for n, p in parts if p[0][:1].upper() == u"M" and not p[0][1:2].isalpha()]
+    if mech:
+        n, (pre, dig, suf) = max(mech, key=lambda x: (x[1][0], int(x[1][1])))
+        how = u"after " + n
+    elif parts:
+        n, (pre, dig, suf) = max(parts, key=lambda x: len(x[1][1]))
+        pre = u"M" + pre[1:] if pre[:1].isalpha() else u"M-"
+        dig, suf = u"6" + u"0" * (len(dig) - 2) + u"0" if len(dig) > 1 else u"6", u""
+        how = u"shaped like " + n
+    else:
+        pre, dig, suf, how = DEFAULT_PREFIX, u"600", u"", u"no sheets to follow"
+    k = int(dig)
+    while True:
+        k += 1
+        cand = u"{0}{1}{2}".format(pre, str(k).zfill(len(dig)), suf)
+        if cand not in taken:
+            return cand, how
+
+
+def _title_block(doc):
+    """The title block most used on the project's sheets, else the first one loaded, else None."""
+    count = {}
+    for tb in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsNotElementType():
+        k = B.get_id_val(tb.GetTypeId())
+        count[k] = count.get(k, 0) + 1
+    if count:
+        best = max(count, key=lambda k: count[k])
+        return next(t.Id for t in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_TitleBlocks)
+                    .WhereElementIsElementType() if B.get_id_val(t.Id) == best)
+    t = FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_TitleBlocks).WhereElementIsElementType() \
+        .FirstElement()
+    return t.Id if t is not None else None
+
+
+def _centre(doc, sheet):
+    tb = FilteredElementCollector(doc, sheet.Id).OfCategory(BuiltInCategory.OST_TitleBlocks).FirstElement()
+    bb = tb.get_BoundingBox(sheet) if tb is not None else None
+    if bb is None:
+        return XYZ(17.0 / 24.0, 11.0 / 24.0, 0.0)          # the middle of an 11 x 17 sheet
+    return XYZ(0.5 * (bb.Min.X + bb.Max.X), 0.5 * (bb.Min.Y + bb.Max.Y), 0.0)
+
+
+def place_on_sheet(doc, view, label):
+    """Put the calculation view on a new sheet with the project's title block, numbered after the project's own
+    mechanical sheets (inside the caller's transaction). A view already on a sheet stays there.
+    Returns (sheet, made, note)."""
+    on = sheet_of(doc, view)
+    if on is not None:
+        return on, False, u""
+    sheets = [s for s in FilteredElementCollector(doc).OfClass(ViewSheet) if not s.IsPlaceholder]
+    number, how = next_number([s.SheetNumber for s in sheets])
+    tb = _title_block(doc)
+    sheet = ViewSheet.Create(doc, tb if tb is not None else ElementId.InvalidElementId)
+    sheet.SheetNumber = number
+    names = [s.Name for s in sheets]
+    upper = names and sum(1 for n in names if n == n.upper()) * 2 > len(names)
+    name = u"{0} - {1}".format(SHEET_NAME, label)
+    sheet.Name = name.upper() if upper else name
+    doc.Regenerate()
+    Viewport.Create(doc, sheet.Id, view.Id, _centre(doc, sheet))
+    note = u"" if tb is not None else u" The project has no title block: the sheet has none."
+    return sheet, True, u"Numbered {0} ({1}).{2}".format(number, how, note)
+
+
 def draw(doc, cooler_id, label, tabs, head):
-    """(view, True when an existing view was redrawn). Opens its own transaction."""
+    """(view, True when an existing view was redrawn, (sheet, made, note)). Opens its own transaction."""
     cooler_id = cooler_id or NOT_PLACED
     texts, lines, _h = CS.layout(tabs, head)
     view, old = find_view(doc, cooler_id)
@@ -130,5 +224,9 @@ def draw(doc, cooler_id, label, tabs, head):
         ent = Entity(B._design_schema())
         ent.Set[System.String]("Data", json.dumps({"calc": cooler_id, "drawn": [e.UniqueId for e in ids]}))
         view.SetEntity(ent)
+        try:
+            placed = place_on_sheet(doc, view, label)
+        except Exception as ex:
+            placed = (None, False, u"Not put on a sheet: {0}.".format(ex))
         t.Commit()
-    return view, redrawn
+    return view, redrawn, placed

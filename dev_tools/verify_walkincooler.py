@@ -424,6 +424,21 @@ def test_sources():
           "equipment: RLA, LRA, MCA and MOP per voltage")
     check("typical" in C.EQUIPMENT_SOURCE and all(e.rating_sst_f in (25, -20) for e in C.EVAPORATORS),
           "equipment: unit coolers at 10 F TD at their rating SST, marked typical")
+    # calculation view on a sheet: numbered after the project's own mechanical sheets (calcview.next_number)
+    import ast as _ast
+    with io.open(os.path.join(LIB_DIR, "walkincooler", "calcview.py"), encoding="utf-8") as fh:
+        src = fh.read()
+    ns = {"DEFAULT_PREFIX": u"M-", "DEFAULT_FIRST": u"601"}
+    for node in _ast.parse(src).body:
+        if isinstance(node, _ast.FunctionDef) and node.name in ("_split", "next_number"):
+            exec(compile(_ast.Module([node], []), "calcview", "exec"), ns)
+    nn = ns["next_number"]
+    check(nn([u"A-101", u"M-101", u"M-102", u"P-101"])[0] == u"M-103", "sheet: after the highest M sheet")
+    check(nn([u"M1.01", u"M1.02"])[0] == u"M1.03", "sheet: M1.01 style")
+    check(nn([u"A101", u"A102"])[0] == u"M601", "sheet: no M sheets: an M sheet shaped like the others")
+    check(nn([])[0] == u"M-601", "sheet: no sheets at all: M-601")
+    check(nn([u"M-101", u"M-102", u"M-103"])[0] == u"M-104" and "sheet" in src and "Viewport.Create" in src,
+          "sheet: the calculation view goes on it")
     # door frames: a vendor table; the default vendor's sizes are the drawing's
     frames, fkey = C.load_door_frames()
     check(fkey in frames and C.DOOR_FRAME.key == fkey, "door_frames.json: the default vendor is in the table")
