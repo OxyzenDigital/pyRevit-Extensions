@@ -133,6 +133,16 @@ def _curve_dia(e, conns):
     return 0.0
 
 
+def _onto(q, a, b):
+    """q projected onto the segment a-b."""
+    d = [b[k] - a[k] for k in range(3)]
+    L2 = sum(x * x for x in d)
+    if L2 < 1e-9:
+        return a
+    t = max(0.0, min(1.0, sum((q[k] - a[k]) * d[k] for k in range(3)) / L2))
+    return tuple(a[k] + t * d[k] for k in range(3))
+
+
 def read(doc, room, fr, sc):
     """The kitchen's built networks (mepcheck.Built)."""
     b = MC.Built()
@@ -248,6 +258,28 @@ def read(doc, room, fr, sc):
         r = froot(i)
         if r != i:
             centres[i] = centres[r]
+    # a takeoff sits on the side of a straight duct or pipe, not at its end: put it on that piece's axis and
+    # split the piece there, so the branch it feeds meets the main at a joint
+    taps = {}
+    for i in list(centres):
+        for j in b.links.get(i, ()):
+            e = seen.get(j)
+            if e is None or not isinstance(e, MEPCurve) or type(e).__name__ in ("FlexDuct", "FlexPipe"):
+                continue
+            ends = set()
+            for c in _conns(e):
+                if c.ConnectorType == ConnectorType.End:
+                    ends.update(_eid(x) for x in _refs(c, e))
+            if i in ends:
+                continue
+            try:
+                p0 = uvz(e.Location.Curve.GetEndPoint(0))
+                p1 = uvz(e.Location.Curve.GetEndPoint(1))
+            except Exception:
+                continue
+            q = _onto(centres[i], p0, p1)
+            centres[i] = q
+            taps.setdefault(j, []).append(q)
 
     for i, e in seen.items():
         conns = _conns(e)
@@ -271,6 +303,8 @@ def read(doc, room, fr, sc):
                     pts[k] = centres[_eid(o[0])]
                 if not c.IsConnected:
                     b.opens.append(MC.Open(i, kind, cls, _dia(c), q, find(i)))
+            if i in taps and not flex:
+                pts = [pts[0]] + sorted(taps[i], key=lambda q: _d(pts[0], q)) + [pts[-1]]
             b.segs.append(MC.Seg(i, kind, cls, sname, _curve_dia(e, conns), pts, find(i), flex=flex))
         elif i not in equip:
             name = _fam_name(e)

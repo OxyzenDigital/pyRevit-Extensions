@@ -97,6 +97,7 @@
   diameter).
 - **P-traps in the pipe clash check.** A drain could run under a floor sink's trap with no clearance; the routes now
   keep clear of the trap's body.
+- **Kitchen Check** read a duct takeoff as a clash with the duct it sits on. A takeoff now counts as a joint.
 
 ### Known
 - The pull station is shown at the door, with a note, where the door is closer than 10 ft to the hood.
