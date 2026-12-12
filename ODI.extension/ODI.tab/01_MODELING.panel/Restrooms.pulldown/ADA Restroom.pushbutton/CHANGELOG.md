@@ -15,6 +15,8 @@
   failed tee and open ends: the one that would not fit jogs 45 deg along the header / line, above the flood rim.
 - **Trap primer joined**: the floor drain's primer is teed off the lavatory's cold-water riser and joined to the
   drain, part of the cold-water network (it was three loose pipes).
+- **Revit's wye**: the drain uses Revit's own `Wye 45 Deg - PVC - Sch 40 - DWV` when it is in the project or in
+  `_Resources` (else the ODI wye, with a note); the wye's sizes are read from the family itself.
 - **Room numbers in system names**: the names now carry the room's number and name ("SAN L1-104 MEN'S
   RESTROOM"); the Room the tool places is not in the restroom's group, so it was missed and the name had the level only.
 - **System names** after the rooms: "SAN L1-104 MEN'S RESTROOM", "DCW L1-104/105 RESTROOMS"; one system per network.

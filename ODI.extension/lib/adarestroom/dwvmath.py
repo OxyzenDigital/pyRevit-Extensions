@@ -76,16 +76,34 @@ def main_size(dfu, wcs, min_size=2.0):
 # ---------------------------------------------------------------------------
 # Fitting geometry (mirrors the generated ODI wye; Revit trims pipes at bends / tees itself)
 # ---------------------------------------------------------------------------
+# Laying lengths of the wye family in use, measured from its connectors (dwv.measure_wye): {run size: (l1, l2, l3)},
+# set by plan() from Options.wye. Empty: the ODI wye's own formulas.
+_WYE = {}
+
+
+def _wye(nd, k):
+    for size, ls in _WYE.items():
+        if abs(size - nd) < 0.01:
+            return ls[k]
+    return None
+
+
 def wye_l1(nd):
-    return 1.1 * nd + 0.5
+    """Centre of the wye to the end of its inlet (run, upstream)."""
+    v = _wye(nd, 0)
+    return v if v is not None else 1.1 * nd + 0.5
 
 
 def wye_l2(nd):
-    return 0.6 * nd + 0.5
+    """Centre of the wye to the end of its outlet (run, downstream)."""
+    v = _wye(nd, 1)
+    return v if v is not None else 0.6 * nd + 0.5
 
 
 def wye_l3(nd):
-    return 1.3 * nd + 0.5
+    """Centre of the wye to the end of its 45 deg branch."""
+    v = _wye(nd, 2)
+    return v if v is not None else 1.3 * nd + 0.5
 
 
 def branch_pipe(nd):
@@ -181,6 +199,7 @@ class Options(object):
         self.vent_run_ft = float(kw.get("vent_run_ft", 25.0))   # header end -> VTR / building vent
         self.ext = float(kw.get("ext", 18.0))            # main past the end of the row
         self.co_height = float(kw.get("co_height", 0.0)) # cleanout plug elevation (0 = floor)
+        self.wye = dict(kw.get("wye") or {})             # {run size: (l1, l2, l3)} of the wye family in use
 
 
 def _line_up_side_risers(fixtures):
@@ -298,6 +317,12 @@ def _space_header(headers, a_r, vh, zh):
 
 
 def plan(fixtures, opt):
+    _WYE.clear()
+    _WYE.update(getattr(opt, "wye", None) or {})
+    return _plan(fixtures, opt)
+
+
+def _plan(fixtures, opt):
     """fixtures: list of dicts
          key, room, kind ('floor' WC / 'wall' lav, urinal, wall-hung WC / 'fd' floor drain),
          side (True: riser in a side wall), out (a, p, z) fixture outlet, stack (a, p) riser line,

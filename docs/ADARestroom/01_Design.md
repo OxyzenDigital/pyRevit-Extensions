@@ -215,7 +215,11 @@ emergency light over the door. The power devices carry electrical connectors; ci
   Room, and places its contents again; there is no "keep what you changed" per item as in single-user rooms (what
   you moved in Revit is read into the arrangement first, so it stays where it is).
 - A restroom inside a group can be checked but not updated; ungroup it first.
-- Pipes: the wye is still the ODI wye (`ODI - Wye - DWV`); Revit's own single wye is not in its template. A water
+- Pipes: the wyes are Revit's `Wye 45 Deg - PVC - Sch 40 - DWV` when it is in the project (loaded from the Autodesk
+  family library) or its .rfa is in `_Resources`; otherwise the ODI wye (`ODI - Wye - DWV`), with a note (Revit's
+  templates carry only the double wye). Whichever is used, its laying lengths are read from its connectors at each
+  size (`dwv.measure_wye`) and the drain plan spaces the wyes by them; it is placed by its own run and branch axes.
+  Placing Revit's wye has not yet been tried in Revit (it is not on this machine). A water
   fixture added past the tie-in's place along the main leaves the main's end open at the tie-in (join it by hand).
 
 ## 10. Files and tests

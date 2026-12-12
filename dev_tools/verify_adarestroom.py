@@ -465,6 +465,16 @@ def test_dwv():
     check(any(c.ref == "IPC 704.1" and not c.ok for c in flat["checks"]), "1/8in/ft on a 2in main fails")
     # wye-geometry formulas match the generated family
     check(abs(DW.wye_l1(3.0) - 3.8) < 1e-9 and abs(DW.wye_l2(3.0) - 2.3) < 1e-9, "wye laying lengths match family")
+    # a measured wye family (Revit's own) drives the plan, and the next plan without one is back on the formulas
+    big = DW.plan(_row_fixtures(), DW.Options(p_main=-2.5, a_lo=0, a_hi=163, wye={3.0: (6.0, 5.0, 7.0),
+                                                                                  4.0: (7.5, 6.5, 9.0)}))
+    msz = big["main"]
+    got = (DW.wye_l1(msz), DW.wye_l2(msz), DW.wye_l3(msz))
+    base = DW.plan(_row_fixtures(), DW.Options(p_main=-2.5, a_lo=0, a_hi=163))
+    ws = sorted(w["wa"] for w in big["main_wyes"])
+    check(got[0] in (6.0, 7.5) and abs(DW.wye_l1(3.0) - 3.8) < 1e-9 and big["ok"] == base["ok"]
+          and all(ws[i + 1] - ws[i] >= got[0] + got[1] + 1.0 - 1e-6 for i in range(len(ws) - 1)),
+          "measured wye lengths used for one plan, wyes spaced by them (%s)" % (got,))
     fsrc = open(os.path.join(LIB_DIR, "odishared", "dwvfit.py"), encoding="utf-8").read()   # the shared wye
     check('"Nominal Diameter * 1.1 + 0.5\\""' in fsrc and '"Nominal Diameter * 0.6 + 0.5\\""' in fsrc
           and '"Nominal Diameter * 1.3 + 0.5\\""' in fsrc, "family formulas are the ones dwvmath mirrors")

@@ -25,6 +25,7 @@ from Autodesk.Revit.DB import (
     BuiltInCategory,
     BuiltInParameter,
     ElementId,
+    ElementTransformUtils,
     FamilyInstance,
     FilteredElementCollector,
     Line,
@@ -43,6 +44,8 @@ from odishared import flow as F
 
 IN = B.IN
 DWV_TYPE_NAME = "ODI - DWV"
+OOTB_WYE = u"Wye 45 Deg - PVC - Sch 40 - DWV"          # Revit's own wye (Autodesk family library)
+WYE_SIZES = (1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0)
 
 # role -> (DFU, drain, vent, flood-level rim AFF); IPC 709.1 values as in catalog.FIXTURES
 FIXTURE_DEFAULTS = {
@@ -637,16 +640,129 @@ class Net(object):
                         self.keep(o, role)
 
     def wye(self, sym, at, x, y, run_dia, branch_dia, role):
+        """A wye of any family with its centre at `at`, flowing along x, its branch on the y side (row coords)."""
         doc = self.doc
         pt = self.rf.xyz(at)
         inst = doc.Create.NewFamilyInstance(pt, sym, StructuralType.NonStructural)
-        for nm, v in (("Nominal Radius", run_dia / 2.0), ("Branch Diameter", branch_dia)):
-            p = inst.LookupParameter(nm)
-            if p is not None and not p.IsReadOnly:
-                p.Set(v * IN)
+        _size_wye(inst, run_dia, branch_dia)
         doc.Regenerate()
-        _orient(doc, inst, pt, self.rf.vec(x), self.rf.vec(y))
+        g = wye_geometry(inst)
+        X, Y = self.rf.vec(x), self.rf.vec(y)
+        if g is None:                                   # not a 3-way 45: place it as the ODI wye is drawn
+            _orient(doc, inst, pt, X, Y)
+            return self.keep(inst, role)
+        Z = X.CrossProduct(Y)
+        ex, ey, ez = g["ex"], g["ey"], g["ez"]          # the family's run, branch side and normal (its own axes)
+        bx = X.Multiply(ex.X).Add(Y.Multiply(ey.X)).Add(Z.Multiply(ez.X))
+        by = X.Multiply(ex.Y).Add(Y.Multiply(ey.Y)).Add(Z.Multiply(ez.Y))
+        _orient(doc, inst, pt, bx.Normalize(), by.Normalize())
+        c = inst.GetTransform().OfPoint(g["c"])
+        if c.DistanceTo(pt) > 1e-6:
+            ElementTransformUtils.MoveElement(doc, inst.Id, pt.Subtract(c))
+            doc.Regenerate()
         return self.keep(inst, role)
+
+
+def _size_wye(inst, run_dia, branch_dia):
+    """Size a wye of any family: its size parameters, else its connectors. Diameters in inches."""
+    done = False
+    for nm, v in (("Nominal Radius", run_dia / 2.0), ("Nominal Diameter", run_dia), ("Branch Diameter", branch_dia),
+                  ("Nominal Diameter 3", branch_dia), ("Nominal Radius 3", branch_dia / 2.0)):
+        p = inst.LookupParameter(nm)
+        if p is not None and not p.IsReadOnly:
+            try:
+                p.Set(v * IN)
+                done = done or nm.startswith("Nominal")
+            except Exception:
+                pass
+    if not done:
+        for c in _connectors(inst):
+            try:
+                c.Radius = run_dia / 2.0 * IN
+            except Exception:
+                pass
+
+
+def wye_geometry(inst):
+    """A placed wye's run and branch in its own axes: dict(c centre, ex toward the outlet, ey toward the branch side,
+    ez, l1 / l2 / l3 inches, ang of the branch to the flow, degrees), or None when it is not a 3-way wye."""
+    cons = list(_connectors(inst))
+    if len(cons) != 3:
+        return None
+    inv = inst.GetTransform().Inverse
+    loc = [(inv.OfPoint(c.Origin), inv.OfVector(c.CoordinateSystem.BasisZ).Normalize()) for c in cons]
+    run = None
+    for i in range(3):
+        for j in range(i + 1, 3):
+            if loc[i][1].DotProduct(loc[j][1]) < -0.999:
+                run = (i, j)
+    if run is None:
+        return None
+    k = 3 - run[0] - run[1]
+    bo, bd = loc[k]
+    a, b = loc[run[0]], loc[run[1]]
+    inlet, outlet = (a, b) if a[1].DotProduct(bd) > 0 else (b, a)   # the branch leans back toward the inlet
+    ex = outlet[1]
+    side = bd.Subtract(ex.Multiply(bd.DotProduct(ex)))
+    if side.GetLength() < 1e-6:
+        return None
+    ey = side.Normalize()
+    ez = ex.CrossProduct(ey)
+    # centre: where the branch axis meets the run axis (in the plane ex, ey)
+    o = inlet[0]
+    t = bo.Subtract(o).DotProduct(ey) / (-bd.DotProduct(ey))    # bo + bd*t lies on the run line
+    c = bo.Add(bd.Multiply(t))
+    c = o.Add(ex.Multiply(c.Subtract(o).DotProduct(ex)))
+    ang = math.degrees(math.acos(max(-1.0, min(1.0, -bd.DotProduct(ex)))))
+    return {"c": c, "ex": ex, "ey": ey, "ez": ez, "ang": ang, "l1": inlet[0].DistanceTo(c) / IN,
+            "l2": outlet[0].DistanceTo(c) / IN, "l3": bo.DistanceTo(c) / IN}
+
+
+def measure_wye(doc, sym, sizes=WYE_SIZES):
+    """{run size: (l1, l2, l3)} of a wye family, read from its connectors at each size (a placed and rolled-back
+    instance). Inside a transaction. A family that is not a 45 deg 3-way wye gives {}."""
+    from Autodesk.Revit.DB import SubTransaction
+    out = {}
+    st = SubTransaction(doc)
+    st.Start()
+    try:
+        if not sym.IsActive:
+            sym.Activate()
+            doc.Regenerate()
+        for nd in sizes:
+            inst = doc.Create.NewFamilyInstance(XYZ(0, 0, 0), sym, StructuralType.NonStructural)
+            _size_wye(inst, nd, nd)
+            doc.Regenerate()
+            g = wye_geometry(inst)
+            got = max([c.Radius * 2.0 / IN for c in _connectors(inst)] or [0.0])
+            if g is None or abs(g["ang"] - 45.0) > 2.0:
+                return {}
+            if abs(got - nd) < 0.05:                    # a size the family has
+                out[nd] = (g["l1"], g["l2"], g["l3"])
+            doc.Delete(inst.Id)
+    finally:
+        st.RollBack()
+    return out
+
+
+def wye_family(doc, app, resources_dir, notes):
+    """Revit's own wye when it is in the project or in _Resources, else the ODI wye (with a note). Outside a
+    transaction (loads a family). Returns (Family, how)."""
+    from odishared import famkit as FK
+    import os
+    fam = FK.find_family(doc, OOTB_WYE)
+    if fam is not None:
+        return fam, u"Revit's wye (in the project)"
+    rfa = os.path.join(resources_dir, OOTB_WYE + u".rfa") if resources_dir else None
+    if rfa and os.path.isfile(rfa):
+        FK.load_rfa(doc, rfa)
+        fam = FK.find_family(doc, OOTB_WYE)
+        if fam is not None:
+            return fam, u"Revit's wye (from _Resources)"
+    fam, how = FT.ensure_wye(doc, app, resources_dir)
+    notes.append(u"Wyes: Revit's '{0}' is not in the project or in _Resources, so the ODI wye is used. Load it "
+                 u"(Insert > Load Autodesk Family > Pipe > Fittings > PVC > DWV) and Update to use it.".format(OOTB_WYE))
+    return fam, how
 
 
 def _fmt(q):
@@ -806,7 +922,8 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
     notes = []
     rf, fixtures, kw, gnotes, ref = gather(doc, row, opt.get("ceiling_h", 96.0))
     notes += gnotes
-    kw.update(dict((k, opt[k]) for k in ("outlet", "invert", "slope", "vent_run_ft", "cover") if opt.get(k) is not None))
+    kw.update(dict((k, opt[k]) for k in ("outlet", "invert", "slope", "vent_run_ft", "cover", "wye")
+                   if opt.get(k) is not None))
     ex = None
     if opt.get("flow") is not None:                 # the way the waste water goes: the row end, and the turn after it
         ex = F.row_outlet(opt["flow"], (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y))
@@ -1066,13 +1183,14 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
     from Autodesk.Revit.DB import Transaction, TransactionStatus
     from adarestroom import pipetypes as PT
     from adarestroom import tiein as TI
-    fam, how = FT.ensure_wye(doc, app, resources_dir)          # outside the transaction (loads a family)
-    sym = doc.GetElement(list(fam.GetFamilySymbolIds())[0])
     type_notes = []
+    fam, how = wye_family(doc, app, resources_dir, type_notes)  # outside the transaction (loads a family)
+    sym = doc.GetElement(list(fam.GetFamilySymbolIds())[0])
     PT.ensure(doc, app, type_notes, (PT.DWV,))                 # outside the transaction (opens the template)
     infos = _infos(doc)
     rows = row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
     results, pairs = [], []
+    geo = None
     t = Transaction(doc, "ODI DWV network")
     t.Start()
     try:
@@ -1081,7 +1199,9 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
             pnotes = list(type_notes)
             ties, n_del, kept = TI.purge(doc, R, ("san", "vent"), pnotes)
             remove_network(doc, list(R.rids))                  # anything tagged the purge did not reach
-            r = build_row(doc, row, sym, opt, ties=dict((k, v) for k, v in ties.items() if v))
+            if geo is None:
+                geo = measure_wye(doc, sym)
+            r = build_row(doc, row, sym, dict(opt, wye=geo), ties=dict((k, v) for k, v in ties.items() if v))
             fin = TI.finish(doc, R, ("san", "vent"), pnotes)
             r["notes"] = pnotes + r["notes"]
             r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])
