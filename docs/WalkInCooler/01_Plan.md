@@ -350,7 +350,7 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 1. Box types: cooler only, or cooler + freezer now? *(default: both — freezer changes insulation, defrost, doors)*
 2. Condensing-unit voltage: *(default 208-230/3; options 208-230/1, 460/3)*
 3. Design ambient: *decided, from the project location.* A new cooler takes Outdoor design from the nearest city in `climate.json` (typical design dry bulb, about ASHRAE 0.4 %) to the project's site, and Roof ambient as that plus 10 °F. The window says which city; both stay editable, and a site far from every city in the table says so.
-4. Equipment catalog brand to model the tables on (Heatcraft/Bohn, KeepRite, Kysor-Warren…)? *(default: generic "typ." data)*
+4. Equipment catalog brand to model the tables on: *decided, Heatcraft/Bohn, typical.* `equipment.json` lays the data out as Heatcraft / Bohn publish it: unit coolers in Btu/h at 10 °F TD at their rating SST (25 °F air defrost, −20 °F electric defrost), condensing units as a capacity table by SST (rows) and ambient 90–115 °F (columns), read between rows and columns, with RLA, LRA, MCA and MOP per voltage. The values stay typical and are marked so; a maker's own table replaces them.
 5. Refrigerant default: R-448A (interim, cheaper) or R-454C (2032-proof)? *(default R-454C)*
 
 ## Sources

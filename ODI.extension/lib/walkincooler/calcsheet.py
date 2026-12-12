@@ -173,8 +173,10 @@ def heading(project, basis, date):
 
 
 NOTES = (C.REFS["load_method"],
-         u"Equipment, pipe and electrical values are typical, not a manufacturer's nameplate. "
-         u"Confirm them with the manufacturer's selection before ordering.")
+         u"Equipment, pipe and electrical values are typical, not a manufacturer's nameplate. The equipment "
+         u"table is laid out like Heatcraft / Bohn published data: unit coolers at 10 \u00b0F TD, condensing units "
+         u"read from a capacity table by suction temperature and ambient. Confirm them with the manufacturer's "
+         u"selection before ordering.")
 
 
 # ---------------------------------------------------------------------------------------------------------------------

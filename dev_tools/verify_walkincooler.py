@@ -411,6 +411,19 @@ def test_sources():
     vc = VM.CoolerAppViewModel()
     vc.ExteriorDesignF = u"100"
     check(vc.settings()["ExteriorDesignF"] == u"100" and vc.ClimateText == u"", "climate: the values stay editable text")
+    # equipment: a table laid out like Heatcraft / Bohn published data, typical
+    old = C._cus()
+    worst = max(abs(o.capacity(s_, a_) - n_.capacity(s_, a_)) / o.capacity(s_, a_)
+                for o, n_ in zip(old, C.CONDENSING_UNITS)
+                for s_ in ((-30, -22, -12) if o.low_temp else (12, 25, 33, 40)) for a_ in (92, 95, 104, 113))
+    check(len(C.CONDENSING_UNITS) == len(old) and all(u.grid for u in C.CONDENSING_UNITS) and worst < 0.01,
+          "equipment: condensing units from a capacity table by SST and ambient (as the typical rule)")
+    cu0 = [u for u in C.CONDENSING_UNITS if not u.low_temp][0]
+    check(cu0.capacity(25, 100) < cu0.capacity(25, 95) < cu0.capacity(30, 95), "equipment: less at a hotter roof, more at a higher SST")
+    check(all(u.lra("208-230/3") and u.electrical("208-230/3")[3] >= u.electrical("208-230/3")[2] for u in C.CONDENSING_UNITS),
+          "equipment: RLA, LRA, MCA and MOP per voltage")
+    check("typical" in C.EQUIPMENT_SOURCE and all(e.rating_sst_f in (25, -20) for e in C.EVAPORATORS),
+          "equipment: unit coolers at 10 F TD at their rating SST, marked typical")
     # door frames: a vendor table; the default vendor's sizes are the drawing's
     frames, fkey = C.load_door_frames()
     check(fkey in frames and C.DOOR_FRAME.key == fkey, "door_frames.json: the default vendor is in the table")

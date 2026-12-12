@@ -7,6 +7,9 @@ Values marked TYP are representative design values, not a manufacturer's namepla
 "typ." and they are replaced when a real equipment table is loaded. Tables from published references say so.
 """
 
+import io
+import json
+import os
 import math
 
 TYP = "typ."          # value source flags
@@ -223,7 +226,7 @@ GWP_REMOTE_CU_2032_SMALL = 300.0      # charge < 200 lb
 GWP_2032_YEAR = 2032
 
 # ---------------------------------------------------------------------------
-# Equipment (TYP: representative capacities and electrical data; replace with a manufacturer table)
+# Equipment: equipment.json, typical data laid out like Heatcraft / Bohn published capacity data
 # ---------------------------------------------------------------------------
 
 
@@ -265,6 +268,53 @@ def _evaps():
     return out
 
 
+def _bracket(xs, x):
+    i = 0
+    while i < len(xs) - 2 and x > xs[i + 1]:
+        i += 1
+    return i
+
+
+def _table(rows, cols, grid, r, c):
+    """Bilinear in a table (rows ascending, cols ascending), carried straight on past its edges."""
+    i, j = _bracket(rows, r), _bracket(cols, c)
+    tr = (r - rows[i]) / float(rows[i + 1] - rows[i]) if len(rows) > 1 else 0.0
+    tc = (c - cols[j]) / float(cols[j + 1] - cols[j]) if len(cols) > 1 else 0.0
+
+    def at(a, b):
+        return float(grid[min(a, len(rows) - 1)][min(b, len(cols) - 1)])
+    lo = at(i, j) + (at(i, j + 1) - at(i, j)) * tc
+    hi = at(i + 1, j) + (at(i + 1, j + 1) - at(i + 1, j)) * tc
+    return lo + (hi - lo) * tr
+
+
+EQUIPMENT_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "equipment.json")
+
+
+def load_equipment(path=None):
+    """(unit coolers, condensing units, ambient columns, source) from equipment.json."""
+    with io.open(path or EQUIPMENT_PATH, encoding="utf-8") as f:
+        d = json.load(f)
+    src = d.get("source", TYP)
+    evs = []
+    for e in d["unit_coolers"]:
+        evs.append(Evaporator(e["model"], e["btuh_10td"], e["fans"], e["fan_w"], e["cfm"], e["throw_ft"],
+                              e["w_in"], e["d_in"], e["h_in"], defrost_w=e.get("defrost_w", 0.0),
+                              low_temp=e["temp"] == "low", source=src))
+        evs[-1].rating_sst_f = e.get("rating_sst_f")
+    cus = []
+    for u in d["condensing_units"]:
+        rows = list(u["sst_f"])
+        low = u["temp"] == "low"
+        rate = -20.0 if low else 25.0
+        cols = list(d["ambient_f"])
+        cu = CondensingUnit(u["model"], u["hp"], low, _table(rows, cols, u["capacity_btuh"], rate, 95.0), rate,
+                            u["w_in"], u["d_in"], u["h_in"], u["weight_lb"], u["fans"], source=src)
+        cu.sst_rows, cu.grid, cu.elec = rows, [list(r) for r in u["capacity_btuh"]], dict(u.get("electrical") or {})
+        cus.append(cu)
+    return evs, cus, list(d["ambient_f"]), src
+
+
 EVAPORATORS = _evaps()
 
 
@@ -287,14 +337,27 @@ class CondensingUnit(object):
         self.clear_sides_in = 24.0
         self.clear_discharge_in = 48.0
 
+        self.sst_rows = None            # capacity table: SST rows (F) by AMBIENT_F columns, Btu/h
+        self.grid = None
+        self.elec = {}                  # {voltage key: {"rla", "lra", "fan_fla", "mca", "mop"}}
+
     def capacity(self, sst_f, ambient_f):
-        """Capacity at sst_f / ambient_f: about 2 %/F of SST and 1 %/F of ambient above 95 F (TYP)."""
+        """Capacity at sst_f / ambient_f, read from the capacity table between its rows and columns (straight on
+        past its edges). Without a table: about 2 %/F of SST and 1 %/F of ambient above 95 F (TYP)."""
+        if self.grid:
+            return max(0.0, _table(self.sst_rows, AMBIENT_F, self.grid, sst_f, ambient_f))
         k = 1.0 + 0.02 * (sst_f - self.sst_rated)
         k *= 1.0 - 0.01 * max(0.0, ambient_f - 95.0)
         return max(0.0, self.btuh_rated * k)
 
+    def lra(self, voltage_key):
+        return (self.elec.get(voltage_key) or {}).get("lra")
+
     def electrical(self, voltage_key):
-        """(rla, fan_fla, mca, mocp) at a voltage key in VOLTAGES. TYP scaling by HP."""
+        """(rla, fan_fla, mca, mocp) at a voltage key in VOLTAGES: the table's, else TYP scaling by HP."""
+        e = self.elec.get(voltage_key)
+        if e:
+            return e["rla"], e["fan_fla"], e["mca"], int(e["mop"])
         v = VOLTAGES[voltage_key]
         rla = round(self.hp * v.rla_per_hp, 1)
         fan = round(self.fans * v.cu_fan_fla, 1)
@@ -352,6 +415,12 @@ def _hp_txt(hp):
 
 
 CONDENSING_UNITS = _cus()
+EQUIPMENT_SOURCE = TYP
+AMBIENT_F = [90, 95, 100, 105, 110, 115]
+try:                                            # the table; the built-in typical lists above stay as the fallback
+    EVAPORATORS, CONDENSING_UNITS, AMBIENT_F, EQUIPMENT_SOURCE = load_equipment()
+except Exception:
+    pass
 
 # ---------------------------------------------------------------------------
 # Lighting and other electrical items (TYP)
