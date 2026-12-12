@@ -1186,6 +1186,8 @@ def build_rough_in(doc, lay, fr, opts, calc, placed, rid, notes):
     def mk(key, a, b, dia, role):
         if opts.dwv and key in ("san", "vent"):
             return            # the DWV network (dwv.py) drains and vents the fixtures
+        if key in ("cw", "hw") and role != "trap_primer":
+            return            # the domestic water network (supply.py) feeds the fixtures
         p = _pipe(doc, systems, ptype, lvl, key, a, b, dia, rid, role)
         if p is not None:
             out.append(p.Id)

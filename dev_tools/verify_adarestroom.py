@@ -658,6 +658,68 @@ def test_settings():
           "Prepare Family: results in the window; dialogs only for errors that stop it and the swap choice")
 
 
+
+def test_supply():
+    """The domestic water network (supplymath): mains sized for what they carry, a branch to every connection,
+    every joint where its pieces meet."""
+    from adarestroom import supplymath as S
+    from adarestroom import catalog as C
+    from adarestroom import plumbing as P
+    wc, lav, ur = C.WATER_CLOSETS[1], C.LAVATORIES[0], C.URINALS[0]          # flush valve WC, lav, urinal
+
+    def fx(key, spec, a):
+        con = {"cw": ((a + 4, 2.0, 20.0), (a + 4, -4.0))}
+        if spec.hw:
+            con["hw"] = ((a - 4, 2.0, 20.0), (a - 4, -4.0))
+        return S.Fixture(key, con, spec.wsfu, spec.wsfu_h, {"cw": spec.cw, "hw": spec.hw}, spec.flush_valve)
+    row = [fx("wc1", wc, 12.0), fx("lav1", lav, 48.0), fx("ur1", ur, 84.0), fx("wc2", wc, 120.0), fx("lav2", lav, 156.0)]
+    pl = S.plan(row, -4.0, 96.0, 0.0, 170.0)
+    mains = [r for r in pl.runs if r[0] == "cw" and r[4] == "sup_main"]
+    check(len(mains) == 5, "one piece of CW main per branch")
+    check(all(x[3] >= y[3] for x, y in zip(mains, mains[1:])), "CW main never grows downstream")
+    first = S.size_main("cw", row)
+    check(mains[0][3] == first[0] and first[0] >= 1.0, "CW main at the feed sized for every fixture, flush valves: "
+          "{0}".format(P.fmt_pipe(first[0])))
+    check(mains[-1][3] >= wc.cw or mains[-1][3] >= lav.cw, "last piece of main at least its branch")
+    check(P.velocity(first[1], first[0]) <= P.MAX_VEL_COLD + 1e-6, "CW velocity within 8 fps")
+    hw = [r for r in pl.runs if r[0] == "hw" and r[4] == "sup_main"]
+    check(len(hw) == 2 and all(r[3] >= 0.5 for r in hw), "HW main to the two lavatories only")
+    ends = [e for e in pl.ends]
+    check(len(ends) == 7, "a branch end at each of the 7 water connections ({0})".format(len(ends)))
+    def meets(p, i, at):
+        return any(max(abs(x - y) for x, y in zip(q, at)) < 0.05 for q in p.runs[i][1:3])
+    for kind, key, at, role, idx in pl.joints:
+        check(len(idx) == (3 if kind == "tee" else 2) and None not in idx and all(meets(pl, i, at) for i in idx),
+              "{0} {1} at {2} joins its pieces {3}".format(key, kind, at, idx))
+    tees = [j for j in pl.joints if j[0] == "tee" and j[3] == "sup_main"]
+    check(all(pl.runs[j[4][0]][4] == pl.runs[j[4][1]][4] == "sup_main" for j in tees), "main tees: main in, main out")
+    # back-to-back lavatories of mirrored rooms on one riser
+    def b2b(key, a, side):
+        return S.Fixture(key, {"cw": ((a + side * 2.0, 20.0, 21.0), (a, 20.0)), "hw": ((a + side * 2.0, 26.0, 21.0), (a, 26.0))},
+                         lav.wsfu, lav.wsfu_h, {"cw": lav.cw, "hw": lav.hw})
+    bb = S.plan([b2b("lav1", 80.0, -1.0), b2b("lav2", 80.0, 1.0)], -4.0, 96.0, 0.0, 160.0)
+    check(not bb.problems and len(bb.ends) == 4, "back-to-back fixtures share one riser {0}".format(bb.problems))
+    low = [j for j in bb.joints if j[0] == "tee" and j[3] == "sup_branch"]
+    check(len(low) == 2 and all(meets(bb, i, j[2]) for j in low for i in j[4]) and
+          all(bb.runs[j[4][0]][1] == bb.runs[j[4][1]][1] for j in low),
+          "a tee at the foot of each shared riser, the two stubs as its run")
+    # mirrored rooms: the two lavatories' risers in one wall at the same point along the main, one behind the other
+    def one(key, p):
+        return S.Fixture(key, {"cw": ((84.0, p, 21.0), (82.0, p))}, lav.wsfu, lav.wsfu_h, {"cw": lav.cw})
+    ch = S.plan([one("a", 20.0), one("b", 28.0)], -4.0, 96.0, 0.0, 160.0)
+    jt = [j for j in ch.joints if j[0] == "tee"]
+    check(not ch.problems and len(jt) == 1 and all(meets(ch, i, jt[0][2]) for i in jt[0][4]),
+          "two risers off one tap: the jog tees into the nearer and goes on to the farther")
+    zc = set(r[1][2] for r in mains)
+    zh = set(r[1][2] for r in hw)
+    check(len(zc) == 1 and len(zh) == 1 and min(zh) - max(zc) >= 3.0, "HW main passes 3\" over the CW main")
+    check(abs(pl.feed["cw"][0] - (-12.0)) < 1e-6, "the mains are open past the row's feed end")
+    hi = S.plan(row, -4.0, 96.0, 0.0, 170.0, feed="hi")
+    check(hi.feed["cw"][0] > 170.0, "feed at the other end when the outlet is there")
+    close = S.plan([fx("a", lav, 10.0), fx("b", lav, 12.0)], -4.0, 96.0, 0.0, 40.0)
+    check(bool(close.problems), "branches closer than 4\" along a main are reported")
+
+
 if __name__ == "__main__":
     test_formatting()
     test_geometry()
@@ -681,6 +743,7 @@ if __name__ == "__main__":
     test_button_files()
     test_window()
     test_settings()
+    test_supply()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

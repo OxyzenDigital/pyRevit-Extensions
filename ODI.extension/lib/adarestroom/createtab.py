@@ -2469,17 +2469,27 @@ def _dwv_options(win):
 
 
 def _run_dwv(doc, win, restroom_ids, extra_rids=None, resources_dir=None):
-    """Build / rebuild the DWV network of the rows holding these restrooms. Returns summary lines."""
-    if not win.chk("chkDwv"):
-        return []
-    try:
-        results, how = DWV.build(doc, HOST_APP.app, restroom_ids, _dwv_options(win), resources_dir,
-                                 extra_rids=extra_rids)
-    except Exception:
-        return [u"", u"DWV network failed:", traceback.format_exc()]
-    lines = [u"", u"DWV network (wye family: {0}):".format(how)]
-    for r in results:
-        lines += DWV.report(r)
+    """Build / rebuild the DWV and the domestic water networks of the rows holding these restrooms. Returns summary
+    lines."""
+    lines = []
+    if win.chk("chkDwv"):
+        try:
+            results, how = DWV.build(doc, HOST_APP.app, restroom_ids, _dwv_options(win), resources_dir,
+                                     extra_rids=extra_rids)
+            lines += [u"", u"DWV network (wye family: {0}):".format(how)]
+            for r in results:
+                lines += DWV.report(r)
+        except Exception:
+            lines += [u"", u"DWV network failed:", traceback.format_exc()]
+    if win.chk("chkPipes"):
+        from adarestroom import supply as SUP
+        opt = dict(_dwv_options(win), extra_rids=extra_rids)
+        try:
+            lines += [u"", u"Domestic water network:"]
+            for r in SUP.build(doc, restroom_ids, opt):
+                lines += SUP.report(r)
+        except Exception:
+            lines += [u"", u"Water network failed:", traceback.format_exc()]
     return lines
 
 
@@ -2507,8 +2517,9 @@ def _summary(win, lay, opts, fam_notes, res, head, extra=None):
         lines += [u"", u"Notes:"] + res["notes"]
     lines += extra or []
     win._dispatch(lambda: win._show_placed(lines))
-    bad = [x for x in (extra or []) if x.strip().lower().startswith((u"not connected", u"dwv network failed"))]
-    return u"  " + SV.headline(lay.checks) + (u" Drains: see Placed last." if bad else u"")
+    bad = [x for x in (extra or []) if x.strip().lower().startswith((u"not connected", u"dwv network failed",
+                                                                     u"water network failed"))]
+    return u"  " + SV.headline(lay.checks) + (u" Pipes: see Placed last." if bad else u"")
 
 
 def _confirm_failures(lay, verb):

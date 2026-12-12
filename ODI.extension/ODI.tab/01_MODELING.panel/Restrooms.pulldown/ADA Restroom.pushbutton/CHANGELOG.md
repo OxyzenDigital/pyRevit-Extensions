@@ -3,6 +3,12 @@
 ## Unreleased
 
 ### Added
+- **Domestic water as a connected network**, like the drains. Cold and hot water mains run above the ceiling along
+  the wet wall of the row, and a branch goes down the wall to every fixture, connected to it with the project's
+  pipe type and its fittings. Every piece of main is sized for what it carries (water supply fixture units, Hunter's
+  curve, IPC E103.3; 8 fps cold, 5 fps hot); back-to-back fixtures of mirrored rooms share a riser. The mains end
+  open at the row's end (the drains' outlet end) for the building supply. This replaces the loose stubs at each
+  fixture; Update and **Reconnect pipes** rebuild it, and the summary under Placed last lists the sizes.
 - **Waste-water compass** (Options > Plumbing, DWV). Say which way the waste water leaves: click one of the eight
   points, drag the arrow round for any angle (Shift: 5° steps) or type the bearing. Up is up in the Revit view. The
   drain main then runs to that end of the row, and once past the end it bends toward the sewer: 22.5°, 45° or 90°,

@@ -84,8 +84,12 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
 
 ## 5. Plumbing
 
-- **Supply**: static pressure, rise and losses give the pressure at the fixtures; WSFU sizes the branches
-  (`plumbing.py`). The rough-in is cold and hot water stubs at each fixture, CW right of the centreline.
+- **Supply**: static pressure, rise and losses give the pressure at the fixtures (`plumbing.py`). The cold and hot
+  water network is connected (`supplymath.py`, `supply.py`): mains 18" and 21" above the ceiling, 6" and 10" out
+  from the wet wall's chase (hot passes 3" over cold), a branch from each down the wall to the fixture. Each piece of
+  main is sized for the WSFU it carries (IPC E103.3, Hunter's curve; flush-valve curve where a flush valve is
+  downstream; 8 fps cold, 5 fps hot; 3/4" cold main at least); branches keep the fixture's own size (IPC 604.5).
+  Back-to-back fixtures share a riser. The mains end open at the row's end for the building supply.
 - **DWV network** (on by default): drain main under the row with wyes, risers, vents and cleanouts, connected
   (`dwvmath.py`, `dwv.py`):
   - slope 1/4" per ft up to 2 1/2", 1/8" per ft from 3" (IPC 704.1);
@@ -104,12 +108,11 @@ emergency light over the door. The power devices carry electrical connectors; ci
 ## 7. Limits
 
 - Single-user rooms only: multi-stall rooms (60" x 59" accessible stall, ambulatory stalls) are not made.
-- Cold and hot water are stubs at each fixture, not a connected network; DWV is connected.
 - A restroom inside a group can be checked but not updated; ungroup it first.
 
 ## 8. Files and tests
 
 - `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
-  `dwvmath.py` (pure Python); `builder.py`, `dwv.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`,
+  `dwvmath.py`, `supplymath.py` (pure Python); `builder.py`, `dwv.py`, `supply.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`,
   `settings.py`, `planview.py` (window); `prepare.py` (Prepare Family).
 - Tests: `python dev_tools/verify_adarestroom.py`, `verify_clearance.py`, `verify_flow.py`.

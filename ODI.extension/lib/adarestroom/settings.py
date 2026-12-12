@@ -68,7 +68,7 @@ SPEC = [
         ("combo", "cbCeilingH", u"Ceiling height", None),
     ]),
     ("plumbing", u"Plumbing", False, [
-        ("check", "chkPipes", u"Supply rough-in (CW, HW; sanitary + vent stubs when DWV is off)", True, None),
+        ("check", "chkPipes", u"Domestic water network: CW and HW mains and a branch to each fixture, sized (sanitary + vent stubs when DWV is off)", True, None),
         ("text", "tbPsi", u"Static pressure (psi)", u"60", u"Pressure at the street main."),
         ("text", "tbElev", u"Rise (ft)", u"4", u"Height of the fixtures above the main."),
         ("text", "tbLoss", u"Losses (psi)", u"8", u"Meter, backflow preventer and fittings."),

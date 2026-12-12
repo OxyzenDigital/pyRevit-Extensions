@@ -454,19 +454,31 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             drains = sorted(set(role_name(B.parse_tag(e)[1]) for e, k in left if k == "Sanitary"))
             water = [1 for e, k in left if k != "Sanitary" and B.parse_tag(e)[1] != "floor_drain"]     # its primer line ends below it
             opt = DWV.options_of(doc, info, infos) if drains else None
-            if opt is not None and forms.alert(
-                    u"The drain pipe no longer lines up with: {0}.\n\nRebuild the drains and vents of this restroom (and "
-                    u"those in the same row) to meet the fixtures? Pipes you joined to them yourself, like the building "
-                    u"sewer, have to be joined again.".format(u", ".join(drains)), yes=True, no=True, title="Reconnect pipes"):
-                res, _how = DWV.build(doc, HOST_APP.app, [info.gid], opt, self.create.resources_dir)
-                txt = u"Drains and vents rebuilt."
-                bad = [x for r in res for x in r["failed"]]
+            what = ([u"the drains and vents (no drain pipe lines up with: {0})".format(u", ".join(drains))]
+                    if opt is not None else []) + \
+                   ([u"the cold and hot water ({0} water connection(s) have no pipe in line)".format(len(water))]
+                    if water else [])
+            if what and forms.alert(
+                    u"Rebuild {0} of this restroom (and those in the same row) to meet the fixtures? Pipes you joined to "
+                    u"them yourself, like the building sewer or supply, have to be joined again.".format(
+                        u" and ".join(what)), yes=True, no=True, title="Reconnect pipes"):
+                bad = []
+                if opt is not None:
+                    res, _how = DWV.build(doc, HOST_APP.app, [info.gid], opt, self.create.resources_dir)
+                    bad += [x for r in res for x in r["failed"]]
+                    txt = u"Drains and vents rebuilt."
+                if water:
+                    from adarestroom import supply as SUP
+                    wopt = dict(opt or {}, ceiling_h=(opt or {}).get("ceiling_h", 96.0))
+                    bad += [x for r in SUP.build(doc, [info.gid], wopt) for x in r["failed"]]
+                    txt = (txt + u" " if opt is not None else u"") + u"Water network rebuilt."
                 if bad:
                     txt += u" Not connected: " + u"; ".join(bad)
-            elif drains:
-                txt += u" No drain pipe meets: {0}.".format(u", ".join(drains))
-            if water:
-                txt += u" {0} water connection(s) have no pipe in line: Edit layout > Update draws them again.".format(len(water))
+            else:
+                if drains:
+                    txt += u" No drain pipe meets: {0}.".format(u", ".join(drains))
+                if water:
+                    txt += u" {0} water connection(s) have no pipe in line.".format(len(water))
             return txt
 
         def done(txt, err):
