@@ -738,6 +738,77 @@ def _name_systems(doc, row, region_ids, systems, notes):
 # ---------------------------------------------------------------------------
 # Clean result
 # ---------------------------------------------------------------------------
+def unsystemed(doc, row, systems):
+    """[(fixture id, sys, connector)]: the row's fixture connectors of these systems that are joined to a pipe but in
+    no piping system (Revit leaves one so now and then; it then belongs to no network)."""
+    from adarestroom import dwv as DWV
+    out = []
+    for fid in sorted(row.fixtures):
+        e = doc.GetElement(ElementId(fid))
+        if e is None:
+            continue
+        for c in DWV._connectors(e):
+            s = conn_sys(c)
+            if s not in systems:
+                continue
+            try:
+                if c.IsConnected and c.MEPSystem is None:
+                    out.append((fid, s, c))
+            except Exception:
+                pass
+    return out
+
+
+def _system_along(c, fid, limit=400):
+    """The piping system of the nearest piece joined to connector c (through pipes and fittings), or None."""
+    seen, todo = set([fid]), [c]
+    while todo and len(seen) < limit:
+        nxt = []
+        for cc in todo:
+            for r in cc.AllRefs:
+                try:
+                    o = r.Owner
+                    if o is None or B.eid_val(o.Id) in seen:
+                        continue
+                    seen.add(B.eid_val(o.Id))
+                    ms = getattr(o, "MEPSystem", None) or r.MEPSystem
+                    if ms is None:
+                        for c2 in _pipe_conns(o):
+                            if c2.MEPSystem is not None:
+                                ms = c2.MEPSystem
+                                break
+                    if ms is not None:
+                        return ms
+                    nxt += [c2 for c2 in _pipe_conns(o) if c2.IsConnected]
+                except Exception:
+                    pass
+        todo = nxt
+    return None
+
+
+def adopt(doc, row, systems, notes):
+    """Put each joined fixture connector that is in no system into the system of the pipe it is joined to. Inside a
+    transaction. Returns how many were added."""
+    from Autodesk.Revit.DB import ConnectorSet
+    n = 0
+    for fid, s, c in unsystemed(doc, row, systems):
+        target = _system_along(c, fid)
+        if target is None:
+            notes.append(u"{0} connector of fixture {1} is joined but in no system, and nothing it is joined to is in "
+                         u"one either.".format(LABEL[s], fid))
+            continue
+        try:
+            cs = ConnectorSet()
+            cs.Insert(c)
+            target.Add(cs)
+            n += 1
+        except Exception as ex:
+            notes.append(u"{0} connector of fixture {1} not put in {2}: {3}".format(LABEL[s], fid, target.Name, ex))
+    if n:
+        doc.Regenerate()
+    return n
+
+
 def check(doc, row, systems, names=None):
     """{sys: pipegraph.clean result}, kept pieces, and the tie-ins, for the row as it stands (read only)."""
     ties, g, regions, kept = find_ties(doc, row, systems, [], cut_ok=False)
@@ -752,6 +823,7 @@ def check(doc, row, systems, names=None):
                  any(c.sys == s for c in g.node(f).conns.values()))
         res[s] = G.clean(g, regions.get(s, set()), tie, bnd, fx, mine)
         res[s]["tie"] = t
+        res[s]["no_system"] = [fid for fid, sy, _c in unsystemed(doc, row, (s,))]
         res[s]["pieces"] = len(regions.get(s, ()))
         res[s]["system"] = None
         for i in sorted(regions.get(s, ())):
@@ -845,8 +917,10 @@ def name_after(doc, pairs, systems):
             notes = []
             regions = find_ties(doc, row, systems, [], cut_ok=False)[2]
             names = name_systems(doc, row, regions, systems, notes)
+            adopt(doc, row, systems, notes)          # a fixture left in no system (a folded-away one's) joins its pipe's
             r["names"] = names
-            r["clean_lines"] = report_lines(r.get("clean") or {}, r.get("kept") or [], names)
+            r["clean"], kept2 = check(doc, row, systems)        # as it stands after the commit
+            r["clean_lines"] = report_lines(r["clean"], kept2, names)
             r["notes"] = r.get("notes", []) + notes
         t.Commit()
     except Exception as ex:

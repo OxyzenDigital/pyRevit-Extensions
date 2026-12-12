@@ -343,7 +343,7 @@ def clean(g, inside, tie=None, skip_pts=(), fixtures=(), ours=()):
 
 def is_clean(res):
     return not (res["open_ends"] or res["fittings"] or res["zero"] or res["overlaps"] or res["unjoined"] or
-                res["orphans"]) and res["networks"] <= 1 and res["reaches"]
+                res["orphans"] or res.get("no_system")) and res["networks"] <= 1 and res["reaches"]
 
 
 def summary(res, label):
@@ -351,8 +351,9 @@ def summary(res, label):
     bad = []
     for k, what in (("open_ends", u"open end(s)"), ("fittings", u"fitting(s) with an open connector"),
                     ("zero", u"zero-length pipe(s)"), ("overlaps", u"overlapping pipe pair(s)"),
-                    ("unjoined", u"unjoined end pair(s)"), ("orphans", u"loose piece(s)")):
-        if res[k]:
+                    ("unjoined", u"unjoined end pair(s)"), ("orphans", u"loose piece(s)"),
+                    ("no_system", u"fixture connector(s) joined but in no system")):
+        if res.get(k):
             bad.append(u"{0} {1}".format(len(res[k]), what))
     if res["networks"] > 1:
         bad.append(u"{0} separate networks".format(res["networks"]))

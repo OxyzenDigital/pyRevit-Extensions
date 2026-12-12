@@ -280,6 +280,24 @@ def _vent_lines(lines, opt, zh, vsr, headers):
     return jogs
 
 
+def _free_spot(a0, placed, gap, jm, a_r, reach=120.0, step=0.25):
+    """Nearest spot to a0 at least `gap` from every placed junction, either a0 itself or at least `jm` from it (room
+    for a 45 deg jog); toward the vent riser first on a tie. a0 when none is found within `reach`."""
+    def ok(q):
+        return all(abs(q - x) >= gap - 1e-6 for x in placed)
+    if ok(a0):
+        return a0
+    toward = 1.0 if a_r >= a0 else -1.0
+    k = int(math.ceil(jm / step - 1e-9))
+    while k * step <= reach:
+        for sg in (toward, -toward):
+            q = a0 + sg * k * step
+            if ok(q):
+                return q
+        k += 1
+    return a0
+
+
 def _space_header(headers, a_r, vh, zh):
     """Header junctions a fitting apart along the row (vent_gap of the header size): a riser vent too close to
     another junction (or to the vent riser's bend) moves along the header, rising, jogging 45 deg and rising into
@@ -292,16 +310,7 @@ def _space_header(headers, a_r, vh, zh):
         it = h["ref"]
         a0 = h["H"][0]
         jm = jog_min(it["vent"])
-        q = a0
-        for _round in range(8):
-            near = [x for x in placed if abs(x - q) < gap - 1e-6]
-            if not near:
-                break
-            x = min(near, key=lambda v: abs(v - q))
-            sg = 1.0 if (q - x) > 0 or (q == x and a_r < x) else -1.0
-            q = x + sg * gap
-            if 1e-6 < abs(q - a0) < jm:
-                q = a0 + (1.0 if q > a0 else -1.0) * jm
+        q = _free_spot(a0, placed, gap, jm, a_r)
         placed.append(q)
         if abs(q - a0) > 1e-6:
             Hn = (q, h["H"][1], zh(q))
