@@ -1124,6 +1124,17 @@ check(any(r[0] == "arr" and r[2] in ("lo", "hi") for d in rg["dims"] for r in d.
       all(not d.oc for d in rg["dims"]),
       "along the rows still planned; no O.C. text where a note already gives the spacing")
 
+# Two counters in line (both at x 8): the first run measures the wall to one, the other is aligned with it. A
+# second run, with only the measured one referenced by the view's dimensions, adds nothing (Revit run
+# 2026-12-11: it added a string to the second counter).
+al1 = LN.plan(BOX, [], [], [li(810, (8, 6), u"Counter Top"), li(811, (8, 13), u"Counter Top")], "lean", 48,
+              R.paper_to_model, purpose="furniture")
+gv_ = [(r[1], PL.unit((d.b[0] - d.a[0], d.b[1] - d.a[1]))) for d in al1["dims"] for r in d.refs]
+al2 = LN.plan(BOX, [], [], [li(810, (8, 6), u"Counter Top"), li(811, (8, 13), u"Counter Top")], "lean", 48,
+              R.paper_to_model, purpose="furniture", given=gv_)
+check(al1["dims"] and not al2["dims"] and not al2["unlocated"],
+      "a second run adds nothing for an item aligned with one the view's dimensions already measure")
+
 # --- items without centre planes --------------------------------------------------------------------------------
 # An L countertop (outline x 2..10, y 1..8, origin at its inside corner) with no centre planes: measured at its
 # near face both ways, never at its origin.

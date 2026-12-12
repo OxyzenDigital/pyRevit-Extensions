@@ -333,6 +333,14 @@ The user's decisions of 2026-12-11, and the gaps the hand-dimensioned plan showe
 - **Flush valves**: a water closet or urinal named "Flush Valve" is a fixture; the word VALVE alone no longer
   sends it to the plumbing drawings.
 - **Staggered rows** already got one dimension per row type; `verify_autodim.py` now tests it.
+- **Reconcile on furniture plans** (the user's "any dimension", 2026-12-11; `app.reconcile_records`). A hand-placed
+  dimension that measures what the tool would place is kept, moved onto the planned line or rebuilt, and not
+  placed twice, as on every plan. The dimensions flagged as not this plan's stay out of it: reconcile neither
+  moves, de-duplicates nor corrects them, the report says how many it left alone, and only the user's Remove
+  takes one out.
+- **Running again adds nothing** (`lean.in_line`). An item in line with one a dimension in the view measures (two
+  counters at the same x) counts as located, as it does when the tool places that string. Before, the second run
+  added a string to the second counter.
 
 Checked in Revit 2027 in blank projects closed without saving (nine default families; a flagged wall-to-wall
 string removed by `remove_dimension`; counters facing each other CLEAR 4'-11"). Not yet checked: these on the

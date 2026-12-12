@@ -398,6 +398,12 @@ def build(walls, grids, openings, items, theme, scale, p2m, bounds=None, tol=1.0
                 if not nd.located and nd.weight > 0 and (nd.key[1] in done or nd.eid in done):
                     nd.located = True
                     nd.given = True
+            # in line with one an existing dimension measures: located too, as select() counts it when it places
+            # that string (else the next run adds a string for the second of two aligned counters)
+            have = [y for y in D.nodes if getattr(y, "given", False)]
+            for x in D.nodes:
+                if not x.located and x.weight > 0 and any(in_line(x, y, tol) for y in have):
+                    x.located = x.aligned = x.given = True
         for nd in D.nodes:
             if nd.rank in (STRUCT, PART):        # wall ends; doors and items bring their own lanes
                 breaks += [nd.lo, nd.hi]
@@ -409,6 +415,15 @@ def build(walls, grids, openings, items, theme, scale, p2m, bounds=None, tol=1.0
             D.lanes = [t for t in D.lanes if lo_b < t < hi_b]
         D.lanes = sorted(set(round(t, 6) for t in D.lanes))
     return dirs
+
+
+def in_line(x, y, tol):
+    """Does locating y locate x too: on the same line, both walls, or an item of y's kind (not a door), weighing
+    no more than y, in the same room."""
+    return abs(x.pos - y.pos) <= tol and (x.rank in (STRUCT, PART) and y.rank in (STRUCT, PART) or
+                                          x.rank == LEAF and y.kind == x.kind and x.kind != "door" and
+                                          y.weight >= x.weight and
+                                          (x.room is None or y.room is None or x.room == y.room))
 
 
 def _row_node(it, D, theme, blockers, reach, lane_off, tol):
@@ -747,11 +762,7 @@ def _greedy(heap, version, dirs, chosen, score_lane, tol, typ):
         for x in D.nodes:           # in line with a wall (or an item of its kind) located now: located too (align)
             if x.located or x.weight <= 0:
                 continue
-            if any(abs(x.pos - y.pos) <= tol and (x.rank in (STRUCT, PART) and y.rank in (STRUCT, PART) or
-                                                   x.rank == LEAF and y.kind == x.kind and x.kind != "door" and
-                                                   y.weight >= x.weight and
-                                                   (x.room is None or y.room is None or x.room == y.room))
-                   for y in best.run):
+            if any(in_line(x, y, tol) for y in best.run):
                 x.located = True
                 x.aligned = True
                 if x.rank == LEAF:

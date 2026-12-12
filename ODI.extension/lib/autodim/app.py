@@ -441,6 +441,24 @@ def place_door_note(doc, view, text, limit=None):
     return True
 
 
+def reconcile_records(doc, view):
+    """The dimensions in the view that reconcile may change (revit_io.existing_records). On a furniture plan the
+    ones flagged as not this plan's (lean.off_purpose) are left out: the user decided those are flagged and
+    removed only on their own click (2026-12-11), so reconcile neither moves, de-duplicates nor corrects them.
+    Returns (records, number left alone)."""
+    recs = IO.existing_records(doc, view)
+    purpose = R.view_purpose(IO.is_ceiling(view), view.Name)
+    if purpose != R.FURNITURE:
+        return recs, 0
+    try:
+        flagged = set(did for did, _w in LN.off_purpose(
+            [(r["id"], r["kinds"], r["note"]) for r in IO.dim_kinds(doc, view)], purpose))
+    except Exception:
+        return recs, 0
+    keep = [r for r in recs if r[0] not in flagged]
+    return keep, len(recs) - len(keep)
+
+
 def write_plan(doc, view, rs, plan, skip=(), add=(), moves=None, reconcile=False):
     """Place a plan_view() plan (inside an open transaction), leaving out the dim_id()s in skip and adding the
     alternatives in add. moves: {dim_id: (dx, dy)} - strings the user dragged to another offset. reconcile: the
@@ -454,9 +472,12 @@ def write_plan(doc, view, rs, plan, skip=(), add=(), moves=None, reconcile=False
         [d for d in plan.get("alternates", []) if dim_id(d) in add]
     grid_dims = [d for d in plan["grid_dims"] if dim_id(d) not in skip]
     if reconcile:
-        acts, drop = PL.reconcile(placed + list(plan.get("already_dims") or []), IO.existing_records(doc, view),
-                                  p2m(0.25, scale), dim_id)
+        recs, flagged = reconcile_records(doc, view)
+        acts, drop = PL.reconcile(placed + list(plan.get("already_dims") or []), recs, p2m(0.25, scale), dim_id)
         rep["reconciled"] = IO.do_reconcile(doc, view, acts)
+        if flagged:
+            rep["reconciled"].append(u"Left alone: {0} dimension(s) flagged as not this plan's (Remove them one by "
+                                     u"one in the list)".format(flagged))
         placed = [d for d in placed if dim_id(d) not in drop]
     for d in placed:            # strings dragged in the window: their line moves, the references stay
         off = (moves or {}).get(dim_id(d))

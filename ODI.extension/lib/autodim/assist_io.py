@@ -437,7 +437,7 @@ def verify(doc, view, disc, picked_keys, pending, theme=None):
     t.Start()
     try:
         plan = A.plan_view(doc, view, rs, picked, tier, theme, ())
-        acts, _drop = PL.reconcile(plan["placed"] + plan.get("already_dims", []), IO.existing_records(doc, view),
+        acts, _drop = PL.reconcile(plan["placed"] + plan.get("already_dims", []), A.reconcile_records(doc, view)[0],
                                    R.paper_to_model(0.25, view.Scale), A.dim_id)
         cov, _n, _u = _coverage(doc, view, disc, tier, kind, 0.5, rs.tol_ft)
     finally:
