@@ -31,7 +31,7 @@ def stamp(path):
         s = os.stat(path)
     except (OSError, TypeError):
         return None
-    return u"{0:.0f}-{1}".format(s.st_mtime, s.st_size)
+    return u"{0}-{1}".format(int(s.st_mtime), int(s.st_size))      # an int in IronPython, a float in CPython
 
 
 def with_util(entries, cache, read):
