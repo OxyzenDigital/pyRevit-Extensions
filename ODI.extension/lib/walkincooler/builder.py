@@ -93,6 +93,7 @@ from walkincooler import catalog as CAT
 from walkincooler import device_family
 from walkincooler import doorlight_family
 from walkincooler import equipment_family
+from walkincooler import arrange as AR
 from walkincooler import layout as LY
 from walkincooler import roomfit as RO
 from walkincooler import shape as SH
@@ -1100,7 +1101,7 @@ def build_signatures(vm, frame, level, door_n, dims, mullions, sel=None, eplan=N
                 sorted((getattr(vm, "shared", None) or {}).items()), SH.has_cave(vm))
     ceiling = _sig("ceiling", fkey, dkey, panel, _rnd(ceil_h))
     ceil_lights = _sig("ceil_lights", ceiling, vm.AddLights, _label(vm.SelectedLightingFamily),
-                       _label(vm.SelectedLightSpacing))
+                       _label(vm.SelectedLightSpacing), *_arranged_part(vm, ("light",)))
     outlets = _sig("outlets", ceiling, door, vm.AddDoorOutlets, _label(vm.SelectedReceptacleFamily),
                    vm.get_parsed_lights_per_outlet())
     try:
@@ -1119,7 +1120,9 @@ def build_signatures(vm, frame, level, door_n, dims, mullions, sel=None, eplan=N
         repr(sorted((getattr(vm, "keep_door_layout", None) or {}).items())), evap, cu, roof,
         vm.SelectedPanelFinish.key, vm.SelectedBoxType.key, vm.FloorInsulated, "one front wall",
         *((("in a room",) if getattr(vm, "room_ref", None) else ())
-          + (("L", vm.SelectedEntryEnd.key, _l_lengths(vm)) if SH.is_l(vm) else ())))
+          + (("L", vm.SelectedEntryEnd.key, _l_lengths(vm)) if SH.is_l(vm) else ())
+          + (("shift", _l_lengths(vm)) if not SH.is_l(vm) and (getattr(vm, "DoorShiftFt", "") or "").strip() else ())
+          + _arranged_part(vm, ("shelf", "camshelf"))))
     return {"all": everything, "door": door, "ceiling": ceiling, "ceil_lights": ceil_lights, "outlets": outlets,
             "evap": evap, "cu": cu}
 
@@ -2309,6 +2312,14 @@ def describe_relocations(ctx):
     return notes
 
 
+def _arranged_part(vm, kinds):
+    """() when nothing of these kinds was arranged by hand (so an older signature stays the same), else its record."""
+    a = AR.state(vm)
+    moves = sorted((k, tuple(round(x, 3) for x in v)) for k, v in a["moves"].items() if AR.kind_of(k) in kinds)
+    out = sorted(k for k in a["out"] if AR.kind_of(k) in kinds)
+    return (repr((moves, out)),) if (moves or out) else ()
+
+
 def _l_lengths(vm):
     """What sets an L's wing lengths and door places: the actual lengths and shifts (so a held area that comes out the
     same is not a change)."""
@@ -2334,11 +2345,29 @@ def _shifts_from_design(vm, ell):
         vm.keep_door_layout = keep
     if len(ws) != 2:
         return
+    k = ell.get("entry")
+    if k is not None and ell.get("entry_b") is not None and k < len(ws) and ws[k].entry:
+        ell["entry_shift"] = ell["entry_b"] - ws[k].entry_b      # from where the design puts it (Entry door place)
     shifts = []
     for w, g in zip(ws, gaps):
         far = w.right if w.far == "Right" else w.left           # the jamb at the wing's free end, as designed
         shifts.append(far - g if w.far == "Right" else g - far)
     ell["shifts"] = shifts
+
+
+def _bank_shift_from_design(vm, ctx):
+    """A rectangle's measured door bank move, against the design stored with it (a typed Doors shift is not a move)."""
+    keep, vm.keep_door_layout = getattr(vm, "keep_door_layout", None), None
+    try:
+        ws = SH.wings(vm)
+    except SH.ShapeError:
+        ws = []
+    finally:
+        vm.keep_door_layout = keep
+    if len(ws) == 1:
+        ctx["bank_shift_ft"] = ctx["bank_left_jamb"] - ws[0].left
+        if ctx.get("side_door_v") is not None and ws[0].entry:
+            ctx["side_shift_ft"] = ctx["side_door_v"] - ws[0].entry_b
 
 
 def kept_layout_l(ell):
@@ -3387,7 +3416,11 @@ def get_jambs(vm, bank_w):
     hinge = vm.SelectedHingeSide
     keep = getattr(vm, "keep_door_layout", None)
     if not keep or keep.get("left") is None:
-        return hinge.left_ft, hinge.right_ft
+        sh = SH._typed(vm, "DoorShiftFt")          # Doors shift: the bank moves, the box stays (as shape._jambs)
+        if not sh:
+            return hinge.left_ft, hinge.right_ft
+        sh = min(max(sh, MIN_JAMB_FT - hinge.left_ft), hinge.right_ft - MIN_JAMB_FT)
+        return hinge.left_ft + sh, hinge.right_ft - sh
     tol = 1.0 / 64.0 / 12.0  # measured walls carry float noise; 1/64" is "exactly the minimum"
     left = max(MIN_JAMB_FT, keep["left"])
     old_clear_w = keep.get("old_clear_w")
@@ -3860,9 +3893,12 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                                 shelf_w = u_max - u_min
                                 usable_w = max(0.0, r1 - r0 - 0.5)
                                 count = int(usable_w // shelf_w) if shelf_w > 0.25 else 0
-                                if count >= 1:
-                                    total_w = count * shelf_w
-                                    desired_u_min = r0 + (0.5 * (r1 - r0 - total_w))
+                                total_w = count * shelf_w
+                                at_u = [u_ for _k, (u_, _v) in AR.arranged(
+                                    vm, "shelf", w.i, [(r0 + 0.5 * (r1 - r0 - total_w) + i_ * shelf_w, 0.0)
+                                                       for i_ in range(count)])]
+                                if at_u:
+                                    desired_u_min = at_u[0]
                                     desired_v_max = w.depth - panel_t - 0.08
                                     delta = XYZ(
                                         (wf.right_vec.X * (desired_u_min - u_min)) + (wf.back_vec.X * (desired_v_max - v_max)),
@@ -3874,10 +3910,10 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                                     created_model_ids.Add(first_shelf.Id)
                                     shelving_count += 1
 
-                                    for idx in range(1, count):
+                                    for idx in range(1, len(at_u)):
                                         step_vec = XYZ(
-                                            wf.right_vec.X * (idx * shelf_w),
-                                            wf.right_vec.Y * (idx * shelf_w),
+                                            wf.right_vec.X * (at_u[idx] - at_u[0]),
+                                            wf.right_vec.Y * (at_u[idx] - at_u[0]),
                                             0.0,
                                         )
                                         copied_ids = ElementTransformUtils.CopyElement(doc, first_shelf.Id, step_vec)
@@ -4057,6 +4093,8 @@ def build_walkin_cooler(vm, origin, level, right_vec=None, back_vec=None, existi
                     shelf_front_v += DOOR_SHELF_GAP_FT
                     shelf_v = shelf_front_v + 0.5 * s_d / 12.0
                     for k in range(w.door_n):
+                        if AR.taken_out(vm, AR.ref("camshelf", w.i, k)):
+                            continue
                         su = 0.5 * (mull_u[k] + mull_u[k + 1])
                         s_pt = wf.to_world(su, shelf_v, z0)
                         try:
@@ -4559,6 +4597,8 @@ def new_viewmodel(existing_ctx=None, options=None):
                 pass
         if stored and existing_ctx.get("l"):
             _shifts_from_design(vm, existing_ctx["l"])
+        elif stored and existing_ctx.get("bank_left_jamb") is not None:
+            _bank_shift_from_design(vm, existing_ctx)
         notes = describe_relocations(existing_ctx)
         if notes:
             vm.StatusText = "Moved doors detected: {0} You will be asked to keep or restore them.".format(" ".join(notes))

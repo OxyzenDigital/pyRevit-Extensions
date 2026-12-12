@@ -253,7 +253,7 @@ def test_layout():
     check(near(p.clear_w, want_w, 1e-9) and near(p.ext_w, want_w + 2 * vm.SelectedPanelThickness.thickness_ft, 1e-9),
           "clear / exterior width as builder.compute_cooler_dims")
     check(len([i for i in p.items if i.kind == "door"]) == 11, "11 display doors drawn")
-    check(len([i for i in p.items if i.key == "door_shelving"]) == 11, "one Camshelving unit per door")
+    check(len([i for i in p.items if i.key.startswith("camshelf:")]) == 11, "one Camshelving unit per door")
     check(p.aisle_in is not None and p.aisle_in > 36.0, "aisle between the rows: %.0f\"" % p.aisle_in)
     check(p.hit(p.ext_w / 2.0, 0.1) == "doors", "click on the door bank selects the doors")
     d = LY.box_design(vm, p)
@@ -433,6 +433,67 @@ def test_sources():
     vb2.apply_settings(va2.settings())
     check(vb2.HoldArea and abs(vb2.HeldAreaSqFt - a0) < 1e-6 and vb2.DoorShiftFt == "1.5",
           "L by hand: lengths, shifts and the held area are stored with the cooler")
+    # arranging in the window (arrange.py): select, step, push, refuse, take out, arrange for me
+    from walkincooler import arrange as AR
+
+    def plan_fn(s_):
+        p0_ = LY.plan_from(s_)
+        return LY.plan_from(s_, LC.design(LY.box_design(s_, p0_))) if p0_.ok else p0_
+    vr = VM.CoolerAppViewModel()
+    pr = plan_fn(vr)
+    keys = [i.key for i in pr.items if AR.kind_of(i.key)]
+    check({"light", "shelf", "camshelf", "evap", "entry"} <= set(AR.kind_of(k_) for k_ in keys)
+          and len(set(k_ for k_ in keys if not k_.startswith("evap"))) == len([k_ for k_ in keys if not k_.startswith("evap")]),
+          "arrange: every light, shelving unit, unit cooler and the entry door has its own key in the plan")
+
+    def go(key_, along=0.0, across=0.0):
+        arr_, at_, why_ = AR.step(vr, plan_fn, key_, along, across)
+        if arr_ is not None:
+            vr.Arrangement = arr_
+            if at_:
+                vr.EntryAt = at_
+        return arr_ is not None, why_
+    lt = [i.key for i in pr.items if i.kind == "light"][0]
+    x0 = pr.item(lt).rect.u0
+    ok_, _w = go(lt, 0.5)
+    check(ok_ and abs(plan_fn(vr).item(lt).rect.u0 - x0 - 0.5) < 1e-6, "arrange: a light steps 6 in along the wing")
+    ok_, why_ = go(lt, 0.0, 5.0)
+    check(not ok_ and "aisle" in why_, "arrange: a light over the shelving is refused, saying why")
+    sh = [i.key for i in pr.items if AR.kind_of(i.key) == "shelf"]
+    ok_, why_ = go(sh[0], 0.5)
+    check(ok_ and all(abs(AR.offset(vr, k_)[0] - 0.5) < 1e-9 for k_ in sh),
+          "arrange: a shelving unit pushes the next ones along the back wall")
+    ok_, why_ = go(sh[0], -4.0)
+    check(not ok_ and "row ends" in why_, "arrange: a shelving unit past the end of its row is refused")
+    ev = [i.key for i in pr.items if i.kind == "evap"][0]
+    ok_, why_ = go(ev, 30.0)
+    check(not ok_ and "6 in clear" in why_, "arrange: a unit cooler keeps 6 in clear of the walls")
+    ok_, _w = go("entry", 0.5)
+    check(ok_ and abs(VM.anchored(vr.EntryAt)[1] - plan_fn(vr).wings[0].entry_b) < 1e-6,
+          "arrange: stepping the entry door sets Entry door place")
+    ok_, why_ = go("entry", 20.0)
+    check(not ok_ and "aisle" in why_, "arrange: an entry door opening into the shelving is refused")
+    check(AR.take_out(vr, plan_fn, ev)[0] is None and AR.take_out(vr, plan_fn, "entry")[0] is None,
+          "arrange: a unit cooler and the entry door can't be taken out")
+    n_cam = len([i for i in plan_fn(vr).items if AR.kind_of(i.key) == "camshelf"])
+    vr.Arrangement = AR.take_out(vr, plan_fn, "camshelf:0:2")[0]
+    check(len([i for i in plan_fn(vr).items if AR.kind_of(i.key) == "camshelf"]) == n_cam - 1
+          and plan_fn(vr).item("camshelf:0:3") is not None, "arrange: a Camshelving unit taken out, the others stay")
+    vs2 = VM.CoolerAppViewModel()
+    vs2.apply_settings(vr.settings())
+    check(AR.state(vs2) == AR.state(vr), "arrange: the arrangement is stored with the cooler")
+    vr.Arrangement, vr.EntryAt = AR.arrange_for_me()
+    check(not AR.is_changed(vr) and [i.key for i in plan_fn(vr).items if AR.kind_of(i.key)] == keys,
+          "arrange: Arrange for me puts everything back where the tool puts it")
+    # a rectangle's doors shift
+    vd = VM.CoolerAppViewModel()
+    wd0 = SH0.wings(vd)[0]
+    vd.DoorShiftFt = "-0.75"
+    wd1 = SH0.wings(vd)[0]
+    check(abs(wd1.bank0 - wd0.bank0 + 0.75) < 1e-6 and abs(wd1.length - wd0.length) < 1e-6,
+          "rectangle: Doors shift moves the door bank, the box stays")
+    vd.DoorShiftFt = "-20"
+    check(abs(SH0.wings(vd)[0].left - SH0.MIN_JAMB_FT) < 1e-6, "rectangle: a doors shift stops at the narrowest jamb")
     # design ambient from the project's site: the nearest city in climate.json
     from walkincooler import climate as CLM
     cl = CLM.load()
@@ -808,7 +869,7 @@ def _placed(vm):
     roles = {"entry": "SIDE_DOOR", "light": "CEIL_LIGHT", "evap": "EVAP"}
     faces = {"Back": (0.0, -1.0), "Right": (-1.0, 0.0), "Left": (1.0, 0.0)}
     for it in p.items:
-        role = roles.get(it.kind) or {"door_shelving": "DOOR_SHELF", "back_shelving": "SHELVING"}.get(it.key)
+        role = roles.get(it.kind) or {"camshelf": "DOOR_SHELF", "shelf": "SHELVING"}.get(it.key.split(":")[0])
         if role:
             k += 1
             w = p.wings[it.extra["wing"]]
@@ -820,7 +881,7 @@ def _placed(vm):
                 f.type_name = C.unit_cooler_type_name(sel.evaporator)
             found.append(f)
     cu = sel.condensing_unit
-    r = p.item("evaporator").rect
+    r = [i for i in p.items if i.kind == "evap"][0].rect
     if p.is_l:
         u, v = p.centre()
         r = LY.Rect(u - cu.w_in / 24.0, v - cu.d_in / 24.0, u, v)

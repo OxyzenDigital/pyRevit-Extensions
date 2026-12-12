@@ -172,6 +172,10 @@ def _jambs(s, bank_w, t):
         r2 = keep["old_clear_w"] - bank_w - left
         if r2 >= 0.5:
             right = r2
+    sh = _typed(s, "DoorShiftFt")
+    if sh and keep.get("left") is None:     # typed: the bank moves right (negative: left), the box stays
+        sh = min(max(sh, MIN_JAMB_FT - left), right - MIN_JAMB_FT)
+        left, right = left + sh, right - sh
     return left, right
 
 

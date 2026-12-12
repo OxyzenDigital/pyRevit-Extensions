@@ -286,6 +286,16 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - **Fixture data:** lumens, length and watts come from the chosen lighting family type (its parameters, or the type
   catalog in `_Resources` before it is loaded); 4,000 lm and 4 ft when it gives none. The count, the row length and
   the footcandles on Check use them.
+- **Arranging in the window (`arrange.py`, docs/UI_STANDARD.md section 4):** click a unit cooler, a back-wall shelving
+  unit, a ceiling light, a Camshelving unit or the entry door in the plan; the bar above the plan steps it (arrow keys,
+  6 in; Shift 1 in), takes it out (Delete), undoes (Ctrl+Z) or puts everything back (Arrange for me). A light moves
+  along the wing and across it, the others along their wall; a shelving unit pushes the next ones along. A step that
+  breaks a rule is refused and the status bar says why: through a wall, a light over the shelving or under a unit
+  cooler, a shelving unit past the end of its row, a unit cooler within 6 in of a wall, the entry door opening into
+  the shelving. A unit cooler and the entry door are not taken out; a Camshelving unit only comes out (it stands
+  behind its door). The moves are stored with the unit (`Arrangement`); the plan and the builder both read them, and
+  the entry door's step sets Entry door place. Doors shift also moves a rectangle's door bank (as far as the 6 in
+  jamb allows), and a typed shift is not read back as a move.
 - **An L arranged by hand (Box):** Wing 1 length and Wing 2 length (outside, along the doors; blank: as the doors
   need) make a wing longer with solid panel at its free end; Doors shift and Wing 2 doors shift move a bank along its
   wing (right as you face it). "Hold the floor area" keeps the clear area it has when ticked: wing 2's length then

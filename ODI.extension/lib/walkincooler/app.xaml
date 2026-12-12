@@ -146,6 +146,29 @@
                                        Text="Plan, seen from the sales floor. Click an item for its properties. Dashed blue: proposed unit cooler and its air throw. Placed cooler: green square, the floor sink of the drain; grey dashed edge, a unit standing beside it."/>
                         </DockPanel>
                     </Border>
+                    <Border x:Name="bdArrange" DockPanel.Dock="Top" Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitCatLine}" BorderThickness="0,0,0,1" Padding="6,3">
+                        <DockPanel>
+                            <WrapPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                                <Button x:Name="btnArrLeft" Content="&#x25C0;" MinWidth="28" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                        ToolTip="Move the selected item one step along its wall (6&quot;; Shift: 1&quot;). The arrow keys too."/>
+                                <Button x:Name="btnArrRight" Content="&#x25B6;" MinWidth="28" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                        ToolTip="Move the selected item one step along its wall (6&quot;; Shift: 1&quot;). The arrow keys too."/>
+                                <Button x:Name="btnArrUp" Content="&#x25B2;" MinWidth="28" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                        ToolTip="A ceiling light: one step toward the back wall (Shift: 1&quot;). The others: along their wall."/>
+                                <Button x:Name="btnArrDown" Content="&#x25BC;" MinWidth="28" Margin="0,0,8,0" Style="{DynamicResource Tool}"
+                                        ToolTip="A ceiling light: one step toward the doors (Shift: 1&quot;). The others: along their wall."/>
+                                <Button x:Name="btnArrOut" Content="Take out" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                        ToolTip="Take the selected item out (Delete): a ceiling light, a shelving unit. Not a unit cooler or the entry door."/>
+                                <Button x:Name="btnArrUndo" Content="Undo" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                        ToolTip="Back one move (Ctrl+Z)"/>
+                                <Button x:Name="btnArrAuto" Content="Arrange for me" Padding="6,0" Style="{DynamicResource Tool}"
+                                        ToolTip="Everything back where the tool puts it: the unit coolers, shelving, lights and entry door (Undo brings yours back)"/>
+                            </WrapPanel>
+                            <TextBlock x:Name="txtArrHint" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                                       Foreground="{DynamicResource KitTextLight}"
+                                       Text="Click a unit cooler, shelving unit, ceiling light or the entry door to move it."/>
+                        </DockPanel>
+                    </Border>
                     <Border ClipToBounds="True" Background="{DynamicResource KitCanvas}">
                         <Canvas x:Name="cvPlan" Background="Transparent"/>
                     </Border>

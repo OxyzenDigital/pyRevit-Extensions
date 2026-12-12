@@ -1004,6 +1004,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
                      "Wing2LengthFt": "", "DoorShiftFt": "", "DoorShift2Ft": ""}
         self._hold_area = False
         self.HeldAreaSqFt = None        # clear sq ft an L keeps while wing 1 changes (HoldArea)
+        self.Arrangement = None         # items moved or taken out by hand in the window (arrange.py)
         self._floor_insulated = True
         self._add_equipment = self._add_lines = self._add_clearances = True
         self._room_flags = {"FitRoom": True, "MoveWalls": False, "UseMinimums": False, "BeerCave": False}
@@ -1231,6 +1232,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         for n in self._ANCHORS:
             d[n] = dict(self._anchors[n])
         d["HoldArea"], d["HeldAreaSqFt"] = self._hold_area, self.HeldAreaSqFt
+        d["Arrangement"] = self.Arrangement
         return d
 
     def apply_settings(self, d):
@@ -1258,6 +1260,7 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         for n in self._ANCHORS:
             if d.get(n):
                 setattr(self, n, d[n])
+        self.Arrangement = d.get("Arrangement")
         if d.get("HoldArea") and d.get("HeldAreaSqFt"):
             self._hold_area, self.HeldAreaSqFt = True, d["HeldAreaSqFt"]
             self.OnPropertyChanged("HoldArea")

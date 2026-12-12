@@ -63,8 +63,9 @@ SPEC = (
          u'Outside length of wing 2 along its doors. Blank: as its doors need. Follows wing 1 while the area is held.',
          'L'),
         ('text', 'DoorShiftFt', u'Doors shift (ft)', None,
-         u'Moves the doors of wing 1 along the wing, right as you face them (negative: left). Blank: where the tool puts them.',
-         'L'),
+         u'Moves the display doors along their wall, right as you face them (negative: left); the box stays, and they '
+         u'go no closer than 6 in to a side wall. On an L, the doors of wing 1 (a longer wing gives them room). Blank: '
+         u'where the tool puts them.', None),
         ('text', 'DoorShift2Ft', u'Wing 2 doors shift (ft)', None,
          u'Moves the doors of wing 2 along the wing, right as you face them (negative: left).', 'L'),
         ('check', 'HoldArea', u'Floor area', u'Hold the floor area',

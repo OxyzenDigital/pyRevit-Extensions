@@ -44,6 +44,7 @@ from System.Windows import FontWeights, TextWrapping, Thickness, Visibility
 from System.Windows.Controls import Button, Grid, ColumnDefinition, StackPanel, TextBlock
 from System.Windows.Controls import Orientation
 from System.Windows import GridLength, GridUnitType
+from System.Windows.Input import Key, Keyboard, ModifierKeys
 from System.Windows.Threading import DispatcherTimer
 
 from Autodesk.Revit.DB import ElementId, TransactionGroup
@@ -56,6 +57,7 @@ try:
 except Exception:
     EXEC_PARAMS = None
 
+from walkincooler import arrange as AR
 from walkincooler import builder as B
 from walkincooler import calcsheet as CS
 from walkincooler import calcview as CV
@@ -243,10 +245,12 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         self.tabs.SelectionChanged += self._tab_changed
         self.Closed += self._on_closed
         self._build_chips()
+        self._arr_init()
 
     # -- view model ---------------------------------------------------------------------------------
     def set_vm(self, vm, edit_ids=None, edit_name=None, room=None, room_note=None):
         self.vm = vm
+        self.arr_undo = []
         self.room, self.fit, self._auto, self.line_base = room, None, None, None
         self._show_room(room_note)
         self.edit_ids = edit_ids
@@ -262,6 +266,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         self.btnNew.Visibility = self.btnSelect.Visibility = Visibility.Visible if edit_ids else Visibility.Collapsed
         self.chkLive.Visibility = self.btnNew.Visibility
         self.recompute()
+        self._arr_buttons()
         self._pushed = (self._live_key(), self._size_key()) if edit_ids else None
         if edit_ids and self.real is not None:
             self.render()                           # as it stands in the model, now that the settings are known as its
@@ -1217,6 +1222,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
             return
         self.sel_key = key
         self._render_selection()
+        self._arr_buttons()
         shown = self._shown_plan() or self.plan
         it = shown.item(key) if (shown is not None and key) else None
         if it is None:
@@ -1229,6 +1235,130 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
                 exp.BringIntoView()
             except Exception:
                 pass
+
+    # -- arranging by hand (docs/UI_STANDARD.md section 4, arrange.py) ------------------------------
+    def _arr_init(self):
+        self.arr_undo = []              # (arrangement, entry door place) before each move, newest last
+        self.btnArrLeft.Click += lambda s, e: self.arr_step(-1.0, 0.0)
+        self.btnArrRight.Click += lambda s, e: self.arr_step(1.0, 0.0)
+        self.btnArrUp.Click += lambda s, e: self.arr_step(0.0, 1.0)
+        self.btnArrDown.Click += lambda s, e: self.arr_step(0.0, -1.0)
+        self.btnArrOut.Click += lambda s, e: self.arr_take_out()
+        self.btnArrUndo.Click += lambda s, e: self.arr_undo_one()
+        self.btnArrAuto.Click += lambda s, e: self.arr_auto()
+        self.PreviewKeyDown += self._arr_key
+        self._arr_buttons()
+
+    def _arr_plan(self, vm):
+        """The plan of vm with its unit coolers (what the rules are checked on)."""
+        _sel, plan = B.equipment_selection(vm)
+        return plan if plan is not None else LY.plan_from(vm)
+
+    def _arr_buttons(self):
+        kind = AR.kind_of(self.sel_key) if not self.checking else None
+        for b in (self.btnArrLeft, self.btnArrRight, self.btnArrUp, self.btnArrDown):
+            b.IsEnabled = kind in ("light", "shelf", "evap", "entry")
+        self.btnArrOut.IsEnabled = kind in ("light", "shelf", "camshelf")
+        self.btnArrUndo.IsEnabled = bool(self.arr_undo)
+        from walkincooler.viewmodel import anchored
+        self.btnArrAuto.IsEnabled = self.vm is not None and (AR.is_changed(self.vm) or bool(anchored(
+            getattr(self.vm, "EntryAt", None))))
+        if self.vm is not None and not kind:
+            self.txtArrHint.Text = AR.summary(self.vm) or \
+                u"Click a unit cooler, shelving unit, ceiling light or the entry door to move it."
+        elif kind:
+            self.txtArrHint.Text = {
+                "light": u"Arrows: along the wing; up / down: toward the back or the doors. Shift: 1 in.",
+                "shelf": u"Arrows: along the back wall; the next units give way. Shift: 1 in.",
+                "camshelf": u"It stands behind its door: Take out, or move the doors (Doors shift).",
+                "evap": u"Arrows: along the wall it hangs on. Shift: 1 in.",
+                "entry": u"Arrows: along its end wall (sets Entry door place). Shift: 1 in."}[kind]
+
+    def _arr_done(self, arr, at, note):
+        """Keep a move: the one before goes on the Undo list; the plan, checks and (editing) the model follow."""
+        vm = self.vm
+        self.arr_undo.append((AR.copy_state(vm), dict(getattr(vm, "EntryAt", None) or {})))
+        del self.arr_undo[:-50]
+        vm.Arrangement = arr
+        if at is not None:
+            vm.EntryAt = at
+        vm.OnPropertyChanged("Arrangement")
+        self.recompute()
+        self._arr_buttons()
+        self.say(note or u"Moved.")
+
+    def arr_step(self, along, across):
+        if self.vm is None or self.checking:
+            return
+        kind = AR.kind_of(self.sel_key)
+        if kind is None:
+            return self.say(u"Select a unit cooler, shelving unit, ceiling light or the entry door in the plan first.")
+        step = (AR.FINE_IN if Keyboard.Modifiers & ModifierKeys.Shift else AR.STEP_IN) / 12.0
+        if kind != "light" and across:                 # up / down: along the wall for everything but a light
+            along, across = across, 0.0
+        arr, at, why = AR.step(self.vm, self._arr_plan, self.sel_key, along * step, across * step)
+        if arr is None:
+            return self.say(u"Not moved: " + why, SV.WARN)
+        self._arr_done(arr, at, why)
+
+    def arr_take_out(self):
+        if self.vm is None or self.checking:
+            return
+        key = self.sel_key
+        arr, at, why = AR.take_out(self.vm, self._arr_plan, key)
+        if arr is None:
+            return self.say(u"Not taken out: " + why, SV.WARN)
+        self.sel_key = None
+        self._render_selection()
+        self._arr_done(arr, at, why)
+
+    def arr_undo_one(self):
+        if not self.arr_undo or self.vm is None:
+            return
+        arr, at = self.arr_undo.pop()
+        self.vm.Arrangement = arr
+        self.vm.EntryAt = at or {"from": "auto", "along": None, "back": None}
+        self.vm.OnPropertyChanged("Arrangement")
+        self.recompute()
+        self._arr_buttons()
+        self.say(u"Undone.")
+
+    def arr_auto(self):
+        if self.vm is None:
+            return
+        arr, at = AR.arrange_for_me()
+        self._arr_done(arr, at, u"Everything is back where the tool puts it (Undo brings your arrangement back).")
+
+    def _arr_key(self, sender, e):
+        """Arrow keys step, Delete takes out, Esc clears, Ctrl+Z undoes: on the Create tab, not while typing."""
+        try:
+            if self.checking or self.vm is None:
+                return
+            fe = Keyboard.FocusedElement
+            if fe is not None and fe.GetType().Name in ("TextBox", "ComboBox", "ComboBoxItem", "PasswordBox"):
+                return
+            k = e.Key
+            if k == Key.Z and Keyboard.Modifiers & ModifierKeys.Control:
+                self.arr_undo_one()
+            elif AR.kind_of(self.sel_key) is None:
+                return
+            elif k == Key.Left:
+                self.arr_step(-1.0, 0.0)
+            elif k == Key.Right:
+                self.arr_step(1.0, 0.0)
+            elif k == Key.Up:
+                self.arr_step(0.0, 1.0)
+            elif k == Key.Down:
+                self.arr_step(0.0, -1.0)
+            elif k == Key.Delete:
+                self.arr_take_out()
+            elif k == Key.Escape:
+                self._plan_clicked(None)
+            else:
+                return
+            e.Handled = True
+        except Exception:
+            pass
 
     # -- check mode -----------------------------------------------------------------------------------
     def _tab_changed(self, sender, args):
@@ -1244,7 +1374,8 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         want = self.tabCheck if checking else self.tabCreate
         if self.tabs.SelectedItem is not want:
             self.tabs.SelectedItem = want
-        for el in (self.bdChips, self.bdForm, self.gsForm, self.btnPlace, self.btnPick, self.btnPlane, self.spNumbers):
+        for el in (self.bdChips, self.bdForm, self.gsForm, self.btnPlace, self.btnPick, self.btnPlane, self.spNumbers,
+                   self.bdArrange):
             el.Visibility = hide if checking else show
         self.spBuiltBox.Visibility = show if checking else hide
         col, gap = self.FindName("colForm"), self.FindName("colFormGap")

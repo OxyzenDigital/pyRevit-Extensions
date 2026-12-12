@@ -15,6 +15,7 @@ import re
 from walkincooler import catalog as C
 from walkincooler import loadcalc as LC
 from walkincooler import rules as R
+from walkincooler import arrange as AR
 from walkincooler import shape as SH
 
 Rect = SH.Rect
@@ -167,7 +168,12 @@ def aisle_band(w, s):
 
 
 def light_points(w, spacing, s=None):
-    """[(a, b)] of wing w's ceiling lights, in rows along the doors over the aisle of design s (the whole depth
+    """[(a, b)] of wing w's ceiling lights as arranged (arrange.py; none taken out), see light_refs."""
+    return [pt for _k, pt in light_refs(w, spacing, s)]
+
+
+def light_refs(w, spacing, s=None):
+    """[(key, (a, b))] of wing w's ceiling lights, in rows along the doors over the aisle of design s (the whole depth
     without one); the corner square is lit by wing 1."""
     from walkincooler.viewmodel import compute_light_offsets   # light: no Revit needed
     r = w.beyond()
@@ -179,8 +185,11 @@ def light_points(w, spacing, s=None):
         side = evap_side(w) if getattr(s, "AddEquipment", True) else None
         if side:                                # the row stops short of the unit cooler on that end wall
             span = (EVAP_RESERVE_FT, r.w) if side == "Left" else (0.0, r.w - EVAP_RESERVE_FT)
-    return [(r.u0 + x, r.v0 + y)
-            for x, y in compute_light_offsets(round(r.w, 7), round(r.d, 7), spacing, band, run, span)]
+    pts = [(r.u0 + x, r.v0 + y)
+           for x, y in compute_light_offsets(round(r.w, 7), round(r.d, 7), spacing, band, run, span)]
+    if s is None:
+        return [(AR.ref("light", w.i, i), pt) for i, pt in enumerate(pts)]
+    return AR.arranged(s, "light", w.i, pts)
 
 
 def evap_side(w):
@@ -236,7 +245,7 @@ def _plan_wing(p, s, w, sel, k):
     # entry door
     if w.entry:
         u0 = 0.0 if w.entry == "Left" else ln - t
-        add("side_door", "entry", Rect(u0, w.entry_b - SIDE_DOOR_W_FT / 2, u0 + t, w.entry_b + SIDE_DOOR_W_FT / 2),
+        add("entry", "entry", Rect(u0, w.entry_b - SIDE_DOOR_W_FT / 2, u0 + t, w.entry_b + SIDE_DOOR_W_FT / 2),
             u"Entry door ({0})".format(w.entry.lower() + u" wall" if w.corner is None else u"end of wing {0}".format(k + 1)),
             "doors", wall=w.entry)
 
@@ -247,8 +256,10 @@ def _plan_wing(p, s, w, sel, k):
         dep, length, _h, code = s.get_door_shelf_spec()
         dep_ft, len_ft = dep / 12.0, length / 12.0
         for i in range(w.door_n):
+            if AR.taken_out(s, AR.ref("camshelf", k, i)):
+                continue
             cu = u + 0.5 * (w.door_off(i, door_w) + w.door_off(i + 1, door_w))
-            add("door_shelving", "shelf", Rect(cu - len_ft / 2, front_v, cu + len_ft / 2, front_v + dep_ft),
+            add(AR.ref("camshelf", k, i), "shelf", Rect(cu - len_ft / 2, front_v, cu + len_ft / 2, front_v + dep_ft),
                 u"Camshelving {0}".format(code) + (u" on casters: rolls clear of the access door"
                                                    if i == w.access_k else u""), "shelving")
         shelf_back_v = front_v + dep_ft
@@ -262,9 +273,10 @@ def _plan_wing(p, s, w, sel, k):
         if count:
             u0 = r0 + (r1 - r0 - count * BACK_SHELF_LEN_FT) / 2.0
             v1 = dp - t - BACK_SHELF_GAP_FT
-            for i in range(count):
-                add("back_shelving", "shelf", Rect(u0 + i * BACK_SHELF_LEN_FT, v1 - BACK_SHELF_DEPTH_FT,
-                                                   u0 + (i + 1) * BACK_SHELF_LEN_FT, v1),
+            mids = [(u0 + (i + 0.5) * BACK_SHELF_LEN_FT, v1 - 0.5 * BACK_SHELF_DEPTH_FT) for i in range(count)]
+            for key, (cu_, _cv) in AR.arranged(s, "shelf", k, mids):
+                add(key, "shelf", Rect(cu_ - 0.5 * BACK_SHELF_LEN_FT, v1 - BACK_SHELF_DEPTH_FT,
+                                       cu_ + 0.5 * BACK_SHELF_LEN_FT, v1),
                     u"Wire shelving (back wall{0})".format(tag), "shelving")
             back_front_v = v1 - BACK_SHELF_DEPTH_FT
             if p.lowest_shelf_in is None:
@@ -280,9 +292,9 @@ def _plan_wing(p, s, w, sel, k):
     if s.AddLights:
         from walkincooler.viewmodel import light_length, light_lumens, light_spacing
         half = light_length(s) / 2.0
-        for (x, y) in light_points(w, light_spacing(s), s):
+        for key, (x, y) in light_refs(w, light_spacing(s), s):
             p.lights.append(w.to_uv(x, y))
-            add("lights", "light", Rect(x - half, y - 0.25, x + half, y + 0.25),
+            add(key, "light", Rect(x - half, y - 0.25, x + half, y + 0.25),
                 u"Vapor-tight light, {0:,.0f} lm".format(light_lumens(s)), "lighting")
 
     # proposed unit cooler(s): on the end wall without the entry door blowing along the wing, or on the back wall
@@ -297,21 +309,23 @@ def _plan_wing(p, s, w, sel, k):
     wall = "Back" if where == "back" else (evap_side(w) or "Back")
     w.evap_wall, w.evap_n = wall, n
     for j in range(n):
+        key = AR.ref("evap", k, j)
+        dx, dy = AR.offset(s, key)
         if wall == "Back":
             r0, r1 = w.back_inside()
-            uc = r0 + (r1 - r0) * (j + 1.0) / (n + 1.0)
+            uc = r0 + (r1 - r0) * (j + 1.0) / (n + 1.0) + dx
             r = Rect(uc - w_ft / 2, dp - t - clr - d_ft, uc + w_ft / 2, dp - t - clr)
             throw = Rect(uc - 0.05, max(t, r.v0 - e.throw_ft), uc + 0.05, r.v0)
         else:
-            vc = t + w.clear_d * (j + 1.0) / (n + 1.0)
+            vc = t + w.clear_d * (j + 1.0) / (n + 1.0) + dy
             if wall == "Right":
                 r = Rect(ln - t - clr - d_ft, vc - w_ft / 2, ln - t - clr, vc + w_ft / 2)
                 throw = Rect(max(t, r.u0 - e.throw_ft), vc - 0.05, r.u0, vc + 0.05)
             else:
                 r = Rect(t + clr, vc - w_ft / 2, t + clr + d_ft, vc + w_ft / 2)
                 throw = Rect(r.u1, vc - 0.05, min(ln - t, r.u1 + e.throw_ft), vc + 0.05)
-        add("evaporator", "evap", r, u"Unit cooler {0} (proposed)".format(e.model) + tag, "refrigeration", wall=wall)
-        add("evaporator", "throw", throw, u"Air throw", "refrigeration", vertical=(wall == "Back") != turned)
+        add(key, "evap", r, u"Unit cooler {0} (proposed)".format(e.model) + tag, "refrigeration", wall=wall)
+        add(key, "throw", throw, u"Air throw", "refrigeration", vertical=(wall == "Back") != turned)
 
 
 def aisle_rect(w, s, a0, a1):
