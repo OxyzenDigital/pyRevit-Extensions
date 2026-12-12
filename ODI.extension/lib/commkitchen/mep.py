@@ -1301,7 +1301,8 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
             pts.append((vu, vv, z_end))
         # the CWV pipe itself runs on to the wall (sloped back to drain): a dry vent may not run flat below the
         # flood rim (IPC 905.4); it leaves vertically (IPC 915.2.3), reduced to its size once it is up
-        rise = 1.86 * main_dia + 1.5                # its elbow, then the reducer (as the DWV fittings measure)
+        rise = 2.36 * main_dia + 1.5                # its elbow, then the reducer (a DWV reducer is about its
+        #                                             larger diameter long: 3.9" for 4" x 2")
         pts.append((vu, vv, z_end + rise))
         net.path(pts, main_dia, "cwv")
         z_end += rise
@@ -1792,9 +1793,39 @@ def _ducts(mp, sc, cfg, of, port, roof):
                 mp.nets.append(net)
 
 
-def _duct_route(net, sc, src, sk, terms, z, dia, along_u, c, e_a):
+def _tap_groups(terms, along_u, dia, c):
+    """Terminals in one column on one side of the main line c: the farthest keeps its own branch, the nearer ones are
+    tapped off it (a takeoff and a flex) where the branch has room. Returns (terminals with a branch,
+    {terminal index: [(tap point along the branch, terminal)]}); ({}) when there is nothing to share."""
+    room = dia + 5.0                                # the takeoff clear of the tee on the main and of the branch end
+    cols = []
+    for k, p in terms:
+        ta, tb = (p[2][0], p[2][1]) if along_u else (p[2][1], p[2][0])
+        side = 1.0 if tb >= c else -1.0
+        for col in cols:
+            if abs(col[0] - ta) < 0.5 and col[1] == side:
+                col[2].append((abs(tb - c), tb, k, p))
+                break
+        else:
+            cols.append((ta, side, [(abs(tb - c), tb, k, p)]))
+    keep, taps = [], {}
+    for _ta, side, grp in cols:
+        grp.sort(key=lambda g: g[0])
+        far = grp[-1]
+        keep.append((far[2], far[3]))
+        for dn, tb, k, p in grp[:-1]:
+            lo, hi = room, far[0] - room
+            if hi < lo:
+                keep.append((k, p))                 # no room on the branch: its own
+                continue
+            taps.setdefault(far[2], []).append((c + side * min(max(dn, lo), hi), (k, p)))
+    return keep, taps
+
+
+def _duct_route(net, sc, src, sk, terms, z, dia, along_u, c, e_a, taps=None):
     """One duct layout: unit riser, lead to the spine at e_a, spine on line c, a branch square off it toward each
-    terminal (one diameter long at least), flex down to the neck."""
+    terminal (one diameter long at least), flex down to the neck. taps: {terminal index: [(along the branch,
+    terminal)]} fed by a takeoff and a flex off that terminal's branch (_tap_groups)."""
     su, sv, sz = src[2]
     s_a = su if along_u else sv
     s_b = sv if along_u else su
@@ -1820,9 +1851,13 @@ def _duct_route(net, sc, src, sk, terms, z, dia, along_u, c, e_a):
             end = P(ja, tb)
         else:                                       # the terminal close beside the main: the flex comes back to it
             end = P(ja, c + (bl if tb >= c else -bl))
-        net.path([P(ja, c), end], dia, "branch")
+        mine = sorted((taps or {}).get(k, []), key=lambda t: abs(t[0] - c))
+        net.path([P(ja, c)] + [P(ja, b) for b, _t in mine] + [end], dia, "branch")
         net.path([end, (tu, tv, tz)], p[1], "flex")
         net.attach_to((tu, tv, tz), ("port", k, p[4]))
+        for b, (k2, p2) in mine:                    # a takeoff off the branch, a flex to the terminal
+            net.path([P(ja, b), p2[2]], p2[1], "flex")
+            net.attach_to(p2[2], ("port", k2, p2[4]))
     return net
 
 
@@ -1853,6 +1888,22 @@ def _junctions(terms, along_u, dia):
 def _duct_tree(mp, key, system, label, sc, src, sk, terms, z, dia, avoid=()):
     """Try spine directions, spine lines and entry points; keep the layout with the fewest clashes (against the
     ducts already planned and the vertical risers in `avoid`), then the shortest."""
+    best = _duct_search(mp, key, system, label, sc, src, sk, terms, z, dia, avoid, False)
+    if best is not None and best[0][0]:             # clashes left: terminals in one column share a branch (taps)
+        alt = _duct_search(mp, key, system, label, sc, src, sk, terms, z, dia, avoid, True)
+        if alt is not None and alt[0][0] < best[0][0]:
+            best = alt
+    if best is None:
+        return None
+    if best[0][0]:
+        mp.notes.append(u"{0}: {1} clash(es) left in the duct route - check it".format(label, best[0][0]))
+        mp.data.setdefault("duct_notes", []).append(mp.notes[-1])
+    return best[1]
+
+
+def _duct_search(mp, key, system, label, sc, src, sk, terms, z, dia, avoid, tap):
+    """_duct_tree's search: ((clashes, length, order), net) of the best layout; with `tap`, only layouts where
+    terminals share a branch."""
     W, D = sc.W, sc.D
     su, sv = src[2][0], src[2][1]
     tries = []
@@ -1883,17 +1934,28 @@ def _duct_tree(mp, key, system, label, sc, src, sk, terms, z, dia, avoid=()):
             cands.add((b0 + b1) / 2.0)
         cands = [c for c in sorted(cands) if dia <= c <= span - dia]
         for c in cands:
+            tp = None
+            jc = jt
+            if tap:
+                keep, tp = _tap_groups(terms, along_u, dia, c)
+                if not tp:
+                    continue
+                jc = _junctions(keep, along_u, dia)
             for e_a in eas:
                 if 0.0 < abs(e_a - s_a) < dia + 1.0 or 0.0 < abs(s_b - c) < dia + 1.0:
                     continue
-                tries.append((_route_len(jt, z, dia, s_a, s_b, c, e_a), len(tries), along_u, c, e_a))
+                if tap and not all(abs(e_a - j[0]) >= gap for j in jc):
+                    continue
+                tries.append((_route_len(jc, z, dia, s_a, s_b, c, e_a), len(tries), along_u, c, e_a, tp))
     planned = [(n.pts[a], n.pts[b], d, _box(n.pts[a], n.pts[b], d / 2.0)) for n in mp.nets if n.kind == DUCT
                for a, b, d, _r in n.edges]
     best = None                                     # ((clashes, length, order), net): shortest first, so the first
-    for about, order, along_u, c, e_a in sorted(tries):     # clean ones end the search
+    for about, order, along_u, c, e_a, tp in sorted(tries, key=lambda t: t[:2]):     # clean ones end the search
         if best is not None and best[0][0] == 0 and about > best[0][1] + 1.0:
             break
-        net = _duct_route(Net(key, system, DUCT, label), sc, src, sk, terms, z, dia, along_u, c, e_a)
+        net = _duct_route(Net(key, system, DUCT, label), sc, src, sk,
+                          [t for t in terms if not tp or not any(t[0] == q[0] for v in tp.values() for _b, q in v)],
+                          z, dia, along_u, c, e_a, tp)
         ln = net.length()
         lim = None if best is None else best[0][0] + (1 if (ln, order) < best[0][1:] else 0)
         if lim == 0:
@@ -1901,12 +1963,7 @@ def _duct_tree(mp, key, system, label, sc, src, sk, terms, z, dia, avoid=()):
         score = (_duct_clashes(planned, net, avoid, lim), ln, order)
         if best is None or score < best[0]:
             best = (score, net)
-    if best is None:
-        return None
-    if best[0][0]:
-        mp.notes.append(u"{0}: {1} clash(es) left in the duct route - check it".format(label, best[0][0]))
-        mp.data.setdefault("duct_notes", []).append(mp.notes[-1])
-    return best[1]
+    return best
 
 
 def _duct_clashes(planned, net, avoid, limit=None):
@@ -2114,7 +2171,11 @@ def short_edges(pts, edges, kind):
             u1 = _unit(pts[n], pts[edges[i][1] if edges[i][0] == n else edges[i][0]])
             u2 = _unit(pts[n], pts[o[1] if o[0] == n else o[0]])
             if _dot(u1, u2) < -0.97:              # straight: a union or a transition
-                return 0.0 if abs(o[2] - d) < 0.01 else (0.5 * d if kind == PIPE else 0.75 * max(d, o[2]))
+                if abs(o[2] - d) < 0.01:
+                    return 0.0
+                if dwv(i) or (kind == PIPE and len(o) > 4 and o[4] in DWV):
+                    return 1.0 * max(d, o[2])                               # a DWV reducer
+                return 0.5 * d if kind == PIPE else 0.75 * max(d, o[2])
             return reach(d, i)                                              # elbow
         if kind != PIPE:
             return 0.6 * d + 1.0                                            # tee
@@ -2196,6 +2257,34 @@ def cleanouts(mp, keys=("grease", "san"), access=()):
     return out
 
 
+def _trap_clashes(mp, pts, edges, adj):
+    """Pipes running into a P-trap's body (inlet down to its bend, across to the outlet), not the pipes it joins."""
+    out = []
+    for dv in mp.devices:
+        ports = [S.local_to_room(dv.base, *pr[2]) for pr in dv.ports if pr[0] == "Sanitary"]
+        if len(ports) < 2:
+            continue
+        dia = max(pr[1] for pr in dv.ports)
+        top, outl = ports[0], ports[1]
+        bend = (top[0], top[1], outl[2])
+        segs = [(top, bend), (bend, outl)]
+        mine = set()
+        for n, q in enumerate(pts):
+            if n in adj and min(_dist(q, top), _dist(q, outl)) < 0.6:
+                for i in adj[n]:
+                    mine.add(i)
+                    for m in (edges[i][0], edges[i][1]):
+                        mine.update(adj.get(m, ()))
+        for i, (a, b, d, r, k) in enumerate(edges):
+            if a == b or i in mine:
+                continue
+            for p, q in segs:
+                if _seg_dist(p, q, pts[a], pts[b]) - (d + dia) / 2.0 - 0.5 < 0:
+                    out.append(u"pipe clash: %s %s / P-trap at %s" % (k, r, _fmt(top)))
+                    break
+    return out
+
+
 def problems(mp, clash=True, kinds=(PIPE, DUCT), limit=None):
     """What the builder could not make or what runs into something, as text. Stops once `limit` are found."""
     out = []
@@ -2265,6 +2354,11 @@ def problems(mp, clash=True, kinds=(PIPE, DUCT), limit=None):
             gap = _seg_dist(pts[a1], pts[b1], pts[a2], pts[b2]) - (d1 + d2) / 2.0 - (0.5 if kind == PIPE else 0)
             if gap < 0:
                 out.append(u"%s clash: %s %s / %s %s at %s (%.1f\")" % (kind, k1, r1, k2, r2, _fmt(pts[a1]), gap))
+                if limit is not None and len(out) >= limit:
+                    return out
+        if kind == PIPE:
+            for msg in _trap_clashes(mp, pts, edges, adj):
+                out.append(msg)
                 if limit is not None and len(out) >= limit:
                     return out
     return out

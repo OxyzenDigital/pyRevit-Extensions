@@ -89,10 +89,16 @@
   wye and its 45. Where the drain runs less than a fitting's length beside the line, it now comes in from above on a
   rolled wye, still at 45 degrees (IPC 706.3), with room for both fittings. A plain 45 is kept wherever one can be
   had.
+- **Diffusers in one column** ("Grill, larger" as an L): the supply branch to the far one crossed the flex of the near
+  one. Where a straight main cannot reach them apart, they now share a branch: it runs to the far diffuser, and the
+  near one is fed by a round takeoff on it and a flex. Kitchens whose ducts were already clear keep their routes.
+- **The combination waste-and-vent riser** left no pipe between its elbow and the reducer to the dry vent in Revit,
+  so the vent was not connected. The planner now allows for a DWV reducer's real length (about its larger
+  diameter).
+- **P-traps in the pipe clash check.** A drain could run under a floor sink's trap with no clearance; the routes now
+  keep clear of the trap's body.
 
 ### Known
-- "Grill, larger" as an L keeps one duct clash to look at in Revit: the cooling supply's branch to one diffuser
-  crosses the flex of another in the same column.
 - The pull station is shown at the door, with a note, where the door is closer than 10 ft to the hood.
 - Hood types other than the wall canopy (island, back shelf) are not offered, so only the wall-canopy rates are used.
 

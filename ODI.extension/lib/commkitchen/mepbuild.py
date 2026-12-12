@@ -115,6 +115,7 @@ class Graph(object):
         self.pts, edges = M.merged(mp, kind)
         self.edges = [list(e) for e in edges]          # [a, b, dia, role, net]
         self.attach, self.ends = {}, {}
+        self.taps = set()                               # nodes where a flex leaves a straight duct (a takeoff)
         for n in mp.nets:
             if n.kind != kind:
                 continue
@@ -141,13 +142,23 @@ class Graph(object):
         return out
 
     def simplify(self):
-        """Join two straight same-size edges of one system at a node nothing else uses."""
+        """Join two straight same-size edges of one system at a node nothing else uses, or that only a flex leaves
+        (a takeoff: the duct runs on through it, self.taps)."""
         changed = True
         while changed:
             changed = False
             adj = self.adj()
             for n, es in adj.items():
-                if len(es) != 2 or n in self.attach or n in self.ends:
+                if n in self.attach or n in self.ends:
+                    continue
+                tap = False
+                if len(es) == 3 and self.kind == M.DUCT:
+                    fl = [i for i in es if self.edges[i][3] == "flex"]
+                    if len(fl) != 1:
+                        continue
+                    es = [i for i in es if i != fl[0]]
+                    tap = True
+                if len(es) != 2:
                     continue
                 e1, e2 = self.edges[es[0]], self.edges[es[1]]
                 if e1[2] != e2[2] or e1[4] != e2[4] or "flex" in (e1[3], e2[3]):
@@ -160,6 +171,8 @@ class Graph(object):
                     continue
                 self.edges[es[0]] = [a, b, e1[2], e1[3], e1[4]]
                 self.edges[es[1]] = None
+                if tap:
+                    self.taps.add(n)
                 self.edges = [e for e in self.edges if e is not None]
                 changed = True
                 break
@@ -256,6 +269,8 @@ def build(doc, mp, sc, fr, insts, fams, place_family, notes, tag=u""):
                             pq = fr.pt(*q)
                             t0 = XYZ(pa.X - pq.X, pa.Y - pq.Y, pa.Z - pq.Z)
                             break
+                    if a in g.taps:
+                        t0 = XYZ(0, 0, -1)          # out of the takeoff under the duct
                     if t0 is None or t0.GetLength() < 1e-6:
                         t0 = XYZ(pb.X - pa.X, pb.Y - pa.Y, 0.0)
                     t0 = t0.Normalize() if t0.GetLength() > 1e-6 else XYZ(1, 0, 0)
@@ -320,6 +335,26 @@ def build(doc, mp, sc, fr, insts, fams, place_family, notes, tag=u""):
                     cs[0].ConnectTo(cs[1])
                 except Exception:
                     pass
+        for n in sorted(g.taps):                     # a flex off a straight duct: a takeoff on the duct
+            p = fr.pt(*g.pts[n])
+            try:
+                fl = [el for el, e in made if e[3] == "flex" and n in (e[0], e[1])]
+                ds = [el for el, e in made if e[3] != "flex" and
+                      M._seg_dist(g.pts[n], g.pts[n], g.pts[e[0]], g.pts[e[1]]) < 0.1]
+                if not fl or not ds:
+                    raise Exception(u"no flex or duct there")
+                c, d = nearest(fl[0], p)
+                if c is None or d > 0.1 * IN:
+                    raise Exception(u"no flex end there")
+                f = doc.Create.NewTakeoffFitting(c, ds[0])
+                stats["fittings"] += 1
+                try:
+                    f.LookupParameter("Comments").Set(u"ODI Kitchen: takeoff fitting{0}".format(tag))
+                except Exception:
+                    pass
+            except Exception as ex:
+                stats["failed"] += 1
+                notes.append(u"takeoff at {0} not made ({1})".format(M._fmt(g.pts[n]), ex))
         doc.Regenerate()
         for el in caps:
             try:

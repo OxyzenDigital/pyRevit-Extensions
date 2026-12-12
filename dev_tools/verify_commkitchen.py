@@ -412,6 +412,38 @@ def test_arranged_hand_sink():
               [x.text for x in far][:1]))
 
 
+def test_column_taps():
+    """Grill as an L: two supply diffusers in one column share a branch (a takeoff and a flex for the near one), no
+    clash; a drain keeps clear of every P-trap's body."""
+    from commkitchen import choices as CH
+    from commkitchen import mep as M
+    kw = dict([k for name, _d, k in CH.PRESETS if name == "Grill, larger"][0])
+    kw["shape"] = "ell-left"
+    sc, _i = L.plan(L.Config(**kw))
+    m = M.get(sc)
+    check(not M.problems(m), "Grill L: no pipe or duct problem {0}".format(M.problems(m)[:2]))
+    sup = [n for n in m.nets if n.key == "cool_sup"][0]
+    adj = {}
+    for a, b, d, r in sup.edges:
+        adj.setdefault(a, []).append(r)
+        adj.setdefault(b, []).append(r)
+    taps = [n for n, rs in adj.items() if sorted(rs) == ["branch", "branch", "flex"]]
+    check(len(taps) == 1 and len(sup.attach) == len(sc.of("sup_diff")) + 1,         # + the unit's riser
+          "Grill L: one diffuser on a takeoff ({0}, {1} ends)".format(len(taps), len(sup.attach)))
+    pts, edges = M.merged(m, M.PIPE)
+    ad = {}
+    for i, e in enumerate(edges):
+        ad.setdefault(e[0], []).append(i)
+        ad.setdefault(e[1], []).append(i)
+    check(not M._trap_clashes(m, pts, edges, ad), "Grill L: drains clear of the P-traps")
+    shifted = [list(e) for e in edges]                      # a drain moved under a trap is caught
+    dv = m.devices[0]
+    top = __import__("commkitchen.sprites", fromlist=["x"]).local_to_room(dv.base, *dv.ports[0][2])
+    pts2 = list(pts) + [(top[0] - 30.0, top[1] + 0.5, top[2] - 3.0), (top[0] + 30.0, top[1] + 0.5, top[2] - 3.0)]
+    shifted.append([len(pts2) - 2, len(pts2) - 1, 3.0, "spine", "san"])
+    check(bool(M._trap_clashes(m, pts2, shifted, ad)), "a drain through a P-trap is a clash")
+
+
 def test_window():
     """The window follows the ODI UI standard (docs/UI_STANDARD.md): every control the Python uses is in app.xaml; no
     style block and no colours in it (odishared.ui.theme); the kit's form, checks and bridge; the standard's words."""
@@ -1005,6 +1037,7 @@ if __name__ == "__main__":
     test_rolled_wye()
     test_exhaust_units()
     test_arranged_hand_sink()
+    test_column_taps()
     if "--png" in sys.argv:
         render("default", sc, R.run(sc))
         render("fixed_16x14", fx, R.run(fx))
