@@ -153,6 +153,37 @@ class Options(object):
         self.co_height = float(kw.get("co_height", 0.0)) # cleanout plug elevation (0 = floor)
 
 
+def _line_up_side_risers(fixtures):
+    """Risers in one side wall within 4\" of each other, set off the same way, move to the deepest of them.
+    (Plain loops in a function of its own: IronPython mis-handles comprehensions over plan()'s closure cells.)"""
+    sw = []
+    for f in fixtures:
+        if f["side"] and f["kind"] == "wall":
+            sw.append(f)
+    for f in sw:
+        dx = _sign(f["stack"][0] - f["out"][0])
+        mates = []
+        for g in sw:
+            if abs(g["stack"][0] - f["stack"][0]) < 4.0 and _sign(g["stack"][0] - g["out"][0]) == dx:
+                mates.append(g)
+        if not mates:
+            continue
+        a_deep = max([g["stack"][0] * dx for g in mates]) * dx
+        for g in mates:
+            g["stack"] = (a_deep, g["stack"][1])
+
+
+def _nearest_riser(fixtures, i, a):
+    """a of the riser nearest a, other than fixture i's (a - 1 when there is none)."""
+    best = None
+    for j in range(len(fixtures)):
+        if j != i:
+            s = fixtures[j]["stack"][0]
+            if best is None or abs(s - a) < abs(best - a):
+                best = s
+    return a - 1.0 if best is None else best
+
+
 def _sign(x):
     return 1.0 if x >= 0.0 else -1.0
 
@@ -207,20 +238,23 @@ def plan(fixtures, opt):
         need = min_arm(x["drain"])
         if 1e-6 < hl < need:
             k = need / hl
-            x["stack"] = (out[0] + (st[0] - out[0]) * k, out[1] + (st[1] - out[1]) * k)
-            deep.append(u'{0} {1:.1f}"'.format(x["key"], need - hl))
+            moved = (out[0] + (st[0] - out[0]) * k, out[1] + (st[1] - out[1]) * k)
+            dp = opt.p_main - out[1]
+            if abs(moved[1] - opt.p_main) <= 3.0 and abs(dp) < need:
+                # over the main: a deeper riser would lean off the main below it. It moves along the wall
+                # instead, still over the main, away from the nearest other riser; the arm runs on a slant.
+                near = _nearest_riser(fixtures, i, out[0])
+                da = math.sqrt(need * need - dp * dp)
+                x["stack"] = (out[0] + (da if out[0] >= near else -da), opt.p_main)
+                deep.append(u'{0} {1:.1f}" along the wall'.format(x["key"], da))
+            else:
+                x["stack"] = moved
+                deep.append(u'{0} {1:.1f}"'.format(x["key"], need - hl))
         x["side"] = abs(x["stack"][1] - opt.p_main) > 3.0
     # risers in one side wall line up (they share a drain line under the slab)
-    sw = [x for x in fixtures if x["side"] and x["kind"] == "wall"]
-    for x in sw:
-        dx = _sign(x["stack"][0] - x["out"][0])
-        mates = [y for y in sw if abs(y["stack"][0] - x["stack"][0]) < 4.0
-                 and _sign(y["stack"][0] - y["out"][0]) == dx]
-        a_deep = max(y["stack"][0] * dx for y in mates) * dx
-        for y in mates:
-            y["stack"] = (a_deep, y["stack"][1])
+    _line_up_side_risers(fixtures)
     if deep:
-        ch.append(Check(False, "Layout", u"Riser set deeper than the wall centre for the trap arm and tee: " +
+        ch.append(Check(False, "Layout", u"Riser set deeper than the wall centre (or along it) for the trap arm and tee: " +
                         u", ".join(deep) + u" - check the wall cavity takes the pipe (2x6 or furred wet wall)",
                         "warn"))
     wcs = sum(1 for x in fixtures if x.get("wc"))

@@ -750,6 +750,27 @@ def test_fixture_count():
 
 
 
+def test_urinal_riser_over_main():
+    """A wall-hung urinal 3.5\" in front of the main: its riser moves along the wall, still over the main, so the
+    riser stands plumb from the main to its tee (a deeper riser leaned and the tee could not be made)."""
+    from adarestroom import dwvmath as D
+
+    def fx(key, wc, drain, out, kind, stack, side=False, dfu=4, vent=2.0, rim=17.0):
+        return dict(key=key, wc=wc, drain=drain, out=out, dfu=dfu, side=side, vent=vent, rim=rim, kind=kind,
+                    stack=stack, room=1)
+    fixtures = [fx("wc1", True, 3.0, (18.0, 13.0, -0.5), "floor", (18.0, -2.5)),
+                fx("wc2", True, 3.0, (79.0, 13.0, -0.5), "floor", (79.0, -2.5)),
+                fx("ur1", False, 2.0, (112.0, 1.0, 17.0), "wall", (112.0, -2.5), vent=1.5),
+                fx("lav1", False, 1.5, (33.0, 139.0, 17.0), "wall", (33.0, 142.5), True, 1, 1.25, 34.0),
+                fx("lav2", False, 1.5, (63.0, 139.0, 17.0), "wall", (63.0, 142.5), True, 1, 1.25, 34.0)]
+    opt = D.Options(a_lo=0.0, a_hi=128.0, p_main=-2.5, ceiling_h=96.0)
+    res = D.plan(fixtures, opt)
+    ur = [it for it in res["fixtures"] if it["arms"][0]["fx"]["key"] == "ur1"][0]
+    check(abs(ur["T"][1] - opt.p_main) < 1e-6 and abs(ur["B"][1] - opt.p_main) < 1e-6 and
+          abs(ur["T"][0] - ur["B"][0]) < 1e-6, "urinal riser over the main stands plumb (moved along the wall)")
+    check(ur["arms"][0]["hl"] >= D.min_arm(2.0) - 1e-6, "urinal trap arm long enough for the tee hub")
+
+
 def test_multistall():
     """Multi-stall rooms (multistall.py): sized from the fixture count, every check met at that size, and the checks
     catch a room that is too small."""
@@ -819,6 +840,7 @@ if __name__ == "__main__":
     test_supply()
     test_fixture_count()
     test_multistall()
+    test_urinal_riser_over_main()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

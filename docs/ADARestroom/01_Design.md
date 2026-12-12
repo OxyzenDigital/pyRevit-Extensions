@@ -148,7 +148,6 @@ emergency light over the door. The power devices carry electrical connectors; ci
 
 - Multi-stall rooms are planned, checked and placed by code (`multibuild.py`: base walls, entry door, fixtures,
   partitions from the generated `ODI - Toilet Partition` family, grab bars, Room); the window does not offer them yet.
-- Multi-stall drains: a urinal at the end of the row can leave its trap-arm tee unmade (reported in the drain check).
 - A restroom inside a group can be checked but not updated; ungroup it first.
 
 ## 10. Files and tests
