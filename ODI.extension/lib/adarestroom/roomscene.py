@@ -116,6 +116,33 @@ def boundary_xy(room):
     return best, walls
 
 
+def corridor_walls(doc, room):
+    """The room's walls to try as its corridor wall, best first: the wall its door stands in, then its straight
+    bounding walls, longest first."""
+    bnd, walls = boundary_xy(room)
+    if not bnd:
+        return []
+    out = []
+    try:
+        fr = RM.room_frame(bnd)
+        bb = room.get_BoundingBox(None)
+        _items, doors = candidates(doc, bb.Min, bb.Max, phase=TR.phase_of(room))
+        _d, el = room_door(doors, fr, fr["W"], fr["D"])
+        host = getattr(el, "Host", None) if el is not None else None
+        if host is not None and B.eid_val(host.Id) in walls:
+            out.append(host)
+    except Exception:
+        pass
+    rest = []
+    for wid in walls:
+        w = doc.GetElement(_eid(wid))
+        crv = getattr(getattr(w, "Location", None), "Curve", None)
+        if crv is not None and crv.GetType().Name == "Line" and not [x for x in out if x.Id == w.Id]:
+            rest.append((crv.Length, w))
+    rest.sort(key=lambda t: -t[0])
+    return out + [w for _l, w in rest]
+
+
 def _points(e):
     try:
         pts = B._geom_points(e)

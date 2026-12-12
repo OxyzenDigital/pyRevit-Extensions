@@ -137,8 +137,9 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
 
         Part of a placed restroom selected: Create opens it for editing as it stands in the model (walls, door,
         fixtures as built), and Check reads its room; the window shows Create (`prefer` 'check': Check). A room the
-        tool did not place: Check. Only with nothing relevant selected does Create start a new layout (the
-        optimized solutions); then the window stays as you left it (`first`: the tab used last time)."""
+        tool did not place: Check reads it and Create lays a new restroom out within its walls (its door's wall the
+        corridor). Only with nothing relevant selected does Create start a free new layout (the optimized
+        solutions); then the window stays as you left it (`first`: the tab used last time)."""
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         ids = list(uidoc.Selection.GetElementIds())
         room = RS.selected_room(doc, uidoc) if ids else None
@@ -149,13 +150,14 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
                 self.load(room)
             self.tabs.SelectedItem = self.tabCheck if (prefer == "check" and room is not None) else self.tabCreate
             return
+        if room is not None:                    # a room the tool did not place: both tabs work within its walls
+            self.selected = set(B.eid_val(i) for i in ids)
+            self.load(room)
+            fitted = self.create.start_in_room(room)
+            self.tabs.SelectedItem = self.tabCreate if (fitted and prefer != "check") else self.tabCheck
+            return
         if first:
             self.create.start_new()
-        if room is not None:
-            self.selected = set(B.eid_val(i) for i in ids)
-            self.tabs.SelectedItem = self.tabCheck
-            self.load(room)
-            return
         if first:
             self.tabs.SelectedItem = self.tabCheck if self._last_tab() == "check" else self.tabCreate
 

@@ -1030,6 +1030,26 @@ class CreateTab(MT.MultiMixin):
         runs, out = FL.row_drain(0.0, sc.W, -behind, side, turn)
         return {"runs": runs, "out": out}, txt
 
+    def start_in_room(self, room):
+        """Create mode laid out in the selected Room, within its walls (Revit API context): the corridor wall is
+        the one its door stands in, else its longest wall. False: the room cannot be used (the user is told)."""
+        self.start_new()
+        why = None
+        for wall in RS.corridor_walls(HOST_APP.doc, room):
+            self._space_why = None
+            if self._read_space(room, wall):
+                self.line_base = None
+                self.recompute()
+                self.app.say(u"Laid out in {0}, along the wall {1}: Pick room or line... to take another "
+                             u"wall.".format(self.space.get("name") or u"the room",
+                                             u"with its door" if self.space.get("door") else u"chosen as the corridor"))
+                return True
+            why = why or self._space_why
+        self._space_why = None
+        self.app.say(u"This room cannot hold a new layout: {0}".format(why or u"no straight wall to work from."),
+                     SV.WARN)
+        return False
+
     def _read_space(self, room, wall):
         """Take the room as it is now (Revit API context). False: it cannot be used (the user has been told)."""
         if room is None or wall is None:

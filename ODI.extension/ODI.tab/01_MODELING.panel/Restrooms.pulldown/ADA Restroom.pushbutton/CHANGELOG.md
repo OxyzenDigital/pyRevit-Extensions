@@ -15,6 +15,9 @@
   failed tee and open ends: the one that would not fit jogs 45 deg along the header / line, above the flood rim.
 - **Trap primer joined**: the floor drain's primer is teed off the lavatory's cold-water riser and joined to the
   drain, part of the cold-water network (it was three loose pipes).
+- **A selected room sets the bounds**: with a room the tool did not place selected, Create lays the new restroom out
+  within its walls (the corridor wall is the one its door is in, else its longest wall) and Check reads it; no free
+  default layout.
 - **Opens the room as built**: with any part of a placed restroom selected, both buttons open it as it stands in
   the model (Create in edit mode, Check reading its room); the Restroom Check button shows Check. A new layout (the
   optimized solutions) only when nothing of a restroom is selected. Since placed restrooms got their own Room, the
