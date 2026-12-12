@@ -393,6 +393,14 @@ def test_sources():
     nd = RF.condensate([(14.79, 4.42, 7.0)], "Right", 16.2, 8.83, 4.0 / 12.0, dd)
     low = min(nd.pts, key=lambda q: q[2])
     check(abs(low[1] - (8.83 + 1.0)) < 1e-6 and 3.0 < low[0] < 5.5, "anchor: drain drop 4 ft from the left end, 1 ft off the back wall")
+    from walkincooler import asbuilt as AB0
+    vl = VM.CoolerAppViewModel()
+    vl.select_key("Shape", "L")
+    vl.DrainAt = {"from": "left", "along": 36.0, "back": None}
+    wl = SH0.wings(vl)
+    picked = [w for w in wl if AB0._with_anchor(vl, w, RF.Drop("Right", False)).at is not None]
+    check(len(wl) == 2 and len(picked) == 1 and picked[0].far == "Left",
+          "anchor: on an L the drain anchor goes on the wing at that end of the box")
     # door frames: a vendor table; the default vendor's sizes are the drawing's
     frames, fkey = C.load_door_frames()
     check(fkey in frames and C.DOOR_FRAME.key == fkey, "door_frames.json: the default vendor is in the table")

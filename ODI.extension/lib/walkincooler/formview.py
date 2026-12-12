@@ -166,7 +166,7 @@ SPEC = (
         ('combo', 'DrainDrop', u'Drain drop', None,
          u'The unit coolers drain into one line along the back wall; it drops here through a trap, open 6" above the floor. Automatic: the end away from the entry door, inside a cooler, outside a freezer. Left and right are the unit\'s own, seen from outside its doors.', None),
         ('anchor', 'DrainAt', u'Drain drop place', {"along": u"Along the back wall", "back": u"Off the back wall", "ends": "drain"},
-         u'Where the drain comes down: where the tool puts it, or this far from the left or right end of the box (seen from outside its doors), to the drop, and this far off the back wall (inside or outside the box, as Drain drop says). A rectangular unit only.', 'rect'),
+         u'Where the drain comes down: where the tool puts it, or this far from the left or right end of the box (seen from outside its doors), to the drop, and this far off the back wall (inside or outside the box, as Drain drop says). On an L, it goes on the wing at that end of the box, measured from that wing\'s outer end.', None),
         ('button', 'btnPickSink', u'Floor sink', u'Pick floor sink\u2026',
          u"Pick the floor sink or floor drain in the model that this unit's drain runs to. The drain comes down at the end of the back wall nearest to it and its open end stops over the sink. Without a pick, the nearest floor sink in the model is used.", None),
         ('check', 'AddClearances', u'Clearances', u'Clearance zones',

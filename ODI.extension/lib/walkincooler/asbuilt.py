@@ -306,12 +306,16 @@ def drain_drop(vm, d, w, wings=()):
 
 
 def _with_anchor(vm, w, drop):
-    """Drain drop place: the drop where the user anchored it, on a rectangular unit (its end is the anchor's)."""
+    """Drain drop place: the drop where the user anchored it. On a rectangle, from the end the anchor names; on an
+    L, on the wing whose outer end is that end of the box, from that end (the other wing keeps the tool's spot)."""
     from walkincooler.viewmodel import anchored
     a = anchored(getattr(vm, "DrainAt", None))
-    if a is not None and w.corner is None:
-        drop.side = a[0].capitalize()
-        drop.at = (drop.side,) + a[1:]
+    if a is None:
+        return drop
+    side = a[0].capitalize()
+    if w.corner is None or w.far == side:
+        drop.side = side
+        drop.at = (side,) + a[1:]
     return drop
 
 

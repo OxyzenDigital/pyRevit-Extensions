@@ -260,8 +260,8 @@ def condensate(units, wall, ext_w, ext_d, panel_t, drop, back=None):
         toward = 0.0
         drop.side = at[0]
         u = at[1] if at[0] == "Left" else ext_w - at[1]
+        u = min(max(u, max(u0, ends["Left"])), min(u1, ends["Right"]))     # along this wing's own back wall
         if drop.inside:
-            u = min(max(u, ends["Left"]), ends["Right"])
             if at[2] is not None:
                 v_run = min(max(ext_d - panel_t - at[2], ext_d - 0.5 * ext_d), ext_d - panel_t - DRAIN_IN)
         elif at[2] is not None:
