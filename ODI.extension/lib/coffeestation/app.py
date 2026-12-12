@@ -765,7 +765,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             return u"Nothing drawn."
         self.base = b
         host = wall_at(uidoc.Document, level, b)
-        self.ends = line_ends(uidoc.Document, level, b, L.plan(self.cfg).L)
+        self.ends = line_ends(b, L.plan(self.cfg).L)
         cfg = self.cfg
         if host is None:
             cfg.host_h = None
@@ -913,33 +913,13 @@ def wall_at(doc, level, base):
     return wall_on(doc, level, base.origin, base.along)[0]
 
 
-def line_ends(doc, level, base, length):
+def line_ends(base, length):
     """(the end of the picked line at the customer's right, the one at their left), for the corner of an L. The
     first end is the base's origin, the other its end (placing.Base.end: a plane's, wall's or line's far end, or the
-    second point picked), brought to the face of a wall that crosses there. When the line has no far end, or is
-    shorter than the station (`length` inches, as designed now), it is where the station ends now."""
+    second point picked, at the face of a wall that crosses there). When the line has no far end, or is shorter than
+    the station (`length` inches, as designed now), it is where the station ends now."""
     p, a, run = base.origin, base.along, length * B.IN
-    along = lambda x: (x.X - p.X) * a.X + (x.Y - p.Y) * a.Y
     t = base.length
-    if t is not None:
-        for w in FilteredElementCollector(doc).OfClass(Wall).WhereElementIsNotElementType():
-            c = getattr(w.Location, "Curve", None)
-            if not isinstance(c, Line):
-                continue
-            wa, e2 = c.GetEndPoint(0), (c.GetEndPoint(1) - c.GetEndPoint(0)).Normalize()
-            if abs(e2.X * a.X + e2.Y * a.Y) > 0.02:                       # not square to the line
-                continue
-            s = (p.X - wa.X) * e2.X + (p.Y - wa.Y) * e2.Y
-            try:
-                z = doc.GetElement(w.LevelId).Elevation
-            except Exception:
-                z = level.Elevation
-            if not -1.0 <= s <= c.Length + 1.0 or abs(z - level.Elevation) >= 4.0:
-                continue
-            at, half = along(wa), w.Width / 2.0
-            if at > 1.0 and abs(t - at) <= half + 1.0:
-                t = at - half
-                break
     if t is None or t < run - 0.01:
         t = run
     far = p + a * t
