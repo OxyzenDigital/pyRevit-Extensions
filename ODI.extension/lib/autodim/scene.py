@@ -212,8 +212,8 @@ def build(snap, skip=(), round_in=0.5, labels=None, cover_rows=None, add=(), sho
         text = u" | ".join(segs) if len(segs) <= 6 else \
             u"{0} segments, {1}".format(len(segs), ft_in(sum(segments(d["ticks"])), round_in))
         L["plan"].append(Prim("dim", d["ticks"], slot, ("dim", d["id"]), text=text, width=2.0, dash=off,
-                              tip=u"{0}{1}\n{2}".format(labels.get(d["rule"], d["rule"]),
-                                                       u" (left out)" if off else u"", text)))
+                              tip=u"{0}{1}\n{2}{3}".format(labels.get(d["rule"], d["rule"]),
+                                                          u" (left out)" if off else u"", text, refs_tip(d))))
 
     add = set(add)
     for d in snap.get("alternates", []):
@@ -235,6 +235,15 @@ def build(snap, skip=(), round_in=0.5, labels=None, cover_rows=None, add=(), sho
                                     tip=u"Title block / annotation crop limit" if name == "limit" else
                                     u"Model crop"))
     return L
+
+
+def refs_tip(d, most=8):
+    """The hover's list of what a string measures to (assist_io._ref_names), or ""."""
+    refs = d.get("refs") or []
+    if not refs:
+        return u""
+    more = u"\n  ... {0} more".format(len(refs) - most) if len(refs) > most else u""
+    return u"\nTo:\n  " + u"\n  ".join(refs[:most]) + more
 
 
 def all_prims(layers):
@@ -302,3 +311,64 @@ def coverage(snap, skip=(), add=(), others=True):
                      "where": where})
     rows.sort(key=lambda c: (ORDER.get(c["status"], 3), c["label"]))
     return rows, n_now, n_after
+
+
+# ---------------------------------------------------------------------------
+# Gestures (decided 2026-12-11): Ctrl+drag boxes an area, a click at a wall corner sets the datum, a string
+# dragged across its line moves its offset. Pure geometry, so the window and the tests share it.
+# ---------------------------------------------------------------------------
+def strings_in_box(planned, box):
+    """Ids of the planned strings with every tick inside box ((x0, y0), (x1, y1), either order)."""
+    (ax, ay), (bx, by) = box
+    x0, x1, y0, y1 = min(ax, bx), max(ax, bx), min(ay, by), max(ay, by)
+    return [d["id"] for d in planned
+            if d.get("ticks") and all(x0 <= q[0] <= x1 and y0 <= q[1] <= y1 for q in d["ticks"])]
+
+
+def _seg_dist(p, a, b):
+    vx, vy = b[0] - a[0], b[1] - a[1]
+    L2 = vx * vx + vy * vy
+    t = 0.0 if L2 <= 0 else max(0.0, min(1.0, ((p[0] - a[0]) * vx + (p[1] - a[1]) * vy) / L2))
+    return math.hypot(p[0] - a[0] - t * vx, p[1] - a[1] - t * vy)
+
+
+def _poly_dist(p, poly):
+    return min(_seg_dist(p, poly[i], poly[(i + 1) % len(poly)]) for i in range(len(poly)))
+
+
+def _poly_dir(poly):
+    return PL.unit((poly[1][0] - poly[0][0], poly[1][1] - poly[0][1]))
+
+
+def corner_walls(walls, pt, tol):
+    """The two walls meeting at a corner under pt: the nearest two wall footprints within tol of pt that are not
+    parallel. walls: snapshot wall records {id, poly}. Returns (id, id) or None."""
+    near = [(_poly_dist(pt, w["poly"]), w) for w in walls if w.get("poly") and len(w["poly"]) >= 3]
+    near = sorted([x for x in near if x[0] <= tol], key=lambda x: x[0])
+    for i in range(len(near)):
+        for j in range(i + 1, len(near)):
+            a, b = near[i][1], near[j][1]
+            if not PL.parallel(_poly_dir(a["poly"]), _poly_dir(b["poly"]), 1e-2):
+                return (a["id"], b["id"])
+    return None
+
+
+def drag_offset(d, start, now):
+    """How far a dragged string moves: the drag's part across the string's line (model feet, along the line's
+    normal), as (dx, dy)."""
+    u = d.get("u") or PL.unit((d["b"][0] - d["a"][0], d["b"][1] - d["a"][1]))
+    n = PL.normal(u)
+    k = (now[0] - start[0]) * n[0] + (now[1] - start[1]) * n[1]
+    return (n[0] * k, n[1] * k)
+
+
+def moved(d, off):
+    """A planned record with its line moved by off (dx, dy): what the preview draws."""
+    if not off:
+        return d
+    m = dict(d)
+    m["ticks"] = [(q[0] + off[0], q[1] + off[1]) for q in d["ticks"]]
+    m["a"] = (d["a"][0] + off[0], d["a"][1] + off[1])
+    m["b"] = (d["b"][0] + off[0], d["b"][1] + off[1])
+    return m
+

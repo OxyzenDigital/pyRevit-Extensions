@@ -174,7 +174,7 @@ Comparing two themes on the same plan is a matter of switching the theme and rea
 | Furniture rung: only in furniture plans. Furniture systems, rows / arrays and large pieces are set out; single movable pieces never (section 10.1) | Yes |
 | Furniture plans: walls are datums (built already), grids cost more than wall faces (hidden behind the finishes) | Yes |
 | Dimension once, in the largest-scale view on a sheet that shows it (`lean.deferred`, `RuleSet.defer_to_enlarged`) | Yes |
-| RCP: no wall or item strings | Yes (the ceiling set-out rule itself is not built) |
+| RCP: no wall or item strings; the ceiling grid set out from the nearest finish wall face, lights by tile count as text (01_Rules.md section 6e) | Yes |
 | Selection is incremental (only lanes crossing what changed are re-scored) | Yes: 263-wall floor 44 s -> 1.5 s |
 | **EQ strings**: a target centred between two located datums, or several evenly spaced between them, become datum - targets - datum with every segment reading EQ; cheaper than a measured string (`Theme.eq_factor`), so it wins when it applies | Yes |
 | **n @ spacing**: four or more targets of one kind at equal spacing (within 1/8") on a string keep only the first and last reference; the segment reads "4 @ 6'-0\"" in the project's units; the ones between are located by count | Yes |
@@ -209,7 +209,6 @@ Comparing two themes on the same plan is a matter of switching the theme and rea
 - **Speed**: plan B takes 4.9 s in IronPython (0.25 s in CPython). Run caching (below) took it from 17 s; what is
   left is scanning lanes, about 2,700 lane scorings for 125 targets. Lanes that cross the same elements could be
   merged, but that changes where strings sit, so it was not done.
-- **Typical notes** (a door at the office's standard distance from a corner).
 - **Grids in a linked model**: the office's grids live in the structural link; the engine reads them for planning
   tests, but placing dimensions to them needs link references.
 - **The last 2 items not located in furniture plan B**: not diagnosed.

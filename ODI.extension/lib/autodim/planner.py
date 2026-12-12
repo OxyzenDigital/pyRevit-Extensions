@@ -7,6 +7,7 @@ creates them. Plan coordinates are feet, (x, y).
 """
 
 import math
+import re
 
 ANGLE_TOL = 1e-4
 
@@ -454,11 +455,14 @@ def main_runs(mains, tol=1.0 / 48.0, gap_ft=3.0):
     return runs
 
 
-def mains_to_grid(fams, mains, rule, scale, paper_to_model, min_gap_in, tol=1.0 / 48.0):
+def mains_to_grid(fams, mains, rule, scale, paper_to_model, min_gap_in, tol=1.0 / 48.0, ref=("main", "cl"),
+                  on_grid_ft=None):
     """Each run of a main, centreline to the nearest parallel grid: one string per run, across the longest piece
     at its middle (where the run reads best). A run on a grid (within min_gap) needs none; a run at an angle to
-    every grid is returned in skipped. Returns (dims, skipped ids)."""
-    min_gap = paper_to_model(min_gap_in, scale)
+    every grid is returned in skipped. ref: (kind, sub) of the line's reference: ("main", "cl") a pipe / duct
+    centreline (revit_io.create reads it), ("item", "FB") a beam's centre plane along its length. on_grid_ft: a
+    model distance that counts as on the grid, in place of min_gap_in on paper. Returns (dims, skipped ids)."""
+    min_gap = paper_to_model(min_gap_in, scale) if on_grid_ft is None else on_grid_ft
     out, skipped = [], []
     for run in main_runs(mains, tol):
         m = max(run, key=lambda x: x.length())
@@ -476,7 +480,7 @@ def mains_to_grid(fams, mains, rule, scale, paper_to_model, min_gap_in, tol=1.0 
         if near is None or abs(near[0] - pos) < min_gap:
             continue
         t = dot(mid, f.d)
-        refs = [("grid", near[1].id), ("main", m.id, "cl")]
+        refs = [("grid", near[1].id), (ref[0], m.id, ref[1])]
         if pos < near[0]:
             refs.reverse()
         lo, hi = sorted((near[0], pos))
@@ -573,6 +577,363 @@ def parapet_dims(walls, rule_key, scale, paper_to_model, typ_note=u"TYP."):
     return out
 
 
+def locate_pair(f, lo, hi, t, rule_key, min_gap=0.0):
+    """A string across family f's direction: the nearest grid (when it is not on one of the two), then the two
+    faces lo and hi = (position along f.n, ref). At t along f.d. Returns the Dim or None."""
+    if hi[0] - lo[0] < 1.0 / 96.0:
+        return None
+    rows = [lo, hi]
+    gl = f.nearest(lo[0])
+    gh = f.nearest(hi[0])
+    near = gl if gl is not None and (gh is None or abs(gl[0] - lo[0]) <= abs(gh[0] - hi[0])) else gh
+    if near is not None and min(abs(near[0] - lo[0]), abs(near[0] - hi[0])) >= min_gap:
+        rows.append((near[0], ("grid", near[1].id)))
+    rows.sort(key=lambda r: r[0])
+    d = Dim(rule_key, [r[1] for r in rows], at(rows[0][0], f.n, t, f.d), at(rows[-1][0], f.n, t, f.d))
+    d.u, d.at_u = f.n, [r[0] for r in rows]
+    return d
+
+
+class StairRun(object):
+    """A straight stair run: id, its plan direction (going up), and its vertical faces [(normal, pos, key)]."""
+
+    def __init__(self, rid, d, faces, label=u"Stair run"):
+        self.id = rid
+        self.d = unit(d)
+        self.faces = faces
+        self.label = label
+
+
+def _extreme(faces, n, sign):
+    """Of faces [(normal, pos along normal, key)], the outermost looking toward sign * n: (pos along n, key)."""
+    best = None
+    for nv, pos, key in faces:
+        k = dot(nv, n)
+        if abs(k * sign - 1.0) > 1e-3:
+            continue
+        p = pos * k
+        if best is None or (p > best[0] if sign > 0 else p < best[0]):
+            best = (p, key)
+    return best
+
+
+def stair_dims(fams, runs, rule_key, scale, paper_to_model, min_gap_in, off_in=0.375):
+    """Each straight run: its side edges (the run's width), from the nearest grid, across the foot of the run;
+    and its first nosing (the first riser face, or the first tread's nosing with open risers) to the nearest grid
+    across it, beside the run. Returns (dims, ids of runs at an angle to every grid)."""
+    off = paper_to_model(off_in, scale)
+    min_gap = paper_to_model(min_gap_in, scale)
+    out, skipped = [], []
+    for rn in runs:
+        side = across = None
+        for f in fams:
+            if parallel(f.d, rn.d, 1e-3):
+                side = f            # grids along the run: the side edges are measured across them
+            elif parallel(f.n, rn.d, 1e-3):
+                across = f
+        if side is None and across is None:
+            skipped.append(rn.id)
+            continue
+        dd = rn.d
+        foot = _extreme(rn.faces, dd, -1)          # the face at the foot, looking down the run
+        if side is not None:
+            lo = _extreme(rn.faces, side.n, -1)
+            hi = _extreme(rn.faces, side.n, 1)
+            if lo and hi:
+                k = 1.0 if dot(dd, side.d) > 0 else -1.0
+                t = (foot[0] * k if foot else 0.0) - k * off
+                d = locate_pair(side, (lo[0], ("fedge", rn.id, lo[1])), (hi[0], ("fedge", rn.id, hi[1])), t,
+                                rule_key, min_gap)
+                if d is not None:
+                    out.append(d)
+        if across is not None and foot is not None:
+            k = 1.0 if dot(dd, across.n) > 0 else -1.0
+            p = foot[0] * k                                 # along across.n
+            near = across.nearest(p)
+            if near is not None and abs(near[0] - p) >= min_gap:
+                sd = _extreme(rn.faces, across.d, 1)
+                t = (sd[0] if sd else 0.0) + off
+                refs = [("grid", near[1].id), ("fedge", rn.id, foot[1])]
+                if p < near[0]:
+                    refs.reverse()
+                a0, a1 = sorted((near[0], p))
+                d = Dim(rule_key, refs, at(a0, across.n, t, across.d), at(a1, across.n, t, across.d))
+                d.u, d.at_u = across.n, [a0, a1]
+                out.append(d)
+    return out, skipped
+
+
+def _faces_around(walls, n, u, lo, hi, t_lo, t_hi, tol):
+    """The wall faces facing into the stretch lo..hi along n (a shaft), from walls running across n whose span
+    overlaps t_lo..t_hi along u (across n): ((pos, ref) of the face looking +n at or below lo, (pos, ref) of the
+    face looking -n at or above hi)."""
+    a = b = None
+    for w in walls:
+        if getattr(w, "curtain", False) or getattr(w, "phase", "new") == "demolished" or not parallel(w.dir, u, 1e-3):
+            continue
+        s0, s1 = w.span(u)
+        if s1 < t_lo + tol or s0 > t_hi - tol:
+            continue
+        nm, p = w.facing(n, 1, "finish")
+        if p <= lo + tol and (a is None or p > a[0]):
+            a = (p, ("wall", w.id, nm))
+        nm, p = w.facing(n, -1, "finish")
+        if p >= hi - tol and (b is None or p < b[0]):
+            b = (p, ("wall", w.id, nm))
+    return a, b
+
+
+def shaft_dims(fams, shafts, walls, rule_key, scale, paper_to_model, min_gap_in, tol=1.0 / 12.0, reach=1.5):
+    """Each shaft [(id, outline points)]: the wall faces around it, face to face each grid direction (within reach
+    of its outline), from the nearest grid. Returns (dims, ids with no wall faces found)."""
+    min_gap = paper_to_model(min_gap_in, scale)
+    out, bare = [], []
+    for sid, pts in shafts:
+        got = False
+        for f in fams:
+            ns = [dot(p, f.n) for p in pts]
+            ts = [dot(p, f.d) for p in pts]
+            a, b = _faces_around(walls, f.n, f.d, min(ns), max(ns), min(ts), max(ts), tol)
+            if a is None or b is None or min(ns) - a[0] > reach or b[0] - max(ns) > reach:
+                continue
+            d = locate_pair(f, a, b, (min(ts) + max(ts)) / 2.0, rule_key, min_gap)
+            if d is not None:
+                out.append(d)
+                got = True
+        if not got:
+            bare.append(sid)
+    return out, bare
+
+
+def demo_dims(fams, walls, rule_key, off_ft, tol=1.0 / 96.0):
+    """Partial demolition: a demolished wall in line with a wall that stays and touching it. Its ends along the
+    run, from the nearest grid across the line; the string just off the wall. Returns dims."""
+    out = []
+    keep = [w for w in walls if getattr(w, "phase", "new") != "demolished" and not getattr(w, "curtain", False)]
+    for w in walls:
+        if getattr(w, "phase", "new") != "demolished":
+            continue
+        u = w.dir
+        n = normal(u)
+        m = dot(w.p0, n)
+        s0, s1 = w.span(u)
+        touch = [o for o in keep if parallel(o.dir, u, 1e-3) and abs(dot(o.p0, n) - m) < tol and
+                 (abs(o.span(u)[1] - s0) < 0.5 or abs(o.span(u)[0] - s1) < 0.5)]
+        if not touch:
+            continue                                    # all of the wall goes: shown, not dimensioned
+        ends = [(w.ends[k], ("wall", w.id, k)) for k in ("end0", "end1") if k in w.ends]     # along w.dir = u
+        if len(ends) < 2:
+            # the end at the joint is the wall that stays: its end face there
+            for o in touch:
+                osg = 1.0 if dot(o.dir, u) > 0 else -1.0
+                for k in ("end0", "end1"):
+                    if k in o.ends and min(abs(o.ends[k] * osg - s0), abs(o.ends[k] * osg - s1)) < 0.5:
+                        ends.append((o.ends[k] * osg, ("wall", o.id, k)))
+        ends = sorted(dict((round(e[0], 4), e) for e in ends).values(), key=lambda e: e[0])
+        if len(ends) < 2:
+            continue
+        f = None
+        for g in fams:
+            if parallel(g.n, u, 1e-3):
+                f = g
+        rows = list(ends)
+        if f is not None:
+            k = 1.0 if dot(f.n, u) > 0 else -1.0
+            near = f.nearest(ends[0][0] * k)
+            if near is not None:
+                rows.append((near[0] * k, ("grid", near[1].id)))
+        rows.sort(key=lambda r: r[0])
+        line = m + w.width / 2.0 + off_ft
+        d = Dim(rule_key, [r[1] for r in rows], at(rows[0][0], u, line, n), at(rows[-1][0], u, line, n))
+        d.u, d.at_u = u, [r[0] for r in rows]
+        out.append(d)
+    return out
+
+
+STRUCT_ON_GRID_FT = 1.0 / 96.0     # structure 1/8" off a grid is off it: a deck edge 9" past the grid is dimensioned
+
+
+def beam_dims(fams, beams, rule, scale, paper_to_model, min_gap_in, on_grid_ft=STRUCT_ON_GRID_FT):
+    """Beams centreline to the nearest parallel grid (a beam within on_grid_ft of a grid needs none). Beams of one beam system: only
+    the one nearest a grid is located, its spacing noted below it ("@ s O.C."; d.oc). A cantilever (Main.free =
+    [free end points]): the end, from the nearest grid along the beam. Returns (dims, skipped ids)."""
+    systems = {}
+    loose = []
+    for b in beams:
+        if getattr(b, "system", None):
+            systems.setdefault(b.system, []).append(b)
+        else:
+            loose.append(b)
+    keep = list(loose)
+    notes = {}
+    for sid, bs in systems.items():
+        m0 = bs[0]
+        n = normal(m0.dir)
+        pos = sorted(dot(b.p0, n) for b in bs)
+        sp = [b_ - a_ for a_, b_ in zip(pos, pos[1:])]
+        f = None
+        for g in fams:
+            if parallel(g.d, m0.dir, 1e-3):
+                f = g
+        if f is None:
+            keep += bs
+            continue
+        first = min(bs, key=lambda b: min(abs(dot(b.p0, f.n) - gp) for gp, _g in f.rows) if f.rows else 0.0)
+        keep.append(first)
+        if len(bs) > 1 and sp and max(sp) - min(sp) < 1.0 / 96.0:
+            notes[first.id] = (len(bs), sp[0])
+    dims, skipped = mains_to_grid(fams, keep, rule, scale, paper_to_model, min_gap_in, ref=("item", "FB"),
+                                  on_grid_ft=on_grid_ft)
+    for d in dims:
+        for i in getattr(d, "run", []):
+            if i in notes:
+                d.oc = {0: notes[i]}            # "@ s O.C." below the string (revit_io.create)
+    # cantilevers: the free end along the beam, from the nearest grid across it
+    off = paper_to_model(rule.paper_offset_in, scale)
+    for b in beams:
+        for e in getattr(b, "free", None) or ():
+            for f in fams:
+                if not parallel(f.n, b.dir, 1e-3):
+                    continue
+                p = dot(e, f.n)
+                near = f.nearest(p)
+                if near is None or abs(near[0] - p) < on_grid_ft:
+                    continue
+                t = dot(e, f.d) + off
+                refs = [("grid", near[1].id), ("face", b.id, "end", p, tuple(f.n))]
+                if p < near[0]:
+                    refs.reverse()
+                a0, a1 = sorted((near[0], p))
+                d = Dim(rule.key, refs, at(a0, f.n, t, f.d), at(a1, f.n, t, f.d), note=u"CANTILEVER")
+                d.u, d.at_u = f.n, [a0, a1]
+                dims.append(d)
+    return dims, skipped
+
+
+class SlabOutline(object):
+    """A slab for slab_dims: id, its vertical faces [(normal, pos, key)], and its holes [[(x, y), ...]]."""
+
+    def __init__(self, sid, faces, holes=(), label=u"Slab"):
+        self.id = sid
+        self.faces = faces
+        self.holes = [list(h) for h in holes]
+        self.label = label
+
+
+def _face_at(faces, n, pos, sign, tol):
+    """The face looking toward sign * n at pos along n (within tol): key or None."""
+    for nv, p, key in faces:
+        k = dot(nv, n)
+        if abs(k * sign - 1.0) <= 1e-3 and abs(p * k - pos) <= tol:
+            return key
+    return None
+
+
+def slab_dims(fams, slabs, rule_key, scale, paper_to_model, min_gap_in, tol=1.0 / 48.0, on_grid_ft=STRUCT_ON_GRID_FT):
+    """Slab (deck) edges from the column grids: along each grid direction, one string nearest grid - edge - edge -
+    nearest grid (a grid on an edge reads as that edge); and each opening in the slab: its faces each way, from
+    the nearest grid. Returns (dims, openings with no faces found)."""
+    off = paper_to_model(0.5, scale)
+    min_gap = on_grid_ft
+    out, bare = [], 0
+    for sl in slabs:
+        for f in fams:
+            lo = _extreme(sl.faces, f.n, -1)
+            hi = _extreme(sl.faces, f.n, 1)
+            if not lo or not hi or hi[0] - lo[0] < tol:
+                continue
+            rows = [(lo[0], ("fedge", sl.id, lo[1])), (hi[0], ("fedge", sl.id, hi[1]))]
+            for e in (lo, hi):
+                near = f.nearest(e[0])
+                if near is not None and abs(near[0] - e[0]) >= min_gap and \
+                        not any(r[1] == ("grid", near[1].id) for r in rows):
+                    rows.append((near[0], ("grid", near[1].id)))
+            rows.sort(key=lambda r: r[0])
+            ta = _extreme(sl.faces, f.d, 1)
+            t = (ta[0] if ta else 0.0) + off
+            d = Dim(rule_key, [r[1] for r in rows], at(rows[0][0], f.n, t, f.d), at(rows[-1][0], f.n, t, f.d))
+            d.u, d.at_u = f.n, [r[0] for r in rows]
+            out.append(d)
+        for hole in sl.holes:
+            got = False
+            for f in fams:
+                ns = [dot(q, f.n) for q in hole]
+                ts = [dot(q, f.d) for q in hole]
+                a = _face_at(sl.faces, f.n, min(ns), 1, tol)        # the face on the low side looks into the hole
+                b = _face_at(sl.faces, f.n, max(ns), -1, tol)
+                if a is None or b is None:
+                    continue
+                d = locate_pair(f, (min(ns), ("fedge", sl.id, a)), (max(ns), ("fedge", sl.id, b)),
+                                (min(ts) + max(ts)) / 2.0, rule_key, min_gap)
+                if d is not None:
+                    out.append(d)
+                    got = True
+            if not got:
+                bare += 1
+    return out, bare
+
+
+class ArcGrid(object):
+    """An arc grid as the view shows it: centre (x, y), radius, its angles a0..a1 (radians, a1 > a0)."""
+
+    def __init__(self, gid, centre, r, a0, a1, name=u""):
+        self.id = gid
+        self.c = centre
+        self.r = r
+        self.a0, self.a1 = a0, a1
+        self.name = name
+
+
+def _ang(v):
+    return math.atan2(v[1], v[0])
+
+
+def arc_grid_dims(arcs, grids, off_ft, tol=1.0 / 96.0):
+    """Curved grids (decided 2026-12-11: curved walls / arc grids are dimensioned, not skipped).
+    Per centre: the concentric arc grids along one radial line (where their angles overlap, at the middle) as a
+    linear string, arc to arc - Revit measures concentric arcs radially; the straight grids through the centre
+    (radial grids), each next pair as one angular string at the outermost radius plus off_ft.
+    Returns [{"kind": "radial", "refs": [ids], "p0", "p1"} | {"kind": "angular", "refs": [ids], "c", "r", "a0",
+    "a1"}]."""
+    out = []
+    centres = []
+    for a in arcs:
+        for c in centres:
+            if abs(c[0][0] - a.c[0]) <= tol and abs(c[0][1] - a.c[1]) <= tol:
+                c[1].append(a)
+                break
+        else:
+            centres.append((a.c, [a]))
+    for c, group in centres:
+        group.sort(key=lambda a: a.r)
+        lo = max(a.a0 for a in group)
+        hi = min(a.a1 for a in group)
+        if len(group) >= 2 and hi > lo:
+            m = (lo + hi) / 2.0
+            d = (math.cos(m), math.sin(m))
+            out.append({"kind": "radial", "refs": [a.id for a in group],
+                        "p0": (c[0] + d[0] * group[0].r, c[1] + d[1] * group[0].r),
+                        "p1": (c[0] + d[0] * group[-1].r, c[1] + d[1] * group[-1].r)})
+        rad = []
+        for g in grids:
+            v = (g.p1[0] - g.p0[0], g.p1[1] - g.p0[1])
+            ln = math.hypot(v[0], v[1])
+            if ln < tol:
+                continue
+            u = (v[0] / ln, v[1] / ln)
+            w = (c[0] - g.p0[0], c[1] - g.p0[1])
+            if abs(w[0] * u[1] - w[1] * u[0]) > tol:
+                continue                        # not through the centre
+            far = max((g.p0, g.p1), key=lambda p: math.hypot(p[0] - c[0], p[1] - c[1]))
+            rad.append((_ang((far[0] - c[0], far[1] - c[1])), g.id))
+        rad.sort()
+        r = max(a.r for a in group) + off_ft
+        for (t0, g0), (t1, g1) in zip(rad, rad[1:]):
+            if 1e-6 < t1 - t0 < math.pi:
+                out.append({"kind": "angular", "refs": [g0, g1], "c": c, "r": r, "a0": t0, "a1": t1})
+    return out
+
+
 def mark_existing(dims, pwalls):
     """Mark the segments of each string that end on an existing wall: d.pm = {segment index}, written as a
     plus-minus suffix by revit_io.create. Only existing work gets it; there is no VIF (left to the user)."""
@@ -607,6 +968,52 @@ def drop_existing(dims, existing, near_ft):
         seen.append((k, (u, off)))
         out.append(d)
     return out
+
+
+_NUMBER_TEXT = re.compile(u"^\\s*-?\\d+(\\s*'\\s*-?)?(\\s*\\d+)?(\\s+\\d+/\\d+)?\\s*\"?\\s*$")
+
+
+def is_number_text(text):
+    """Is an override a length typed over the real value (12'-6", 3 1/2"), not a word (EQ, VARIES, 4 @ 6'-0")?"""
+    return bool(text) and bool(_NUMBER_TEXT.match(text))
+
+
+def reconcile(planned, existing, near_ft, dim_id):
+    """Reconcile the dimensions in the view with the plan (decided 2026-12-11: any dimension, hand-placed ones too;
+    one undo; every change listed). existing: [(dimension id, key, a, b, [(segment index, override text)])].
+    Per existing dimension:
+      keep      a planned string has its references and lies within near_ft of it;
+      move      a planned string has its references on another line: the dimension moves there (dx, dy) and
+                the planned string is not placed again;
+      rebuild   a planned string measures all its references and more: it is taken out, the string replaces it;
+      duplicate an earlier dimension has the same references on the same line: taken out;
+      correct   a segment shows a length typed over the real value: the typed text is cleared.
+    Returns (actions [(action, dimension id, data)], planned dim_ids not to place)."""
+    acts, drop = [], set()
+    seen = []
+    for did, key, a, b, overs in existing:
+        u, off = line_sig(a, b)
+        dup = [s_ for s_ in seen if s_[0] == key and parallel(s_[1], u, 1e-3) and abs(s_[2] - off) < near_ft]
+        if dup:
+            acts.append(("duplicate", did, dup[0][3]))
+            continue
+        seen.append((key, u, off, did))
+        for i, txt in overs:
+            if is_number_text(txt):
+                acts.append(("correct", did, i))
+        same = [d for d in planned if d.key() == key and parallel(line_sig(d.a, d.b)[0], u, 1e-3)]
+        if same:
+            d = min(same, key=lambda d: abs(line_sig(d.a, d.b)[1] - off))
+            pu, poff = line_sig(d.a, d.b)
+            drop.add(dim_id(d))
+            if abs(poff - off) >= near_ft:
+                n = normal(pu)
+                acts.append(("move", did, (n[0] * (poff - off), n[1] * (poff - off))))
+            continue
+        more = [d for d in planned if key < d.key() and parallel(line_sig(d.a, d.b)[0], u, 1e-3)]
+        if more:
+            acts.append(("rebuild", did, dim_id(more[0])))
+    return acts, drop
 
 
 # ---------------------------------------------------------------------------
@@ -1416,6 +1823,113 @@ def _wall_faces_across(walls, u, n_lo, n_hi, tol):
     return faces, bodies
 
 
+def tile_setout(f, grid, walls, tol=1.0 / 256.0, min_seg_ft=1.0 / 24.0):
+    """Where a tile grid is set out from: the nearest finish wall face at the floor's / ceiling's edge looking into
+    it, and the first full joint off it. -> (wall face pos, its ref, +1 / -1 = into the finish along u, joint
+    index i, joint pos) along the grid's u, or None."""
+    u, p0, s, a, g = grid
+    n = canon(normal(u))
+    ext, ext_n = f.extent(u), f.extent(n)
+    if ext is None or ext_n is None or s <= 1.0 / 96.0:
+        return None
+    faces, _bodies = _wall_faces_across(walls, u, ext_n[0], ext_n[1], tol)
+    best = None             # the wall face at the edge, looking into the finish
+    for pos, ref, facing in faces:
+        if facing > 0 and abs(pos - ext[0]) <= 0.75 and (best is None or abs(pos - ext[0]) < best[0]):
+            best = (abs(pos - ext[0]), pos, ref, 1)
+        if facing < 0 and abs(pos - ext[1]) <= 0.75 and (best is None or abs(pos - ext[1]) < best[0]):
+            best = (abs(pos - ext[1]), pos, ref, -1)
+    if best is None:
+        return None
+    _d, w, wref, into = best
+    if into > 0:
+        i = int(math.ceil((w + min_seg_ft - p0) / s))
+    else:
+        i = int(math.floor((w - min_seg_ft - p0) / s))
+    p = p0 + i * s
+    if not (ext[0] - tol <= p <= ext[1] + tol):
+        return None
+    return w, wref, into, i, p
+
+
+LINE_FIXTURE_WORDS = (u"LINEAR", u"SLOT", u"STRIP", u"PENDANT", u"CONTINUOUS")
+
+
+def fixture_on_line(name):
+    """Does a light of this name sit on a ceiling grid line (linear, slot, strip, pendant) rather than in the
+    centre of a tile (lay-in troffers, downlights, recessed cans)?"""
+    up = (name or u"").upper()
+    return any(w in up for w in LINE_FIXTURE_WORDS)
+
+
+def tile_counts(ceilings, walls, lights, tol=1.0 / 256.0, near_ft=1.0 / 12.0):
+    """Reflected ceiling plans (decided 2026-12-11): a light in a gridded ceiling is located by counting tiles,
+    as text, not by a dimension string. lights: [(id, (x, y), name)]. Per ceiling and grid direction, the lights
+    in one row (the same tile row across u) are counted from the first full joint off the set-out wall face, then
+    from each to the next: "n TILES" between them. A light sits in a tile's centre, or on a grid line by its type
+    (fixture_on_line); one that does neither within near_ft is reported.
+    Returns (notes [(text, (x, y))], counted light ids, off [(id, why)])."""
+    notes, counted, off = [], set(), []
+    seen_off = set()
+    for f in ceilings:
+        ext_all = {}
+        for grid in f.grids:
+            u = grid[0]
+            ext_all[u] = (f.extent(u), f.extent(canon(normal(u))))
+        inside = []
+        for lid, pt, name in lights:
+            ok = True
+            for grid in f.grids:
+                u = grid[0]
+                e, en = ext_all[u]
+                if e is None or en is None or not (e[0] - tol <= dot(pt, u) <= e[1] + tol) or \
+                        not (en[0] - tol <= dot(pt, canon(normal(u))) <= en[1] + tol):
+                    ok = False
+            if ok and f.grids:
+                inside.append((lid, pt, name))
+        for grid in f.grids:
+            u, p0, s, _a, _g = grid
+            n = canon(normal(u))
+            so = tile_setout(f, grid, walls, tol)
+            for lid, pt, name in inside:
+                k = (dot(pt, u) - p0) / s
+                frac = k - math.floor(k)
+                want_line = fixture_on_line(name)
+                miss = min(frac, 1.0 - frac) * s if want_line else abs(frac - 0.5) * s
+                if miss > near_ft and lid not in seen_off:
+                    seen_off.add(lid)
+                    off.append((lid, u"not on a grid line" if want_line else u"not centred in a tile"))
+            if so is None:
+                continue
+            _w, _wref, into, i0, pj = so
+            rows = {}
+            for lid, pt, name in inside:
+                rows.setdefault(int(math.floor((dot(pt, n) + 1e-9) / s + 0.5)), []).append((dot(pt, u), lid, pt, name))
+            for _r, row in rows.items():
+                row.sort(key=lambda x: x[0] * into)
+                # from the first full joint (a grid line): the full tiles before the light's tile (or line); then
+                # light to light, centre to centre
+                prev_pos, prev_idx, first = pj, round((pj - p0) / s), True
+                for pos, lid, pt, name in row:
+                    idx = (pos - p0) / s
+                    here = round(idx) if fixture_on_line(name) else math.floor(idx) + 0.5
+                    cnt = abs(here - prev_idx) - (0.5 if first and not fixture_on_line(name) else 0.0)
+                    first = False
+                    if cnt >= 0.5:
+                        text = u"{0} TILES".format(_count_text(cnt))
+                        mid = (prev_pos + pos) / 2.0
+                        notes.append((text, at(dot(pt, n) + s * 0.25, n, mid, u)))
+                    prev_pos, prev_idx = pos, here
+                    counted.add(lid)
+    return notes, sorted(counted), off
+
+
+def _count_text(c):
+    """1, 2 1/2 ..."""
+    whole = int(math.floor(c + 1e-9))
+    return u"{0} 1/2".format(whole) if abs(c - whole - 0.5) < 1e-6 else u"{0}".format(whole)
+
+
 def tile_dims(floors, walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0, min_seg_ft=1.0 / 24.0,
               at_wall_ft=0.25):
     """Finish plans: tile floors set out from the walls (lean). Per floor and pattern direction, one string from
@@ -1437,23 +1951,10 @@ def tile_dims(floors, walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0,
             ext, ext_n = f.extent(u), f.extent(n)
             if ext is None or ext_n is None or s <= 1.0 / 96.0:
                 continue
-            faces, _bodies = _wall_faces_across(walls, u, ext_n[0], ext_n[1], tol)
-            best = None             # the wall face at the floor's edge, looking into the floor
-            for pos, ref, facing in faces:
-                if facing > 0 and abs(pos - ext[0]) <= 0.75 and (best is None or abs(pos - ext[0]) < best[0]):
-                    best = (abs(pos - ext[0]), pos, ref, 1)
-                if facing < 0 and abs(pos - ext[1]) <= 0.75 and (best is None or abs(pos - ext[1]) < best[0]):
-                    best = (abs(pos - ext[1]), pos, ref, -1)
-            if best is None:
+            so = tile_setout(f, grid, walls, tol, min_seg_ft)
+            if so is None:
                 continue
-            _d, w, wref, into = best
-            if into > 0:
-                i = int(math.ceil((w + min_seg_ft - p0) / s))
-            else:
-                i = int(math.floor((w - min_seg_ft - p0) / s))
-            p = p0 + i * s
-            if not (ext[0] - tol <= p <= ext[1] + tol):
-                continue
+            w, wref, into, i, p = so
             line = ext_n[0] + min(2.0 * off_ft, (ext_n[1] - ext_n[0]) / 2.0)
             if not inside(line, n):
                 continue

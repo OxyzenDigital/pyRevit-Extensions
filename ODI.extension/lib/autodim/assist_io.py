@@ -19,6 +19,7 @@ from autodim import coverage as CV
 from autodim import planner as PL
 from autodim import revit_io as IO
 from autodim import rules as R
+from autodim import presets_io as PSIO
 from autodim import scene as S
 from odishared import params as P
 
@@ -60,6 +61,47 @@ def _apply_pending(doc, pending):
         if n:
             out.append(u"{0} set on {1} element(s)".format(name, n))
     return out
+
+
+def _ref_names(doc, records):
+    """Each planned record gets "refs": what its witness lines go to, by name (the window's hover)."""
+    cache = {}
+
+    def name(i):
+        if i in cache:
+            return cache[i]
+        e = None
+        try:
+            e = IO.element(doc, i)
+        except Exception:
+            pass
+        r = IO.real(e) if e is not None else None
+        if r is None:
+            txt = u"element {0}".format(i)
+        elif r.GetType().Name == "Grid":
+            txt = u"Grid {0}".format(r.Name)
+        elif r.GetType().Name == "Level":
+            txt = u"Level {0}".format(r.Name)
+        else:
+            try:
+                tp = r.Document.GetElement(r.GetTypeId())
+                fam = getattr(tp, "FamilyName", u"") or (r.Category.Name if r.Category else u"")
+                txt = u"{0}: {1}".format(fam, tp.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString()
+                                         if tp is not None else u"") if tp is not None else fam
+            except Exception:
+                txt = r.Category.Name if r.Category else u"element {0}".format(i)
+            if IO.is_linked(e):
+                txt += u" (linked)"
+        cache[i] = txt
+        return txt
+    for d in records:
+        seen, out = set(), []
+        for i in d.get("ids", []):
+            if i not in seen:
+                seen.add(i)
+                out.append(name(i))
+        d["refs"] = out
+    return records
 
 
 def _picked(disc, tier, kind, keys):
@@ -203,7 +245,7 @@ LEAN_KINDS = {"lean_doors": "interior", "lean_walls": "interior", "lean_columns"
 def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):
     """Everything the window draws, planned without writing (the transaction is rolled back)."""
     disc, _ask, tier, kind = view_profile(doc, view, disc)
-    rs = R.RULESETS[disc]
+    rs = PSIO.ruleset(doc, disc, pending.get("settings"))
     picked = _picked(disc, tier, kind, set(picked_keys))
     scale = view.Scale
     p2m = R.paper_to_model
@@ -235,6 +277,10 @@ def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):
         kinds.update(dict((x.key, x.kind) for x, _b in rule_rows(disc, tier, kind)))
         snap["planned"] = [S.planned_record(d, kinds, A.dim_id) for d in plan["placed"]]
         snap["alternates"] = [S.planned_record(d, kinds, A.dim_id) for d in plan["alternates"]]
+        try:
+            _ref_names(doc, snap["planned"] + snap["alternates"])
+        except Exception:
+            pass
         snap["theme"] = theme
         snap["lean"] = plan["lean"]
         snap["unlocated"] = plan["unlocated"]
@@ -292,7 +338,7 @@ def remove_dimension(doc, view, dim_id):
 def apply(doc, view, disc, picked_keys, pending, skip, theme=None, add=()):
     """Commit the pending edits and the planned strings (less skip) in one transaction. Returns report lines."""
     disc, _ask, tier, kind = view_profile(doc, view, disc)
-    rs = R.RULESETS[disc]
+    rs = PSIO.ruleset(doc, disc, pending.get("settings"))
     picked = _picked(disc, tier, kind, set(picked_keys))
     lines = []
     t = Transaction(doc, u"ODI Auto Dimension")
@@ -304,7 +350,8 @@ def apply(doc, view, disc, picked_keys, pending, skip, theme=None, add=()):
     try:
         lines += _apply_pending(doc, pending)
         hand = pending.get("hand") or ()
-        rep = A.dimension_view(doc, view, rs, picked, tier, skip, theme, add, hand)
+        rep = A.dimension_view(doc, view, rs, picked, tier, skip, theme, add, hand, pending.get("moves"),
+                               bool(pending.get("reconcile")))
         t.Commit()
     except Exception:
         if t.HasStarted() and not t.HasEnded():
@@ -321,6 +368,11 @@ def apply(doc, view, disc, picked_keys, pending, skip, theme=None, add=()):
         lines.append(u"Alternatives added: {0}".format(len(add)))
     if hand:
         lines.append(u"Strings picked by hand: {0}".format(len(hand)))
+    if rep.get("reconciled") is not None:
+        lines.append(u"Reconciled: {0} change(s) to dimensions already in the view".format(len(rep["reconciled"])))
+        lines += [u"  " + x for x in rep["reconciled"]]
+    if pending.get("moves"):
+        lines.append(u"Strings moved to another offset: {0}".format(len(pending["moves"])))
     if rep["grids_moved"]:
         lines.append(u"Grid ends moved out: {0}".format(rep["grids_moved"]))
     if rep["tags_moved"] or rep["tags_stuck"]:
@@ -331,10 +383,13 @@ def apply(doc, view, disc, picked_keys, pending, skip, theme=None, add=()):
     return lines
 
 
-def dimension_missing(doc, view, disc):
-    """Dimension Check's 'dimension the missing' for the window's coverage list. Returns report lines."""
+def dimension_missing(doc, view, disc, only=None):
+    """Dimension Check's 'dimension the missing' for the window's coverage list; only: these item ids (the row's
+    Dimension it). Returns report lines."""
     disc, _ask, tier, kind = view_profile(doc, view, disc)
     data = C.run_check(doc, view, disc, tier, kind)
+    if only is not None:
+        data["results"] = [x for x in data["results"] if x.item.id in set(only)]
     t = Transaction(doc, u"ODI Dimension the missing")
     t.Start()
     try:
@@ -350,3 +405,75 @@ def dimension_missing(doc, view, disc):
     if failed:
         out.append(u"Could not place {0}.".format(len(failed)))
     return out
+
+
+def verify(doc, view, disc, picked_keys, pending, theme=None):
+    """Verify only: plan without writing (rolled back), then say what the dimensions already in the view locate
+    and what reconcile would change in them - nothing is placed. Returns report lines."""
+    disc, _ask, tier, kind = view_profile(doc, view, disc)
+    rs = PSIO.ruleset(doc, disc, pending.get("settings"))
+    picked = _picked(disc, tier, kind, set(picked_keys))
+    lines = []
+    t = Transaction(doc, u"ODI Auto Dimension verify")
+    t.Start()
+    try:
+        plan = A.plan_view(doc, view, rs, picked, tier, theme, ())
+        acts, _drop = PL.reconcile(plan["placed"] + plan.get("already_dims", []), IO.existing_records(doc, view),
+                                   R.paper_to_model(0.25, view.Scale), A.dim_id)
+        cov, _n, _u = _coverage(doc, view, disc, tier, kind, 0.5, rs.tol_ft)
+    finally:
+        t.RollBack()
+    try:
+        if cov is None:
+            raise Exception(_n[0] if _n else u"no coverage")
+        res = CV.check(cov["items"], cov["dims"], cov["datums"], cov["others"], cov["tol"])
+        n = {"covered": 0, "partial": 0, "missing": 0}
+        for x in res:
+            n[x.status] = n.get(x.status, 0) + 1
+        lines.append(u"Verify only - nothing placed. Located both ways {0}, one way {1}, not located {2}.".format(
+            n["covered"], n["partial"], n["missing"]))
+    except Exception as ex:
+        lines.append(u"Verify only - nothing placed. (Coverage not read: {0})".format(ex))
+    words = {"move": u"off the plan's line", "duplicate": u"copies of another", "rebuild": u"shorter than the "
+             u"plan's string", "correct": u"a length typed over the real value"}
+    cnt = {}
+    for a, _d, _x in acts:
+        cnt[a] = cnt.get(a, 0) + 1
+    if cnt:
+        lines.append(u"Dimensions already in the view: " + u"; ".join(u"{0} {1}".format(v, words[k])
+                                                                     for k, v in sorted(cnt.items())))
+        lines.append(u"Tick Reconcile existing and Apply to fix them (one undo).")
+    else:
+        lines.append(u"The dimensions already in the view agree with the plan.")
+    lines.append(u"Strings the plan would add: {0}.".format(len(plan["placed"])))
+    return lines
+
+
+def underlay(doc, view, folder):
+    """The view as Revit prints it, for the window's raster underlay: (png path, ((x0, y0), (x1, y1)) in plan) or
+    raises. Needs the crop on (the image covers the annotation crop when that is on, else the model crop)."""
+    import os
+    import time
+    from System.Collections.Generic import List
+    from Autodesk.Revit.DB import (ElementId, ExportRange, ImageExportOptions, ImageFileType, ImageResolution,
+                                   ZoomFitType)
+    rect = IO.crop_rect(view) or IO.crop_box_rect(view)
+    if rect is None:
+        raise Exception(u"Turn the view's crop on to show the underlay.")
+    stem = os.path.join(folder, u"odi_autodim_underlay_{0}".format(int(time.time())))
+    o = ImageExportOptions()
+    o.ExportRange = ExportRange.SetOfViews
+    o.SetViewsAndSheets(List[ElementId]([view.Id]))
+    o.FilePath = stem
+    o.HLRandWFViewsFileType = ImageFileType.PNG
+    o.ShadowViewsFileType = ImageFileType.PNG
+    o.ImageResolution = ImageResolution.DPI_150
+    o.ZoomType = ZoomFitType.FitToPage
+    o.PixelSize = 2400
+    doc.ExportImage(o)
+    base = os.path.basename(stem)
+    got = [f for f in os.listdir(folder) if f.startswith(base) and f.lower().endswith(u".png")]
+    if not got:
+        raise Exception(u"Revit made no image.")
+    return os.path.join(folder, sorted(got)[0]), rect
+

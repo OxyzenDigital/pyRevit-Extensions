@@ -12,6 +12,7 @@ from autodim import planner as PL
 from autodim import lean as LN
 from autodim import revit_io as IO
 from autodim import rules as R
+from autodim import presets_io as PSIO
 from odishared import params as P
 
 
@@ -44,7 +45,7 @@ def run(shift_click=False):
             u"Use {0} rules for this view from now on?\n\nSaved in the view's ODI Dim Rules parameter, so the "
             u"tool won't ask again (shift-click to change it).".format(disc),
             title=u"Auto Dimension", yes=True, no=True)
-    rs = R.RULESETS[disc]
+    rs = PSIO.ruleset(doc, disc)
     tier = R.tier(view.Scale, IO.parent_scale(doc, view))
     kind = R.view_kind(IO.is_ceiling(view), view.Name, IO.level_name(view))
     rules = rs.for_view(tier, kind)
@@ -92,7 +93,7 @@ def run(shift_click=False):
     if rep["rotated"]:
         lines.append(u"Elements rotated off the grids, not dimensioned: {0}".format(rep["rotated"]))
     if rep["arc_grids"]:
-        lines.append(u"Arc grids skipped: {0}".format(rep["arc_grids"]))
+        lines.append(u"Curved grids and walls: {0} string(s)".format(rep.get("curved_made", 0)))
     if saved:
         lines.append(u"Saved {0} as this view's ODI Dim Rules.".format(disc))
     if added:
@@ -108,12 +109,14 @@ def run(shift_click=False):
     print(u"\n".join(lines))
 
 
-def dimension_view(doc, view, rs, picked, tier, skip=(), theme=None, add=(), hand=()):
+def dimension_view(doc, view, rs, picked, tier, skip=(), theme=None, add=(), hand=(), moves=None,
+                   reconcile=False):
     """Plan and place the picked rules in the view. Call inside an open transaction. Returns a report dict.
     skip: dim_id()s of planned strings to leave out; add: dim_id()s of alternatives to place as well (the
     assistant window's choices). theme: a lean.THEMES key - the locate-everything engine plans the partitions,
     doors, columns and items instead of the separate partition and item-to-grid rules."""
-    return write_plan(doc, view, rs, plan_view(doc, view, rs, picked, tier, theme, hand), skip, add)
+    return write_plan(doc, view, rs, plan_view(doc, view, rs, picked, tier, theme, hand), skip, add, moves,
+                      reconcile)
 
 
 def dim_id(d):
@@ -176,8 +179,29 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
         rooms = IO.read_rooms(doc, view, R.ROOM_CLEAR_PARAM, R.needs_finish_faces)
     bounds = IO.crop_box_rect(view)
     inner_dims, lean_out = [], None
+    counted = set()
+    cg = [r for r in picked if r.kind == "ceiling_grid"]
+    if cg:
+        # reflected ceiling plans: each ceiling grid set out from the nearest finish wall face; the lights in it
+        # located by tile counts (text), not strings (decided 2026-12-11)
+        if not pwalls:
+            pwalls, wrefs, notes = IO.read_walls(doc, view, z, R.WALL_DATUM_PARAM)
+            wall_refs.update(wrefs)
+        ceils = IO.read_tile_floors(doc, view, wall_refs, ceilings=True)
+        inner_dims += PL.tile_dims(ceils, pwalls, cg[0].key, bounds, rs.tol_ft, p2m(rs.first_string_in, scale))
+        lts, lt_ids = IO.read_items(doc, view, ("OST_LightingFixtures",))
+        tnotes, cnt, off = PL.tile_counts(ceils, pwalls, [(it.id, it.pt, IO._names(lt_ids[it.id])) for it in lts])
+        counted = set(cnt)
+        rep["text_notes"] = tnotes
+        if counted:
+            rep["notes"].append(u"{0} light(s) in gridded ceilings located by tile count ({1} note(s))".format(
+                len(counted), len(tnotes)))
+        if off:
+            rep["notes"].append(u"To look at: {0} light(s) off the ceiling grid - {1}".format(
+                len(off), u", ".join(sorted(set(w for _i, w in off)))))
+            rep["off_grid_lights"] = [i for i, _w in off]
     if theme:
-        lean_out = _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds)
+        lean_out = _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds, skip=counted)
         inner_dims += lean_out["dims"]
         wall_refs.update(lean_out.get("panel_refs", {}))
     for r in in_rules:
@@ -225,6 +249,7 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
             # an element marked for another discipline (ODI Discipline / ODI Family Discipline) is not this plan's,
             # nor one the rule does not take (its ODI Item Key / name: curbs, drains)
             items, by_id = IO.rule_items(doc, view, r, rs.discipline, R, P.ITEM_KEY, P.FAMILY_ITEM)
+            items = [it for it in items if it.id not in counted]        # lights the tile counts locate
             item_by_id.update(by_id)
             if r.kind == "to_grid":
                 items_by_rule[r.key] = items
@@ -246,6 +271,44 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
             roofs, rrefs = IO.read_roofs(doc, view, r.words)
             wall_refs.update(rrefs)
             items_by_rule[r.key] = roofs
+        elif r.kind in ("stair", "shaft", "demo"):
+            if r.kind == "demo" and vp != R.DEMOLITION:
+                continue                                # partial demolition extents: demolition plans only
+            if r.kind in ("shaft", "demo") and not pwalls:
+                pwalls, wrefs, notes = IO.read_walls(doc, view, z, R.WALL_DATUM_PARAM)
+                wall_refs.update(wrefs)
+            if r.kind == "stair":
+                runs = IO.read_stair_runs(doc, view, wall_refs)
+                d, skip = PL.stair_dims(fams, runs, r.key, scale, p2m, rs.min_gap_in, r.paper_offset_in)
+                inner_dims += d
+                if skip:
+                    rep["notes"].append(u"{0} stair run(s) at an angle to every grid: not dimensioned".format(len(skip)))
+            elif r.kind == "shaft":
+                d, bare = PL.shaft_dims(fams, IO.read_shafts(doc, view), pwalls, r.key, scale, p2m, rs.min_gap_in)
+                inner_dims += d
+                if bare:
+                    rep["notes"].append(u"{0} shaft(s) with no wall faces around them: not dimensioned".format(len(bare)))
+            else:
+                inner_dims += PL.demo_dims(fams, pwalls, r.key, p2m(r.paper_offset_in, scale))
+        elif r.kind == "beam":
+            beams, by_id = IO.read_beams(doc, view)
+            item_by_id.update(by_id)
+            items_by_rule[r.key] = beams
+            moment = sum(1 for b in beams if any(b.moment))
+            loose = [b for b in beams if b.free and not any(u"CANTILEVER" in (c or u"").upper() for c in b.moment)]
+            if moment:
+                rep["notes"].append(u"{0} beam(s) with moment / cantilever connections: Revit draws their symbols"
+                                    .format(moment))
+            if loose:
+                rep["notes"].append(u"To look at: {0} cantilevered beam(s) with no Cantilever Moment connection set "
+                                    u"(their free end is dimensioned; the symbol is the engineer's to set)"
+                                    .format(len(loose)))
+        elif r.kind == "slab_edge":
+            slabs = IO.read_slabs(doc, view, wall_refs)
+            d, bare = PL.slab_dims(fams, slabs, r.key, scale, p2m, rs.min_gap_in)
+            inner_dims += d
+            if bare:
+                rep["notes"].append(u"{0} slab opening(s) with no slab faces found: not dimensioned".format(bare))
         elif r.kind == "parapet":
             if not pwalls:
                 pwalls, wrefs, notes = IO.read_walls(doc, view, z, R.WALL_DATUM_PARAM)
@@ -274,6 +337,10 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
                 rotated += s
             elif r.kind == "roof_edge" and r.key in items_by_rule:
                 dims += PL.roof_dims(fams, items_by_rule[r.key], r, scale, p2m, rs.min_gap_in)
+            elif r.kind == "beam" and r.key in items_by_rule:
+                d, s = PL.beam_dims(fams, items_by_rule[r.key], r, scale, p2m, rs.min_gap_in)
+                dims += d
+                rotated += s
             elif r.kind == "main" and r.key in items_by_rule:
                 d, s = PL.mains_to_grid(fams, items_by_rule[r.key], r, scale, p2m, rs.min_gap_in)
                 dims += d
@@ -317,7 +384,8 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
             "unlocated": lean_out["unlocated"] if lean_out else [],
             "marks": lean_out["marks"] if lean_out else [],
             "limit": limit, "grid_by_id": grid_by_id, "item_by_id": item_by_id, "wall_refs": wall_refs, "z": z,
-            "existing": existing, "pwalls": pwalls, "ops": ops, "grids": grids, "rooms": rooms}
+            "existing": existing, "pwalls": pwalls, "ops": ops, "grids": grids, "rooms": rooms,
+            "already_dims": [d for d in dims + grid_dims if d not in placed]}
 
 
 def _typical_doors(ops, pwalls):
@@ -334,6 +402,25 @@ def _typical_doors(ops, pwalls):
                 continue
         keep.append(op)
     return keep, typ
+
+
+def place_texts(doc, view, notes, near_ft=0.5):
+    """Text notes [(text, (x, y))] in the view, centred on their points; one already there with the same text
+    near the point is kept, not doubled. Returns how many were placed."""
+    from Autodesk.Revit.DB import (FilteredElementCollector, TextNote, TextNoteOptions, ElementTypeGroup,
+                                   HorizontalTextAlignment, XYZ)
+    have = [(t.Text.strip(), t.Coord) for t in FilteredElementCollector(doc, view.Id).OfClass(TextNote)]
+    z = IO.view_z(view)
+    opt = TextNoteOptions(doc.GetDefaultElementTypeId(ElementTypeGroup.TextNoteType))
+    opt.HorizontalAlignment = HorizontalTextAlignment.Center
+    n = 0
+    for text, (x, y) in notes:
+        p = XYZ(x, y, z)
+        if any(t == text and abs(c.X - x) < near_ft and abs(c.Y - y) < near_ft for t, c in have):
+            continue
+        TextNote.Create(doc, view.Id, p, text, opt)
+        n += 1
+    return n
 
 
 def place_door_note(doc, view, text, limit=None):
@@ -354,9 +441,11 @@ def place_door_note(doc, view, text, limit=None):
     return True
 
 
-def write_plan(doc, view, rs, plan, skip=(), add=()):
+def write_plan(doc, view, rs, plan, skip=(), add=(), moves=None, reconcile=False):
     """Place a plan_view() plan (inside an open transaction), leaving out the dim_id()s in skip and adding the
-    alternatives in add."""
+    alternatives in add. moves: {dim_id: (dx, dy)} - strings the user dragged to another offset. reconcile: the
+    dimensions already in the view are moved, rebuilt, de-duplicated or corrected to the plan first
+    (planner.reconcile), each change listed in rep["reconciled"]."""
     scale = view.Scale
     p2m = R.paper_to_model
     rep = plan["rep"]
@@ -364,13 +453,28 @@ def write_plan(doc, view, rs, plan, skip=(), add=()):
     placed = [d for d in plan["placed"] if dim_id(d) not in skip] + \
         [d for d in plan.get("alternates", []) if dim_id(d) in add]
     grid_dims = [d for d in plan["grid_dims"] if dim_id(d) not in skip]
+    if reconcile:
+        acts, drop = PL.reconcile(placed + list(plan.get("already_dims") or []), IO.existing_records(doc, view),
+                                  p2m(0.25, scale), dim_id)
+        rep["reconciled"] = IO.do_reconcile(doc, view, acts)
+        placed = [d for d in placed if dim_id(d) not in drop]
+    for d in placed:            # strings dragged in the window: their line moves, the references stay
+        off = (moves or {}).get(dim_id(d))
+        if off:
+            d.a = (d.a[0] + off[0], d.a[1] + off[1])
+            d.b = (d.b[0] + off[0], d.b[1] + off[1])
     grid_by_id, z = plan["grid_by_id"], plan["z"]
 
     # grids make room for the strings
     if plan["outline"] and grid_dims:
-        rep["grids_moved"] = IO.make_grid_room(view, grid_by_id, PL.grid_room(grid_dims, p2m(rs.grid_clear_in, scale)))
+        clash = []
+        rep["grids_moved"] = IO.make_grid_room(view, grid_by_id, PL.grid_room(grid_dims, p2m(rs.grid_clear_in, scale)),
+                                               clash)
+        if clash:
+            rep["notes"].append(u"To look at: linked grid(s) {0} end inside the strings - the link's own, not "
+                                u"changed".format(u", ".join(sorted(set(clash)))))
 
-    dim_type = IO.find_dim_type(doc, rs.dim_type)
+    dim_type = IO.ruleset_dim_type(doc, rs)
     made, created = [], []
     for d in placed:
         try:
@@ -405,6 +509,19 @@ def write_plan(doc, view, rs, plan, skip=(), add=()):
             rep["failed"].append(u"{0}: Revit removed it (references {1})".format(
                 d.rule_key, u", ".join(str(r[1]) for r in d.refs)))
 
+    if rep.get("arc_grids") or any(u"curved walls" in n for n in rep["notes"]):
+        try:
+            n, cn = IO.place_curved(doc, view, plan.get("grids") or [], grid_by_id,
+                                    p2m(rs.first_string_in, scale), z)
+            rep["curved_made"] = n
+            rep["notes"] += cn
+        except Exception as ex:
+            rep["notes"].append(u"Curved grids / walls not dimensioned: {0}".format(ex))
+    if rep.get("text_notes"):
+        try:
+            rep["text_placed"] = place_texts(doc, view, rep["text_notes"])
+        except Exception as ex:
+            rep["notes"].append(u"Tile count notes not placed: {0}".format(ex))
     if rep.get("door_note") and plan.get("note_ok", True):
         try:
             rep["door_note_placed"] = place_door_note(doc, view, rep["door_note"], plan["limit"])
@@ -467,7 +584,7 @@ def hand_dims(doc, view, rs, hand, pwalls, wall_refs, grids, item_by_id, z, othe
     return dims, notes
 
 
-def _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds):
+def _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds, skip=()):
     """Run the locate-everything engine for the view (lean.plan). Partitions count when an interior rule is
     picked, items when their to_grid rule is; doors and columns by the theme."""
     import copy
@@ -489,7 +606,7 @@ def _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds):
             continue
         its, ids = IO.rule_items(doc, view, r, rs.discipline, R, P.ITEM_KEY, P.FAMILY_ITEM)
         for it in its:
-            if it.id in seen:
+            if it.id in seen or it.id in skip:          # skip: lights the tile counts locate
                 continue
             seen.add(it.id)
             kind = "column" if it.category in COLUMN_CATS else "item"

@@ -286,6 +286,98 @@ def linked_grids(doc, view):
     return out
 
 
+def read_arc_grids(doc, view):
+    """Host arc grids the view shows -> ([PL.ArcGrid], {id: grid})."""
+    from Autodesk.Revit.DB import Arc
+    import math
+    out, by_id = [], {}
+    for g in FilteredElementCollector(doc, view.Id).OfClass(Grid):
+        try:
+            curves = list(g.GetCurvesInView(DatumExtentType.ViewSpecific, view))
+            crv = curves[0] if curves else g.Curve
+        except Exception:
+            crv = g.Curve
+        if not isinstance(crv, Arc):
+            continue
+        c = crv.Center
+        e0, e1 = crv.GetEndPoint(0), crv.GetEndPoint(1)
+        a0 = math.atan2(e0.Y - c.Y, e0.X - c.X)
+        a1 = math.atan2(e1.Y - c.Y, e1.X - c.X)
+        if crv.Normal.Z < 0:
+            a0, a1 = a1, a0
+        while a1 <= a0:
+            a1 += 2 * math.pi
+        out.append(PL.ArcGrid(eid(g.Id), (c.X, c.Y), crv.Radius, a0, a1, g.Name))
+        by_id[eid(g.Id)] = g
+    return out, by_id
+
+
+def _style_type(doc, style):
+    for t in FilteredElementCollector(doc).OfClass(DimensionType):
+        try:
+            if t.StyleType == style:
+                return t
+        except Exception:
+            continue
+    return None
+
+
+def place_curved(doc, view, grids, grid_by_id, off_ft, z):
+    """Curved grids and walls (decided 2026-12-11): concentric arc grids on a radial string, each pair of radial
+    grids by angle (planner.arc_grid_dims), and each curved wall's radius (its interior face). Call inside a
+    transaction. Returns (made, notes)."""
+    from Autodesk.Revit.DB import AngularDimension, Arc, RadialDimension
+    from System.Collections.Generic import List
+    arcs, arc_by_id = read_arc_grids(doc, view)
+    made, notes = 0, []
+    ang_t = _style_type(doc, DimensionStyleType.Angular)
+    for x in PL.arc_grid_dims(arcs, [g for g in grids if not getattr(g, "linked", False)], off_ft):
+        try:
+            if x["kind"] == "radial":
+                arr = ReferenceArray()
+                for i in x["refs"]:
+                    arr.Append(Reference(arc_by_id[i]))
+                (x0, y0), (x1, y1) = x["p0"], x["p1"]
+                d = doc.Create.NewDimension(view, Line.CreateBound(XYZ(x0, y0, z), XYZ(x1, y1, z)), arr)
+            else:
+                if ang_t is None:
+                    notes.append(u"No angular dimension type in the project: radial grids not dimensioned")
+                    break
+                refs = List[Reference]()
+                for i in x["refs"]:
+                    refs.Add(Reference(grid_by_id[i]))
+                c = XYZ(x["c"][0], x["c"][1], z)
+                arc = Arc.Create(c, x["r"], x["a0"], x["a1"], XYZ.BasisX, XYZ.BasisY)
+                d = AngularDimension.Create(doc, view, arc, refs, ang_t)
+            if d is not None:
+                made += 1
+        except Exception as ex:
+            notes.append(u"Curved grids: {0} string not placed ({1})".format(x["kind"], ex))
+    for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+        crv = getattr(w.Location, "Curve", None)
+        if crv is None or isinstance(crv, Line) or not is_new(w, view):
+            continue
+        d = None
+        try:
+            for side in (ShellLayerType.Interior, ShellLayerType.Exterior):
+                for r in HostObjectUtils.GetSideFaces(w, side):
+                    try:
+                        d = RadialDimension.Create(doc, view, r, False)
+                    except Exception:
+                        d = None
+                    if d is not None:
+                        break
+                if d is not None:
+                    break
+        except Exception:
+            d = None
+        if d is not None:
+            made += 1
+        else:
+            notes.append(u"Curved wall {0}: no face Revit takes a radius to".format(eid(w.Id)))
+    return made, notes
+
+
 def _same_line(a0, a1, b0, b1, tol=1.0 / 96):
     """Do the two plan segments lie on one line (within tol)?"""
     u = PL.unit((a1[0] - a0[0], a1[1] - a0[1]))
@@ -441,6 +533,67 @@ def existing_dims(doc, view):
         o, v = crv.Origin, crv.Direction
         out.append((ids, to2d(frame, o), to2d(frame, o.Add(v))))
     return out
+
+
+def existing_records(doc, view):
+    """Every linear dimension in the view for planner.reconcile: (id, key, a, b, [(segment index, override)])."""
+    frame = view_frame(view)
+    out = []
+    for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
+        try:
+            crv = d.Curve
+            refs = d.References
+        except Exception:
+            continue
+        if crv is None or refs is None or not isinstance(crv, Line):
+            continue
+        overs = []
+        try:
+            segs = [d.Segments.get_Item(i) for i in range(d.NumberOfSegments)] if d.NumberOfSegments > 1 else [d]
+            for i, s in enumerate(segs):
+                if s.ValueOverride:
+                    overs.append((i, s.ValueOverride))
+        except Exception:
+            pass
+        o, v = crv.Origin, crv.Direction
+        out.append((eid(d.Id), frozenset(ref_id(r) for r in refs), to2d(frame, o), to2d(frame, o.Add(v)), overs))
+    return out
+
+
+def do_reconcile(doc, view, acts):
+    """Carry out planner.reconcile's actions (inside the Apply transaction). Returns the lines listing each
+    change: what was done to which dimension."""
+    from Autodesk.Revit.DB import ElementTransformUtils
+    lines = []
+    gone = set()
+    frame = view_frame(view)
+    for act, did, data in acts:
+        d = doc.GetElement(to_id(did))
+        if d is None or did in gone:
+            continue
+        try:
+            txt = d.ValueString if d.NumberOfSegments <= 1 else u"{0} segments".format(d.NumberOfSegments)
+        except Exception:
+            txt = u""
+        try:
+            if act == "move":
+                v = _n3(frame, PL.unit(data)).Multiply((data[0] ** 2 + data[1] ** 2) ** 0.5)
+                ElementTransformUtils.MoveElement(doc, d.Id, v)
+                lines.append(u"Moved dimension {0} ({1}) onto the planned line".format(did, txt))
+            elif act in ("duplicate", "rebuild"):
+                doc.Delete(d.Id)
+                gone.add(did)
+                lines.append(u"Took out dimension {0} ({1}): {2}".format(
+                    did, txt, u"a copy of {0}".format(data) if act == "duplicate" else u"rebuilt as a fuller string"))
+            elif act == "correct":
+                seg = d.Segments.get_Item(data) if d.NumberOfSegments > 1 else d
+                was = seg.ValueOverride
+                seg.ValueOverride = u""
+                lines.append(u"Dimension {0}: typed value {1} cleared, it reads {2} again".format(
+                    did, was, seg.ValueString))
+        except Exception as ex:
+            lines.append(u"Could not {0} dimension {1}: {2}".format(act, did, ex))
+    return lines
 
 
 def dim_kinds(doc, view):
@@ -697,6 +850,25 @@ def find_dim_type(doc, name, use_choice=True):
         except Exception:
             continue
     return None
+
+
+def dim_type_by_words(doc, words):
+    """The first linear dimension type (by name) whose name has one of words, or None."""
+    if not words:
+        return None
+    for name in linear_dim_types(doc):
+        if any(w in name.upper() for w in words):
+            return find_dim_type(doc, name, use_choice=False)
+    return None
+
+
+def ruleset_dim_type(doc, rs):
+    """What a rule set's strings are placed with: the window's pick, else the rule set's named type, else the
+    project's type its words name (structural), else None (Revit's default)."""
+    t = find_dim_type(doc, rs.dim_type)
+    if t is None and not chosen_dim_type(doc):
+        t = dim_type_by_words(doc, getattr(rs, "dim_words", ()))
+    return t
 
 
 # ---------------------------------------------------------------------------
@@ -1616,11 +1788,11 @@ def read_rooms(doc, view, clear_param=None, is_clear=None):
     opts.SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish
     out = []
     phase = view_phase_id(view)
-    for rm in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType():
-        if not isinstance(rm, Room) or rm.Area <= 0 or rm.LevelId != lvl.Id or rm.Location is None:
+    for rm, lk in _rooms_here_or_linked(doc, view, lvl):
+        if not isinstance(rm, Room) or rm.Area <= 0 or rm.Location is None:
             continue
-        if not room_in_phase(rm, phase):
-            continue                            # another phase's room: the view does not show it
+        if lk is None and (rm.LevelId != lvl.Id or not room_in_phase(rm, phase)):
+            continue                            # another level's or phase's room: the view does not show it
         name = rm.get_Parameter(BuiltInParameter.ROOM_NAME).AsString() or u""
         flagged = _yes(rm, clear_param)
         clear = is_clear(name, flagged) if is_clear else flagged
@@ -1631,9 +1803,40 @@ def read_rooms(doc, view, clear_param=None, is_clear=None):
                 if not isinstance(crv, Line):
                     continue
                 p0, p1 = crv.GetEndPoint(0), crv.GetEndPoint(1)
-                segs.append((eid(sg.ElementId), (p0.X, p0.Y), (p1.X, p1.Y)))
+                sid = eid(sg.ElementId)
+                if lk is not None:              # the link's wall, as the host knows it (LinkedElem ids)
+                    p0, p1 = lk.point(p0), lk.point(p1)
+                    sid = (lk.k + 1) * LINK_BASE + sid
+                segs.append((sid, (p0.X, p0.Y), (p1.X, p1.Y)))
         p = rm.Location.Point
-        out.append(PL.RoomInfo(eid(rm.Id), (p.X, p.Y), segs, name, clear))
+        if lk is not None:
+            p = lk.point(p)
+        out.append(PL.RoomInfo(eid(rm.Id) if lk is None else lk.Id.Value, (p.X, p.Y), segs, name, clear))
+    return out
+
+
+def _rooms_here_or_linked(doc, view, lvl, tol=0.01):
+    """[(room, None)] of the host; when the host has none on this level, [(room, LinkedElem)] of the rooms in the
+    links the view shows whose level is at this level's height (decided 2026-12-11: read rooms from the
+    architectural link when the host has none)."""
+    from Autodesk.Revit.DB import Level
+    host = [rm for rm in FilteredElementCollector(doc).OfCategory(BuiltInCategory.OST_Rooms)
+            .WhereElementIsNotElementType() if rm.LevelId == lvl.Id]
+    if host:
+        return [(rm, None) for rm in host]
+    out = []
+    for li in view_links(doc, view):
+        ld = li.GetLinkDocument()
+        if ld is None:
+            continue
+        tf = li.GetTotalTransform()
+        here = set(eid(l.Id) for l in FilteredElementCollector(ld).OfClass(Level)
+                   if abs(tf.OfPoint(XYZ(0, 0, l.Elevation)).Z - lvl.Elevation) <= tol)
+        if not here:
+            continue
+        for rm in FilteredElementCollector(ld).OfCategory(BuiltInCategory.OST_Rooms).WhereElementIsNotElementType():
+            if eid(rm.LevelId) in here:
+                out.append((rm, LinkedElem(li, rm)))
     return out
 
 
@@ -1768,22 +1971,24 @@ def read_casework(doc, view):
     return out, by_id
 
 
-def _tile_pattern(doc, floor):
-    """The model (tile) pattern on a floor's top layer, or None."""
+def _tile_pattern(doc, floor, bottom=False):
+    """The model (tile) pattern on a floor's top layer (bottom: a ceiling's exposed layer, the last), or None."""
     from Autodesk.Revit.DB import FillPatternTarget
     doc = real(floor).Document                  # a linked floor's material and pattern are the link's
     try:
-        cs = floor.FloorType.GetCompoundStructure()
-        lay = cs.GetLayers()
-        mat = doc.GetElement(lay[0].MaterialId) if lay.Count else None
+        cs = doc.GetElement(real(floor).GetTypeId()).GetCompoundStructure()
+        lay = list(cs.GetLayers())
     except Exception:
         return None
-    if mat is None:
-        return None
-    for pid in (mat.SurfaceForegroundPatternId, getattr(mat, "SurfaceBackgroundPatternId", None)):
-        fpe = doc.GetElement(pid) if pid is not None else None
-        if fpe is not None and fpe.GetFillPattern().Target == FillPatternTarget.Model and                 not fpe.GetFillPattern().IsSolidFill:
-            return fpe.GetFillPattern()
+    for layer in ((lay[-1:] + lay[:1]) if bottom else lay[:1]):
+        mat = doc.GetElement(layer.MaterialId)
+        if mat is None:
+            continue
+        for pid in (mat.SurfaceForegroundPatternId, getattr(mat, "SurfaceBackgroundPatternId", None)):
+            fpe = doc.GetElement(pid) if pid is not None else None
+            if fpe is not None and fpe.GetFillPattern().Target == FillPatternTarget.Model and \
+                    not fpe.GetFillPattern().IsSolidFill:
+                return fpe.GetFillPattern()
     return None
 
 
@@ -1796,16 +2001,18 @@ def tile_line_ref(doc, top, k):
     return Reference.ParseFromStableRepresentation(doc, top + "/" + str(k))
 
 
-def read_tile_floors(doc, view, refs):
+def read_tile_floors(doc, view, refs, ceilings=False):
     """Floors in the view with a model (tile) pattern -> [planner.TileFloor]. Its pattern lines are referenced as
     the top face's stable representation + "/k"; where line k falls is measured with throw-away dimensions from
     a floor edge (inside a sub-transaction: call it in a transaction). refs gets (floor id, "top") -> the top face's
-    stable representation and (floor id, "eN") -> its edge faces' References."""
-    from Autodesk.Revit.DB import Floor, Options, Solid
+    stable representation and (floor id, "eN") -> its edge faces' References. ceilings: read ceilings with a
+    model pattern instead (reflected ceiling plans), their exposed bottom face under the "top" key."""
+    from Autodesk.Revit.DB import Ceiling, Floor, Options, Solid
     out = []
     z = view_z(view)
-    for fl in list(FilteredElementCollector(doc, view.Id).OfClass(Floor)) + linked_in_view(doc, view, Floor):
-        if not is_new(fl, view) or _tile_pattern(doc, fl) is None:
+    cls = Ceiling if ceilings else Floor
+    for fl in list(FilteredElementCollector(doc, view.Id).OfClass(cls)) + linked_in_view(doc, view, cls):
+        if not is_new(fl, view) or _tile_pattern(doc, fl, ceilings) is None:
             continue
         lk = fl if is_linked(fl) else None      # a linked floor: its faces read in the link, moved here
         P = lk.point if lk else (lambda q: q)
@@ -1827,7 +2034,10 @@ def read_tile_floors(doc, view, refs):
                 if not isinstance(f, PlanarFace) or f.Reference is None:
                     continue
                 nz = V(f.FaceNormal).Z
-                if nz > 0.999 and (top is None or P(f.Origin).Z > P(top.Origin).Z):
+                if ceilings:
+                    if nz < -0.999 and (top is None or P(f.Origin).Z < P(top.Origin).Z):
+                        top = f                 # a ceiling's exposed face looks down
+                elif nz > 0.999 and (top is None or P(f.Origin).Z > P(top.Origin).Z):
                     top = f
                 elif abs(nz) < 1e-3:
                     sides.append(f)
@@ -1893,8 +2103,7 @@ def read_tile_floors(doc, view, refs):
                     break
         finally:
             st.RollBack()
-        out.append(PL.TileFloor(fid, grids, [e[:5] for e in edges],
-                                real(fl).FloorType.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString() or u""))
+        out.append(PL.TileFloor(fid, grids, [e[:5] for e in edges], _type_name_of(fl)))
     return out
 
 
@@ -1986,14 +2195,19 @@ def read_wall_openings(doc, view):
     return out, by_id
 
 
-def make_grid_room(view, grid_by_id, need):
+def make_grid_room(view, grid_by_id, need, linked_out=None):
     """Move grid ends (in this view only) so they reach past the dimension strings. need from
-    planner.grid_room: {grid id: (side, t along the family direction)}. Returns how many moved."""
+    planner.grid_room: {grid id: (side, t along the family direction)}. Returns how many moved. A linked grid's
+    ends are the link's: never changed from here, its name added to linked_out to report (decided 2026-12-11)."""
     moved = 0
     for gid, (side, t) in need.items():
         g = grid_by_id.get(gid)
-        if g is None or is_linked(g):
-            continue                # a linked grid's ends are the link's: they cannot move from here
+        if g is None:
+            continue
+        if is_linked(g):
+            if linked_out is not None:
+                linked_out.append(g.Name)
+            continue
         try:
             for end in (DatumEnds.End0, DatumEnds.End1):
                 if g.GetDatumExtentTypeInView(end, view) != DatumExtentType.ViewSpecific:
@@ -2398,11 +2612,12 @@ def read_required(doc, view, reqs, R, key_param=None, family_key_param=None):
     return out, unsure
 
 
-def dim_records(doc, view, name=None, rect=None, purpose=None):
+def dim_records(doc, view, name=None, rect=None, purpose=None, plan_like=False):
     """Every linear dimension in the view as coverage DimRecs (ids it references, its direction in the view's
-    frame; for another view, its name, crop, id and purpose, and the dimension's id)."""
+    frame; for another view, its name, crop, id and purpose, and the dimension's id). plan_like: a detail view
+    looking down (a plan detail callout) - directions in plan X / Y, as the plan reads them."""
     from autodim import coverage as CV
-    frame = view_frame(view)
+    frame = None if plan_like else view_frame(view)
     out = []
     for d in FilteredElementCollector(doc, view.Id).OfClass(Dimension):
         try:
@@ -2446,6 +2661,38 @@ def enlarged_dim_records(doc, view):
         if rect is None:
             continue
         out += dim_records(doc, v, u"{0} ({1})".format(v.Name, sheet), rect, purpose)
+    out += detail_dim_records(doc, view, lvl)
+    return out
+
+
+def _next_level_z(doc, lvl):
+    from Autodesk.Revit.DB import Level
+    ups = [l.Elevation for l in FilteredElementCollector(doc).OfClass(Level) if l.Elevation > lvl.Elevation + 1e-6]
+    return min(ups) if ups else lvl.Elevation + 1000.0
+
+
+def detail_dim_records(doc, view, lvl):
+    """Plans: dimensions in detail views of this level (plan detail callouts looking down, cut between this level
+    and the next) that are on a sheet, at a larger scale, each counting only inside its crop (decided 2026-12-11:
+    enlarged plans and detail views count; schedules and drafting views do not - they reference no model)."""
+    from Autodesk.Revit.DB import ViewSection
+    out = []
+    top = _next_level_z(doc, lvl)
+    for v in FilteredElementCollector(doc).OfClass(ViewSection):
+        try:
+            if v.IsTemplate or v.ViewType != ViewType.Detail or v.Scale >= view.Scale:
+                continue
+            if abs(v.ViewDirection.Z) < 0.999:
+                continue                        # a section detail: it shows heights, not plan locations
+            if not (lvl.Elevation - 1e-6 <= v.Origin.Z < top):
+                continue
+        except Exception:
+            continue
+        sheet = _sheet_label(v)
+        rect = crop_box_rect(v)
+        if sheet is None or rect is None:
+            continue
+        out += dim_records(doc, v, u"{0} ({1})".format(v.Name, sheet), rect, "enlarged", plan_like=True)
     return out
 
 
@@ -2697,45 +2944,254 @@ def read_mains(doc, view, rule, discipline=None, R=None):
     return out, refs, by_id, no_ref
 
 
+def vertical_faces(e, view, refs, key_prefix="f"):
+    """An element's vertical planar faces in plan: [(plan normal, position along it, face key, (lo, hi) its extent
+    along the face, z range)], each face's Reference put in refs under (id, face key). Linked: link references,
+    host coordinates."""
+    from Autodesk.Revit.DB import GeometryInstance, Options, PlanarFace, Solid
+    lk = e if is_linked(e) else None
+    opt = Options()
+    opt.ComputeReferences = True
+    if lk is None:
+        opt.View = view
+    faces = []
+    i = eid(e.Id)
+
+    def walk(geo):
+        for o in geo or ():
+            if isinstance(o, GeometryInstance):
+                walk(o.GetInstanceGeometry())
+            elif isinstance(o, Solid):
+                for f in o.Faces:
+                    if not isinstance(f, PlanarFace) or f.Reference is None:
+                        continue
+                    fn = lk.vector(f.FaceNormal) if lk else f.FaceNormal
+                    if abs(fn.Z) > 1e-3:
+                        continue                    # sloped and flat faces
+                    org = lk.point(f.Origin) if lk else f.Origin
+                    along = (-fn.Y, fn.X)
+                    pts = []
+                    for loop in f.EdgeLoops:
+                        for ed in loop:
+                            for q in ed.Tessellate():
+                                pts.append(lk.point(q) if lk else q)
+                    ts = [q.X * along[0] + q.Y * along[1] for q in pts] or [0.0]
+                    zs = [q.Z for q in pts] or [org.Z]
+                    key = "{0}{1}".format(key_prefix, len(faces))
+                    faces.append(((fn.X, fn.Y), org.X * fn.X + org.Y * fn.Y, key, (min(ts), max(ts)),
+                                  (min(zs), max(zs))))
+                    refs[(i, key)] = lk.ref(f.Reference) if lk else f.Reference
+    walk(real(e).get_Geometry(opt) if lk else e.get_Geometry(opt))
+    return faces
+
+
 def read_roofs(doc, view, cricket_words=()):
     """Roofs the view shows (host and linked), with their vertical planar edge faces: ([PL.RoofOutline],
     {(id, face key): Reference}). A roof whose type or name has one of cricket_words is a cricket."""
-    from Autodesk.Revit.DB import GeometryInstance, Options, PlanarFace, RoofBase, Solid
+    from Autodesk.Revit.DB import RoofBase
     out, refs = [], {}
     col = list(FilteredElementCollector(doc, view.Id).OfClass(RoofBase)) + linked_in_view(doc, view, RoofBase)
     for e in col:
         if wall_phase(e, view) == "demolished":
             continue
-        lk = e if is_linked(e) else None
-        opt = Options()
-        opt.ComputeReferences = True
-        if lk is None:
-            opt.View = view
-        faces = []
-        i = eid(e.Id)
-
-        def walk(geo):
-            for o in geo or ():
-                if isinstance(o, GeometryInstance):
-                    walk(o.GetInstanceGeometry())
-                elif isinstance(o, Solid):
-                    for f in o.Faces:
-                        if not isinstance(f, PlanarFace) or f.Reference is None:
-                            continue
-                        fn = lk.vector(f.FaceNormal) if lk else f.FaceNormal
-                        if abs(fn.Z) > 1e-3:
-                            continue                    # sloped and flat faces: not an edge
-                        org = lk.point(f.Origin) if lk else f.Origin
-                        key = "f{0}".format(len(faces))
-                        nv = (fn.X, fn.Y)
-                        faces.append((nv, org.X * fn.X + org.Y * fn.Y, key))
-                        refs[(i, key)] = lk.ref(f.Reference) if lk else f.Reference
-        walk(real(e).get_Geometry(opt) if lk else e.get_Geometry(opt))
+        faces = [f[:3] for f in vertical_faces(e, view, refs)]
         if not faces:
             continue
         names = u" ".join(x for x in (getattr(e, "Name", u"") or u"", _type_name_of(e)) if x).upper()
-        out.append(PL.RoofOutline(i, faces, names, any(w in names for w in cricket_words)))
+        out.append(PL.RoofOutline(eid(e.Id), faces, names, any(w in names for w in cricket_words)))
     return out, refs
+
+
+def read_stair_runs(doc, view, refs):
+    """Straight stair runs of the stairs the view shows (host and linked), new in its phase: [PL.StairRun]; their
+    faces' references go in refs. A curved or winder run is left out."""
+    from Autodesk.Revit.DB.Architecture import Stairs
+    out = []
+    col = list(FilteredElementCollector(doc, view.Id).OfClass(Stairs)) + linked_in_view(doc, view, Stairs)
+    for st in col:
+        if not is_new(st, view):
+            continue
+        sdoc = real(st).Document
+        for rid in real(st).GetStairsRuns():
+            run = sdoc.GetElement(rid)
+            run_e = LinkedElem(st.link, run, st.k) if is_linked(st) else run
+            try:
+                path = list(run.GetStairsPath())
+            except Exception:
+                continue
+            if len(path) != 1 or not isinstance(path[0], Line):
+                continue                                # winders, spirals: not set out this way
+            dv = path[0].Direction
+            if is_linked(st):
+                dv = st.vector(dv)
+            faces = [f[:3] for f in vertical_faces(run_e, view, refs)]
+            if faces:
+                out.append(PL.StairRun(eid(run_e.Id), (dv.X, dv.Y), faces))
+    return out
+
+
+def read_shafts(doc, view):
+    """Shafts: shaft openings the view shows and rooms named shaft -> [(id, [(x, y) outline points])]."""
+    from Autodesk.Revit.DB import Opening
+    out = []
+    try:
+        ops = FilteredElementCollector(doc, view.Id).OfCategory(BuiltInCategory.OST_ShaftOpening) \
+            .WhereElementIsNotElementType()
+    except Exception:
+        ops = []
+    for o in ops:
+        if not isinstance(o, Opening):
+            continue
+        pts = []
+        try:
+            for c in o.BoundaryCurves:
+                pts += [c.GetEndPoint(0), c.GetEndPoint(1)]
+        except Exception:
+            pass
+        if not pts and o.IsRectBoundary:
+            pts = list(o.BoundaryRect)
+        if pts:
+            out.append((eid(o.Id), [(q.X, q.Y) for q in pts]))
+    for rm in FilteredElementCollector(doc, view.Id).OfCategory(BuiltInCategory.OST_Rooms):
+        name = (rm.get_Parameter(BuiltInParameter.ROOM_NAME).AsString() or u"") if rm.get_Parameter(
+            BuiltInParameter.ROOM_NAME) else u""
+        if u"SHAFT" not in name.upper() or getattr(rm, "Area", 0) <= 0:
+            continue
+        bb = rm.get_BoundingBox(None)
+        if bb is not None:
+            out.append((eid(rm.Id), [(bb.Min.X, bb.Min.Y), (bb.Max.X, bb.Max.Y), (bb.Min.X, bb.Max.Y),
+                                     (bb.Max.X, bb.Min.Y)]))
+    return out
+
+
+_MOMENT_BIPS = ("STRUCT_CONNECTION_BEAM_START", "STRUCT_CONNECTION_BEAM_END")
+_MOMENT_NAMES = (("Start Connection", "Moment Connection Start"), ("End Connection", "Moment Connection End"))
+
+
+def beam_connections(b):
+    """(start, end) moment connection of a beam as text ("" for none): Moment Frame / Cantilever Moment."""
+    out = []
+    for bip_name, names in zip(_MOMENT_BIPS, _MOMENT_NAMES):
+        prm = None
+        bip = getattr(BuiltInParameter, bip_name, None)
+        if bip is not None:
+            prm = b.get_Parameter(bip)
+        for nm in names:
+            if prm is None:
+                prm = b.LookupParameter(nm)
+        txt = u""
+        if prm is not None and prm.HasValue:
+            txt = prm.AsValueString() or u""
+            if txt.strip().upper() in (u"NONE", u"0"):
+                txt = u""
+        out.append(txt)
+    return tuple(out)
+
+
+def read_beams(doc, view, support_ft=1.0):
+    """Straight, level structural framing the view shows (host only: a linked beam's centre plane is the link's
+    own), new in its phase: ([PL.Main] with .system (its beam system id or None), .free (cantilevered end points:
+    no column, wall or other beam within support_ft) and .moment ((start, end) connection text)), {id: element})."""
+    from Autodesk.Revit.DB import BeamSystem
+    out, by_id = [], {}
+    beams = [b for b in FilteredElementCollector(doc, view.Id).OfCategory(BuiltInCategory.OST_StructuralFraming)
+             .WhereElementIsNotElementType().OfClass(FamilyInstance) if is_new(b, view)]
+    lines = {}
+    for b in beams:
+        c = getattr(b.Location, "Curve", None)
+        if isinstance(c, Line) and abs(c.GetEndPoint(1).Z - c.GetEndPoint(0).Z) <= 0.05 * max(c.Length, 1e-6):
+            lines[eid(b.Id)] = c
+    cols = []
+    for bic in (BuiltInCategory.OST_StructuralColumns, BuiltInCategory.OST_Columns):
+        for e in FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType():
+            bb = e.get_BoundingBox(None)
+            if bb is not None:
+                cols.append(bb)
+    walls = [getattr(w.Location, "Curve", None) for w in FilteredElementCollector(doc, view.Id).OfClass(Wall)]
+
+    def supported(p, me):
+        for bb in cols:
+            if bb.Min.X - support_ft <= p.X <= bb.Max.X + support_ft and \
+                    bb.Min.Y - support_ft <= p.Y <= bb.Max.Y + support_ft:
+                return True
+        flat = XYZ(p.X, p.Y, 0)
+        for i, c in lines.items():
+            if i != me and _dist2d(c, flat) <= support_ft:
+                return True
+        for c in walls:
+            if c is not None and _dist2d(c, flat) <= support_ft:
+                return True
+        return False
+    for b in beams:
+        i = eid(b.Id)
+        c = lines.get(i)
+        if c is None:
+            continue
+        p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
+        m = PL.Main(i, (p0.X, p0.Y), (p1.X, p1.Y), 0.0, _names(b))
+        try:
+            bs = BeamSystem.BeamBelongsTo(b)
+            m.system = eid(bs.Id) if bs is not None else None
+        except Exception:
+            m.system = None
+        m.free = [(p.X, p.Y) for p in (p0, p1) if not supported(p, i)]
+        m.moment = beam_connections(b)
+        out.append(m)
+        by_id[i] = b
+    return out, by_id
+
+
+def _dist2d(c, p):
+    """Plan distance from p (z = 0) to curve c."""
+    try:
+        q0, q1 = c.GetEndPoint(0), c.GetEndPoint(1)
+        flat = Line.CreateBound(XYZ(q0.X, q0.Y, 0), XYZ(q1.X, q1.Y, 0))
+        return flat.Distance(p)
+    except Exception:
+        return float("inf")
+
+
+def read_slabs(doc, view, refs):
+    """Floors the view shows (host and linked), new in its phase, with their vertical faces (references into refs)
+    and holes: the sketch's inner loops, and the openings cut in them. -> [PL.SlabOutline]."""
+    from Autodesk.Revit.DB import Floor, Opening
+    out = []
+    col = list(FilteredElementCollector(doc, view.Id).OfClass(Floor)) + linked_in_view(doc, view, Floor)
+    ops = list(FilteredElementCollector(doc).OfClass(Opening))
+    for fl in col:
+        if not is_new(fl, view):
+            continue
+        faces = [f[:3] for f in vertical_faces(fl, view, refs)]
+        if not faces:
+            continue
+        holes = []
+        rf = real(fl)
+        lk = fl if is_linked(fl) else None
+        try:
+            sk = rf.Document.GetElement(rf.SketchId)
+            loops = []
+            for ca in sk.Profile:
+                pts = []
+                for c in ca:
+                    for q in (c.GetEndPoint(0), c.GetEndPoint(1)):
+                        q = lk.point(q) if lk else q
+                        pts.append((q.X, q.Y))
+                xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+                loops.append(((max(xs) - min(xs)) * (max(ys) - min(ys)), pts))
+            loops.sort(key=lambda l: -l[0])
+            holes += [pts for _a, pts in loops[1:]]
+        except Exception:
+            pass
+        if lk is None:
+            for o in ops:
+                try:
+                    if o.Host is None or o.Host.Id != fl.Id:
+                        continue
+                    holes.append([(c.GetEndPoint(k).X, c.GetEndPoint(k).Y) for c in o.BoundaryCurves for k in (0, 1)])
+                except Exception:
+                    continue
+        out.append(PL.SlabOutline(eid(fl.Id), faces, holes, _names(fl) if hasattr(fl, "Symbol") else u"Slab"))
+    return out
 
 
 def _type_name_of(e):
@@ -2765,6 +3221,101 @@ def bbox_edges(inst, frame, dirs):
         vals = [PL.dot(p, u) for p in pts]
         out.append((min(vals), max(vals)))
     return out
+
+
+SHELF_WORDS = (u"SHELF", u"SHELVING")
+PARAPET_WORDS = (u"PARAPET",)
+
+
+def read_elev_heights(doc, view, kinds, frame=None):
+    """Elevations / sections: what rules.ELEV_HEIGHT_KINDS dimensions from the level below, in the view's frame.
+    kinds: the whats to read. Returns (rows [{id, what, y, x, side, type}], shelves [{id, y0, y1}], {id: element},
+    wall faces [(x, ref, facing)] of walls the section cuts (sections only))."""
+    from Autodesk.Revit.DB import Ceiling, RoofBase
+    frame = frame or view_frame(view)
+    rows, shelves, elems, jogs = [], [], {}, []
+
+    def box(e):
+        bb = e.get_BoundingBox(None)
+        if bb is None:
+            return None
+        pts = [to2d(frame, XYZ(x, y, zz)) for x in (bb.Min.X, bb.Max.X) for y in (bb.Min.Y, bb.Max.Y)
+               for zz in (bb.Min.Z, bb.Max.Z)]
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        return (min(xs), min(ys), max(xs), max(ys))
+
+    def add(e, what, side, b=None):
+        b = b or box(e)
+        if b is None or not is_new(e, view):
+            return None
+        i = eid(e.Id)
+        elems[i] = e
+        rows.append({"id": i, "what": what, "y": b[3] if side == "T" else b[1], "x": b[2], "side": side,
+                     "type": eid(e.GetTypeId())})
+        return b
+
+    def of_cat(bic):
+        return FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType()
+
+    if "ceiling" in kinds:
+        for c in FilteredElementCollector(doc, view.Id).OfClass(Ceiling):
+            add(c, "ceiling", "B")
+    if "roof" in kinds:
+        for r in FilteredElementCollector(doc, view.Id).OfClass(RoofBase):
+            add(r, "roof", "T")
+    walls = list(FilteredElementCollector(doc, view.Id).OfClass(Wall))
+    if "parapet" in kinds:
+        for w in walls:
+            if any(k in (_type_name_of(w) or u"").upper() for k in PARAPET_WORDS):
+                add(w, "parapet", "T")
+    if "shelf" in kinds:
+        for bic in (BuiltInCategory.OST_Casework, BuiltInCategory.OST_Furniture,
+                    BuiltInCategory.OST_SpecialityEquipment, BuiltInCategory.OST_GenericModel):
+            for e in of_cat(bic):
+                if isinstance(e, FamilyInstance) and any(k in _names(e).upper() for k in SHELF_WORDS):
+                    b = add(e, "shelf", "T")
+                    if b is not None:
+                        shelves.append({"id": eid(e.Id), "y0": b[1], "y1": b[3]})
+    if "light" in kinds:
+        for e in of_cat(BuiltInCategory.OST_LightingFixtures):
+            add(e, "light", "B")
+    beams = []
+    if "beam" in kinds or "bearing" in kinds:
+        beams = [b for b in of_cat(BuiltInCategory.OST_StructuralFraming) if isinstance(b, FamilyInstance)]
+    if "beam" in kinds:
+        for b in beams:
+            add(b, "beam", "T")
+    if "bearing" in kinds:
+        for b in beams:
+            bb = box(b)
+            if bb is None:
+                continue
+            for w in walls:
+                wb = box(w)
+                if wb is not None and abs(wb[3] - bb[1]) <= 1.0 / 24.0 and wb[0] < bb[2] and wb[2] > bb[0]:
+                    add(w, "bearing", "T", wb)
+    if "equipment" in kinds:
+        for e in of_cat(BuiltInCategory.OST_MechanicalEquipment):
+            b = add(e, "equipment", "B")
+            if b is not None and b[3] - b[1] > 4.0:
+                rows.append(dict(rows[-1], y=b[3], side="T"))     # tall equipment: its top as well
+    if view.ViewType == ViewType.Section:
+        o, vd = view.Origin, view.ViewDirection
+        for w in walls:
+            c = getattr(w.Location, "Curve", None)
+            if not isinstance(c, Line) or abs(c.Direction.DotProduct(frame[1])) > 1e-3:
+                continue
+            s0 = c.GetEndPoint(0).Subtract(o).DotProduct(vd)
+            s1 = c.GetEndPoint(1).Subtract(o).DotProduct(vd)
+            if s0 * s1 > 0:
+                continue                       # not cut by the section
+            x = to2d(frame, c.GetEndPoint(0))[0]
+            h = w.Width / 2.0
+            i = eid(w.Id)
+            elems[i] = w
+            jogs.append((x - h, ("face", i, "L", x - h, (1.0, 0.0)), -1))
+            jogs.append((x + h, ("face", i, "R", x + h, (1.0, 0.0)), 1))
+    return rows, shelves, elems, jogs
 
 
 def view_phase_id(view):

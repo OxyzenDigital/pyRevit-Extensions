@@ -112,6 +112,78 @@ a linked main is reported, not dimensioned.
 Items are found by ODI Item Key or name, as the MEP rules are. Ridges and valleys are not dimensioned. A
 glazed roof's curtain grid is not dimensioned (the skylight is, by its edges).
 
+## 6c. Stairs, shafts, demolition (decided 2026-12-11)
+
+- **Stairs** (enlarged plans only, `arch_stairs`): each straight run's side edges, from the nearest grid,
+  across the foot of the run (where it starts and how wide it is), and its **first nosing** (the first riser
+  face; the first tread's nosing when the risers are open) to the nearest grid across the run. Winders and
+  curved runs are left out. Overall plans leave stairs to the enlarged stair plan.
+- **Shafts** (enlarged plans only, `arch_shafts`): shaft openings and rooms named shaft. The wall faces around
+  the shaft, finish face to finish face each way, from the nearest grid. A shaft with no walls round it is
+  reported.
+- **Partial demolition** (demolition plans, `arch_demo`): a demolished piece of a wall that otherwise stays,
+  its ends along the wall, from the nearest grid across the line. A wall demolished entirely is shown, not
+  dimensioned.
+
+## 6d. Structural plans (decided 2026-12-11)
+
+- **Dimension style:** the project's linear dimension type with STRUCT (or S-) in its name, unless one is
+  picked in the window.
+- **Beams** (`str_beams`): centre plane along the length to the nearest parallel grid. A beam within 1/8" of a
+  grid needs none.
+- **Beam systems:** located once, by the beam nearest a grid, with "n @ s O.C." below when the spacing is equal.
+- **Cantilevers:** a beam end with no column, wall or other beam within 1'-0" is a cantilever. Its free end
+  is dimensioned from the nearest grid along the beam, with **CANTILEVER** below.
+- **Moment and cantilever connections:** shown by Revit's own symbols (the beam's moment connection). The
+  report counts them, and lists cantilevers with no Cantilever Moment set, for the engineer to look at.
+- **Slab / deck edges** (`str_slab_edge`): each way, one string: nearest grid, edge, edge, nearest grid.
+  **Openings in the slab** (sketch holes and openings cut in it) are located from the grid and sized at the
+  slab faces round them. "On the grid" for structure is 1/8" in the model, not on paper, so a deck edge 9"
+  past the grid is always dimensioned.
+
+## 6e. Reflected ceiling plans (decided 2026-12-11)
+
+- **Ceiling grid** (`arch_ceiling_grid`, `elec_ceiling_grid`): a ceiling whose finish has a model pattern
+  (acoustical tile) is set out from the nearest finish wall face, to the first full joint off it. There is one
+  string per grid direction, the same way tile floors are set out.
+- **Lights in a gridded ceiling** are located by **tile count**, as text, not by strings. Each row of lights is
+  counted from the first full joint ("3 TILES"), then light to light. The lights' own strings leave them out.
+- **On a line or in a tile:** by its type. Linear, slot, strip and pendant fixtures sit on a grid line; lay-in
+  troffers and downlights sit in a tile's centre. A light that does neither (within 1") is reported.
+- Lights in a ceiling with no pattern (gypsum board) keep their strings from two sources.
+
+## 6f. Elevations and sections (decided 2026-12-11)
+
+Besides what the requirements table locates (openings, mounting heights), each discipline gives these heights
+from the level below. There is one string per kind, type and height; more of the same get TYP.
+
+| Discipline | Heights | Label |
+|---|---|---|
+| Architectural | Ceiling underside (ceilings at more than one height show the jog) | CLG. |
+| Architectural | Top of parapet walls (type name has PARAPET); top of roof | T.O. PARAPET, T.O. ROOF |
+| Architectural | Shelves (name has SHELF), checked against the reach range | T.O. SHELF |
+| Architectural, Electrical | Clearance under lights | CLR. |
+| Structural | Top of beams; a wall a beam bears on, its top | T.O.S., BRG. |
+| Mechanical | Equipment bottom, and its top when it is over 4 ft tall | |
+
+- **Reach range:** a shelf whose top is over 48" above the floor, or that sits entirely under 15", is reported
+  (ADA 2010 308.2 forward reach and 308.3 side reach).
+- **Wall jogs** (sections): walls the section cuts whose faces step by no more than 2 ft get a face-to-face string
+  along the bottom.
+
+## 6g. Curved grids and walls; links; other views (decided 2026-12-11)
+
+- **Arc grids:** concentric arc grids get one string along a radial line, arc to arc (Revit measures concentric
+  arcs radially). Straight grids through the arcs' centre (radial grids) get an angular string between each pair
+  next to each other, just outside the outermost arc. It needs an angular dimension type in the project.
+- **Curved walls:** their radius, to the interior face (the exterior face when Revit takes no radius there).
+- **Rooms from the architectural link:** when the host model has no rooms on the view's level, the rooms of the
+  links the view shows at that level's height are read instead (CLEAR strings, room names).
+- **Linked grid ends** that sit inside the strings are reported ("To look at"), not changed: they are the link's.
+- **Already shown elsewhere:** dimensions in larger-scale plans of the level on a sheet count (construction,
+  enlarged, furniture plans), and so do **plan detail views** (detail callouts looking down, cut between this level
+  and the next) on a sheet. Schedules and drafting views do not: they reference no model.
+
 ## 6b. Notes instead of strings (decided 2026-12-11)
 
 - **Typical doors.** A door whose jamb is 4" from the finish face of the wall it is next to (or 6", allowing a
@@ -173,6 +245,8 @@ Strings are spaced evenly (see `string_gap_in`).
 | Equipment edges (mechanical, electrical, plumbing equipment; interceptors and water heaters in Dimension Check): one dimension per grid direction, from the nearest grid to the **nearer edge**; an edge on a grid needs none; the line runs just past the unit. Edges are the family's **Left / Right / Front / Back** reference planes when it has the pair, else its **outermost faces**; each is checked with a throw-away dimension, and a dimension Revit drops after regenerating is reported, not counted. Elements marked for another discipline are left alone | Built, tested in Revit 2027 |
 | Pipe / duct mains (4" pipe, 12" duct and up) centreline to grid; arch roof plans (edge, parapet, drains, curbs, equipment, skylights, hatch, ladder, pads, crickets, roof piping); the typical-door note; ± on existing; curtain walls total opening only | Built, tested in Revit 2027 |
 | Doors in partitions, edges to a wall face or the corner datum (no grid) | Built in the locate-everything engine (03_Engine.md) |
+| Ceiling grid set-out and tile counts on reflected ceiling plans; elevation / section heights (ceilings, parapet, roof, shelves and reach range, light clearance, top of steel, bearing, equipment, wall jogs) | Built, tested in Revit 2027 |
+| Stairs (run edges, first nosing) and shafts on enlarged plans; partial demolition extents; structural beams, beam systems, cantilevers, slab edges and openings, structural dimension style | Built, tested in Revit 2027 |
 | *ODI Dim Rules* (views, text), *ODI Dim Clear* (Rooms, yes/no), *ODI Dim Datum* (walls, yes/no): ODI shared parameters with fixed GUIDs, added to the project the first time the tool runs; after a discipline is picked the tool offers to save it to the view | Built, tested in Revit 2027 |
 
 Core faces: Revit's API has no core-face reference; the tool uses the `<wall UniqueId>:-9999:<n>` references the

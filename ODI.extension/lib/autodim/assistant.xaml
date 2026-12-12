@@ -38,6 +38,8 @@
                     <ComboBox x:Name="disc_combo" Width="140"/>
                     <Button x:Name="hand_btn" Content="Add string" Margin="8,0,0,0"
                             ToolTip="Click walls, grids, fixtures or doors in the order to dimension, then Done (or Enter). The tool picks the faces and where the line goes. Esc cancels."/>
+                    <Button x:Name="verify_btn" Content="Verify only" Margin="8,0,0,0"
+                            ToolTip="Place nothing: say what the dimensions already in the view locate, and which of them are copies, typed over, off the plan's line or shorter than the plan's string"/>
                     <Button x:Name="fit_btn" Content="Fit" Margin="8,0,0,0"/>
                     <Button x:Name="refresh_btn" Content="Refresh" Margin="6,0,0,0"
                             ToolTip="Read the active plan view again"/>
@@ -75,10 +77,12 @@
                     <CheckBox x:Name="show_alts" Content="Alternatives (click to add)" IsChecked="True" Margin="0,2"/>
                     <CheckBox x:Name="show_values" Content="String values" IsChecked="False" Margin="0,2"/>
                     <CheckBox x:Name="show_limits" Content="Title block / crop limits" IsChecked="True" Margin="0,2"/>
+                    <CheckBox x:Name="show_underlay" Content="Raster underlay" IsChecked="False" Margin="0,2"
+                              ToolTip="The view as Revit prints it, under the drawing (read once; needs the crop on). Off by default."/>
                     <TextBlock Style="{DynamicResource Group}" Text="Legend"/>
                     <StackPanel x:Name="legend_panel"/>
                     <TextBlock Style="{DynamicResource Group}" Text="On the drawing"/>
-                    <TextBlock Style="{DynamicResource Hint}" Text="Wheel: zoom.  Drag: pan.  Hover: what it is.&#x0a;Click a planned string: leave it out / put it back.&#x0a;Click a dotted alternative: add it / take it away.&#x0a;Click a room: CLEAR dimensions on / off.&#x0a;Right-click a wall: datum wall on / off.&#x0a;Click a required item: select it in Revit.&#x0a;Nothing is written until Apply."/>
+                    <TextBlock Style="{DynamicResource Hint}" Text="Wheel: zoom.  Drag: pan.  Hover: what it is and what it measures to.&#x0a;Click a planned string: select it (Ctrl+click: add to the selection). Delete: take it out / put it back. Esc: clear.&#x0a;Drag a selected string across its line: move it out or in.&#x0a;Ctrl+drag: box an area - its strings are selected (Apply selected places only them).&#x0a;Click a wall corner: datum on both walls.&#x0a;Click a dotted alternative: add it / take it away.&#x0a;Click a room: CLEAR dimensions on / off.&#x0a;Right-click a wall: datum wall on / off.&#x0a;Click a required item: select it in Revit and show the strings that locate it.&#x0a;Nothing is written until Apply."/>
                 </StackPanel>
             </ScrollViewer>
             </TabItem>
@@ -101,6 +105,23 @@
                     <StackPanel x:Name="tags_legend"/>
                     <TextBlock Style="{DynamicResource Group}" Text="On the drawing"/>
                     <TextBlock Style="{DynamicResource Hint}" Text="Wheel: zoom.  Drag: pan.&#x0a;Click a missing tag: leave it out / put it back.&#x0a;Click a row on the right: find it and select it in Revit.&#x0a;Wall, ceiling and fixture types are tagged once per room; doors, windows, rooms and equipment each get a tag.&#x0a;Apply places the tags and moves each clear of dimensions, text and other tags (one undo)."/>
+                </StackPanel>
+            </ScrollViewer>
+            </TabItem>
+            <TabItem x:Name="tab_settings" Header="Settings">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" Padding="12,0,12,12">
+                <StackPanel>
+                    <TextBlock Style="{DynamicResource Group}" Text="Preset"/>
+                    <ComboBox x:Name="preset_combo" Margin="0,2"
+                              ToolTip="Presets are kept in this project. Picking one sets every setting below, the rules on and the window's choices."/>
+                    <StackPanel Orientation="Horizontal" Margin="0,6,0,0">
+                        <Button x:Name="preset_save_btn" Content="Save preset..." Margin="0,0,6,0"
+                                ToolTip="Keep the settings below, the rules on and the window's choices under a name, in this project (one undo)"/>
+                        <Button x:Name="preset_out_btn" Content="Take out"
+                                ToolTip="Take the picked preset out of this project (one undo)"/>
+                    </StackPanel>
+                    <TextBlock x:Name="preset_hint" Style="{DynamicResource Hint}" Margin="0,4,0,8"/>
+                    <StackPanel x:Name="settings_panel"/>
                 </StackPanel>
             </ScrollViewer>
             </TabItem>
@@ -133,6 +154,8 @@
                             ToolTip="For a drawing that must stand on its own: copy the dimensions other views locate these items with, and those views' tags of what this view shows, into this view (one undo). Clean Up can then space them."/>
                     <Button x:Name="remove_dim_btn" Content="Remove this dimension" Margin="0,8,0,0" Visibility="Collapsed"
                             ToolTip="Delete the picked dimension from this view (one undo). It is flagged because it measures the building shell, not what this plan sets out; nothing is removed until you click"/>
+                    <Button x:Name="dim_it_btn" Content="Dimension it" Margin="0,8,0,0" Visibility="Collapsed"
+                            ToolTip="Dimension the picked item's missing directions to the nearest grid (one undo)"/>
                     <Button x:Name="missing_btn" Content="Dimension the missing" Margin="0,8,0,0"
                             ToolTip="The missing directions to the nearest grid (one undo)"/>
                     <Button x:Name="unsure_btn" Content="Set discipline of unsure elements" Margin="0,6,0,0"
@@ -157,7 +180,12 @@
                               ToolTip="Every string Auto Dimension places in this project uses this type (saved for the project)."/>
                     <Button x:Name="other_types_btn" Content="Select others" Margin="0,0,14,0" Visibility="Collapsed"
                             ToolTip="Select the dimensions in this view that use another type (change them in Revit's Properties)."/>
+                    <CheckBox x:Name="reconcile_chk" Content="Reconcile existing" VerticalAlignment="Center"
+                              Margin="0,0,10,0" IsChecked="False"
+                              ToolTip="With Apply: dimensions already in the view - yours too - are moved onto the plan's lines, rebuilt when the plan's string is fuller, taken out when they are copies, and typed-over lengths cleared. Same undo; every change is listed."/>
                     <Button x:Name="discard_btn" Content="Discard edits" Margin="0,0,8,0"/>
+                    <Button x:Name="apply_sel_btn" Content="Apply selected" Margin="0,0,8,0" IsEnabled="False"
+                            ToolTip="Place only the selected strings (and the pending edits), one undo"/>
                     <Button x:Name="apply_btn" Content="Apply" Style="{DynamicResource Primary}" MinWidth="110"/>
                 </StackPanel>
                 <TextBlock x:Name="status_text" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>

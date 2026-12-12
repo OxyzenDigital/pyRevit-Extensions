@@ -560,7 +560,7 @@ pmw = [pw(81, (0, 0), (0, 10), (-1, 0), 0), pw(82, (5, 0), (5, 10), (1, 0), 5), 
 pmw[0].phase = "existing"
 pmd = PL.Dim("k", [("wall", 81, "int"), ("wall", 82, "ext"), ("wall", 83, "ext")], (0, 1), (9, 1))
 PL.mark_existing([pmd], pmw)
-check(pmd.pm == set([0]), "\u00b1 only on the segment that ends on the existing wall (no VIF)")
+check(pmd.pm == set([0]), "+/- only on the segment that ends on the existing wall (no VIF)")
 # arch roof plans (decided 2026-12-11): a 60 x 40 roof edge outside to outside; a 6 x 4 cricket at x 10..16, y 30..34
 def _box_faces(x0, y0, x1, y1):
     return [((-1.0, 0.0), -x0, "w"), ((1.0, 0.0), x1, "e"), ((0.0, -1.0), -y0, "s"), ((0.0, 1.0), y1, "n")]
@@ -590,6 +590,194 @@ check(ar.rule("arch_roof_points").takes(u"", u"ROOF DRAIN 4") and not ar.rule("a
       and [r.key for r in ar.for_view(R.PLAN, R.ROOF) if r.kind not in ("grid_chain", "grid_overall")] ==
       ["arch_roof_edge", "arch_parapet", "arch_roof_points", "arch_roof_edges", "arch_roof_equipment", "arch_roof_pipes"],
       "arch roof plans: edge, parapet, drains / vents / hatch / ladder at centre, curbs / skylights / pads by edge")
+# stairs on enlarged plans (decided 2026-12-11): a run 4 ft wide at x 12..16 going up +y from y 5 to y 15; grids
+# 1 (x 0) and A (y 0), B (y 30): the side edges from grid 1 across the foot; the first riser 5 ft from grid A
+sr = PL.StairRun(501, (0, 1), _box_faces(12, 5, 16, 15))
+sdims, sskip = PL.stair_dims(mg, [sr], "arch_stairs", 48, R.paper_to_model, 0.125)
+sx = [d for d in sdims if abs(d.u[0]) == 1.0]
+sy = [d for d in sdims if abs(d.u[1]) == 1.0]
+check(not sskip and len(sx) == 1 and [r[0] for r in sx[0].refs] == ["grid", "fedge", "fedge"] and
+      [round(b_ - a_, 3) for a_, b_ in zip(sx[0].at_u, sx[0].at_u[1:])] == [12.0, 4.0] and sx[0].a[1] < 5,
+      "stair run: side edges from the nearest grid (12'-0\", 4'-0\" wide), across the foot of the run")
+check(len(sy) == 1 and ("fedge", 501, "s") in sy[0].refs and abs(abs(sy[0].at_u[1] - sy[0].at_u[0]) - 5.0) < 1e-9,
+      "stair run: the first nosing (first riser face) to the nearest grid across the run")
+check(R.RULESETS[R.ARCH].rule("arch_stairs").tiers == (R.ENLARGED,) and
+      "arch_stairs" not in [r.key for r in R.RULESETS[R.ARCH].for_view(R.PLAN, R.FLOOR)],
+      "stairs and shafts: enlarged plans only; overall plans leave them to the enlarged plan")
+# a shaft 4 x 3 at x 20..24, y 10..13 inside 6" walls (inside faces on the outline)
+shw = [pw(601, (19.75, 9.75), (24.25, 9.75), (0, -1), -9.75), pw(602, (19.75, 13.25), (24.25, 13.25), (0, 1), 13.25),
+       pw(603, (19.75, 9.75), (19.75, 13.25), (-1, 0), -19.75), pw(604, (24.25, 9.75), (24.25, 13.25), (1, 0), 24.25)]
+shd, bare = PL.shaft_dims(mg, [(701, [(20, 10), (24, 10), (24, 13), (20, 13)])], shw, "arch_shafts", 48,
+                          R.paper_to_model, 0.125)
+check(not bare and len(shd) == 2 and sorted(round(max(b_ - a_ for a_, b_ in zip(d.at_u, d.at_u[1:])), 3) for d in shd)
+      == [10.0, 20.0] and all(sum(1 for r in d.refs if r[0] == "wall") == 2 for d in shd) and
+      sorted(round(d.at_u[-1] - d.at_u[-2], 3) for d in shd) == [3.0, 4.0],
+      "shaft: wall face to wall face each way (4'-0\" x 3'-0\"), located from the nearest grid")
+# partial demolition: wall 801 (existing) x 0..10 and 802 (demolished) x 10..16 on y = 20
+dw1 = pw(801, (0, 20), (10, 20), (0, 1), 20, phase="existing", ends={"end0": 0.0})
+dw2 = pw(802, (10, 20), (16, 20), (0, 1), 20, phase="demolished", ends={"end1": 16.0})
+dw1.ends["end1"] = 10.0
+dd = PL.demo_dims(mg, [dw1, dw2], "arch_demo", 1.0)
+check(len(dd) == 1 and dd[0].refs == [("grid", 3), ("wall", 801, "end1"), ("wall", 802, "end1")] and
+      [round(x, 3) for x in dd[0].at_u] == [0.0, 10.0, 16.0],
+      "partial demolition: the demolished piece's ends along the wall (the joint is the end of the wall that stays), from the grid")
+check(not PL.demo_dims(mg, [dw2], "arch_demo", 1.0), "a wall demolished entirely: shown, not dimensioned")
+# structural plans (decided 2026-12-11): beams to grid, beam systems once with their spacing, cantilevers to their
+# end; slab edges from the column grids and slab openings
+srs = R.RULESETS[R.STRUCT]
+br = srs.rule("str_beams")
+bm = [PL.Main(901, (0, 12), (30, 12)), PL.Main(902, (0, 0.01), (30, 0.01))]               # one off grid, one on
+sysb = [PL.Main(910 + k, (32, 6 + 6 * k), (58, 6 + 6 * k)) for k in range(4)]        # a beam system @ 6'-0"
+for b_ in sysb:
+    b_.system = 77
+cant = PL.Main(920, (6, 20), (-6, 20))          # supported at x = 6, past grid 1 (x = 0) by 6 ft
+cant.free = [(-6, 20)]
+bd, bsk = PL.beam_dims(mg, bm + sysb + [cant], br, 96, R.paper_to_model, 0.125)
+loc = [d for d in bd if d.note != u"CANTILEVER"]
+cn = [d for d in bd if d.note == u"CANTILEVER"]
+check(not bsk and len([d for d in loc if any(r[1] == 901 for r in d.refs)]) == 1 and
+      not [d for d in loc if any(r[1] == 902 for r in d.refs)] and
+      all(r[2] == "FB" for d in loc for r in d.refs if r[0] == "item"),
+      "beams: off-grid beam to grid at its centre plane along its length; a beam on a grid needs none")
+sb = [d for d in loc if any(r[1] in (910, 911, 912, 913) for r in d.refs)]
+check(len(sb) == 1 and getattr(sb[0], "oc", None) == {0: (4, 6.0)},
+      "beam system: located once, its spacing (4 @ 6'-0\" O.C.) noted below")
+check(len(cn) == 1 and [r[0] for r in cn[0].refs] == ["face", "grid"] and abs(cn[0].at_u[1] - cn[0].at_u[0] - 6.0) < 1e-9,
+      "cantilever: its free end from the nearest grid along the beam")
+sl = PL.SlabOutline(950, _box_faces(-1.0, -0.75, 61.0, 40.75) + [((1.0, 0.0), 20.0, "h1"), ((-1.0, 0.0), -24.0, "h2"),
+                                                               ((0.0, 1.0), 10.0, "h3"), ((0.0, -1.0), -13.0, "h4")],
+                    holes=[[(20, 10), (24, 10), (24, 13), (20, 13)]])
+sd_, sbare = PL.slab_dims(mg, [sl], "str_slab_edge", 96, R.paper_to_model, 0.125)
+edges = [d for d in sd_ if any(r[2] in ("w", "e", "s", "n") for r in d.refs if r[0] == "fedge")]
+holes_ = [d for d in sd_ if d not in edges]
+check(len(edges) == 2 and all([r[0] for r in d.refs].count("grid") >= 1 for d in edges) and
+      sorted(round(d.at_u[1] - d.at_u[0], 3) for d in edges) == [0.75, 1.0] and
+      [len(d.refs) for d in sorted(edges, key=lambda d: d.u[1])] == [3, 4],
+      "slab edges: each way, edge - edge with the column grids between (deck edge 1'-0\" / 9\" past the grid)")
+check(not sbare and len(holes_) == 2 and sorted(round(d.at_u[-1] - d.at_u[-2], 3) for d in holes_) == [3.0, 4.0],
+      "slab opening: located from the grid and sized each way at the slab's faces round it")
+check(srs.dim_words == ("STRUCT", "S-") and br.kind == "beam" and srs.rule("str_slab_edge").built,
+      "structural plans take the project's structural dimension style; beams and slab edges are built")
+# reflected ceiling plans (decided 2026-12-11): a 20 x 12 room, 2 ft tiles with lines at x = 1, 3, 5 ...; lights
+# by tile count from the first full joint off the wall, not by strings
+cw_ = [pw(1001, (-0.25, 0), (-0.25, 12), (-1, 0), 0.25), pw(1002, (20.25, 0), (20.25, 12), (1, 0), 20.25)]
+ceil_ = PL.TileFloor(1100, [((1.0, 0.0), 1.0, 2.0, 1, 0)],
+                     [((1.0, 0.0), 0.0, "e0", 0.0, 12.0), ((1.0, 0.0), 20.0, "e1", 0.0, 12.0),
+                      ((0.0, 1.0), 0.0, "e2", 0.0, 20.0), ((0.0, 1.0), 12.0, "e3", 0.0, 20.0)])
+lts_ = [(1, (6.0, 5.0), u"2x4 Troffer"), (2, (14.0, 5.0), u"2x4 Troffer"), (3, (9.0, 9.0), u"Linear Slot 4ft"),
+        (4, (10.3, 1.0), u"Downlight")]
+tn, tc, toff = PL.tile_counts([ceil_], cw_, lts_)
+check(sorted(t for t, _p in tn if abs(_p[1] - 5.5) < 1e-6) == [u"2 TILES", u"4 TILES"],
+      "RCP: troffers counted in tiles from the first full joint (2 before its tile), then centre to centre (4)")
+check(u"4 TILES" in [t for t, _p in tn if abs(_p[1] - 9.5) < 1e-6] and sorted(tc) == [1, 2, 3, 4],
+      "RCP: a linear fixture sits on a line and is counted line to line; every light in the ceiling is counted")
+check(toff == [(4, u"not centred in a tile")], "RCP: a downlight off its tile's centre is reported")
+cg_ = R.RULESETS[R.ELEC].rule("elec_ceiling_grid")
+check(cg_ is not None and cg_.views == (R.CEILING,) and R.RULESETS[R.ARCH].rule("arch_ceiling_grid").built,
+      "RCP: the ceiling grid rule on architectural and electrical reflected ceiling plans")
+# elevations / sections (decided 2026-12-11): heights from the level below, the reach range, wall jogs
+from autodim import elev as EL_
+lv_ = [PL.GridLine(2001, (0, 0), (40, 0), u"L1"), PL.GridLine(2002, (0, 14), (40, 14), u"L2")]
+hrows = [{"id": 1, "what": "ceiling", "y": 9.0, "x": 10, "side": "B", "type": 5},
+         {"id": 2, "what": "ceiling", "y": 10.0, "x": 20, "side": "B", "type": 5},        # a jog: two heights
+         {"id": 3, "what": "light", "y": 8.0, "x": 5, "side": "B", "type": 6},
+         {"id": 4, "what": "light", "y": 8.0, "x": 15, "side": "B", "type": 6},            # same: TYP.
+         {"id": 5, "what": "parapet", "y": 17.5, "x": 30, "side": "T", "type": 7}]
+labels_ = dict((k, v[0]) for k, v in R.ELEV_HEIGHT_KINDS.items())
+hd = EL_.heights(lv_, hrows, 1.0, labels=labels_)
+cl = [d for d in hd if d.rule_key == "elev_ceiling"]
+check(len(cl) == 2 and sorted(round(d.at_u[1] - d.at_u[0], 3) for d in cl) == [9.0, 10.0] and
+      all(d.refs[0] == ("grid", 2001) and d.refs[1][0] == "face" and d.note == u"CLG." for d in cl),
+      "elevations: each ceiling height from the level below to its underside (a jog shows as two heights)")
+li = [d for d in hd if d.rule_key == "elev_light"]
+check(len(li) == 1 and li[0].note == u"CLR. TYP.", "elevations: clearance under lights, once per type and height, TYP.")
+pp = [d for d in hd if d.rule_key == "elev_parapet"]
+check(len(pp) == 1 and pp[0].refs[0] == ("grid", 2002) and abs(pp[0].at_u[1] - pp[0].at_u[0] - 3.5) < 1e-9,
+      "elevations: top of parapet from the level below it")
+rc = EL_.reach_check(lv_, [{"id": 8, "y0": 4.5, "y1": 4.6}, {"id": 9, "y0": 3.0, "y1": 3.9},
+                           {"id": 10, "y0": 0.2, "y1": 1.0}], R.REACH_LO_IN, R.REACH_HI_IN)
+check([i for i, _w in rc] == [8, 10] and u"48" in rc[0][1] and u"15" in rc[1][1],
+      "shelves: over 48\" or under 15\" above the floor reported (ADA reach range)")
+jg = EL_.wall_jogs([(0.0, "a", -1), (0.5, "b", 1), (0.33, "c", -1), (0.83, "d", 1), (10.0, "e", -1)], -2.0)
+check(len(jg) == 2 and all(abs(d.at_u[1] - d.at_u[0] - 0.33) < 1e-9 for d in jg),
+      "sections: a wall that steps (faces within 2 ft) dimensioned face to face; walls far apart are not jogs")
+check(R.ELEV_HEIGHTS[R.STRUCT] == ("beam", "bearing") and "equipment" in R.ELEV_HEIGHTS[R.MECH],
+      "elevations: top of steel and bearing (structural), equipment heights (mechanical)")
+# curved grids (decided 2026-12-11): concentric arcs radially, radial grids by angle
+import math as _m
+arcs_ = [PL.ArcGrid(3001, (0, 0), 20.0, 0.0, _m.pi / 2), PL.ArcGrid(3002, (0, 0), 30.0, 0.0, _m.pi / 2),
+         PL.ArcGrid(3003, (100, 0), 10.0, 0.0, 1.0)]
+rg_ = [PL.GridLine(3101, (0, 0), (35, 0)), PL.GridLine(3102, (0, 0), (0, 35)),
+       PL.GridLine(3103, (0, 0), (24.75, 24.75)), PL.GridLine(3104, (5, 1), (40, 1))]
+ad_ = PL.arc_grid_dims(arcs_, rg_, 2.0)
+rad_ = [x for x in ad_ if x["kind"] == "radial"]
+ang_ = [x for x in ad_ if x["kind"] == "angular"]
+check(len(rad_) == 1 and rad_[0]["refs"] == [3001, 3002] and abs(_m.hypot(*rad_[0]["p1"]) - 30.0) < 1e-9,
+      "arc grids: concentric arcs on one radial string; a lone arc has none")
+check(len(ang_) == 2 and [x["refs"] for x in ang_] == [[3101, 3103], [3103, 3102]] and abs(ang_[0]["r"] - 32.0) < 1e-9,
+      "radial grids: each next pair by angle, outside the outermost arc; a grid off the centre is not radial")
+# window gestures (decided 2026-12-11)
+from autodim import scene as SC_
+pl_ = [{"id": "a", "ticks": [(1, 1), (5, 1)], "a": (1, 1), "b": (5, 1), "u": (1.0, 0.0)},
+       {"id": "b", "ticks": [(1, 1), (25, 1)], "a": (1, 1), "b": (25, 1), "u": (1.0, 0.0)}]
+check(SC_.strings_in_box(pl_, ((10, 10), (0, 0))) == ["a"], "Ctrl+drag: the strings wholly inside the box")
+wl_ = [{"id": 1, "poly": [(0, 0), (20, 0), (20, 0.5), (0, 0.5)]},
+       {"id": 2, "poly": [(0, 0), (0, 15), (0.5, 15), (0.5, 0)]},
+       {"id": 3, "poly": [(0, 3), (20, 3), (20, 3.5), (0, 3.5)]}]
+check(SC_.corner_walls(wl_, (0.2, 0.2), 0.75) == (1, 2) and SC_.corner_walls(wl_, (10, 0.2), 0.75) is None,
+      "corner click: the two walls meeting there; along one wall is no corner")
+off_ = SC_.drag_offset(pl_[0], (3, 1), (4, 3.5))
+check(off_ == (0.0, 2.5) and SC_.moved(pl_[0], off_)["ticks"][0] == (1, 3.5),
+      "drag a string: only the part across its line moves it")
+# presets kept in the project (decided 2026-12-11): every setting in groups, applied to a copy of the rule set
+from autodim import presets as PS_
+rs0 = R.RULESETS[R.ARCH]
+check(set(f[0] for f in PS_.FIELDS) == set(PS_.GROUPS) and all(PS_.get(rs0, f[1]) is not None for f in PS_.FIELDS),
+      "presets: every field belongs to a group and is a rule set setting")
+rs1 = PS_.applied(rs0, {"first_string_in": 0.75, "wall_face": "finish", "tb_margins_in.2": 1.5,
+                        "wall_face_bad": 1, "round_in": -1, "min_spacing_ratio": 2.0})
+check(rs1.first_string_in == 0.75 and rs1.wall_face == "finish" and rs1.tb_margins_in[2] == 1.5 and
+      rs1.round_in == rs0.round_in and rs1.min_spacing_ratio == rs0.min_spacing_ratio and
+      rs0.first_string_in == 0.5 and rs0.tb_margins_in[2] == 0.5,
+      "presets: values applied to a copy; bad or unknown values ignored; the built rule set unchanged")
+h_ = PS_.Holder(R.ARCH, {"first_string_in": 0.75})
+h_.tb_margins_in__0 = 1.0
+check(PS_.diff(R.ARCH, h_.values()) == {"first_string_in": 0.75, "tb_margins_in.0": 1.0},
+      "presets: the window's form edits a holder; a preset keeps only what differs")
+st_ = PS_.put(PS_.loads(None), PS_.new_preset(u"Office", {"first_string_in": 0.75}))
+st2 = PS_.loads(PS_.dumps(st_))
+check(st2["active"] == u"Office" and PS_.find(st2, u"Office")["values"] == {"first_string_in": 0.75} and
+      PS_.find(st2, u"Office")["window"]["underlay"] is False and PS_.loads(u"{bad")["presets"] == [] and
+      PS_.take_out(st2, u"Office")["active"] is None,
+      "presets: saved as text and read back; the raster underlay is off by default; bad text reads as none")
+# reconcile (decided 2026-12-11): any dimension in the view, one undo, every change listed
+pd_ = [PL.Dim("x", [("grid", 1), ("grid", 2)], (0, 10), (30, 10)),
+       PL.Dim("x", [("grid", 1), ("wall", 5, "f"), ("grid", 2)], (0, 20), (30, 20))]
+ex_ = [(101, frozenset([1, 2]), (0, 10.1), (30, 10.1), []),                 # keep (within 1/2')
+       (102, frozenset([1, 2]), (0, 10.0), (30, 10.0), [(0, u"30'-0\"")]),  # duplicate of 101
+       (103, frozenset([1, 5]), (0, 24), (30, 24), []),                     # subset of the second: rebuild
+       (104, frozenset([1, 2]), (0, 3), (0, 30), [(0, u"EQ"), (1, u"12'-6 1/2\"")])]   # another direction
+ac_, dr_ = PL.reconcile(pd_, ex_, 0.5, lambda d: d.rule_key + str(sorted(d.key())))
+check(("duplicate", 102, 101) in ac_ and ("rebuild", 103, "x[1, 2, 5]") in ac_ and
+      ("correct", 104, 1) in ac_ and not [a for a in ac_ if a[1] == 101] and dr_ == set(["x[1, 2]"]),
+      "reconcile: kept, duplicate taken out, a smaller string rebuilt, a typed length cleared; EQ kept")
+ex2 = [(105, frozenset([1, 2]), (0, 14), (30, 14), [])]
+ac2, dr2 = PL.reconcile(pd_, ex2, 0.5, lambda d: d.rule_key + str(sorted(d.key())))
+check(ac2 == [("move", 105, (0.0, -4.0))] and dr2 == set(["x[1, 2]"]),
+      "reconcile: a dimension on the plan's references but another line moves there; not placed twice")
+# Add string in elevations (decided 2026-12-11)
+esn_ = {"grids": [{"id": 1, "p0": (-5, 0), "p1": (40, 0)}, {"id": 2, "p0": (-5, 12), "p1": (40, 12)},
+                  {"id": 3, "p0": (0, -5), "p1": (0, 20)}],
+        "marks": [{"id": 50, "box": (10, 2.5, 13, 3.0)}], "walls": [{"id": 60, "poly": [(0, 0), (30, 0), (30, 14), (0, 14)]}]}
+hs_, why_ = EL_.hand_string([("grid", 1), ("item", 50), ("grid", 2), ("grid", 3)], esn_, 1.0)
+check(why_ is None and [r[0] for r in hs_["refs"]] == ["grid", "item", "grid"] and hs_["at_u"] == [0, 2.5, 12] and
+      hs_["u"] == (0.0, 1.0) and hs_["a"][0] == 14.0,
+      "elevation Add string: a level picked makes a height string (the item's bottom); a grid across is left out")
+hs2, _w = EL_.hand_string([("grid", 3), ("item", 50)], esn_, 1.0)
+d2_ = EL_.dim_from(hs2)
+check(d2_.refs == [("grid", 3), ("item", 50, "E")] and d2_.at_u == [0, 10] and d2_.a[1] == 1.5,
+      "elevation Add string: a grid makes a string across, below what it measures")
+check(EL_.hand_string([("item", 50)], esn_, 1.0)[0] is None, "elevation Add string: one pick is not a string")
 lb = LN.plan(PB, [], [], [], "lean", 96, R.paper_to_model)
 check(lb["metrics"]["located"] == lb["metrics"]["targets"] and all(min(d.a[1], d.b[1]) > -1 for d in lb["dims"]),
       "bump-out plan: the partition is located from the wall the string meets, not past the bump-out")

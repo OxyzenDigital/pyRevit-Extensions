@@ -18,6 +18,14 @@ scale tiers (small / plan / enlarged) and view kinds (floor / ceiling / roof), m
     main            pipe / duct mains, centreline to the nearest parallel grid (min_size_in and up)
     roof_edge       roofs: edge outside to outside each way; crickets also located to the nearest grid
     parapet         roof plans: parapet / coping width face to face, once per width (TYP.)
+    stair           enlarged plans: each stair run's side edges and its first nosing, to the nearest grid
+    shaft           enlarged plans: a shaft's wall faces, face to face each way, located to the nearest grid
+    demo            demolition plans: partial demolition extents along the wall, from the nearest grid
+    beam            structural framing centreline to the nearest grid; beam systems once with their spacing;
+                    cantilevers from the grid to their free end
+    slab_edge       slab / deck edges from the column grids, and openings in the slab
+    ceiling_grid    reflected ceiling plans: each ceiling grid set out from the nearest finish wall face; lights in a
+                    gridded ceiling located by tile counts as text (no strings), checked on a line / in a tile
 
 Distances on paper are in inches and scale with the view, so a rule reads the same at 1/8" and 1/4".
 Change values here, not in the engine.
@@ -32,7 +40,8 @@ PLUMB = "Plumbing"
 DISCIPLINES = (ARCH, STRUCT, MECH, ELEC, PLUMB)
 
 BUILT = ("grid_chain", "grid_overall", "to_grid", "exterior", "interior", "callout", "to_edge", "main", "roof_edge",
-         "parapet")
+         "parapet", "stair", "shaft", "demo", "beam", "slab_edge",
+         "ceiling_grid")
 PLANNED = ()
 
 # ODI parameters that drive the rules (text / yes-no, defined in odishared.params when built).
@@ -116,10 +125,13 @@ class RuleSet(object):
                  round_in=0.5, string_gap_in=0.375, finish_note=u"CLEAR", first_string_in=0.5,
                  grid_clear_in=0.25, bubble_in=0.5, tb_margins_in=(0.5, 0.5, 0.5, 0.5),
                  min_spacing_ratio=0.6, path_half_in=0.15625, path_end_in=0.125, clear_margin_in=0.0625,
-                 reach_in=1.0, wall_face="core", defer_to_enlarged=True):
+                 reach_in=1.0, wall_face="core", defer_to_enlarged=True, dim_words=()):
         self.discipline = discipline
         self.rules = list(rules)
         self.dim_type = dim_type        # dimension type name; "" = the project's default linear type
+        # with no type named or picked: the project's linear type whose name has one of these words (the
+        # structural set takes the project's structural dimension style)
+        self.dim_words = tuple(w.upper() for w in dim_words)
         self.min_gap_in = min_gap_in    # an element closer than this to its grid (on paper) is on the grid
         self.tol_ft = tol_ft            # grids / references closer than this count as the same line
         self.round_in = round_in        # dimension rounding (AIA: 1/2", never finer than 1/4")
@@ -186,6 +198,13 @@ ROOF_EDGE_WORDS = ("CURB", "SKYLIGHT", "WALK PAD", "WALKWAY", "CRICKET", "HATCH"
 CRICKET_WORDS = ("CRICKET", "SADDLE")
 
 
+def _ceiling_grid_rule(prefix):
+    return Rule(prefix + "_ceiling_grid", "ceiling_grid",
+                u"Ceiling grid from the nearest finish wall face; lights by tile count (text)",
+                views=(CEILING,), tiers=PLAN_UP,
+                note=u"Lay-in troffers, downlights: centred in a tile; linear / slot / strip / pendant: on a line.")
+
+
 def _arch_roof_rules():
     return [
         Rule("arch_roof_edge", "roof_edge", u"Roof edge outside to outside; crickets located", views=(ROOF,),
@@ -210,7 +229,7 @@ def _arch_roof_rules():
 
 
 RULESETS = {
-    ARCH: RuleSet(ARCH, _grid_rules() + _arch_roof_rules() + [
+    ARCH: RuleSet(ARCH, _grid_rules() + _arch_roof_rules() + [_ceiling_grid_rule("arch")] + [
         Rule("arch_ext_openings", "exterior", u"Exterior string 1: openings and details", rank=1, ref=CORE,
              tiers=PLAN_UP, note=u"Opening sizes, column to opening."),
         Rule("arch_ext_edges", "exterior", u"Exterior string 2: edges to openings, corners and jogs", rank=2,
@@ -222,6 +241,14 @@ RULESETS = {
              note=u"Core boundary; egress / clearance rooms finish to finish with the note."),
         Rule("arch_callout", "callout", u"Enlarged plan: from one side of the datum wall", ref=CORE,
              tiers=(ENLARGED,), clear=True),
+        Rule("arch_stairs", "stair", u"Stairs: run edges and first nosing to grid (enlarged plans)",
+             paper_offset_in=0.375, tiers=(ENLARGED,),
+             note=u"At a scale where they read (enlarged stair plans); overall plans leave stairs to them."),
+        Rule("arch_shafts", "shaft", u"Shafts: wall face to wall face, located to grid (enlarged plans)",
+             paper_offset_in=0.375, tiers=(ENLARGED,),
+             note=u"Shaft openings and rooms named shaft: the wall faces around them."),
+        Rule("arch_demo", "demo", u"Partial demolition extents (demolition plans)", paper_offset_in=0.375,
+             tiers=PLAN_UP, note=u"A demolished piece of a wall that stays: its ends along the wall, from the grid."),
     ]),
     STRUCT: RuleSet(STRUCT, _grid_rules() + [
         Rule("str_columns", "to_grid", u"Off-grid columns to grid", categories=("OST_StructuralColumns",),
@@ -230,7 +257,13 @@ RULESETS = {
              categories=("OST_StructuralFoundation",), paper_offset_in=0.375, tiers=PLAN_UP),
         Rule("str_walls", "interior", u"Structural walls to core face, from datum / grid", ref=CORE,
              tiers=PLAN_UP, structural_only=True),
-    ]),
+        Rule("str_slab_edge", "slab_edge", u"Slab / deck edges and slab openings from the column grids",
+             tiers=PLAN_UP, note=u"Each way: nearest grid - edge - edge - nearest grid; openings located and sized."),
+        Rule("str_beams", "beam", u"Beams to grid; beam systems with their spacing; cantilevers to their end",
+             categories=("OST_StructuralFraming",), paper_offset_in=0.375, tiers=PLAN_UP,
+             note=u"Beams on a grid need none. Moment and cantilever connections show Revit's own symbols; "
+                  u"a cantilever without one is reported."),
+    ], dim_words=("STRUCT", "S-")),
     MECH: RuleSet(MECH, _grid_rules() + [
         Rule("mech_equipment", "to_edge", u"Mechanical equipment edge to datum / grid", ref=EDGE,
              categories=("OST_MechanicalEquipment",), paper_offset_in=0.375, tiers=PLAN_UP),
@@ -247,7 +280,9 @@ RULESETS = {
         Rule("elec_equipment", "to_edge", u"Panels and electrical equipment edge to datum / grid", ref=EDGE,
              categories=("OST_ElectricalEquipment",), paper_offset_in=0.375, tiers=PLAN_UP),
         Rule("elec_lights", "to_grid", u"Lights, center from two sources", categories=("OST_LightingFixtures",),
-             paper_offset_in=0.375, tiers=PLAN_UP, views=(CEILING, FLOOR)),
+             paper_offset_in=0.375, tiers=PLAN_UP, views=(CEILING, FLOOR),
+             note=u"In a gridded ceiling the tile counts locate them instead (the ceiling grid rule)."),
+        _ceiling_grid_rule("elec"),
     ]),
     PLUMB: RuleSet(PLUMB, _grid_rules() + [
         Rule("plb_fixtures", "to_grid", u"Plumbing fixtures, center from two sources",
@@ -548,6 +583,30 @@ REQUIREMENTS[ELEC] += [
 for _d, _rows in REQUIREMENTS.items():
     for _r in _rows:
         _r.discipline = _d
+
+# Elevations / sections (decided 2026-12-11): the heights each discipline gives from the level below, beside what the
+# requirements table locates. what -> (label below the string, which edge: "T" top / "B" bottom).
+ELEV_HEIGHT_KINDS = {
+    "ceiling": (u"CLG.", "B"),          # ceiling heights; ceilings at more than one height show the jog
+    "parapet": (u"T.O. PARAPET", "T"),
+    "roof": (u"T.O. ROOF", "T"),
+    "shelf": (u"T.O. SHELF", "T"),      # also checked against the reach range
+    "light": (u"CLR.", "B"),            # clearance under lights
+    "beam": (u"T.O.S.", "T"),           # top of steel
+    "bearing": (u"BRG.", "T"),          # a beam's bearing: the top of the wall it sits on
+    "equipment": (u"", "B"),            # equipment heights: its bottom (and top when it is tall)
+}
+ELEV_HEIGHTS = {
+    ARCH: ("ceiling", "parapet", "roof", "shelf", "light"),
+    STRUCT: ("beam", "bearing"),
+    MECH: ("equipment",),
+    ELEC: ("light",),
+    PLUMB: (),
+}
+# ADA 2010 308.2 / 308.3: unobstructed forward and side reach, 15" to 48" above the floor
+REACH_LO_IN = 15.0
+REACH_HI_IN = 48.0
+
 
 # An ODI Item Key that only one discipline's table asks for tells the discipline of an element in a shared category.
 KEY_DISCIPLINE = {}

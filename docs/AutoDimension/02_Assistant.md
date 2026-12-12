@@ -41,15 +41,32 @@ confirmations (save the view's rules, copy dimensions from other views) and erro
 
 | Action | Effect (pending until Apply) |
 |---|---|
-| Click a wall | Include / exclude from strings |
-| Click a wall, "Set datum" | *ODI Dim Datum* on the wall |
+| Drag | Pan (plain drag always pans) |
+| Click a planned string; Ctrl+click adds to the selection | Select it; the status bar says what it measures to |
+| Delete | Take the selected strings out of this run, or put them back; Esc clears the selection |
+| Ctrl+drag a box | Select the strings wholly inside it; **Apply selected** places only them |
+| Drag a selected string across its line | Move its offset; Apply places it there |
+| Click a wall corner (where two walls meet) | *ODI Dim Datum* on both walls, then replan |
+| Right-click a wall | *ODI Dim Datum* on / off |
 | Click a room | Toggle *ODI Dim Clear*; the CLEAR dimension appears in the preview |
-| Click a corner | Override the bottom-left datum |
-| Drag a box | Dimension only that area |
-| Drag a string | Change its offset or rank |
-| Select a planned string, Delete | Leave it out of this run |
-| Click a red / amber marker | Show the string the planner suggests; accept to add it |
-| Hover | References of a string, e.g. "core face, Interior 5\" Partition" |
+| Click a required item's marker | Select it in Revit; the strings that locate it are highlighted (none: pick its row, **Dimension it**) |
+| Click a dotted alternative | Add it / take it away |
+| Hover a string | Its rule, values and what it measures to, by name ("Grid A", "Basic Wall: Interior 5\"") |
+
+**Buttons:** *Verify only* places nothing: it says what the view's dimensions locate, and which of them are copies,
+typed over, off the plan's line or shorter than the plan's string. *Dimension it* (a picked row on the right) places
+that item's missing directions. *Reconcile existing* (with Apply, section 5). *Apply selected*. *Raster underlay*
+(Show list; off by default, decided 2026-12-11): the view exported as an image once, under the drawing; it needs the
+crop on.
+
+**Settings tab** (decided 2026-12-11): every setting the rule set uses, in groups (Strings, Walls, Grids, Sheet, Tags
+and text), with `odishared.ui.form`. A change replans the preview at once. *Save preset...* keeps the settings, the
+rules on per discipline and the window's choices (theme, underlay, count other views) under a name, in the project
+(Extensible Storage on Project Information, `presets_io`); the saved preset is the one in use, by the window and by
+the shift-click quick run. *Take out* removes one. Both are their own undo step.
+
+**Out of date:** a change to the model by anything other than this window (Revit's DocumentChanged) puts up an "Out of
+date" banner; Apply then asks first. **Closing** with edits not applied asks first.
 
 ## 3. Backdrop: purpose of the view
 
@@ -156,7 +173,13 @@ grids as the view shows them are the datum lines; an item on a level or grid lin
 | Elevation / section, Plumbing | Fixture mounting heights |
 | Elevation / section, Electrical | Device mounting heights (optional) |
 
-A row with one direction means **height only** in elevations and sections (mounting heights).
+A row with one direction means **height only** in elevations and sections (mounting heights). Besides the rows, each
+discipline gives the heights in 01_Rules.md section 6f (ceilings, parapet, shelves against the reach range, light
+clearance, top of steel, bearing, equipment, wall jogs).
+
+**Add string** works here too (decided 2026-12-11): click levels, grids, walls and items, then Done. A level makes
+it a height string (levels, an item's bottom, a wall's top); else a grid makes it a string across (grids, the left
+sides). It is drawn at once and placed with the others by *Place* (`elev.hand_string`).
 
 ## 5. Existing dimensions: reconcile, don't replace
 
@@ -170,8 +193,19 @@ Each existing dimension is matched to the plan by what it references.
 | References gone / segment lost | Flag; offer a rebuild in place |
 | Hand-placed, not matching anything | Leave it; it still counts toward coverage |
 
-Dimensions the tool made are marked (Extensible Storage), so it knows which ones it may move and correct. Hand-placed
-dimensions are only moved when the user picks them.
+**Decided 2026-12-11:** reconcile may touch **any** dimension in the view, hand-placed ones too, when *Reconcile
+existing* is ticked. It runs in the Apply transaction (one undo) and the notes list every change. What it does
+(`planner.reconcile`, `revit_io.do_reconcile`):
+
+| Finding | Action |
+|---|---|
+| A planned string's references, within 1/4" on paper of its line | Kept |
+| A planned string's references on another line | Moved onto the planned line; the string is not placed again |
+| All its references and more in one planned string | Taken out; the fuller string replaces it |
+| The same references on the same line as an earlier one | Taken out (a copy) |
+| A segment with a length typed over its value (12'-6") | The typed text cleared (EQ, VARIES and "4 @ 6'-0\"" kept) |
+
+*Verify only* lists the same findings without changing anything.
 
 ## 6. Undo and modeless
 
@@ -232,10 +266,11 @@ Equipment and items locate to the nearest grid. Interior partition strings start
 | Dimension Check folded in (2026-12-10): elevations and sections open as a check-only view (requirements, located / one way / missing, click to select); *Set discipline of unsure elements* asks per family as Dimension Check did. The Dimension Check button is retired; Auto Dimension and Clean Up Annotations sit in one **Dimensions** pulldown | Built |
 | **Themes** (Lean, Layout, Schematic, Enlarged, or the classic rules) driving the locate-everything engine (`03_Engine.md`): partitions, doors in partitions, columns and items located once each, with a score line (located n of m, strings, segments, lanes, short segments, not located) | Built, tested in Revit 2027 |
 | **Alternatives**: the best other strings per target, drawn dotted; click to add (pending, part of the one-undo Apply) | Built, tested in Revit 2027 |
-| Drag a string, box-select an area, override the corner datum, reconcile existing dimensions, roof purpose layer, raster underlay, curved walls in the backdrop | Not built |
+| Select + Delete, Ctrl+box select, Apply selected, drag a string's offset, corner-click datum, marker shows its strings, hover lists references, Verify only, Dimension it per row, Out of date banner, ask before closing, reconcile existing (any dimension, one undo, listed), Settings tab with presets in the project, raster underlay toggle, Add string in elevations (2026-12-11) | Built; pure parts checked in `verify_autodim.py`, the window not yet run by hand |
+| Roof purpose layer, curved walls drawn in the backdrop | Not built (curved walls and arc grids are dimensioned, section 6g of 01_Rules.md) |
 
 ## Open points
 
 - Requirement tables for RCP, mechanical, electrical, structural and enlarged plans.
 - Which ODI Item Keys the roof and plumbing items use in your families (`roof_drain`, `floor_sink`, ...).
-- Raster underlay on or off by default.
+- Raster underlay: off by default, with a toggle (decided 2026-12-11).

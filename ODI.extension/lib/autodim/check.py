@@ -14,6 +14,7 @@ from autodim import coverage as CV
 from autodim import planner as PL
 from autodim import revit_io as IO
 from autodim import rules as R
+from autodim import presets_io as PSIO
 from odishared import params as P
 
 TITLE = u"Dimension Check"
@@ -106,7 +107,7 @@ def report(out, view, disc, tier, kind, data):
 def dimension_missing(doc, view, disc, data):
     """Dimension the missing directions to the nearest grid (plans): center items from their center, equipment
     (edge items) from the edge nearer the grid. Inside a transaction. Returns (made, none, failed)."""
-    rs = R.RULESETS[disc]
+    rs = PSIO.ruleset(doc, disc)
     if IO.view_frame(view) is not None:
         return _dimension_missing_frame(doc, view, rs, data)
     rule = R.Rule("check_missing", "to_grid", u"Missing (Dimension Check)", paper_offset_in=0.375)
@@ -124,7 +125,7 @@ def dimension_missing(doc, view, disc, data):
     eitems, erefs, _notes = IO.read_edge_items(doc, view, edge_insts, fams, grid_by_id, z) if edge_insts         else ({}, {}, [])
     dims, none = CV.suggest(data["results"], fams, rule, view.Scale, R.paper_to_model, rs.min_gap_in, eitems)
     dims = PL.drop_existing(dims, IO.existing_dims(doc, view), R.paper_to_model(0.25, view.Scale))
-    dim_type = IO.find_dim_type(doc, rs.dim_type)
+    dim_type = IO.ruleset_dim_type(doc, rs)
     made, failed, created = 0, [], []
     for d in dims:
         try:
@@ -156,7 +157,7 @@ def _dimension_missing_frame(doc, view, rs, data):
         for r in d.refs:
             if r[0] == "item" and r[1] not in items:
                 items[r[1]] = IO.element(doc, r[1])
-    dim_type = IO.find_dim_type(doc, rs.dim_type)
+    dim_type = IO.ruleset_dim_type(doc, rs)
     made, failed, created = 0, [], []
     for d in dims:
         try:
@@ -264,12 +265,13 @@ def _typ_types(doc, view):
     return out
 
 
-def elevation_strings(doc, view, disc, data=None, write=False, skip=()):
+def elevation_strings(doc, view, disc, data=None, write=False, skip=(), hand=()):
     """Elevations / sections: plan the strings (elev.plan) for what the check finds not yet located, leaving out
-    what the view's dimensions already measure. write (inside a transaction): place them.
+    what the view's dimensions already measure. write (inside a transaction): place them. hand: strings the user
+    picked in the window (elev.hand_string dicts), placed as they are.
     Returns (dims, report lines)."""
     from autodim import elev as EL
-    rs = R.RULESETS[disc]
+    rs = PSIO.ruleset(doc, disc)
     if data is None:
         _d, _a, tier, kind = profile(doc, view, disc)
         data = run_check(doc, view, disc, tier, kind)
@@ -300,11 +302,29 @@ def elevation_strings(doc, view, disc, data=None, write=False, skip=()):
     p2m = R.paper_to_model
     dims, lines = EL.plan(levels, grids, items, bounds, p2m(rs.first_string_in, view.Scale),
                           p2m(rs.string_gap_in, view.Scale))
+    # the heights each discipline gives from the level below, and shelves against the reach range (2026-12-11)
+    kinds = R.ELEV_HEIGHTS.get(disc, ())
+    if kinds:
+        rows, shelves, more, jogs = IO.read_elev_heights(doc, view, kinds, frame)
+        elems.update(more)
+        labels = dict((k, v[0]) for k, v in R.ELEV_HEIGHT_KINDS.items())
+        dims += EL.heights(levels, rows, p2m(rs.first_string_in, view.Scale), labels=labels)
+        dims += EL.wall_jogs(jogs, bounds[1] - p2m(rs.first_string_in + 2 * rs.string_gap_in, view.Scale))
+        for i, why in EL.reach_check(levels, shelves, R.REACH_LO_IN, R.REACH_HI_IN):
+            lines.append(u"To look at: shelf {0} - {1} (ADA 308)".format(i, why))
     have = [k for k, _a, _b in IO.existing_dims(doc, view)]
     dims = [d for d in dims if not any(d.key() <= k for k in have)]     # already measured by a dimension there
     if skip:
         from autodim import app as A
         dims = [d for d in dims if A.dim_id(d) not in set(skip)]        # left out in the window
+    for rec in hand or ():
+        hd = EL.dim_from(rec)
+        for r in hd.refs:
+            if r[0] in ("item", "face") and r[1] not in elems:
+                e = IO.element(doc, r[1])
+                if e is not None:
+                    elems[r[1]] = e
+        dims.append(hd)
     if not write:
         return dims, lines
     datum_el = {}
@@ -312,7 +332,7 @@ def elevation_strings(doc, view, disc, data=None, write=False, skip=()):
         e = IO.element(doc, g.id)
         if e is not None:
             datum_el[g.id] = e
-    dim_type = IO.find_dim_type(doc, rs.dim_type)
+    dim_type = IO.ruleset_dim_type(doc, rs)
     created, failed = [], []
     for d in dims:
         try:
@@ -405,7 +425,7 @@ def elevation_snapshot(doc, view, disc, data, planned):
         if b is None:
             continue
         c = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0)
-        marks.append({"id": x.item.id, "pt": c, "kind": "item", "label": x.item.label,
+        marks.append({"id": x.item.id, "pt": c, "kind": "item", "label": x.item.label, "box": b,
                       "r": max(min(b[2] - b[0], b[3] - b[1]) / 2.0, p2m(0.03, view.Scale))})
         need = u", ".join(u"height" if abs(v[1]) > 0.5 else u"across" for v in x.missing)
         cov.append({"id": x.item.id, "pt": c, "status": x.status, "label": x.item.label,
