@@ -92,6 +92,11 @@ def test_optimizer():
     check(inn is not None and inn.passed and inn.swing == "in", "in-swing optimum passes")
     men, _ = L.optimize(L.Config(room_type="men", urinal=C.URINALS[0]), use_cache=False)
     check(men is not None and men.passed and men.item("urinal") is not None, "men's room with urinal passes")
+    # wet fixtures gathered by the WC come first among the options that pass (same swing)
+    for lay_, per_ in ((best, per), (men, L.optimize(L.Config(room_type="men", urinal=C.URINALS[0]))[1])):
+        same = [l for l in per_ if l.passed and l.swing == lay_.swing]
+        check(L.wet_spread(lay_) == min(L.wet_spread(l) for l in same),
+              "first option keeps the wet fixtures nearest the WC (%s, spread %d)" % (lay_.short(), L.wet_spread(lay_)))
     for lay in (best, inn, men):
         wcc = lay.clearance("wc_clear").rect
         check(not any(it.key in ("lav", "urinal") and it.rect.overlaps(wcc) for it in lay.items),

@@ -15,6 +15,8 @@
   failed tee and open ends: the one that would not fit jogs 45 deg along the header / line, above the flood rim.
 - **Trap primer joined**: the floor drain's primer is teed off the lavatory's cold-water riser and joined to the
   drain, part of the cold-water network (it was three loose pipes).
+- **Wet fixtures together first**: the options are ranked with the lavatory and urinal on the WC's wall first, then
+  on the walls next to it, the wall across the room last (after passing and the in-swing door; before area).
 - **A selected room sets the bounds**: with a room the tool did not place selected, Create lays the new restroom out
   within its walls (the corridor wall is the one its door is in, else its longest wall) and Check reads it; no free
   default layout.

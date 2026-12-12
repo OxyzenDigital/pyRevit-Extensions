@@ -1301,11 +1301,27 @@ def _without_urinal(cfg):
 ALT_MARGIN = 1.35      # alternatives up to 35 % larger than the best are worth showing
 
 
+WET_DIST = {"back": 0, "left": 1, "right": 1, "front": 2}   # from the WC's wet wall: same, next to it, across
+
+
+def wet_spread(lay):
+    """How far the other wet fixtures are from the WC's wall: 0 all on it, 1 per one on a wall next to it, 2 per
+    one across the room. The WC stays put; the lavatory and urinal gather on the walls nearest it."""
+    n = 0
+    for k in ("lav", "urinal"):
+        it = lay.item(k)
+        if it is not None:
+            n += WET_DIST.get(it.wall, 1)
+    return n
+
+
 def rank(cfg, lay):
-    """Sort key: passing first; then the in-swing door (preferred whenever it complies, ADA 603.2.3);
-    then the smallest area, fewest warnings, squarest room."""
+    """Sort key: passing first; then the in-swing door (preferred whenever it complies, ADA 603.2.3); then the wet
+    fixtures gathered on the walls nearest the WC (one wet wall, short pipe runs); then the smallest area, fewest
+    warnings, squarest room."""
     swing_pref = 0 if (cfg.swing != "auto" or lay.swing == "in") else 1
-    return (0 if lay.passed else 1, swing_pref, round(lay.W * lay.D, 3), len(lay.warnings), abs(lay.W - lay.D))
+    return (0 if lay.passed else 1, swing_pref, wet_spread(lay), round(lay.W * lay.D, 3), len(lay.warnings),
+            abs(lay.W - lay.D))
 
 
 def optimize(cfg, use_cache=True, bound=None):
