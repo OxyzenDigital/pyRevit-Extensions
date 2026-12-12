@@ -29,7 +29,8 @@ PLANE = u"ODI {0} line"       # name of the reference plane two picked points le
 
 class Base(object):
     """origin: the insertion point; along: the way the line was drawn; into: to the space's side (unit, level);
-    length: feet from origin along the line to its far end (None when only a direction is known); end: that far end."""
+    length: feet from origin along the line to its far end (None when only a direction is known), at the face of a
+    wall that crosses the line there; end: that far end."""
 
     def __init__(self, origin, along, into, length=None):
         self.origin, self.along, self.into = origin, along, into
@@ -221,7 +222,25 @@ def base(p, q, s, walls=(), axes=()):
                 if abs(c) <= w[2] + REACH:
                     o = o + k * (c + w[2])
                     break
-    return Base(o, d, n, _dot(XYZ(q.X - o.X, q.Y - o.Y, 0.0), d))
+    return Base(o, d, n, _far(o, d, _dot(XYZ(q.X - o.X, q.Y - o.Y, 0.0), d), walls))
+
+
+def _far(o, d, t, walls):
+    """t (feet along d from o to the line's far end), brought back to the face of a wall that crosses the line there:
+    a line drawn on a wall ends at the centre of the wall across its end, and a space or the corner of an L belongs at
+    that wall's face."""
+    for w in walls:
+        e = _dir(w)
+        if abs(_cross(e, d)) < 0.999:                           # not square to the line
+            continue
+        r = XYZ(o.X - w[0].X, o.Y - w[0].Y, 0.0)
+        s = _dot(r, e)
+        if not -1.0 <= s <= math.hypot(w[1].X - w[0].X, w[1].Y - w[0].Y) + 1.0:    # the line does not pass through it
+            continue
+        at = _dot(XYZ(w[0].X - o.X, w[0].Y - o.Y, 0.0), d)
+        if at > 1.0 and abs(t - at) <= w[2] + REACH + 0.5:
+            return at - w[2]
+    return t
 
 
 def _dir(w):
