@@ -659,8 +659,6 @@ def build(doc, sp, origin, U, V, level, opts, fams, uid=None, name=None):
     kit = CL.get_kit(doc, notes) if opts.clearances else None
     try:
         OP.ensure_item_params(doc, doc.Application)
-        OP.bind_params(doc, doc.Application, OP.ITEM_PARAMS,            # the cameras' category too: its pieces
-                       OP.item_categories(doc, ["OST_SecurityDevices"]))  # are known by their key
         OP.ensure_unit_params(doc, doc.Application)
     except Exception as ex:
         notes.append(u"ODI Item and Unit parameters not bound: {0}".format(ex))
