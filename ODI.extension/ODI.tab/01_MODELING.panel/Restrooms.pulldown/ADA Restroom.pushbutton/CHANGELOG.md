@@ -15,6 +15,10 @@
   failed tee and open ends: the one that would not fit jogs 45 deg along the header / line, above the flood rim.
 - **Trap primer joined**: the floor drain's primer is teed off the lavatory's cold-water riser and joined to the
   drain, part of the cold-water network (it was three loose pipes).
+- **Every fixture in its system**: a fixture's pipe joined but left out of the piping system (Revit drops one when a
+  system is folded away) is put back in it after the build, and the pipe check counts such a connector as not clean.
+- **Vents between two junctions**: a vent squeezed between two junctions on the header no longer bounces between
+  them into a failed tee; it takes the nearest spot clear of both with room for its 45 deg jog.
 - **An existing WC stays put**: in a room you select (a remodel), a WC that already stands there is the fixed point:
   only arrangements with it on their wet wall, at its own centreline, are offered, and Place keeps it (no second
   WC). Where it fits no arrangement, it is planned around as before.

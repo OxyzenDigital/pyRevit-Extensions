@@ -488,6 +488,11 @@ def test_dwv():
     check(any(c.ref == "IPC 704.1" and not c.ok for c in flat["checks"]), "1/8in/ft on a 2in main fails")
     # wye-geometry formulas match the generated family
     check(abs(DW.wye_l1(3.0) - 3.8) < 1e-9 and abs(DW.wye_l2(3.0) - 2.3) < 1e-9, "wye laying lengths match family")
+    # a riser squeezed between two junctions finds a spot clear of both with room for its jog (it used to bounce)
+    g_, j_ = DW.vent_gap(2.5), DW.jog_min(1.5)
+    q_ = DW._free_spot(9.5, [203.0, -3.0, 18.5], g_, j_, 203.0)
+    check(all(abs(q_ - x) >= g_ - 1e-6 for x in (203.0, -3.0, 18.5)) and abs(q_ - 9.5) >= j_ - 1e-6,
+          "vent junction squeezed between two others moves clear of both (%.1f)" % q_)
     # a measured wye family (Revit's own) drives the plan, and the next plan without one is back on the formulas
     big = DW.plan(_row_fixtures(), DW.Options(p_main=-2.5, a_lo=0, a_hi=163, wye={3.0: (6.0, 5.0, 7.0),
                                                                                   4.0: (7.5, 6.5, 9.0)}))
@@ -982,6 +987,9 @@ def test_pipegraph():
     res = G.clean(g, inside, tie, (), fx, [10, 11, 12, 20])
     check(G.is_clean(res) and res["networks"] == 1 and not res["unreached"], "pipegraph: clean as built (%r)" % (
         G.summary(res, "SAN"),))
+    ns = dict(res, no_system=[101])
+    check(not G.is_clean(ns) and "in no system" in G.summary(ns, "DCW"),
+          "pipegraph: a fixture connector joined but in no system is not clean")
     # dirt: an open tee hub, a loose piece of the row's, a zero-length pipe, two pipes over each other
     g.nodes[20].conns[4] = C((2, 0, 0))
     g.add(N(50, "pipe", "R1", "san", "dwv_main", {1: C((7, 7, 0)), 2: C((7, 8, 0))}, ((7, 7, 0), (7, 8, 0))))
