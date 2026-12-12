@@ -9,6 +9,7 @@ are not doubled when the tool runs again.
 from pyrevit import forms, revit, script
 
 from autodim import planner as PL
+from autodim import lean as LN
 from autodim import revit_io as IO
 from autodim import rules as R
 from odishared import params as P
@@ -194,6 +195,12 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
         wops = [op for op in wops if not op.curtain]     # curtain wall doors: the total opening, grid to grid
         if theme:
             wops = []                                    # the engine locates the doors and windows in walls
+        else:
+            wops, typ = _typical_doors(wops, pwalls)
+            if typ:
+                rep["door_note"] = LN.TYP_DOOR_NOTE
+                rep["notes"].append(u"{0} door(s) {1}: no strings, the note covers them".format(
+                    len(typ), LN.TYP_DOOR_NOTE))
         item_by_id.update(dict((op.id, wop_by_id[op.id]) for op in wops))
         inner_dims += PL.wall_ends(pwalls + cws, in_rules[0].key, bounds, rs.tol_ft, p2m(rs.first_string_in, scale),
                                    ops=wops)
@@ -226,6 +233,24 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
                 wall_refs.update(erefs)
                 rep["notes"] += notes
                 items_by_rule[r.key] = list(eitems.values())
+        elif r.kind == "main":
+            # pipe / duct mains: centreline to the nearest parallel grid, rule.min_size_in and up
+            mains, mrefs, by_id, no_ref = IO.read_mains(doc, view, r, rs.discipline, R)
+            if no_ref:
+                rep["notes"].append(u"{0}: {1} main(s) left out, Revit gives no centreline to dimension to (mains "
+                                    u"in a linked model)".format(r.label, no_ref))
+            wall_refs.update(mrefs)
+            item_by_id.update(by_id)
+            items_by_rule[r.key] = mains
+        elif r.kind == "roof_edge":
+            roofs, rrefs = IO.read_roofs(doc, view, r.words)
+            wall_refs.update(rrefs)
+            items_by_rule[r.key] = roofs
+        elif r.kind == "parapet":
+            if not pwalls:
+                pwalls, wrefs, notes = IO.read_walls(doc, view, z, R.WALL_DATUM_PARAM)
+                wall_refs.update(wrefs)
+            inner_dims += PL.parapet_dims(pwalls, r.key, scale, p2m)
 
     def plan(k):
         first_ft = p2m(rs.first_string_in, scale) * k
@@ -245,6 +270,12 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
                 rotated += s
             elif r.kind == "to_edge":
                 d, s, _on, _none = PL.to_edge(fams, items_by_rule[r.key], r, scale, p2m, rs.min_gap_in)
+                dims += d
+                rotated += s
+            elif r.kind == "roof_edge" and r.key in items_by_rule:
+                dims += PL.roof_dims(fams, items_by_rule[r.key], r, scale, p2m, rs.min_gap_in)
+            elif r.kind == "main" and r.key in items_by_rule:
+                d, s = PL.mains_to_grid(fams, items_by_rule[r.key], r, scale, p2m, rs.min_gap_in)
                 dims += d
                 rotated += s
         return dims + inner_dims, grid_dims, outline, rotated
@@ -271,20 +302,56 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
     if lean_out is not None:
         alternates = PL.drop_existing(lean_out["alternates"], existing, p2m(0.25, scale))
         # what this plan leaves without a dimension and why: by reason, with the kinds of element
-        from autodim import lean as LN
         rep["notes"] += LN.left_out_lines(lean_out.get("left_out") or [])
+        if lean_out.get("door_note"):
+            rep["door_note"] = lean_out["door_note"]
         rep["left_out"] = lean_out.get("left_out") or []
     if hand:                      # strings picked by hand in the window (Add string)
         hd, hn = hand_dims(doc, view, rs, hand, pwalls, wall_refs, grids, item_by_id, z,
                            [(d.a, d.b) for d in placed] + [(a, b) for _k, a, b in existing])
         placed += hd
         rep["notes"] += hn
+    PL.mark_existing(placed, pwalls)
     return {"rep": rep, "placed": placed, "grid_dims": [d for d in placed if d in grid_dims], "outline": outline,
             "alternates": alternates, "lean": lean_out["metrics"] if lean_out else None,
             "unlocated": lean_out["unlocated"] if lean_out else [],
             "marks": lean_out["marks"] if lean_out else [],
             "limit": limit, "grid_by_id": grid_by_id, "item_by_id": item_by_id, "wall_refs": wall_refs, "z": z,
             "existing": existing, "pwalls": pwalls, "ops": ops, "grids": grids, "rooms": rooms}
+
+
+def _typical_doors(ops, pwalls):
+    """(openings that still need strings, ids the typical-door note covers)."""
+    by_id = dict((w.id, w) for w in pwalls)
+    keep, typ = [], []
+    for op in ops:
+        host = by_id.get(op.host)
+        if host is not None and not host.exterior:
+            n = host.dir
+            u = PL.canon(PL.normal(n))
+            if LN.typical_door(op, host, pwalls, n, u):
+                typ.append(op.id)
+                continue
+        keep.append(op)
+    return keep, typ
+
+
+def place_door_note(doc, view, text, limit=None):
+    """The typical-door note, once per view: at the lower left inside the crop (or title-block limit). Returns
+    True when it was placed, False when the view has it already."""
+    from Autodesk.Revit.DB import FilteredElementCollector, TextNote, ElementTypeGroup, XYZ
+    for t in FilteredElementCollector(doc, view.Id).OfClass(TextNote):
+        if (t.Text or u"").strip().upper() == text.upper():
+            return False
+    rect = limit or IO.crop_box_rect(view)
+    z = IO.view_z(view)
+    if rect:
+        pad = R.paper_to_model(0.5, view.Scale)
+        pt = XYZ(rect[0][0] + pad, rect[0][1] + pad, z)
+    else:
+        pt = XYZ(0, 0, z)
+    TextNote.Create(doc, view.Id, pt, text, doc.GetDefaultElementTypeId(ElementTypeGroup.TextNoteType))
+    return True
 
 
 def write_plan(doc, view, rs, plan, skip=(), add=()):
@@ -337,6 +404,12 @@ def write_plan(doc, view, rs, plan, skip=(), add=()):
         else:
             rep["failed"].append(u"{0}: Revit removed it (references {1})".format(
                 d.rule_key, u", ".join(str(r[1]) for r in d.refs)))
+
+    if rep.get("door_note") and plan.get("note_ok", True):
+        try:
+            rep["door_note_placed"] = place_door_note(doc, view, rep["door_note"], plan["limit"])
+        except Exception as ex:
+            rep["notes"].append(u"Typical door note not placed: {0}".format(ex))
 
     # dimension text clear of other text, tags and dimension lines (textfit)
     if made:

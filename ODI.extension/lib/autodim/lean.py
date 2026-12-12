@@ -204,6 +204,7 @@ class Direction(object):
         self.n = canon(normal(self.u))
         self.nodes = []
         self.lanes = []
+        self.typical = []       # doors the typical-door note covers (no strings)
 
 
 def _directions(walls, grids):
@@ -214,8 +215,44 @@ def _directions(walls, grids):
     return dirs
 
 
+# Doors this far from the adjacent wall's finish face are typical: one note for the plan, no strings for them
+# (decided 2026-12-11). Measured to the opening edge; a 2" frame between them is allowed for.
+TYP_DOOR_IN = 4.0
+TYP_FRAME_IN = 2.0
+TYP_DOOR_NOTE = u'DOORS 4" FROM ADJACENT WALL U.N.O.'
+WHY_TYP_DOOR = u"Typical: covered by the note " + TYP_DOOR_NOTE
+
+
+def typical_door(op, host, walls, n, u, tol=1.0 / 256.0, typ_in=TYP_DOOR_IN, frame_in=TYP_FRAME_IN):
+    """Is the opening op (in host, which runs along n) one jamb typ_in from the finish face of a wall that meets
+    the host there (that wall runs along u)? Either jamb counts; the gap is taken to the opening edge, or past a
+    frame of frame_in."""
+    if op.width <= tol:
+        return False
+    h = dot(host.p0, u)
+    half = host.width / 2.0
+    c = dot(op.pt, n)
+    jambs = ((c - op.width / 2.0, 1), (c + op.width / 2.0, -1))    # each jamb, and which face of a wall faces it
+    near = 0.5 / 12.0
+    for w in walls:
+        if w is host or getattr(w, "curtain", False) or not parallel(w.dir, u, 1e-3):
+            continue
+        lo, hi = w.span(u)
+        if not (lo - half - tol <= h <= hi + half + tol):
+            continue                                    # does not meet the host here
+        for j, side in jambs:
+            _nm, p = w.facing(n, side, "finish")
+            gap = (j - p) * side
+            if gap < 0:
+                continue
+            for want in (typ_in, typ_in + frame_in):
+                if abs(gap - want / 12.0) <= near:
+                    return True
+    return False
+
+
 def build(walls, grids, openings, items, theme, scale, p2m, bounds=None, tol=1.0 / 256.0, rules=None,
-          face="core", defer=None, given=None):
+          face="core", defer=None, given=None, typ_door=False):
     """The nodes and lanes for every direction. rules: {"part": key, "struct": key, "door": key}.
     face: "core" or "finish" for new walls. Existing walls are datums measured at their finish face (the studs
     are hidden); demolished walls are left out. defer: ids dimensioned in another (enlarged) view: not targets.
@@ -286,6 +323,9 @@ def build(walls, grids, openings, items, theme, scale, p2m, bounds=None, tol=1.0
             host = by_id.get(op.host)
             if host is None or host.exterior or not parallel(host.dir, n, 1e-3) or not theme.weights.get("door") \
                     or op.id in defer:
+                continue
+            if typ_door and typical_door(op, host, walls, n, u, tol):
+                D.typical.append(op.id)                 # the plan's note locates it
                 continue
             h = dot(host.p0, u)
             half = host.width / 2.0
@@ -893,13 +933,16 @@ def for_purpose(theme, purpose):
 
 
 def plan(walls, grids, openings, items, theme, scale, p2m, bounds=None, tol=1.0 / 256.0, rules=None,
-         alternates=2, purpose="construction", office_face="core", defer=None, given=None, oc_noted=False):
+         alternates=2, purpose="construction", office_face="core", defer=None, given=None, oc_noted=False,
+         typ_door=True):
     """The whole engine. Returns a dict: dims, alternates (Dims not chosen, the best few per target), metrics,
     unlocated [(id, kind, label)], deferred {id: view label}.
     purpose: what the plan is for (PURPOSES). office_face: the office's face for new walls ("core" / "finish").
     defer: {element id: label of the larger-scale view that dimensions it}.
     given: [(element id, (dx, dy))] measured by the dimensions already in the view (see build).
-    oc_noted: a text note in the view already gives the row spacing ("O.C."): no "@ s O.C." under the strings."""
+    oc_noted: a text note in the view already gives the row spacing ("O.C."): no "@ s O.C." under the strings.
+    typ_door: doors TYP_DOOR_IN from the adjacent wall get no strings; door_note in the result is the note's text
+    when any were left to it."""
     if isinstance(theme, str) or not hasattr(theme, "weights"):
         theme = THEME_BY_KEY.get(theme, THEMES[0])
     theme = for_purpose(theme, purpose)
@@ -914,7 +957,8 @@ def plan(walls, grids, openings, items, theme, scale, p2m, bounds=None, tol=1.0 
         it.imp = importance(it, purpose)
     skipped = [it for it in items if it.imp <= 0]
     items = [it for it in items if it.imp > 0]
-    dirs = build(walls, grids, openings, items, theme, scale, p2m, bounds, tol, rules, face, defer, given)
+    dirs = build(walls, grids, openings, items, theme, scale, p2m, bounds, tol, rules, face, defer, given, typ_door)
+    typ_doors = sorted(set(i for D in dirs for i in D.typical))
     chosen, seen = select(dirs, theme, scale, p2m, tol)
     strings = arrange(chosen, dirs, tol, bounds)
     dims = _typical(to_dims(strings, dirs, theme))
@@ -974,9 +1018,11 @@ def plan(walls, grids, openings, items, theme, scale, p2m, bounds=None, tol=1.0 
     left = [(why_not(it, purpose), it.label or u"Element", it.id) for it in skipped]
     left += [(u"Set out on {0}".format(sheet), labels.get(i, u"Element"), i) for i, sheet in defer.items()]
     left += [(NO_DATUM, lab or u"Element", i) for i, _k, lab in unlocated]
+    left += [(WHY_TYP_DOOR, u"Door", i) for i in typ_doors]
     return {"skipped": [(it.id, it.label) for it in skipped],
             "dims": dims, "alternates": alt_dims, "metrics": metrics, "unlocated": unlocated, "marks": marks,
-            "deferred": defer, "left_out": left_out(left)}
+            "deferred": defer, "left_out": left_out(left), "typical_doors": typ_doors,
+            "door_note": TYP_DOOR_NOTE if typ_doors else u""}
 
 
 # Points other drawings locate (plumbing, storm water): a furniture or floor plan does not dimension them.

@@ -699,14 +699,12 @@ With a partition or callout rule on, every wall line is also located along its r
 Free ends come from the wall's own geometry: Revit removes the end face where walls join, so a joined end
 has none.
 
-### Curtain walls: the total opening, grid to grid (2026-12-10)
+### Curtain walls and storefronts: the total opening only (2026-12-10, changed 2026-12-11)
 
 A door or panel in a curtain wall is not located by its own edges (that measures the mullions: 2 1/2" slivers).
 The curtain wall's ends - the outer faces of its border mullions, which hold a dimension - give the total
-opening on the line's string. Its bays, grid to grid (border mullion centres and the vertical grid lines, which
-give a reference only with non-visible geometry included), read as a count under that segment when they are
-equal ("4 @ 2'-6\""), or as a grid string nearer the wall when not, with the total opening one string further
-out. Checked in a blank project (storefront 8'-0", 2 @ 3'-10 3/4") and previewed on the cooler doors.
+opening on the line's string. Since 2026-12-11 (the user's decision) that is all: no bay count and no
+grid-to-grid string; the storefront shop drawings set out the mullions.
 
 ## 19. Casework to the nearest wall faces (`planner.casework_dims`)
 

@@ -418,6 +418,176 @@ def line_sig(a, b):
     return u, dot(a, normal(u))
 
 
+class Main(object):
+    """A straight piece of a pipe or duct main in plan: id, its ends, size (feet)."""
+
+    def __init__(self, mid, p0, p1, size=0.0, label=u""):
+        self.id = mid
+        self.p0 = p0
+        self.p1 = p1
+        self.size = size
+        self.label = label
+        self.dir = canon((p1[0] - p0[0], p1[1] - p0[1]))
+
+    def length(self):
+        return math.hypot(self.p1[0] - self.p0[0], self.p1[1] - self.p0[1])
+
+
+def main_runs(mains, tol=1.0 / 48.0, gap_ft=3.0):
+    """Collinear pieces (fittings between them) as runs: [[Main, ...], ...]. Two pieces are one run when they
+    lie on one line (within tol) and the gap between them along it is under gap_ft."""
+    runs = []
+    for m in sorted(mains, key=lambda m: -m.length()):
+        lo, hi = sorted((dot(m.p0, m.dir), dot(m.p1, m.dir)))
+        for run in runs:
+            r0 = run[0]
+            off = (m.p0[0] - r0.p0[0], m.p0[1] - r0.p0[1])
+            if not parallel(r0.dir, m.dir, 1e-3) or abs(dot(off, normal(r0.dir))) > tol:
+                continue
+            rlo = min(min(dot(x.p0, m.dir), dot(x.p1, m.dir)) for x in run)
+            rhi = max(max(dot(x.p0, m.dir), dot(x.p1, m.dir)) for x in run)
+            if lo <= rhi + gap_ft and hi >= rlo - gap_ft:
+                run.append(m)
+                break
+        else:
+            runs.append([m])
+    return runs
+
+
+def mains_to_grid(fams, mains, rule, scale, paper_to_model, min_gap_in, tol=1.0 / 48.0):
+    """Each run of a main, centreline to the nearest parallel grid: one string per run, across the longest piece
+    at its middle (where the run reads best). A run on a grid (within min_gap) needs none; a run at an angle to
+    every grid is returned in skipped. Returns (dims, skipped ids)."""
+    min_gap = paper_to_model(min_gap_in, scale)
+    out, skipped = [], []
+    for run in main_runs(mains, tol):
+        m = max(run, key=lambda x: x.length())
+        f = None
+        for g in fams:
+            if parallel(g.d, m.dir, 1e-3):
+                f = g
+                break
+        if f is None:
+            skipped.append(m.id)
+            continue
+        mid = ((m.p0[0] + m.p1[0]) / 2.0, (m.p0[1] + m.p1[1]) / 2.0)
+        pos = dot(mid, f.n)
+        near = f.nearest(pos)
+        if near is None or abs(near[0] - pos) < min_gap:
+            continue
+        t = dot(mid, f.d)
+        refs = [("grid", near[1].id), ("main", m.id, "cl")]
+        if pos < near[0]:
+            refs.reverse()
+        lo, hi = sorted((near[0], pos))
+        d = Dim(rule.key, refs, at(lo, f.n, t, f.d), at(hi, f.n, t, f.d))
+        d.run = [x.id for x in run]
+        d.u, d.at_u = f.n, [lo, hi]           # the value check after placing (revit_io.wrong_values)
+        out.append(d)
+    return out, sorted(set(skipped))
+
+
+class RoofOutline(object):
+    """A roof in plan for roof_dims: id, name, and its vertical edge faces [(plan normal, position along that
+    normal, face key)]; the face's reference is in the refs dict under (id, face key)."""
+
+    def __init__(self, rid, faces, name=u"", cricket=False):
+        self.id = rid
+        self.faces = faces
+        self.name = name
+        self.cricket = cricket
+
+
+def roof_dims(fams, roofs, rule, scale, paper_to_model, min_gap_in, tol=1.0 / 96.0):
+    """Each roof's edge outside to outside along each grid direction: the outermost edge face looking -n to the
+    outermost looking +n, the string just outside the roof. A cricket is also located: its edge nearer a grid,
+    to that grid (an edge on the grid needs none). Returns dims."""
+    off = paper_to_model(rule.paper_offset_in, scale)
+    min_gap = paper_to_model(min_gap_in, scale)
+    out = []
+    for rf in roofs:
+        for f in fams:
+            lo = hi = None
+            for nv, pos, key in rf.faces:
+                k = dot(nv, f.n)
+                if abs(abs(k) - 1.0) > 1e-3:
+                    continue
+                p = pos * k                         # position along f.n
+                if k < 0 and (lo is None or p < lo[0]):
+                    lo = (p, key)
+                if k > 0 and (hi is None or p > hi[0]):
+                    hi = (p, key)
+            if lo is None or hi is None or hi[0] - lo[0] < tol:
+                continue
+            # the roof's extent along f.d: from the faces across it (their positions along f.d)
+            across = [pos * dot(nv, f.d) for nv, pos, _k in rf.faces if abs(abs(dot(nv, f.d)) - 1.0) <= 1e-3]
+            t = (max(across) if across else 0.0) + off
+            d = Dim(rule.key, [("fedge", rf.id, lo[1]), ("fedge", rf.id, hi[1])], at(lo[0], f.n, t, f.d),
+                    at(hi[0], f.n, t, f.d))
+            d.u, d.at_u = f.n, [lo[0], hi[0]]
+            out.append(d)
+            if rf.cricket:
+                best = None
+                for e in (lo, hi):
+                    near = f.nearest(e[0])
+                    if near is not None and (best is None or abs(near[0] - e[0]) < abs(best[1][0] - best[0][0])):
+                        best = (e, near)
+                if best is not None and abs(best[1][0] - best[0][0]) >= min_gap:
+                    e, near = best
+                    refs = [("grid", near[1].id), ("fedge", rf.id, e[1])]
+                    if e[0] < near[0]:
+                        refs.reverse()
+                    a0, a1 = sorted((near[0], e[0]))
+                    c = Dim(rule.key, refs, at(a0, f.n, t + off, f.d), at(a1, f.n, t + off, f.d))
+                    c.u, c.at_u = f.n, [a0, a1]
+                    out.append(c)
+    return out
+
+
+def parapet_dims(walls, rule_key, scale, paper_to_model, typ_note=u"TYP."):
+    """Parapet / coping width, face to face across the wall, once per width (walls of one width read the same):
+    at the middle of the longest wall of that width, TYP. below it when more than one wall has it. walls:
+    PWalls the roof plan cuts (exterior ones; all of them when none is exterior). Returns dims."""
+    ws = [w for w in walls if getattr(w, "exterior", False) and not getattr(w, "curtain", False)] or \
+        [w for w in walls if not getattr(w, "curtain", False)]
+    by_w = {}
+    for w in ws:
+        if getattr(w, "phase", "new") == "demolished":
+            continue
+        by_w.setdefault(round(w.width, 4), []).append(w)
+    out = []
+    for width, group in sorted(by_w.items()):
+        w = max(group, key=lambda x: x.length())
+        n = canon(w.o)
+        u = w.dir
+        lo_nm, lo = w.facing(n, -1, "finish")
+        hi_nm, hi = w.facing(n, 1, "finish")
+        if hi - lo < 1.0 / 96.0:
+            continue
+        t = (dot(w.p0, u) + dot(w.p1, u)) / 2.0
+        d = Dim(rule_key, [("wall", w.id, lo_nm), ("wall", w.id, hi_nm)], at(lo, n, t, u), at(hi, n, t, u),
+                note=typ_note if len(group) > 1 else u"")
+        d.u, d.at_u = n, [lo, hi]
+        d.min_seg = paper_to_model(0.375, scale)       # a narrow wall: the text moves out (revit_io)
+        out.append(d)
+    return out
+
+
+def mark_existing(dims, pwalls):
+    """Mark the segments of each string that end on an existing wall: d.pm = {segment index}, written as a
+    plus-minus suffix by revit_io.create. Only existing work gets it; there is no VIF (left to the user)."""
+    ex = set(w.id for w in pwalls if getattr(w, "phase", "new") == "existing")
+    for d in dims:
+        pm = set()
+        for i, r in enumerate(d.refs):
+            if r[0] == "wall" and r[1] in ex:
+                if i > 0:
+                    pm.add(i - 1)
+                if i < len(d.refs) - 1:
+                    pm.add(i)
+        d.pm = pm
+
+
 def drop_existing(dims, existing, near_ft):
     """Leave out dimensions already in the view: same referenced elements and a parallel line within
     near_ft (so the top and bottom grid strings are both kept, but running the tool twice, or after
@@ -921,7 +1091,6 @@ def wall_ends(walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0, min_seg
                 if k in w.ends and free_end(w, k, walls):
                     ends.append((w.ends[k] * sgn, ("wall", w.id, k)))
         hosts = set(w.id for w in g["walls"])
-        cws = []                                    # this line's curtain walls: (lo, hi, wall) along u
         if not any(w.exterior for w in g["walls"]):
             for w in g["walls"]:
                 if w.curtain and "end0" in w.cw_ends and "end1" in w.cw_ends:
@@ -930,7 +1099,6 @@ def wall_ends(walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0, min_seg
                     k0, k1 = ("end0", "end1") if a0 <= a1 else ("end1", "end0")
                     ends.append((min(a0, a1), ("cw", w.id, k0)))      # the total opening, not its doors
                     ends.append((max(a0, a1), ("cw", w.id, k1)))
-                    cws.append((min(a0, a1), max(a0, a1), w, sgn))
             nv = (u[0], u[1])
             for op in ops:
                 if op.host not in hosts or op.width <= 0 or op.curtain:
@@ -987,33 +1155,9 @@ def wall_ends(walls, rule_key, bounds=None, tol=1.0 / 256.0, off_ft=1.0, min_seg
                 clean.append(r)
             if len(clean) < 2:
                 continue
-            # curtain walls in this bay: their bays grid to grid (border mullion centres and the grids). Equal
-            # bays read as a count under the total opening; unequal ones get a grid string nearer the wall
-            each, inner = {}, []
-            for lo, hi, w, sgn in cws:
-                if not any(r[1][:2] == ("cw", w.id) for r in clean):
-                    continue
-                gs = sorted(p * sgn for p, _gid in w.cw_grids if lo + min_seg_ft < p * sgn < hi - min_seg_ft)
-                stops = [lo + w.cw_border] + gs + [hi - w.cw_border]
-                sp = [b - a for a, b in zip(stops, stops[1:])]
-                if len(sp) < 2:
-                    continue
-                if max(sp) - min(sp) <= 1.0 / 192.0:
-                    i = [r[1] for r in clean].index(("cw", w.id, "end0" if (sgn > 0) else "end1"))
-                    each[i] = (len(sp), sp[0])
-                else:
-                    gr = sorted([(p * sgn, ("cw", gid, "grid")) for p, gid in w.cw_grids
-                                 if lo + min_seg_ft < p * sgn < hi - min_seg_ft], key=lambda e: e[0])
-                    inner.append([(lo, ("cw", w.id, "end0" if sgn > 0 else "end1"))] + gr +
-                                 [(hi, ("cw", w.id, "end1" if sgn > 0 else "end0"))])
-            out_line = line + (1.0 if line > m else -1.0) * off_ft if inner else line    # one string further out
-            for row_g in inner:
-                dims.append(Dim(rule_key, [r[1] for r in row_g], at(row_g[0][0], u, line, n),
-                                at(row_g[-1][0], u, line, n)))
-            d = Dim(rule_key, [r[1] for r in clean], at(clean[0][0], u, out_line, n), at(clean[-1][0], u, out_line, n))
-            if each:
-                d.each = each               # {segment index: (bays, bay width)}: "4 @ 2'-6\"" below it
-            dims.append(d)
+            # curtain walls and storefronts: the total opening only (decided 2026-12-11), no mullion grid strings
+            # and no bay count; the shop drawings set out the mullions
+            dims.append(Dim(rule_key, [r[1] for r in clean], at(clean[0][0], u, line, n), at(clean[-1][0], u, line, n)))
     return dims
 
 

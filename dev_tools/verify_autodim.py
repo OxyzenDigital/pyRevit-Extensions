@@ -54,7 +54,22 @@ small = [r.key for r in arch.for_view(R.SMALL, R.FLOOR)]
 check("arch_ext_openings" not in small and "arch_ext_edges" in small, "small scale: edges, no openings")
 check([r.key for r in arch.for_view(R.ENLARGED, R.FLOOR) if r.kind == "callout"] == ["arch_callout"],
       "enlarged views get the datum-wall callout rule")
-check(not R.RULESETS[R.MECH].rule("mech_ducts").built, "duct runs to grid not built yet")
+md_, pp_ = R.RULESETS[R.MECH].rule("mech_ducts"), R.RULESETS[R.PLUMB].rule("plb_pipes")
+check(md_.built and md_.kind == "main" and md_.min_size_in == 12.0 and pp_.built and pp_.min_size_in == 4.0,
+      "mains: ducts 12\" and up, pipes 4\" and up, centreline to grid")
+# two pieces of one main with a fitting gap, and a parallel branch: one string per run, to the nearest grid
+mg = PL.families([PL.GridLine(1, (-5, 0), (65, 0), name="A"), PL.GridLine(2, (-5, 30), (65, 30), name="B"),
+                  PL.GridLine(3, (0, -5), (0, 35), name="1")], 1.0 / 256)
+mm = [PL.Main(201, (2, 7.5), (20, 7.5), 0.5), PL.Main(202, (20.6, 7.5), (50, 7.5), 0.5),
+      PL.Main(203, (5, 26), (40, 26), 0.5), PL.Main(204, (10, 0.01), (30, 0.01), 0.5),
+      PL.Main(205, (10, 10), (20, 20), 0.5)]
+check(len(PL.main_runs(mm[:2] + mm[2:3])) == 2, "collinear pieces across a fitting are one run")
+mdims, mskip = PL.mains_to_grid(mg, mm, md_, 96, R.paper_to_model, 0.125)
+check(len(mdims) == 2 and mskip == [205] and
+      sorted((d.refs[0], d.refs[1]) for d in mdims) == [(("grid", 1), ("main", 202, "cl")),
+                                                         (("main", 203, "cl"), ("grid", 2))] and
+      all(abs(abs(d.at_u[1] - d.at_u[0]) - v) < 1e-9 for d, v in zip(sorted(mdims, key=lambda d: d.a[1]), (7.5, 4.0))),
+      "mains: one string per run across its longest piece; on a grid none; diagonal reported")
 check("mech_roof" in [r.key for r in R.RULESETS[R.MECH].for_view(R.PLAN, R.ROOF)]
       and "mech_roof" not in [r.key for r in R.RULESETS[R.MECH].for_view(R.PLAN, R.FLOOR)],
       "roof penetrations only on roof plans")
@@ -528,6 +543,53 @@ alts_ = res["lean"]["alternates"]
 check(alts_ and not set(tuple(x.refs) for x in alts_) & set(tuple(d.refs) for d in lean_d) and
       all(getattr(x, "alternate", False) for x in alts_), "alternatives offered, none a copy of a chosen string")
 check(all(abs(d.a[0] - d.b[0]) < 1e-9 or abs(d.a[1] - d.b[1]) < 1e-9 for d in lean_d), "strings run square")
+# typical doors (decided 2026-12-11): 4" from the adjacent wall's finish face (or 6" past a 2" frame) get no string;
+# the plan returns the note. Door 71 in wall 31: its upper jamb 4" below wall 11's inside face (39.5); door 72 in
+# wall 33: its left jamb 6" right of wall 32's face (40.25); door 73 in wall 33 is 2'-0" off wall 32: located.
+TD = [PL.Opening(71, 31, (20, 39.5 - 4 / 12.0 - 1.5), 3.0, bx=(0, 1)),
+      PL.Opening(72, 33, (40.25 + 0.5 + 1.5, 20), 3.0), PL.Opening(73, 33, (40.25 + 2.0 + 1.5 + 8, 20), 3.0)]
+td = LN.plan(PW, LG, TD, [], "lean", 96, R.paper_to_model)
+check(td["typical_doors"] == [71, 72] and td["door_note"] == u'DOORS 4" FROM ADJACENT WALL U.N.O.' and
+      not [r for d in td["dims"] for r in d.refs if r[0] == "open" and r[1] in (71, 72)] and
+      [r for d in td["dims"] for r in d.refs if r[0] == "open" and r[1] == 73],
+      "doors 4\" off the adjacent wall: no strings, one note; a door 2'-0\" off is still located")
+check(any(r[0] == LN.WHY_TYP_DOOR and r[1] == 2 for r in td["left_out"]), "typical doors are reported as left to the note")
+td0 = LN.plan(PW, LG, TD, [], "lean", 96, R.paper_to_model, typ_door=False)
+check(not td0["typical_doors"] and not td0["door_note"], "typical-door note off: every door located")
+pmw = [pw(81, (0, 0), (0, 10), (-1, 0), 0), pw(82, (5, 0), (5, 10), (1, 0), 5), pw(83, (9, 0), (9, 10), (1, 0), 9)]
+pmw[0].phase = "existing"
+pmd = PL.Dim("k", [("wall", 81, "int"), ("wall", 82, "ext"), ("wall", 83, "ext")], (0, 1), (9, 1))
+PL.mark_existing([pmd], pmw)
+check(pmd.pm == set([0]), "\u00b1 only on the segment that ends on the existing wall (no VIF)")
+# arch roof plans (decided 2026-12-11): a 60 x 40 roof edge outside to outside; a 6 x 4 cricket at x 10..16, y 30..34
+def _box_faces(x0, y0, x1, y1):
+    return [((-1.0, 0.0), -x0, "w"), ((1.0, 0.0), x1, "e"), ((0.0, -1.0), -y0, "s"), ((0.0, 1.0), y1, "n")]
+rr = R.RULESETS[R.ARCH].rule("arch_roof_edge")
+rd = PL.roof_dims(mg, [PL.RoofOutline(301, _box_faces(-0.5, -0.5, 60.5, 40.5)),
+                       PL.RoofOutline(302, _box_faces(10, 30, 16, 34), u"CRICKET", True)], rr, 96, R.paper_to_model,
+                  0.125)
+ov = [d for d in rd if d.refs[0][1] == 301]
+cr = [d for d in rd if any(r[0] == "grid" for r in d.refs)]
+check(len(ov) == 2 and sorted(round(abs(d.at_u[1] - d.at_u[0]), 3) for d in ov) == [41.0, 61.0] and
+      all(r[0] == "fedge" for d in ov for r in d.refs),
+      "roof edge: outside to outside each way, edge face to edge face")
+check(len([d for d in rd if d.refs[0][1] == 302 or d.refs[-1][1] == 302]) == 3 and len(cr) == 1 and
+      round(abs(cr[0].at_u[1] - cr[0].at_u[0]), 3) == 10.0,
+      "a cricket: its size each way; its edge nearer a grid located (the edge on grid B needs none)")
+par = [pw(401, (0, 40), (60, 40), (0, 1), 40, True, half=0.5), pw(402, (0, 0), (60, 0), (0, -1), 0, True, half=0.5),
+       pw(403, (0, 0), (0, 40), (-1, 0), 0, True, half=0.333)]
+pd = PL.parapet_dims(par, "arch_parapet", 96, R.paper_to_model)
+check(len(pd) == 2 and sorted(round(abs(d.at_u[1] - d.at_u[0]), 3) for d in pd) == [0.666, 1.0] and
+      [d.note for d in pd if round(abs(d.at_u[1] - d.at_u[0]), 3) == 1.0] == [u"TYP."] and
+      [d.note for d in pd if round(abs(d.at_u[1] - d.at_u[0]), 3) == 0.666] == [u""],
+      "parapet width: once per width, TYP. when more than one wall has it")
+ar = R.RULESETS[R.ARCH]
+check(ar.rule("arch_roof_points").takes(u"", u"ROOF DRAIN 4") and not ar.rule("arch_roof_points").takes(u"curb", u"")
+      and ar.rule("arch_roof_edges").takes(u"", u"SKYLIGHT 4X4") and ar.rule("arch_roof_edges").takes(u"", u"WALK PAD")
+      and not ar.rule("arch_roof_equipment").takes(u"", u"EQUIPMENT CURB") and ar.rule("arch_roof_equipment").takes(u"", u"RTU-1")
+      and [r.key for r in ar.for_view(R.PLAN, R.ROOF) if r.kind not in ("grid_chain", "grid_overall")] ==
+      ["arch_roof_edge", "arch_parapet", "arch_roof_points", "arch_roof_edges", "arch_roof_equipment", "arch_roof_pipes"],
+      "arch roof plans: edge, parapet, drains / vents / hatch / ladder at centre, curbs / skylights / pads by edge")
 lb = LN.plan(PB, [], [], [], "lean", 96, R.paper_to_model)
 check(lb["metrics"]["located"] == lb["metrics"]["targets"] and all(min(d.a[1], d.b[1]) > -1 for d in lb["dims"]),
       "bump-out plan: the partition is located from the wall the string meets, not past the bump-out")
@@ -1384,14 +1446,12 @@ low = _pw("low", (50.0, -3.0), (60.0, -3.0), 0.4)
 hi_ = _pw("hi_", (50.0, 27.0), (60.0, 27.0), 0.4)
 cs = PLW.wall_ends([pan, cw, low, hi_], "k", ops=cd)
 check(len(cs) == 1 and [r[1] for r in cs[0].refs] == ["low", "cw", "cw", "hi_"]
-      and getattr(cs[0], "each", None) == {1: (11, cs[0].each[1][1])} and abs(cs[0].each[1][1] - 2.5) < 1e-6,
-      "curtain wall doors: the total opening between the walls across, equal bays as a count (no mullion slivers)")
-cw.cw_grids = [(1.0, "ga"), (5.0, "gb")]                                     # unequal bays: a grid string
+      and not getattr(cs[0], "each", None),
+      "curtain wall doors: the total opening between the walls across, no bay count (no mullion slivers)")
+cw.cw_grids = [(1.0, "ga"), (5.0, "gb")]                                     # unequal bays: still no grid string
 cs = PLW.wall_ends([pan, cw, low, hi_], "k")
-gs = [d for d in cs if any(r[2] == "grid" for r in d.refs)]
-check(len(cs) == 2 and len(gs) == 1 and [r[1] for r in gs[0].refs] == ["cw", "ga", "gb", "cw"]
-      and abs(gs[0].a[0] - 56.29) < abs([d for d in cs if d not in gs][0].a[0] - 56.29),
-      "unequal curtain wall bays: a grid-to-grid string nearer the wall, the total opening outside it")
+check(len(cs) == 1 and not any(r[2] == "grid" for r in cs[0].refs),
+      "curtain walls and storefronts: the total opening only, no mullion grid string (decided 2026-12-11)")
 
 mid_ = _pw("mid_", (0.0, 10.0), (20.0, 10.0), 0.4)                    # a wall across the partition's line
 d_lo = PLW.Opening("dlo", "pa", (10.0, 4.0), 3.0, (0.0, 1.0))

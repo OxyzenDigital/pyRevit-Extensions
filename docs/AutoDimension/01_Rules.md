@@ -90,6 +90,36 @@ clearance zones in the room, or an override on the Room (*ODI Dim Clear*, yes/no
 | Plumbing | **Floor drains, floor sinks, cleanouts**: ODI Item Key `floor_drain` / `floor_sink` / `cleanout` or the name, in any category they are modelled in (fixtures, accessories, pipe fittings, generic models) | **Center** | Two sources |
 | Electrical | Equipment | **Edge** | Two references |
 | Electrical | **Lights** (lighting plan / RCP) | **Center** | Two sources |
+| Mechanical | **Duct mains**: the larger side 12" and up | **Centreline** to the nearest parallel grid, one string per run | One reference |
+| Plumbing | **Pipe mains**: 4" diameter and up, underground included (floor and roof plans) | **Centreline** to the nearest parallel grid, one string per run | One reference |
+
+Mains: straight, level pieces only; collinear pieces with a fitting between them are one run, dimensioned once
+across its longest piece. No inverts. Revit gives a centreline to dimension to only for mains in the host model:
+a linked main is reported, not dimensioned.
+
+## 6a. Architectural roof plans (decided 2026-12-11)
+
+| What | Measured to | Rule |
+|---|---|---|
+| **Roof edge**, outside to outside, each way | The roof's outermost vertical edge faces | `arch_roof_edge` |
+| **Crickets** (a roof named cricket / saddle) | Size each way, and the edge nearer a grid to that grid | `arch_roof_edge` |
+| **Parapet / coping width** | Face to face across the wall, once per width; TYP. when more than one wall has it | `arch_parapet` |
+| **Roof drains, overflows, vents (VTR), ladders, scuppers, downspouts** | **Center** to grid | `arch_roof_points` |
+| **Curbs, skylights, walk pads, roof hatch** | **Edge** nearer the grid | `arch_roof_edges` |
+| **Roof equipment** (RTUs, fans, other mechanical equipment) | **Edge** nearer the grid | `arch_roof_equipment` |
+| **Roof piping runs**, any size | **Centreline** to grid | `arch_roof_pipes` |
+
+Items are found by ODI Item Key or name, as the MEP rules are. Ridges and valleys are not dimensioned. A
+glazed roof's curtain grid is not dimensioned (the skylight is, by its edges).
+
+## 6b. Notes instead of strings (decided 2026-12-11)
+
+- **Typical doors.** A door whose jamb is 4" from the finish face of the wall it is next to (or 6", allowing a
+  2" frame) gets no string; the plan gets one note, **DOORS 4" FROM ADJACENT WALL U.N.O.**, at the lower left
+  inside the crop (once per view). Doors at any other distance are located as before.
+- **± on existing.** A segment that ends on an existing wall (to remain) reads with ± after its value.
+  Nothing else gets it, and the tool never writes VIF (left to the user).
+- **Curtain walls and storefronts**: the total opening only (03_Engine.md).
 
 References are the datum (§5) first, the nearest grid second, and a core wall face when it is closer and in
 the same room.
@@ -141,7 +171,8 @@ Strings are spaced evenly (see `string_gap_in`).
 | Requirement check (was the **Dimension Check** button; now in Auto Dimension: plans in the window, elevations and sections as a check-only view, *Set discipline of unsure elements* button): what the plan / elevation / section type requires (`rules.REQUIREMENTS`), covered / one way / missing per item; a dimension, a grid or level the item sits on, or an enlarged plan that shows it counts; then dimension the missing (centers to nearest grid), select it, or mark the discipline of unsure elements | Built, tested in Revit 2027 |
 | Discipline of shared categories: *ODI Discipline* (element), *ODI Family Discipline* (written into the family), ODI Item Key; category otherwise (see `02_Assistant.md` §4a) | Built, tested in Revit 2027 |
 | Equipment edges (mechanical, electrical, plumbing equipment; interceptors and water heaters in Dimension Check): one dimension per grid direction, from the nearest grid to the **nearer edge**; an edge on a grid needs none; the line runs just past the unit. Edges are the family's **Left / Right / Front / Back** reference planes when it has the pair, else its **outermost faces**; each is checked with a throw-away dimension, and a dimension Revit drops after regenerating is reported, not counted. Elements marked for another discipline are left alone | Built, tested in Revit 2027 |
-| Pipe / duct runs, doors in partitions, edges to a wall face or the corner datum (no grid) | Not built |
+| Pipe / duct mains (4" pipe, 12" duct and up) centreline to grid; arch roof plans (edge, parapet, drains, curbs, equipment, skylights, hatch, ladder, pads, crickets, roof piping); the typical-door note; ± on existing; curtain walls total opening only | Built, tested in Revit 2027 |
+| Doors in partitions, edges to a wall face or the corner datum (no grid) | Built in the locate-everything engine (03_Engine.md) |
 | *ODI Dim Rules* (views, text), *ODI Dim Clear* (Rooms, yes/no), *ODI Dim Datum* (walls, yes/no): ODI shared parameters with fixed GUIDs, added to the project the first time the tool runs; after a discipline is picked the tool offers to save it to the view | Built, tested in Revit 2027 |
 
 Core faces: Revit's API has no core-face reference; the tool uses the `<wall UniqueId>:-9999:<n>` references the

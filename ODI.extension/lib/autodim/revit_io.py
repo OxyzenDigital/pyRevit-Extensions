@@ -1044,6 +1044,12 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
             # an opening edge: the family plane at the opening's edge (a door's Left / Right planes are often
             # the outside of its frame), else its Left / Right plane
             ref = probe_reference(doc, view, items[r[1]], r[3], r[4], z, frame=frame) or _reference(r[:3], grids, items, walls)
+        elif r[0] == "main":
+            # a main's centreline: read when the string is made (a view-geometry reference taken before the grid
+            # ends moved does not hold)
+            ref = centreline_reference(items[r[1]], view)
+            if ref is None:
+                raise ValueError(u"main {0}: no centreline to dimension to".format(r[1]))
         elif r[0] == "tile":
             # a tile pattern line: the floor's top face + "/k"
             ref = tile_line_ref(doc, (walls or {})[(r[1], "top")], r[2])
@@ -1099,6 +1105,12 @@ def create(doc, view, dim, grids, items, dim_type, z, walls=None):
             text = u"{0} @ {1}".format(cnt, UnitFormatUtils.Format(doc.GetUnits(), SpecTypeId.Length, s, False))
             seg = d.Segments.get_Item(i) if d.NumberOfSegments > 1 else d
             seg.Below = text
+        except Exception:
+            pass
+    for i in sorted(getattr(dim, "pm", None) or ()):
+        try:        # a segment that ends on an existing wall: the field condition may differ (app.mark_existing)
+            seg = d.Segments.get_Item(i) if d.NumberOfSegments > 1 else d
+            seg.Suffix = u" \u00b1"
         except Exception:
             pass
     if d is not None and dim.note:
@@ -2614,6 +2626,124 @@ def rule_items(doc, view, rule, discipline, R, key_param=None, family_key_param=
         if rule.takes(key, _names(e)):
             keep.add(i)
     return [it for it in items if it.id in keep], dict((i, e) for i, e in by_id.items() if i in keep)
+
+
+def _main_size(e):
+    """A pipe's nominal diameter, a duct's diameter or larger side (feet); 0 when it has none."""
+    for bip in (BuiltInParameter.RBS_PIPE_DIAMETER_PARAM, BuiltInParameter.RBS_CURVE_DIAMETER_PARAM):
+        prm = e.get_Parameter(bip)
+        if prm is not None and prm.HasValue and prm.AsDouble() > 0:
+            return prm.AsDouble()
+    best = 0.0
+    for bip in (BuiltInParameter.RBS_CURVE_WIDTH_PARAM, BuiltInParameter.RBS_CURVE_HEIGHT_PARAM):
+        prm = e.get_Parameter(bip)
+        if prm is not None and prm.HasValue:
+            best = max(best, prm.AsDouble())
+    return best
+
+
+def centreline_reference(e, view):
+    """The reference of a pipe's or duct's centreline (the line Revit dimensions to), or None. Revit gives the
+    line only in the view's own geometry of a host element (a detail level alone gives the solid); a linked main
+    has none to give."""
+    from Autodesk.Revit.DB import Options
+    if is_linked(e):
+        return None
+    opt = Options()
+    opt.ComputeReferences = True
+    opt.IncludeNonVisibleObjects = True
+    opt.View = view
+    geo = e.get_Geometry(opt)
+    for g in (geo or ()):
+        if isinstance(g, Line) and g.Reference is not None:
+            return g.Reference
+    return None
+
+
+def read_mains(doc, view, rule, discipline=None, R=None):
+    """Straight, level pieces of pipe / duct (rule.categories) of rule.min_size_in and up, new in the view's
+    phase. -> ([PL.Main], {(id, "cl"): Reference}, {id: element}, number left out for want of a centreline
+    reference (linked mains)). create() reads the centreline again when it makes the string."""
+    out, refs, by_id, no_ref = [], {}, {}, 0
+    min_ft = (rule.min_size_in or 0.0) / 12.0
+    for name in rule.categories:
+        bic = getattr(BuiltInCategory, name, None)
+        if bic is None:
+            continue
+        col = list(FilteredElementCollector(doc, view.Id).OfCategory(bic).WhereElementIsNotElementType())
+        col += linked_in_view(doc, view, None, bic)
+        for e in col:
+            if not is_new(e, view):
+                continue
+            if discipline and R is not None and not belongs(e, discipline, R):
+                continue
+            c = e.curve() if is_linked(e) else getattr(e.Location, "Curve", None)
+            if not isinstance(c, Line):
+                continue                                    # bends and flex: not a main's straight run
+            p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
+            if abs(p1.Z - p0.Z) > 0.05 * max(c.Length, 1e-6):
+                continue                                    # risers and steep drops: not set out in plan
+            size = _main_size(real(e))
+            if size + 1e-6 < min_ft:
+                continue
+            ref = centreline_reference(e, view)
+            if ref is None:
+                no_ref += 1
+                continue
+            i = eid(e.Id)
+            out.append(PL.Main(i, (p0.X, p0.Y), (p1.X, p1.Y), size, _names(e) if hasattr(e, "Symbol") else u""))
+            refs[(i, "cl")] = ref
+            by_id[i] = e
+    return out, refs, by_id, no_ref
+
+
+def read_roofs(doc, view, cricket_words=()):
+    """Roofs the view shows (host and linked), with their vertical planar edge faces: ([PL.RoofOutline],
+    {(id, face key): Reference}). A roof whose type or name has one of cricket_words is a cricket."""
+    from Autodesk.Revit.DB import GeometryInstance, Options, PlanarFace, RoofBase, Solid
+    out, refs = [], {}
+    col = list(FilteredElementCollector(doc, view.Id).OfClass(RoofBase)) + linked_in_view(doc, view, RoofBase)
+    for e in col:
+        if wall_phase(e, view) == "demolished":
+            continue
+        lk = e if is_linked(e) else None
+        opt = Options()
+        opt.ComputeReferences = True
+        if lk is None:
+            opt.View = view
+        faces = []
+        i = eid(e.Id)
+
+        def walk(geo):
+            for o in geo or ():
+                if isinstance(o, GeometryInstance):
+                    walk(o.GetInstanceGeometry())
+                elif isinstance(o, Solid):
+                    for f in o.Faces:
+                        if not isinstance(f, PlanarFace) or f.Reference is None:
+                            continue
+                        fn = lk.vector(f.FaceNormal) if lk else f.FaceNormal
+                        if abs(fn.Z) > 1e-3:
+                            continue                    # sloped and flat faces: not an edge
+                        org = lk.point(f.Origin) if lk else f.Origin
+                        key = "f{0}".format(len(faces))
+                        nv = (fn.X, fn.Y)
+                        faces.append((nv, org.X * fn.X + org.Y * fn.Y, key))
+                        refs[(i, key)] = lk.ref(f.Reference) if lk else f.Reference
+        walk(real(e).get_Geometry(opt) if lk else e.get_Geometry(opt))
+        if not faces:
+            continue
+        names = u" ".join(x for x in (getattr(e, "Name", u"") or u"", _type_name_of(e)) if x).upper()
+        out.append(PL.RoofOutline(i, faces, names, any(w in names for w in cricket_words)))
+    return out, refs
+
+
+def _type_name_of(e):
+    try:
+        t = real(e).Document.GetElement(real(e).GetTypeId())
+        return t.get_Parameter(BuiltInParameter.SYMBOL_NAME_PARAM).AsString() or u""
+    except Exception:
+        return u""
 
 
 def belongs(inst, discipline, R):

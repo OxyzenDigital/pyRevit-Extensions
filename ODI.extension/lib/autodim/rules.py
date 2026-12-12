@@ -15,7 +15,9 @@ scale tiers (small / plan / enlarged) and view kinds (floor / ceiling / roof), m
     interior        partitions from the building corner datum, else nearest grid; CLEAR rooms finish to finish
     callout         enlarged plans: partitions from one side of the datum wall; CLEAR rooms finish to finish
     to_edge         equipment edge to the nearest grid, one per direction (the edge nearer the grid)
-    curve_to_grid   (planned) pipe / duct runs, centerline to grid
+    main            pipe / duct mains, centreline to the nearest parallel grid (min_size_in and up)
+    roof_edge       roofs: edge outside to outside each way; crickets also located to the nearest grid
+    parapet         roof plans: parapet / coping width face to face, once per width (TYP.)
 
 Distances on paper are in inches and scale with the view, so a rule reads the same at 1/8" and 1/4".
 Change values here, not in the engine.
@@ -29,8 +31,9 @@ PLUMB = "Plumbing"
 
 DISCIPLINES = (ARCH, STRUCT, MECH, ELEC, PLUMB)
 
-BUILT = ("grid_chain", "grid_overall", "to_grid", "exterior", "interior", "callout", "to_edge")
-PLANNED = ("curve_to_grid",)
+BUILT = ("grid_chain", "grid_overall", "to_grid", "exterior", "interior", "callout", "to_edge", "main", "roof_edge",
+         "parapet")
+PLANNED = ()
 
 # ODI parameters that drive the rules (text / yes-no, defined in odishared.params when built).
 VIEW_PARAM = "ODI Dim Rules"      # on a view: which rule set; filled in = no question asked
@@ -62,7 +65,7 @@ SPACE_PRIORITY = ("dimensions", "grids", "annotations")
 class Rule(object):
     def __init__(self, key, kind, label, on=True, categories=(), paper_offset_in=0.0, sides="bubbles",
                  ref=CENTER, tiers=ALL_TIERS, views=(FLOOR,), rank=0, note=u"", clear=False,
-                 structural_only=False, keys=(), words=(), not_keys=(), not_words=()):
+                 structural_only=False, keys=(), words=(), not_keys=(), not_words=(), min_size_in=0.0):
         self.key = key
         self.kind = kind
         self.label = label
@@ -83,6 +86,7 @@ class Rule(object):
         self.words = tuple(w.upper() for w in words)
         self.not_keys = tuple(k.lower() for k in not_keys)
         self.not_words = tuple(w.upper() for w in not_words)
+        self.min_size_in = min_size_in        # mains: smallest pipe diameter / duct size (inches) dimensioned
 
     def takes(self, item_key=u"", name=u""):
         """Does this element rule take an item with this ODI Item Key and family / type name?"""
@@ -170,8 +174,43 @@ def _roof_penetrations(prefix):
                 note=u"Vents, RTUs, fans: center from two references. Curbs: their edges (the curbs rule).")
 
 
+# Architectural roof plans (decided 2026-12-11): the roof edge outside to outside, drains and overflows, vents,
+# the roof hatch and ladder at their centres; curbs, equipment, skylights, walk pads and crickets by their edges;
+# roof piping runs (any size); parapet / coping width. Ridges and valleys are not dimensioned.
+ROOF_ITEM_CATS = ("OST_PlumbingFixtures", "OST_PipeAccessory", "OST_PipeFitting", "OST_GenericModel",
+                  "OST_SpecialityEquipment", "OST_MechanicalEquipment")
+ROOF_CENTER_KEYS = ("roof_drain", "overflow_drain", "vtr", "vent", "ladder")
+ROOF_CENTER_WORDS = ("ROOF DRAIN", "OVERFLOW", "VTR", "VENT", "LADDER", "DOWNSPOUT", "SCUPPER")
+ROOF_EDGE_KEYS = ("curb", "skylight", "walk_pad", "cricket", "roof_hatch")
+ROOF_EDGE_WORDS = ("CURB", "SKYLIGHT", "WALK PAD", "WALKWAY", "CRICKET", "HATCH")
+CRICKET_WORDS = ("CRICKET", "SADDLE")
+
+
+def _arch_roof_rules():
+    return [
+        Rule("arch_roof_edge", "roof_edge", u"Roof edge outside to outside; crickets located", views=(ROOF,),
+             tiers=ALL_TIERS, paper_offset_in=0.75, words=CRICKET_WORDS,
+             note=u"Each roof's vertical edge faces, the outermost each way. A roof named cricket / saddle is "
+                  u"also located from the nearest grid."),
+        Rule("arch_parapet", "parapet", u"Parapet / coping width (TYP.)", views=(ROOF,), tiers=PLAN_UP,
+             note=u"Walls the roof plan cuts: face to face, once per width, TYP. when more than one wall has it."),
+        Rule("arch_roof_points", "to_grid", u"Roof drains, overflows, vents, hatch, ladder: center to grid",
+             categories=ROOF_ITEM_CATS + ("OST_Windows",), keys=ROOF_CENTER_KEYS, words=ROOF_CENTER_WORDS,
+             not_keys=("curb",), not_words=("CURB",), paper_offset_in=0.375, views=(ROOF,), tiers=PLAN_UP),
+        Rule("arch_roof_edges", "to_edge", u"Curbs, equipment, skylights, walk pads, crickets: edge to grid",
+             ref=EDGE, categories=ROOF_ITEM_CATS + ("OST_Windows",), keys=ROOF_EDGE_KEYS,
+             words=ROOF_EDGE_WORDS, paper_offset_in=0.375, views=(ROOF,), tiers=PLAN_UP),
+        Rule("arch_roof_equipment", "to_edge", u"Roof equipment edge to grid", ref=EDGE,
+             categories=("OST_MechanicalEquipment",), not_keys=ROOF_CENTER_KEYS + ROOF_EDGE_KEYS,
+             not_words=ROOF_CENTER_WORDS + ROOF_EDGE_WORDS,
+             paper_offset_in=0.375, views=(ROOF,), tiers=PLAN_UP),
+        Rule("arch_roof_pipes", "main", u"Roof piping runs (any size), centreline to grid",
+             categories=("OST_PipeCurves",), paper_offset_in=0.375, views=(ROOF,), tiers=PLAN_UP),
+    ]
+
+
 RULESETS = {
-    ARCH: RuleSet(ARCH, _grid_rules() + [
+    ARCH: RuleSet(ARCH, _grid_rules() + _arch_roof_rules() + [
         Rule("arch_ext_openings", "exterior", u"Exterior string 1: openings and details", rank=1, ref=CORE,
              tiers=PLAN_UP, note=u"Opening sizes, column to opening."),
         Rule("arch_ext_edges", "exterior", u"Exterior string 2: edges to openings, corners and jogs", rank=2,
@@ -200,8 +239,9 @@ RULESETS = {
              categories=("OST_GenericModel", "OST_SpecialityEquipment", "OST_MechanicalEquipment"),
              keys=CURB_KEYS, words=CURB_WORDS, paper_offset_in=0.375, views=(ROOF,), tiers=PLAN_UP,
              note=u"A curb by its ODI Item Key \"curb\" or \"CURB\" in its name: the edge nearer the grid."),
-        Rule("mech_ducts", "curve_to_grid", u"Duct mains to grid", on=False,
-             categories=("OST_DuctCurves",), tiers=PLAN_UP),
+        Rule("mech_ducts", "main", u"Duct mains (12\" and up), centreline to grid", categories=("OST_DuctCurves",),
+             paper_offset_in=0.375, tiers=PLAN_UP, min_size_in=12.0,
+             note=u"Mains only: the duct's larger side 12\" and up. No inverts."),
     ]),
     ELEC: RuleSet(ELEC, _grid_rules() + [
         Rule("elec_equipment", "to_edge", u"Panels and electrical equipment edge to datum / grid", ref=EDGE,
@@ -221,8 +261,9 @@ RULESETS = {
         Rule("plb_equipment", "to_edge", u"Plumbing equipment edge to datum / grid", ref=EDGE,
              categories=("OST_PlumbingEquipment",), paper_offset_in=0.375, tiers=PLAN_UP),
         _roof_penetrations("plb"),
-        Rule("plb_pipes", "curve_to_grid", u"Pipe mains / underground to grid", on=False,
-             categories=("OST_PipeCurves",), tiers=PLAN_UP),
+        Rule("plb_pipes", "main", u"Pipe mains (4\" and up), centreline to grid", categories=("OST_PipeCurves",),
+             paper_offset_in=0.375, tiers=PLAN_UP, views=(FLOOR, ROOF), min_size_in=4.0,
+             note=u"Mains only: 4\" diameter and up, underground included. No inverts."),
     ]),
 }
 
