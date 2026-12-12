@@ -99,18 +99,39 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   it at 22.5°, 45° or 90°.
 - A floor drain, if chosen, goes where nobody walks, with a trap primer line from the lavatory's cold water.
 
-## 6. Power, light and air
+## 6. Fixture count
+
+`fixturecount.py`, IPC 2021 (**Code**; many states amend these ratios). The occupant load is split evenly between
+men and women (2902.1.1); every count is rounded up, at least one of each where anyone is.
+
+| Occupancy | WC men | WC women | Lavatory | Urinals for | One single-user room up to |
+|---|---|---|---|---|---|
+| B Business | 1 per 25 for the first 50, then 1 per 50 | same | 1 per 40 for the first 80, then 1 per 80 | 50 % | 25 |
+| M Mercantile | 1 per 500 | 1 per 500 | 1 per 750 | 50 % | 100 |
+| A-2 Restaurants | 1 per 75 | 1 per 75 | 1 per 200 | 67 % | 15 |
+| A-2 Nightclubs, bars | 1 per 40 | 1 per 40 | 1 per 75 | 67 % | 15 |
+| A-1 Theaters | 1 per 125 | 1 per 65 | 1 per 200 | 67 % | 15 |
+| A-3 Galleries, gyms, libraries | 1 per 125 | 1 per 65 | 1 per 200 | 67 % | 15 |
+| A-3 Worship | 1 per 150 | 1 per 75 | 1 per 200 | 67 % | 15 |
+| A-3 Terminals | 1 per 500 | 1 per 500 | 1 per 750 | 67 % | 15 |
+| E Educational | 1 per 50 | 1 per 50 | 1 per 50 | 67 % | 15 |
+| F Factory, S Storage | 1 per 100 | 1 per 100 | 1 per 100 | 50 % | 15 |
+
+Urinals stand for at most that part of the men's water closets (IPC 419.2), and one WC always stays. A room with 6 or
+more WCs and urinals gets an ambulatory stall as well as the accessible one (ADA 213.3.1).
+
+## 7. Power, light and air
 
 Light fixture, occupancy sensor (switch or ceiling), GFCI by the lavatory, exhaust fan with a supply grille at
 80 % of the exhaust so the room stays negative (IMC 403.2.1), strobe with its lens at 80"-96" AFF (NFPA 72 18.5.5),
 emergency light over the door. The power devices carry electrical connectors; circuits are left to the engineer.
 
-## 7. Limits
+## 8. Limits
 
 - Single-user rooms only: multi-stall rooms (60" x 59" accessible stall, ambulatory stalls) are not made.
 - A restroom inside a group can be checked but not updated; ungroup it first.
 
-## 8. Files and tests
+## 9. Files and tests
 
 - `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
   `dwvmath.py`, `supplymath.py` (pure Python); `builder.py`, `dwv.py`, `supply.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`,

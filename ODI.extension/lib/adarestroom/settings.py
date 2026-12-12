@@ -25,6 +25,12 @@ SPEC = [
                                  ("rbWomen", u"Women", False, None)], None),
         ("info", "txtSub", u""),
     ]),
+    ("count", u"Fixture count", False, [
+        ("combo", "cbOccupancy", u"Occupancy", u"IBC occupancy group of the building or tenant space: IPC Table 2902.1."),
+        ("text", "tbOccLoad", u"Occupant load", u"",
+         u"The occupant load the restrooms serve (IBC 1004), split evenly between men and women (IPC 2902.1.1)."),
+        ("info", "txtCount", u"Type the occupant load to see how many fixtures the code asks for."),
+    ]),
     ("size", u"Size", True, [
         ("check", "chkFitSpace", u"Hold a given size (else the smallest that passes)", False, None),
         ("text", "tbAlong", u"Along corridor", u"7'-0\"",

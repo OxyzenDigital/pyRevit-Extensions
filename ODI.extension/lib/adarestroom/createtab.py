@@ -49,6 +49,7 @@ from adarestroom import roomscene as RS
 from adarestroom import rules as R
 from adarestroom import prepare as PF
 from adarestroom import sprites as SP
+from adarestroom import fixturecount as FC
 from adarestroom import settings as SET
 from adarestroom import standards as ST
 from odishared import placing
@@ -332,6 +333,7 @@ class CreateTab(object):
         c["cbDoorFamily"].ItemsSource = doors or [C.Option("none", u"No door families loaded", symbol=None)]
         c["cbDwvOutlet"].ItemsSource = C.DWV_OUTLETS
         c["cbDwvSlope"].ItemsSource = C.DWV_SLOPES
+        c["cbOccupancy"].ItemsSource = FC.OCCUPANCIES
         try:
             ptypes = [C.Option(n, n) for n in DWV.pipe_type_names(doc)]
         except Exception:
@@ -375,6 +377,8 @@ class CreateTab(object):
         self.line_base = None         # a line picked before Place (placing.Base)
         self.compass = CP.Compass(c["pnlFlow"], self._flow_changed)
         self._wire(None)
+        c["cbOccupancy"].SelectionChanged += lambda s, a: self._show_count()
+        c["tbOccLoad"].TextChanged += lambda s, a: self._show_count()
         for k in LENGTH_KEYS:
             c[k].LostFocus += self._length_tidy
         c["btnCancel"].Click += self._cancel
@@ -466,6 +470,7 @@ class CreateTab(object):
             self.user_pins = dict(st.get("user_pins") or {})
             c["rbPlaceWall" if st.get("place_mode") == "wall" else "rbPlaceRoom"].IsChecked = True
             self.flow_world = st.get("flow_world")
+            self._show_count()
             self.compass.set(None if self.flow_world is None else FL.to_view(self.flow_world, *PV.VIEW))
         finally:
             self._filling = False
@@ -895,6 +900,28 @@ class CreateTab(object):
             self._done(msg)
         if not self.app.run_in_revit(go):
             self._done(u"Revit is busy - try again.")
+
+    def fixture_count(self):
+        """IPC Table 2902.1 for the occupancy and occupant load typed (fixturecount.count), or None."""
+        occ = self.sel("cbOccupancy")
+        try:
+            load = float(self.c["tbOccLoad"].Text.strip())
+        except (ValueError, AttributeError):
+            return None
+        if occ is None or load <= 0:
+            return None
+        return FC.count(occ.Key, load)
+
+    def _show_count(self):
+        res = self.fixture_count()
+        t = self.c["txtCount"]
+        if res is None:
+            t.Text = u"Type the occupant load to see how many fixtures the code asks for."
+            return
+        lines = list(res["lines"])
+        lines.append(u"Separate rooms with several fixtures (multi-stall) are needed." if FC.needs_multi(res) else
+                     u"Single-user rooms do it.")
+        t.Text = u"\n".join(lines)
 
     def _marks_toggled(self, sender, args):
         self.plan.marks = bool(self.app.chkMarks.IsChecked)
@@ -2203,17 +2230,18 @@ STORE_KEYS = {
     "cbWallFinish": "wall_finish", "cbFloorFinish": "floor_finish", "cbCeiling": "ceiling", "cbCeilingH": "ceiling_h",
     "cbLight": "light", "cbBaseWall": "base_wall", "cbDoorFamily": "door_family",
     "cbDwvOutlet": "dwv_outlet", "cbDwvSlope": "dwv_slope", "cbDwvPipeType": "dwv_pipe_type",
+    "cbOccupancy": "occupancy",
 }
 COMBO_KEYS = tuple(STORE_KEYS)
 TEXT_KEYS = ("tbCorridorW", "tbHingeOff", "tbCount", "tbPartition", "tbPsi", "tbElev", "tbLoss", "tbInvert", "tbVentRun",
-             "tbTarget", "tbAlong", "tbDeep", "tbOffAlong", "tbOffDepth")
+             "tbTarget", "tbAlong", "tbDeep", "tbOffAlong", "tbOffDepth", "tbOccLoad")
 EDIT_LOCKED = ("tbCount", "chkMirror", "chkBaseWalls", "cbBaseWall", "chkRoom", "rbWcLeft", "rbWcRight",
                "cbStepDoor", "cbStepWc")
 # Controls of the context panel / placement: they act themselves, they don't just recompute.
 CONTEXT_CONTROLS = ("pnlChecks", "lbPlumbing", "lbNotes", "cbSelFam", "pnlSelChecks", "chkSelInclude", "cbSelWall",
                     "tbSelOff", "cbSelDrop", "tbWallDim", "lbWallItems", "rbPlaceWall", "tbOffAlong",
                     "tbOffDepth", "pnlThemes", "pnlPresets", "cbStepDoor", "cbStepWc", "cbStepLav",
-                    "cbStepUrinal")
+                    "cbStepUrinal", "cbOccupancy", "tbOccLoad", "txtCount")
 CHECK_KEYS = ("chkMirror", "chkUrinal", "chkFloorDrain", "chkBaseWalls", "chkClearances", "chkRefPlanes", "chkPipes",
               "chkRoom", "chkMirrorPrivacy", "chkDwv", "chkShowFams", "chkTarget", "chkFitSpace")
 

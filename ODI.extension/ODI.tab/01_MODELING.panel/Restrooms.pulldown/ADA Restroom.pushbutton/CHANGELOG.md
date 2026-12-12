@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Added
+- **Fixture count** (Create, first in the settings): pick the occupancy and type the occupant load, and the tool says
+  how many water closets, urinals and lavatories the men's and women's rooms need (IPC Table 2902.1, occupants split
+  evenly, IPC 2902.1.1; urinals for up to half the men's WCs, two thirds in assembly and schools, IPC 419.2), whether
+  one single-user restroom may serve everyone (IPC 2902.2), and when an ambulatory stall is needed as well
+  (ADA 213.3.1). Saved with the restroom.
 - **Domestic water as a connected network**, like the drains. Cold and hot water mains run above the ceiling along
   the wet wall of the row, and a branch goes down the wall to every fixture, connected to it with the project's
   pipe type and its fittings. Every piece of main is sized for what it carries (water supply fixture units, Hunter's
@@ -49,6 +54,8 @@
 - The three restroom-only clearance families (`ODI - ADA Clear Floor Space`, `ODI - ADA Clearance Detail`,
   `ODI - ADA Turning Space 60 Detail`) are gone from `_Resources`: clearances have been `ODI - Clearance Zone` since
   1.4.0. Old ones still in a project are left alone by Check, and Update replaces them.
+- `ODI - ADA Turning Space 60` (the 3D one) is gone from `_Resources` too: the 60" turning circle is an
+  `ODI - Clearance Zone`.
 
 ### Documentation
 - **`docs/ADARestroom/01_Design.md`**: what the tool makes, every check with its code section, placing, plumbing,

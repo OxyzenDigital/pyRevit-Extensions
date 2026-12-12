@@ -720,6 +720,31 @@ def test_supply():
     check(bool(close.problems), "branches closer than 4\" along a main are reported")
 
 
+
+def test_fixture_count():
+    """IPC Table 2902.1 counts from occupancy and occupant load."""
+    from adarestroom import fixturecount as FC
+    r = FC.count("b", 100)
+    check((r["men"].wc + r["men"].urinals, r["women"].wc, r["men"].lav, r["women"].lav) == (2, 2, 2, 2),
+          "B, 100 occupants: 2 WC and 2 lavatories each (1 per 25 for the first 50; 1 per 40 for the first 80)")
+    r = FC.count("b", 300)
+    check(r["women"].wc == 2 + 2 and r["women"].lav == 2 + 1, "B, 150 a sex: 1 per 50 past 50, 1 per 80 past 80")
+    check(r["men"].urinals == 2 and r["men"].wc == 2, "B: urinals for half the men's WCs (IPC 419.2)")
+    r = FC.count("a2r", 150)
+    check(r["men"].wc + r["men"].urinals == 1 and r["women"].lav == 1, "restaurant, 150: 1 WC, 1 lav each")
+    r = FC.count("a1", 1000)
+    check(r["women"].wc == 8 and r["men"].wc + r["men"].urinals == 4 and r["men"].urinals == 2,
+          "theater, 1000: 1 per 65 women, 1 per 125 men, 67 % urinals keeps a WC")
+    check(r["men"].ambulatory == 0 and r["women"].ambulatory == 1, "6 or more WCs and urinals: an ambulatory stall")
+    check(FC.count("b", 20)["single"] and not FC.count("b", 30)["single"], "B: single-user room up to 25")
+    check(FC.count("m", 100)["single"] and not FC.count("m", 101)["single"], "M: single-user room up to 100")
+    check(FC.count("a2r", 15)["single"] and not FC.count("a2r", 16)["single"], "others: single-user room up to 15")
+    check(not FC.needs_multi(FC.count("b", 20)) and FC.needs_multi(FC.count("b", 100)),
+          "multi-stall rooms needed once a sex needs more than one WC")
+    check(FC.count("e", 0)["men"].wc == 0, "nobody: no fixtures")
+    check(FC.count("m", 40, men_share=0.5)["men"].occupants == 20, "occupants split evenly (IPC 2902.1.1)")
+
+
 if __name__ == "__main__":
     test_formatting()
     test_geometry()
@@ -744,6 +769,7 @@ if __name__ == "__main__":
     test_window()
     test_settings()
     test_supply()
+    test_fixture_count()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)
