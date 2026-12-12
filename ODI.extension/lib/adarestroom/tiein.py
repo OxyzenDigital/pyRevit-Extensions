@@ -612,14 +612,33 @@ def join(doc, mine, other):
 # System names
 # ---------------------------------------------------------------------------
 def room_of(doc, inf):
-    """(level short name, number, name) of the Room a restroom Info placed or stands in."""
+    """(level short name, number, name) of the Room of a restroom Info: the Room the tool placed (tagged with the
+    restroom's id: Rooms are not in its group), else one among its members, else the Room its fixtures stand in."""
+    from Autodesk.Revit.DB import FilteredElementCollector, SpatialElement, FamilyInstance, LocationPoint
     from Autodesk.Revit.DB.Architecture import Room
+
+    def label(e):
+        lv = doc.GetElement(e.LevelId)
+        return (G.level_short(B.elem_name(lv) if lv is not None else u""), e.Number or u"",
+                e.get_Parameter(BuiltInParameter.ROOM_NAME).AsString() or u"")
+    rid = getattr(inf, "rid", None)
+    if rid:
+        for e in FilteredElementCollector(doc).OfClass(SpatialElement):
+            if isinstance(e, Room) and e.Area > 1e-6 and B.parse_tag(e)[0] == rid:
+                return label(e)
     for mid in inf.member_ids:
         e = doc.GetElement(mid)
         if isinstance(e, Room):
-            lv = doc.GetElement(e.LevelId)
-            return (G.level_short(B.elem_name(lv) if lv is not None else u""), e.Number or u"",
-                    e.get_Parameter(BuiltInParameter.ROOM_NAME).AsString() or u"")
+            return label(e)
+    for mid in inf.member_ids:
+        e = doc.GetElement(mid)
+        if isinstance(e, FamilyInstance) and isinstance(e.Location, LocationPoint):
+            try:
+                r = doc.GetRoomAtPoint(e.Location.Point.Add(XYZ(0, 0, 0.5)))
+            except Exception:
+                r = None
+            if r is not None:
+                return label(r)
     lv = inf.level
     return (G.level_short(B.elem_name(lv) if lv is not None else u""), u"", u"")
 

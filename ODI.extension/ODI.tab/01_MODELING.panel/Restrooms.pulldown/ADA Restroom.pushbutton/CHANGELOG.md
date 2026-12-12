@@ -15,6 +15,8 @@
   failed tee and open ends: the one that would not fit jogs 45 deg along the header / line, above the flood rim.
 - **Trap primer joined**: the floor drain's primer is teed off the lavatory's cold-water riser and joined to the
   drain, part of the cold-water network (it was three loose pipes).
+- **Room numbers in system names**: the names now carry the room's number and name ("SAN L1-104 MEN'S
+  RESTROOM"); the Room the tool places is not in the restroom's group, so it was missed and the name had the level only.
 - **System names** after the rooms: "SAN L1-104 MEN'S RESTROOM", "DCW L1-104/105 RESTROOMS"; one system per network.
 - **Multi-user (multi-stall) rooms.** Under Room type, set Users to Multi-user and pick Men or Women. The room comes
   from the fixture count: the accessible stall in a corner, an ambulatory stall when 6 or more WCs and urinals are
