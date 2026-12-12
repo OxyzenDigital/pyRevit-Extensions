@@ -20,6 +20,7 @@ from pyrevit import EXEC_PARAMS, HOST_APP, forms, script
 from pyrevit.revit import events
 
 import odi_theme
+from odishared.ui import theme
 from hiddenitems import data_model, revit_io
 
 
@@ -48,7 +49,7 @@ class UnhideItemsPanel(forms.WPFWindow):
 
         self.vm = data_model.HiddenItemsViewModel()
         self._load_options()
-        odi_theme.apply_window_theme(self, odi_theme.is_revit_dark_theme())
+        theme.apply(self)
         self._theme_handler = odi_theme.attach_revit_theme_listener(
             HOST_APP, self._on_ui, self._on_theme_changed)
         self.DataContext = self.vm
@@ -73,7 +74,6 @@ class UnhideItemsPanel(forms.WPFWindow):
         return timer
 
     def _wire(self):
-        self.Btn_Minimize.Click += self.on_minimize
         self.Btn_Close.Click += self.on_close
         self.Btn_Refresh.Click += self.on_refresh
         self.Btn_ClearSearch.Click += self.on_clear_search
@@ -91,6 +91,24 @@ class UnhideItemsPanel(forms.WPFWindow):
         self.PreviewKeyDown += self.on_window_key
         self.StateChanged += self.on_state_changed
         self.Closed += self.on_closed
+        self.vm.add_PropertyChanged(self._on_vm_changed)
+
+    def say(self, text, sev=None):
+        """A status line coloured by its severity (odishared.ui.severity); plain for anything else."""
+        self._saying = True
+        try:
+            self.vm.StatusMessage = text
+        finally:
+            self._saying = False
+        if sev is None:
+            self.Txt_Status.ClearValue(self.Txt_Status.ForegroundProperty)
+        else:
+            self.Txt_Status.Foreground = theme.sev_brush(sev, theme.is_dark(self))
+
+    def _on_vm_changed(self, sender, args):
+        # a status set without say() drops the colour of the last one
+        if args.PropertyName == "StatusMessage" and not getattr(self, "_saying", False):
+            self.Txt_Status.ClearValue(self.Txt_Status.ForegroundProperty)
 
     def _load_options(self):
         config = script.get_config(CONFIG_SECTION)
@@ -104,7 +122,7 @@ class UnhideItemsPanel(forms.WPFWindow):
         script.save_config()
 
     def _on_theme_changed(self):
-        odi_theme.apply_window_theme(self, odi_theme.is_revit_dark_theme())
+        theme.apply(self)
 
     # -- threads -----------------------------------------------------------
 
@@ -126,14 +144,14 @@ class UnhideItemsPanel(forms.WPFWindow):
                 doc = uidoc.Document if uidoc is not None else None
                 action(uidoc, doc, revit_io.active_view(uidoc))
             except Exception as ex:
-                self.vm.StatusMessage = u"Revit refused: {}".format(ex)
+                self.say(u"Revit refused: {}".format(ex), "fail")
             finally:
                 self.vm.Busy = False
 
         self.vm.Busy = True
         if not events.execute_in_revit_context(run):
             self.vm.Busy = False
-            self.vm.StatusMessage = u"Revit is busy. Try again."
+            self.say(u"Revit is busy. Try again.", "warn")
 
     def _change(self, action):
         """Like _in_revit, for actions on the listed view.
@@ -143,7 +161,7 @@ class UnhideItemsPanel(forms.WPFWindow):
         def run(uidoc, doc, view):
             if view is None or revit_io.view_key(doc, view) != self._scan_key:
                 self._scan()
-                self.vm.StatusMessage = u"The active view changed, so nothing was done. List updated."
+                self.say(u"The active view changed, so nothing was done. List updated.", "warn")
                 return
             self._own_change = True
             try:
