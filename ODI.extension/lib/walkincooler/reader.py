@@ -468,63 +468,50 @@ def _wye_into(doc, r, net, made, notes):
     made.append(inst)
 
 
-def _accessory_edge(net, need_ft):
-    """(start, end) indices of the liquid net's edge for the accessories, flow from start to end: of the edges long
-    enough, the one nearest the condensing unit (its higher end highest; the longer when even). None when none is."""
-    best = None
-    for i, j, _s in net.edges:
-        p, q = net.pts[i], net.pts[j]
-        length = sum((a - b) ** 2 for a, b in zip(p, q)) ** 0.5
-        if length < need_ft:
-            continue
-        s, e = (i, j) if p[2] >= q[2] else (j, i)
-        key = (round(max(p[2], q[2]), 3), length)
-        if best is None or key > best[0]:
-            best = (key, s, e)
-    return best[1:] if best else None
-
-
 def _on(pipe, p, tol=1e-3):
     a, b = _ends(pipe)
     return abs(a.DistanceTo(p) + p.DistanceTo(b) - a.DistanceTo(b)) < tol
 
 
 def _accessories(doc, r, net, made, notes):
-    """The filter-drier, sight glass and solenoid valve in series on the liquid line (accessory_family), on its
-    straight run nearest the condensing unit, in flow order (inside the caller's transaction)."""
+    """The filter-drier and sight glass near the condensing unit's outlet and the solenoid valve near the unit cooler,
+    on the liquid line (refrigerant.accessory_spots, accessory_family; inside the caller's transaction)."""
     from Autodesk.Revit.DB import FamilySymbol
     from Autodesk.Revit.DB.Plumbing import PlumbingUtils
     from Autodesk.Revit.DB.Structure import StructuralType
     from odishared.dwvfit import orient
     from walkincooler import accessory_family as AF
-    IN_ = 1.0 / 12.0
-    edge = _accessory_edge(net, (AF.START_IN + AF.run_length_in() + 6.0) * IN_)
-    if edge is None:
+    from walkincooler import refrigerant as RF
+    spots, fallback = RF.accessory_spots(net, [(a[0], a[2]) for a in AF.ACCESSORIES])
+    if not spots:
         notes.append(u"Liquid line: no straight run long enough for the filter-drier, sight glass and valve.")
         return
-    S = r.frame.to_world(net.pts[edge[0]][0], net.pts[edge[0]][1], r.level.Elevation + net.pts[edge[0]][2])
-    E = r.frame.to_world(net.pts[edge[1]][0], net.pts[edge[1]][1], r.level.Elevation + net.pts[edge[1]][2])
-    d = (E - S).Normalize()
-    pipe = next((e for e in made if isinstance(e, Pipe) and _on(e, S) and _on(e, E)), None)
     syms = {}
     for s in FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeAccessory):
         syms.setdefault(s.FamilyName, s)
-    if pipe is None or any(a[0] not in syms for a in AF.ACCESSORIES):
-        notes.append(u"Liquid line: the filter-drier, sight glass and valve were not placed (no family or no pipe).")
+    if any(a[0] not in syms for a in AF.ACCESSORIES):
+        notes.append(u"Liquid line: the filter-drier, sight glass and valve were not placed (no family).")
         return
-    side = XYZ(-d.Y, d.X, 0.0) if abs(d.Z) < 0.99 else XYZ(1.0, 0.0, 0.0)
-    side = side.Normalize()
-    at = AF.START_IN
+
+    def world(k):
+        u, v, z = net.pts[k]
+        return r.frame.to_world(u, v, r.level.Elevation + z)
     placed = []
-    for name, _t, length, _w, _h, _rgb in AF.ACCESSORIES:
-        c = S + d * ((at + 0.5 * length) * IN_)
-        at += length + AF.GAP_IN
-        if not _on(pipe, c):
-            break
+    for i, j, at, name in spots:
+        S, E = world(i), world(j)
+        d = (E - S).Normalize()
+        c = S + d * at
+        pipe = next((e for e in made if isinstance(e, Pipe) and e.IsValidObject and _on(e, c)), None)
+        if pipe is None:
+            continue
         other = doc.GetElement(PlumbingUtils.BreakCurve(doc, pipe.Id, c))
         made.append(other)
-        up, down = (pipe, other) if min(q.DistanceTo(S) for q in _ends(pipe)) < min(q.DistanceTo(S) for q in _ends(other)) \
-            else (other, pipe)
+
+        def upstream(piece):
+            e0, e1 = _ends(piece)
+            far = e0 if e0.DistanceTo(c) > e1.DistanceTo(c) else e1
+            return (far - c).DotProduct(d) < 0
+        up, down = (pipe, other) if upstream(pipe) else (other, pipe)
         sym = syms[name]
         if not sym.IsActive:
             sym.Activate()
@@ -533,6 +520,7 @@ def _accessories(doc, r, net, made, notes):
         if q is not None and not q.IsReadOnly:
             q.Set(0.5 * pipe.Diameter)
         doc.Regenerate()
+        side = XYZ(-d.Y, d.X, 0.0).Normalize() if abs(d.Z) < 0.99 else XYZ(1.0, 0.0, 0.0)
         orient(doc, inst, c, d, side)
         wc = MK.connectors(inst)
         for piece, toward in ((up, c - d * 0.5), (down, c + d * 0.5)):
@@ -546,9 +534,12 @@ def _accessories(doc, r, net, made, notes):
                 mine.ConnectTo(con)
         made.append(inst)
         placed.append(name)
-        pipe = down
     if len(placed) < len(AF.ACCESSORIES):
-        notes.append(u"Liquid line: only {0} of the accessories fit on the run.".format(len(placed)))
+        notes.append(u"Liquid line: {0} of the {1} accessories placed; the runs have no room for the rest.".format(
+            len(placed), len(AF.ACCESSORIES)))
+    elif fallback:
+        notes.append(u"Liquid line: no run near the unit cooler has room for the solenoid valve; it sits after the "
+                     u"sight glass near the condensing unit. Move it next to the unit cooler by hand if it fits.")
 
 
 def _sleeves_due(r):

@@ -395,3 +395,71 @@ def plan_lines(units, wall, ext_w, ext_d, box_top, cu_rect, cu_z, low_temp=False
     for n in nets:
         n.merge()
     return nets, notes
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# Liquid-line accessories (accessory_family.py): where they go on a planned liquid net
+
+ACC_END_IN = 6.0        # from the end of the run to the nearest accessory
+ACC_GAP_IN = 3.0        # between two accessories
+
+
+def _length(net, i, j):
+    return sum((a - b) ** 2 for a, b in zip(net.pts[i], net.pts[j])) ** 0.5
+
+
+def accessory_spots(net, sizes):
+    """Where the liquid-line accessories go, as common practice has them: the filter-drier and then the sight glass
+    near the condensing unit's outlet, on the first run from it with room; the solenoid valve near the unit cooler,
+    upstream of its expansion valve, on the last run before the unit (or before the line splits to several), so
+    pump-down empties the evaporator. sizes: [(name, length in)] in flow order, the valve last.
+    ([(start index, end index, ft from start to the centre, name)], fallback): fallback is True when the valve has no
+    run of its own near the unit and goes on after the sight glass instead."""
+    if not net.edges:
+        return [], False
+    adj = {}
+    for i, j, _s in net.edges:
+        adj.setdefault(i, []).append(j)
+        adj.setdefault(j, []).append(i)
+    ends = [k for k in adj if len(adj[k]) == 1] or list(adj)
+    top = max(ends, key=lambda k: net.pts[k][2])      # the condensing unit's connection
+    parent, order = {top: None}, [top]
+    for k in order:
+        for m in adj[k]:
+            if m not in parent:
+                parent[m] = k
+                order.append(m)
+    # the main path from the condensing unit to the first split (or to the unit cooler)
+    path, k = [top], top
+    while True:
+        nxt = [m for m in adj[k] if parent.get(m) == k]
+        if len(nxt) != 1:
+            break
+        k = nxt[0]
+        path.append(k)
+    runs = list(zip(path, path[1:]))
+    IN_ = 1.0 / 12.0
+    first, valve = sizes[:-1], sizes[-1]
+    need1 = (ACC_END_IN + sum(l for _n, l in first) + ACC_GAP_IN * (len(first) - 1) + ACC_END_IN) * IN_
+    need2 = (ACC_END_IN + valve[1] + ACC_END_IN) * IN_
+    out, used = [], None
+    for a, b in runs:
+        if _length(net, a, b) >= need1:
+            at = ACC_END_IN
+            for name, l in first:
+                out.append((a, b, (at + 0.5 * l) * IN_, name))
+                at += l + ACC_GAP_IN
+            used = (a, b, at - ACC_GAP_IN)
+            break
+    if not out:
+        return [], True
+    for a, b in reversed(runs):
+        length = _length(net, a, b)
+        room = length - (used[2] * IN_ if (a, b) == used[:2] else 0.0)
+        if room >= need2:
+            out.append((a, b, length - (ACC_END_IN + 0.5 * valve[1]) * IN_, valve[0]))
+            return out, False
+    a, b, end = used
+    if _length(net, a, b) >= (end + ACC_GAP_IN + valve[1] + ACC_END_IN) * IN_:
+        out.append((a, b, (end + ACC_GAP_IN + 0.5 * valve[1]) * IN_, valve[0]))
+    return out, True

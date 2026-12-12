@@ -811,19 +811,23 @@ def test_asbuilt():
     check([z.key for z in b.zones] == ["aisle", "evap", "cu"] and all(z.status == "Clear" for z in b.zones),
           "three clearance zones")
     check(len(b.nets) == 3 and b.plan.pipes, "suction, liquid and condensate planned")
-    import ast as _ast2
     with io.open(os.path.join(LIB_DIR, "walkincooler", "reader.py"), encoding="utf-8") as fh:
         rsrc = fh.read()
-    ns2 = {}
-    for node in _ast2.parse(rsrc).body:
-        if isinstance(node, _ast2.FunctionDef) and node.name == "_accessory_edge":
-            exec(compile(_ast2.Module([node], []), "reader", "exec"), ns2)
     liq = [n for n in b.nets if n.system == "liquid"][0]
-    ed = ns2["_accessory_edge"](liq, (12.0 + 18.5 + 6.0) / 12.0)
+    sizes = [("drier", 6.0), ("sight", 3.0), ("valve", 3.5)]
+    sp, fb = RF.accessory_spots(liq, sizes)
     top = max(p_[2] for p_ in liq.pts)
-    check(ed is not None and liq.pts[ed[0]][2] >= liq.pts[ed[1]][2] and
-          max(liq.pts[ed[0]][2], liq.pts[ed[1]][2]) >= top - 3.0,
-          "liquid line: the drier, sight glass and valve go on the run nearest the condensing unit, in flow order")
+    low = min(p_[2] for p_ in liq.pts)
+    zs = dict((nm, liq.pts[i_][2] + (liq.pts[j_][2] - liq.pts[i_][2]) * at_ /
+               max(1e-9, sum((x_ - y_) ** 2 for x_, y_ in zip(liq.pts[i_], liq.pts[j_])) ** 0.5))
+              for i_, j_, at_, nm in sp)
+    check(not fb and [x_[3] for x_ in sp] == ["drier", "sight", "valve"] and zs["drier"] > zs["sight"] > zs["valve"]
+          and zs["drier"] >= top - 1.0 and zs["valve"] <= low + 3.0,
+          "liquid line: drier then sight glass by the condensing unit, solenoid valve by the unit cooler")
+    nets2, _n2 = RF.plan_lines([(LY.Rect(3, 8, 6, 9), 6.8, 8.0, 9000.0), (LY.Rect(10, 8, 13, 9), 6.8, 8.0, 9000.0)],
+                               "Back", 16, 11, 8.4, LY.Rect(6, 4, 9, 7), 14.0)
+    sp2, fb2 = RF.accessory_spots([n for n in nets2 if n.system == "liquid"][0], sizes)
+    check(len(sp2) == 3 and not fb2, "liquid line to two unit coolers: one valve before the split")
     with io.open(os.path.join(LIB_DIR, "walkincooler", "accessory_family.py"), encoding="utf-8") as fh:
         asrc = fh.read()
     check(asrc.index("DRIER_FAMILY, u") < asrc.index("SIGHT_FAMILY, u") < asrc.index("SOLENOID_FAMILY, u") and
