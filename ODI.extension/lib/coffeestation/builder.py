@@ -547,14 +547,7 @@ def _length(inst, name, inches):
         p.Set(inches * IN)
 
 
-def base_of(st, i):
-    """(x, y, z, facing) of an item's family origin; facing: 0 toward the customer, +1 / -1 toward station +x / -x."""
-    m = i.eq.mount
-    if m in (C.FLOORSINK, C.ABOVE):
-        return i.x, i.y + i.d / 2.0, i.z, 0
-    if i.key == "filter":
-        return i.x - i.turn * i.w / 2.0, i.y + i.d / 2.0, i.z, i.turn
-    return i.x, i.y, i.z, 0
+base_of = REC.base_of                  # (x, y, z, facing) of an item's family origin
 
 
 def _place_all(doc, st, fr, fams, res):
@@ -993,6 +986,87 @@ def stations(doc, room=False):
                 s["seen"] = None
         out.append(s)
     return out
+
+
+LENGTHS = ("Counter Length", "Counter Depth", "Counter Top", "Counter Thickness", "Splash Height")
+
+
+def unrecorded(doc):
+    """[{"uid", "name"}] of the coffee stations in the model placed before the record was kept: they are read in with
+    adopt(). Reads only."""
+    have = set(d.get("unit") for _e, d in _records(doc))
+    return [{"uid": u.uid, "name": u.name} for u in OU.read(doc) if u.uid.startswith(UNIT) and u.uid not in have]
+
+
+def parts_of(doc, uid):
+    """What record.adopt reads of a placed station's elements: [{"id", "key", "fam", "p", "pz", "dir", "params",
+    "comment", "box", "conns", "level"}] (feet, the lengths in inches). Reads only."""
+    from Autodesk.Revit.DB import FamilyInstance, Options as GOptions
+    u = [x for x in OU.read(doc) if x.uid == uid]
+    if not u:
+        return []
+    out = []
+    boxes = {}
+    for i in u[0].ids():
+        e = doc.GetElement(i)
+        if e is None:
+            continue
+        w = where(e)
+        if w is None:
+            continue
+        d = {"id": eid_val(e.Id), "key": OP.get_text(e, OP.ITEM_KEY) or None, "fam": None, "p": (w[0], w[1]),
+             "pz": w[2], "dir": (0.0, 1.0), "params": {}, "comment": u"", "box": None, "conns": 0, "level": None}
+        c = e.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)
+        d["comment"] = (c.AsString() if c is not None and c.HasValue else u"") or u""
+        try:
+            d["level"] = eid_val(e.LevelId)
+        except Exception:
+            pass
+        if isinstance(e, FamilyInstance):
+            sym = e.Symbol
+            d["fam"] = sym.FamilyName
+            y = e.GetTransform().BasisY
+            d["dir"] = (y.X, y.Y)
+            for n in LENGTHS:
+                q = e.LookupParameter(n) or sym.LookupParameter(n)
+                if q is not None and q.HasValue:
+                    d["params"][n] = q.AsDouble() / IN
+            d["conns"] = len(MK.connectors(e))
+            if sym.Id not in boxes:
+                bb = None
+                try:
+                    bb = sym.get_Geometry(GOptions()).GetBoundingBox()
+                except Exception:
+                    bb = None
+                boxes[sym.Id] = None if bb is None else [v / IN for v in (bb.Min.X, bb.Min.Y, bb.Min.Z,
+                                                                          bb.Max.X, bb.Max.Y, bb.Max.Z)]
+            d["box"] = boxes[sym.Id]
+        out.append(d)
+    return out
+
+
+def adopt(doc, uid, prepared=()):
+    """Read in a station placed before the record: its design read back from what it placed (record.adopt), kept as
+    its record in one transaction ("Read coffee station"). Nothing it placed is changed. Returns (record, notes);
+    raises ValueError with the reason when it cannot be read."""
+    parts = parts_of(doc, uid)
+    got = REC.adopt(parts, prepared)
+    st = L.plan(got["cfg"])
+    items = REC.pair(st, got["frames"], parts)
+    level = got["level"]
+    if level is None or doc.GetElement(eid(level)) is None:
+        raise ValueError(u"its level was not found")
+    rec = REC.pack(got["cfg"], opts_of(Options()), got["origin"], got["U"], got["V"], level, st.L, uid, items)
+    t = Transaction(doc, "Read coffee station")
+    t.Start()
+    try:
+        store_record(doc, rec)
+        t.Commit()
+    except Exception:
+        if t.HasStarted() and not t.HasEnded():
+            t.RollBack()
+        raise
+    return rec, got["notes"]
 
 
 def station_of(doc, ids):

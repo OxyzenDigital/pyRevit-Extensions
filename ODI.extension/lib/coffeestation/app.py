@@ -82,6 +82,8 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         self.mode = "create"               # or "check": the placed stations of the model, read only
         self.unit = None                   # the placed station open in Create (builder.stations()): Place is Update
         self.found, self.ck = [], None     # Check: the placed stations, and the one picked
+        self.old = []                      # Check: stations placed before the record, to read in ({"uid", "name"})
+        self._want = None                  # the station to pick once the model is read again
         self._kept, self._stay = None, False       # Create's design while Check shows another
         self.view = PV.Preview(self.cvPlan, self._picked, self)
         self._build_form()
@@ -194,8 +196,8 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         """Check reads the model: when its tab opens, on Read again, and whenever the window comes forward."""
         if self.mode != "check" or self.busy or self._closing:
             return
-        self.run_in_revit(lambda: B.stations(HOST_APP.doc, room=True), self._read_done,
-                          u"Reading the model..." if say else None)
+        self.run_in_revit(lambda: (B.stations(HOST_APP.doc, room=True), B.unrecorded(HOST_APP.doc)),
+                          self._read_done, u"Reading the model..." if say else None)
 
     def _read_done(self, res, err):
         if err:
@@ -203,14 +205,15 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             return
         if self.mode != "check":
             return
-        res = res or []
+        res, old = res or ([], [])
         key = lambda ss: json.dumps([(s["uid"], s["name"], s["rec"], sorted(s["now"].items()),
                                       sorted((s.get("seen") or {}).items())) for s in ss], sort_keys=True)
-        same = key(res) == key(self.found)
-        if same and self.found:
+        same = key(res) == key(self.found) and old == self.old
+        if same and (self.found or self.old):
             return
-        keep = self.ck["uid"] if self.ck else None
-        self.found = res
+        keep = self._want or (self.ck["uid"] if self.ck else None)
+        self._want = None
+        self.found, self.old = res, old
         self._filling = True
         try:
             self.lbPlaced.Items.Clear()
@@ -219,13 +222,21 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
                 it.Content = u"{0}   {1}".format(s["name"], C.fmt_ft_in(float(s["rec"].get("L") or 0.0)))
                 it.Tag = s["uid"]
                 self.lbPlaced.Items.Add(it)
+            for s in old:                  # placed before the record: picking one reads it in
+                it = ListBoxItem()
+                it.Content = u"{0}   placed before records: pick it to read it in".format(s["name"])
+                it.Tag = s["uid"]
+                it.ToolTip = (u"Its design is read back from what it placed (the countertop, the machines, the "
+                              u"walls) and kept with it, so Check and Update can open it. Nothing it placed changes.")
+                self.lbPlaced.Items.Add(it)
         finally:
             self._filling = False
         if not res:
             self.ck = None
             self._show_placed()
-            self.say(u"No coffee station placed with this tool is in the model. Stations placed before Update and "
-                     u"Check were added have no record: place them again to check them.")
+            self.say(u"No coffee station placed with this tool is in the model." if not old else
+                     u"{0} placed before records were kept: pick one to read it in.".format(
+                         u", ".join(s["name"] for s in old)))
             return
         k = ([n for n, s in enumerate(res) if s["uid"] == keep] or [0])[0]
         self._filling = True
@@ -239,9 +250,29 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
         if self._filling or self.mode != "check":
             return
         k = self.lbPlaced.SelectedIndex
+        if k >= len(self.found) and k - len(self.found) < len(self.old):
+            self._adopt(self.old[k - len(self.found)])
+            return
         self.ck = self.found[k] if 0 <= k < len(self.found) else None
         self.sel = None
         self._show_placed()
+
+    def _adopt(self, s):
+        """A station placed before the record: its design read back from the model and kept with it."""
+        prepared = [o["name"] for o in (self.cfg.own or {}).values() if o.get("rec")]
+
+        def done(res, err):
+            if err:
+                self.say(u"{0} could not be read in: {1}".format(s["name"], err), S.FAIL)
+                return
+            _rec, notes = res
+            self._want = s["uid"]
+            self.found = []
+            self.say(u"{0} is read in (one undo step). {1}. Check shows what stands away from the design; Edit opens "
+                     u"it to Update.".format(s["name"], u". ".join(notes)), S.OK)
+            self._read(False)
+        self.run_in_revit(lambda: B.adopt(HOST_APP.doc, s["uid"], prepared), done,
+                          u"Reading {0} from the model...".format(s["name"]))
 
     def _show_placed(self):
         """Check: the station picked, as it was placed."""

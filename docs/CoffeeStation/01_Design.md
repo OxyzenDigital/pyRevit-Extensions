@@ -265,7 +265,26 @@ Pick line....
 
 **The record.** Place keeps a record of the station in the model (`record.py`; a DataStorage element, schema
 `builder.RECORD`): the design (the whole `Config`), what was drawn, the wall line and level, and where each item
-was put. Stations placed before this was added have none, and cannot be opened again.
+was put.
+
+**Stations placed before the record.** Check lists them too ("placed before records: pick it to read it in").
+Picking one reads its design back from what it placed and keeps it as its record, in one undo step; nothing it
+placed changes (`builder.unrecorded`, `builder.parts_of`, `builder.adopt`, `record.adopt`, `record.pair`):
+
+- the line from the countertop (it stands at the middle of its run, front to the customer), the run's length and
+  the counter's depth, height and thickness from its parameters, the splash from the backsplash's;
+- the top's and the cabinets' material from their family names, the finish and a wall built behind from the walls'
+  comments, the lights from what is there;
+- the machines in the order they stand, from the customer's left, with the spacing moved by the inch fitted to where
+  they are; a family that is not the generated one is kept as your own family, turned as it stands;
+- an L: the corner (inside or outside, at the start or the end) and the return's length are the ones whose design
+  puts the return's countertop where it is;
+- what was changed by hand is read as it stands: a machine taken out leaves clear counter, so the run keeps the
+  countertop's length.
+
+The walk order is taken from left to right, and the floor sink and the filter where the design puts them: Check shows
+what stands elsewhere as moved, and Update puts it there. A station with no countertop, or with more than two, is not
+read; the status bar says why.
 
 **Update.** After Place the station stays open in the window, and the Primary button reads **Update**. A placed
 station is also opened by starting the tool with any part of it selected, or with **Edit** on the Check tab. Update

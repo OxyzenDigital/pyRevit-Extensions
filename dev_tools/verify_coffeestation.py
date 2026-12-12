@@ -692,6 +692,104 @@ check(a == [18.0, 5.0, 0.0] and b == [16.0, 5.0, 0.0] and
 check(REC.corner_origin(o0, U0, 144.0, cs0, (ends[0], None)) == o0, "an end that is not known moves nothing")
 
 # ---------------------------------------------------------------------------------------------------------------------
+# A station placed before the record: its design read back from the parts it placed (record.adopt, record.pair)
+# ---------------------------------------------------------------------------------------------------------------------
+def placed_parts(st, origin, U, V):
+    """The parts builder.build would leave in the model for st, as builder.parts_of reads them."""
+    parts = []
+
+    def add(**kw):
+        kw.setdefault("level", 7)
+        kw.setdefault("params", {})
+        kw["id"] = 1000 + len(parts)
+        parts.append(kw)
+    cfg = st.cfg
+    for g, fr in REC.frames2(st, origin, U, V):
+        back = (-fr.V[0], -fr.V[1])
+        add(key="countertop", fam=C.top_family(cfg.top_mat), p=fr.at(g.L / 2.0, 0.0), dir=back,
+            params={"Counter Length": g.L, "Counter Depth": cfg.counter_d, "Counter Top": cfg.counter_h,
+                    "Counter Thickness": cfg.top_t})
+        if cfg.splash_h:
+            add(key="backsplash", fam=C.splash_family(cfg.top_mat), p=fr.at(g.L / 2.0, 0.0), dir=back,
+                params={"Splash Height": cfg.splash_h})
+        if g.cfg.backing in ("new", "half"):
+            add(key=None, fam="Basic Wall", p=fr.at(g.L / 2.0, -3.0), dir=(0.0, 1.0),
+                comment=REC.COMMENT + ("wall" if g.cfg.backing == "new" else "half wall"))
+        for i in g.items:
+            if i.eq.family is None:
+                continue
+            x, y, _z, _f = REC.base_of(g, i)
+            o = OWN.of(st.cfg, i.key) if i.eq.mount == C.COUNTER else None
+            face, fam = fr.V, i.eq.family
+            if o:
+                dx, dy, _dz = OWN.offset(o)
+                x, y, fam = x + dx, y + dy, o["name"]
+                for _k in range(o.get("turn", 0)):
+                    face = (-face[1], face[0])
+            add(key=i.key, fam=fam, p=fr.at(x, y), dir=(-face[0], -face[1]), box=o["box"] if o else None)
+    return parts
+
+
+def read_back(cfg, origin=(10.0, 4.0), ang=30.0):
+    a = math.radians(ang)
+    U = (math.cos(a), math.sin(a))
+    V = (-U[1], U[0])
+    st = L.plan(cfg)
+    parts = placed_parts(st, origin, U, V)
+    got = REC.adopt(parts)
+    st2 = L.plan(got["cfg"])
+    items = REC.pair(st2, got["frames"], parts)
+    byid = dict((p["id"], p) for p in parts)
+    off = [t for t, (i, p) in items.items()
+           if i < 0 or math.hypot(byid[i]["p"][0] - p[0], byid[i]["p"][1] - p[1]) / REC.IN > REC.MOVED]
+    same = (abs(got["origin"][0] - origin[0]) < 1e-6 and abs(got["origin"][1] - origin[1]) < 1e-6 and st2.L == st.L and
+            (st2.ret.L if st2.ret else None) == (st.ret.L if st.ret else None) and not off and
+            [i.key for i in st2.counter] == [i.key for i in st.counter] and
+            ([i.key for i in st2.ret.counter] if st2.ret else None) == ([i.key for i in st.ret.counter] if st.ret else None))
+    return same, got
+
+
+import math  # noqa: E402
+vendor = dict(OWN.entry("x.rfa", [-9.0, -22.0, 0.0, 9.0, 1.0, 30.0], 2, 1), name="Vendor X")
+for what, cfg in (("a straight run", L.Config()),
+                  ("spacing moved by the inch, quartz, a 6 in splash", L.Config(
+                      order=["cup_tubes", "btc", "capp", "iced", "condiment"], gaps=[0, 6, 0, 3, 0, 0], top_mat="quartz",
+                      splash_h=6.0)),
+                  ("a vendor family, turned", L.Config(own={"capp": vendor})),
+                  ("a new wall behind", L.Config(backing="new")),
+                  ("an L inside, at the start", L.Config(ell="in", ell_at="start", ell_len=96.0)),
+                  ("an L inside, at the end", L.Config(ell="in", ell_at="end", ell_len=96.0)),
+                  ("an L outside, at the start", L.Config(ell="out", ell_at="start", ell_len=96.0)),
+                  ("an L outside, at the end", L.Config(ell="out", ell_at="end", ell_len=96.0)),
+                  ("an L inside with new walls", L.Config(ell="in", ell_at="end", ell_len=108.0, backing="new"))):
+    ok, got = read_back(cfg)
+    check(ok, "read back from the model: " + what + ": the same line, length, order and places")
+ok, got = read_back(L.Config(own={"capp": vendor}))
+check(got["cfg"].own["capp"]["name"] == "Vendor X" and got["cfg"].own["capp"]["turn"] == 1 and
+      [n for n in got["notes"] if "Vendor X" in n], "a vendor family is kept as your own family, turned as it stands")
+ok, got = read_back(L.Config(backing="new", top_mat="quartz"))
+check(got["cfg"].backing == "new" and got["cfg"].top_mat == "quartz", "the wall built behind and the top's material")
+st = L.plan(L.Config())
+parts = placed_parts(st, (0.0, 0.0), (1.0, 0.0), (0.0, 1.0))
+gone = [p for p in parts if p["key"] == "capp"][0]
+moved = [p for p in parts if p["key"] == "iced"][0]
+moved["p"] = (moved["p"][0] - 0.5, moved["p"][1])       # 6 in toward the customer's right
+rest = [p for p in parts if p is not gone]
+got = REC.adopt(rest)
+st2 = L.plan(got["cfg"])
+items = REC.pair(st2, got["frames"], rest)
+ic = [i for i in st2.counter if i.key == "iced"][0]
+check("capp" not in [i.key for i in st2.counter] and st2.L == st.L and C.SPACE in got["cfg"].order and
+      abs(ic.x - ([i for i in st.counter if i.key == "iced"][0].x + 6.0)) <= REC.NEAR and
+      all(i >= 0 for i, _p in items.values()),
+      "changed by hand: a machine taken out leaves clear counter, the run keeps its length, every part is in the record")
+try:
+    REC.adopt([p for p in parts if p["key"] != "countertop"])
+    check(False, "a station with no countertop is not read")
+except ValueError as ex:
+    check("countertop" in str(ex), "a station with no countertop is not read, and says why")
+
+# ---------------------------------------------------------------------------------------------------------------------
 # Source hygiene: IronPython 2.7 reads these files, keep them ASCII
 # ---------------------------------------------------------------------------------------------------------------------
 pkg = os.path.join(LIB_DIR, "coffeestation")
