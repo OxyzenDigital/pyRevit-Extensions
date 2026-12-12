@@ -267,7 +267,9 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - **Units side by side:** panels of two units back to back are found on Check ("Share one panel"), or select the two
   panels and open the tool. The thicker panel stays (the first one picked when equal); the other unit stores that its
   wall is the neighbour's and is not built again. With a door, the freezer of the two is entered through the shared
-  panel. Both drains then come down behind the shared wall, about 14" apart, for one floor sink (they are not teed).
+  panel. When both drains come down at the shared panel, outside behind the boxes, the drain of the unit that gave
+  up its panel runs on behind it and tees into the other unit's drop: one trap, one floor sink. Its line is lowered to
+  slope all the way to the tee; when its unit coolers hang too low for that, it keeps a trap of its own.
 - **Ceiling lights:** the count is the lumen method for the chosen level (4,000 lm fixture, CU 0.60, LLF 0.80). The
   4 ft fixtures run end to end along the door wall, in as few rows as hold them (4 ft 6 in per fixture), and the rows
   are spread over the aisle between the door shelving and the back shelving, not over the shelves.

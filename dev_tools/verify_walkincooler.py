@@ -351,6 +351,22 @@ def test_sources():
     check(AB0.built_plan(VM.CoolerAppViewModel(), []).item("sink") is None, "built plan: no sink without one")
     vmb.sink = (3.0, 60.0, u"Floor Sink")
     check(AB0.built_plan(vmb, []).item("sink") is None, "built plan: a far floor sink does not shrink the plan")
+    # two units sharing a side panel: the drain of the one that gave up its panel tees into the other's drop
+    V = 8.83 + RF.DRAIN_OUT
+    dj = RF.Drop("Right", False)
+    dj.join = (17.4, V, 6.88, 0.67)
+    nj = RF.condensate([(14.79, 4.42, 7.0)], "Right", 16.2, 8.83, 4.0 / 12.0, dj)
+    endj = [p for p in nj.pts if abs(p[0] - 17.4) < 1e-6]
+    check(dj.joined and len(endj) == 1 and 0.67 + RF.DRAIN_LEG <= endj[0][2] <= 6.88 - RF.DRAIN_LEG + 1e-9
+          and min(p[2] for p in nj.pts) >= endj[0][2] - 1e-9, "drain tees into the other unit's drop, no trap of its own")
+    dk = RF.Drop("Right", False)
+    dk.join = (17.4, V, 0.9, 0.67)
+    RF.condensate([(14.79, 4.42, 7.0)], "Right", 16.2, 8.83, 4.0 / 12.0, dk)
+    check(not dk.joined, "drain keeps its own trap when the other drop is too low to tee into")
+    dl = RF.Drop("Right", False)
+    dl.join = (-1.0, V, 6.88, 0.67)
+    RF.condensate([(14.79, 4.42, 7.0)], "Right", 16.2, 8.83, 4.0 / 12.0, dl)
+    check(not dl.joined, "drain does not tee into a drop at its other end")
     # door frames: a vendor table; the default vendor's sizes are the drawing's
     frames, fkey = C.load_door_frames()
     check(fkey in frames and C.DOOR_FRAME.key == fkey, "door_frames.json: the default vendor is in the table")

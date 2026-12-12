@@ -252,6 +252,64 @@ def _sink(r):
     return uv(el) + (name,)
 
 
+def _condensate_pipes(cooler_id):
+    out = []
+    for e in B.tagged_elements(cooler_id):
+        if not isinstance(e, Pipe) or B._parse_cooler_tag(e)[1] != LINE_ROLE:
+            continue
+        try:
+            p = e.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)
+            if u"condensate" in (p.AsValueString() or u"").lower():
+                c = e.Location.Curve
+                out.append((c.GetEndPoint(0), c.GetEndPoint(1)))
+        except Exception:
+            continue
+    return out
+
+
+def _main_drop(pipes):
+    """(top, low) of the longest pipe straight down: the drop to the trap."""
+    best = None
+    for a, b in pipes:
+        if abs(a.X - b.X) + abs(a.Y - b.Y) > 1e-3:
+            continue
+        top, low = (a, b) if a.Z > b.Z else (b, a)
+        if best is None or top.Z - low.Z > best[0].Z - best[1].Z:
+            best = (top, low)
+    return best
+
+
+def _drain_fed(r):
+    """{side: name} of the units beside whose drain tees into this unit's drop."""
+    out = {}
+    mine = [n for n in r.beside if n["shared"] == "mine" and n["side"] in ("Left", "Right")]
+    drop = _main_drop(_condensate_pipes(r.ctx["cooler_id"])) if mine else None
+    if drop is None:
+        return out
+    top, low = drop
+    for n in mine:
+        for a, b in _condensate_pipes(n["their_id"]):
+            if any(abs(q.X - top.X) + abs(q.Y - top.Y) < 0.05 and low.Z - 1e-3 <= q.Z <= top.Z + 1e-3 for q in (a, b)):
+                out[n["side"]] = n["their_name"]
+                break
+    return out
+
+
+def _drain_joins(r):
+    """{side: (u, v, top z, low z, name)} of the drain drop of the unit beside this one, where this unit's side panel
+    is that unit's (it lost its own when they came to share one): this drain tees into it. z above this unit's level."""
+    out = {}
+    for n in r.beside:
+        if n["shared"] != "theirs" or n["side"] not in ("Left", "Right"):
+            continue
+        best = _main_drop(_condensate_pipes(n["their_id"]))
+        if best is not None:
+            rel = best[0] - r.frame.origin
+            out[n["side"]] = (rel.DotProduct(r.frame.right_vec), rel.DotProduct(r.frame.back_vec),
+                              best[0].Z - r.level.Elevation, best[1].Z - r.level.Elevation, n["their_name"])
+    return out
+
+
 def _sleeves_due(r):
     """True when the drawn pipes need other sleeves than they have: a wall, floor or ceiling was built across them, or
     one they passed through is gone or has moved. The pipes are then due, and are drawn again with their sleeves."""
@@ -432,6 +490,8 @@ def read(ctx, check=True):
     r.beside = B.neighbours(ctx)
     r.vm.beside = dict((n["side"], n["their_id"]) for n in r.beside)
     r.vm.beside_names = dict((n["side"], n["their_name"]) for n in r.beside)
+    r.vm.drain_join = _drain_joins(r)
+    r.vm.drain_fed = _drain_fed(r)
     r.vm.sink = _sink(r)
     r.built = AB.evaluate(r.vm, r.found, _site(r), _blocked(r, cooler_vals))
     b, fr = r.built, r.frame

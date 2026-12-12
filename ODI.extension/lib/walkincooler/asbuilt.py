@@ -300,9 +300,18 @@ def drain_drop(vm, d, w, wings=()):
                            in_box if (in_box or behind) else not d.bt.frozen)
             if in_box or behind:                # no panel between the drop and the sink
                 drop.sink = (a, b)
-            return drop
+            return _with_join(vm, w, drop)
     away_from = w.entry if w.corner is None else (w.entry or other[w.far])
-    return RF.drop_for(vm.SelectedDrainDrop.key, d.bt.frozen, away_from)
+    return _with_join(vm, w, RF.drop_for(vm.SelectedDrainDrop.key, d.bt.frozen, away_from))
+
+
+def _with_join(vm, w, drop):
+    """Where this unit shares a side panel with the unit beside it and both drains come down at that panel, behind
+    the box: this drain tees into the other's (reader.py found its drop), for one trap and one floor sink."""
+    j = (getattr(vm, "drain_join", None) or {}).get(drop.side)
+    if w.corner is None and j is not None and not drop.inside:
+        drop.join, drop.join_name = w.to_ab(j[0], j[1]) + (j[2], j[3]), j[4]
+    return drop
 
 
 def _drain_findings(vm, d, w, drop):
@@ -323,7 +332,11 @@ def _drain_findings(vm, d, w, drop):
                 drop.side.lower(), sink[2], wing_name(w)),
                 u"The sink is across a panel, or further than {0:.0f} ft of pipe at 1/4\" per ft. Run the open end to "
                 u"it by hand, or pick a nearer sink.".format(RF.TAIL_MAX), "indirect_waste"))
-    if w.corner is None and drop.side in (getattr(vm, "beside", None) or {}):
+    fed = (getattr(vm, "drain_fed", None) or {}).get(drop.side)
+    if w.corner is None and fed:
+        out.append(R.Finding("drain_beside", R.INFO, u"{0}'s drain tees into this one behind the shared panel".format(fed),
+                             u"One trap and one floor sink serve both units.", "indirect_waste"))
+    elif w.corner is None and drop.side in (getattr(vm, "beside", None) or {}):
         out.append(R.Finding("drain_beside", R.WARN, u"The drain comes down at the {0} end, where another unit stands"
                              .format(drop.side.lower()),
                              u"Left and right are this unit's own, seen from outside its doors. Keep it if both units "
@@ -452,6 +465,11 @@ def evaluate(vm, found, site, blocked=None):
                                         u"Check oil return in the suction riser (trap at its foot)." + (
                                             u" The line sets of both wings join at the condensing unit." if p.is_l
                                             else u""), "line_set"))
+        elif n.system == "condensate" and drops[n.wing].joined:
+            b.findings.append(R.Finding("drain_drop", R.INFO, u"The drain tees into {0}'s drain behind the shared "
+                                        u"panel".format(drops[n.wing].join_name or u"the other unit"),
+                                        u"One trap and one floor sink serve both units; the drain slopes all the way "
+                                        u"to the tee.", "indirect_waste"))
         elif n.system == "condensate":
             drop = drops[n.wing]
             cold = d.bt.frozen and drop.inside
