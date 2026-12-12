@@ -136,7 +136,25 @@ end; they are set along the row at least 15" from any WC's or urinal's drain, so
 | Other stalls | 36" x 60", 24" door swinging in (30" x 60" minimum) | IPC 405.3.3 |
 | Urinals | 15" to the partition or wall, 30" apart, screens 18" from the wall; one at 17" rim | IPC 405.3.1, 405.3.4; ADA 213.3.3 |
 | Lavatories | one at 34" rim with knee clearance; clear of the entry door's latch side | ADA 213.3.4, 404.2.4 |
-| Aisle | 60" from the stall fronts to the lavatories: the turning space | ADA 304.3 |
+| Turning space | a 60" circle clear of everything (knee space under the lavatories counts) | ADA 304.3 |
+| Clearances | nothing stands in a clear floor space, the entry door's maneuvering clearance or the accessible stall door's pull side; nothing overlaps | ADA 305, 404.2.4 |
+| Fixture count | as many WCs, urinals and lavatories as the count asks | IPC 2902.1 |
+
+### Arranging by hand
+
+The first arrangement is only a start (a *state*: where each stall, urinal, lavatory and the entry door is).
+`multiedit.py` changes only what the user asks - step along its wall, another wall, flip, take out, add - and
+`multistall.realize()` gives the items and checks of what is there; nothing is re-planned. After a move:
+
+1. it is kept when no more checks fail than before;
+2. else what is in the way gives way - the smallest move of the *other* thing that clears it
+   (`multiedit.make_room`, never what the user moved);
+3. else the move is refused, the status bar says why, and How to pass lists the moves that would make room.
+
+`multiedit.fixes()` finds those moves: for an overlap, the two shortest pushes along its wall that take one thing
+clear of the other; for a spacing check, the shortest move that meets it; a lavatory or the door to another wall.
+Each must make fewer checks fail. **Arrange for me** makes a new arrangement from the fixture count (Undo brings
+the old one back). The arrangement is saved with the room (`multi_state`).
 
 ## 8. Power, light and air
 
@@ -146,8 +164,8 @@ emergency light over the door. The power devices carry electrical connectors; ci
 
 ## 9. Limits
 
-- Multi-stall rooms are planned, checked and placed by code (`multibuild.py`: base walls, entry door, fixtures,
-  partitions from the generated `ODI - Toilet Partition` family, grab bars, Room); the window does not offer them yet.
+- Multi-stall rooms: stalls and urinals stand on the back wall; a placed multi-stall room is not yet read back in the
+  Check tab, and Update (edit) is for single-user rooms.
 - A restroom inside a group can be checked but not updated; ungroup it first.
 
 ## 10. Files and tests

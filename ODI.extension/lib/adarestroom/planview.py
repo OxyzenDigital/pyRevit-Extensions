@@ -465,8 +465,10 @@ class PlanCanvas(object):
             shape(rect_pts(b), fill, stroke, thick, tag=sid)
             if hot and bad:
                 shape(rect_pts((b[0] - 2.5, b[1] - 2.5, b[2] + 2.5, b[3] + 2.5)), None, SEL, 1.4, [3.0, 2.0])
-            lab = SHORT.get(inst.key, inst.key[:4].upper())
+            lab = getattr(inst, "label", None) or SHORT.get(inst.key, inst.key[:4].upper())
             col = RED if bad else (SEL if hot else INK)
+            if getattr(inst, "label", 1) is None and inst.kind != SP.FIXTURE:
+                continue                    # partitions (multi-stall rooms): no label
             if inst.kind == SP.FIXTURE:
                 cu, cv_ = (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0
                 q = P(cu, cv_)

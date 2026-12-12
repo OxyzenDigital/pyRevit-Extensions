@@ -52,6 +52,8 @@ from adarestroom import sprites as SP
 from adarestroom import fixturecount as FC
 from adarestroom import settings as SET
 from adarestroom import standards as ST
+from adarestroom import multistall as MS_
+from adarestroom import multitab as MT
 from odishared import placing
 from odishared import compass as CP
 from odishared import flow as FL
@@ -248,7 +250,7 @@ def build_settings(win, panel):
     return ctl
 
 
-class CreateTab(object):
+class CreateTab(MT.MultiMixin):
     """Drives the Create tab of the ADA Restroom window (`app`, a RestroomApp). The controls live in the
     app's XAML; this class fills them, recomputes the layout off the UI thread, draws it and places it."""
 
@@ -410,6 +412,7 @@ class CreateTab(object):
         for name, _o, _k in STEP_COMBOS:
             c[name].SelectionChanged += self._step_changed
         self._build_presets()
+        self.multi_init()                   # multi-user rooms: the Arrange panel (multitab.py)
 
         self.timer = DispatcherTimer()
         self.timer.Interval = TimeSpan.FromMilliseconds(300)
@@ -434,6 +437,9 @@ class CreateTab(object):
                 c[key].SelectedIndex = idx if items else -1
             rt = st.get("room_type", "unisex")
             c["rbMen" if rt == "men" else ("rbWomen" if rt == "women" else "rbUnisex")].IsChecked = True
+            c["rbMulti" if st.get("users") == "multi" else "rbSingle"].IsChecked = True
+            self.mstate = copy.deepcopy(st.get("multi_state")) or None
+            self.mundo, self.mmoved = [], None
             sw = st.get("swing", "auto")
             c["rbSwingIn" if sw == "in" else ("rbSwingOut" if sw == "out" else "rbSwingAuto")].IsChecked = True
             c["rbWcLeft" if st.get("hand") == "left" else "rbWcRight"].IsChecked = True
@@ -1182,7 +1188,11 @@ class CreateTab(object):
                 "no_match": inp.get("no_match"), "new_off": new_off}
 
     def recompute(self):
-        """Run the layout engine off the UI thread; the newest request wins."""
+        """Run the layout engine off the UI thread; the newest request wins. A multi-user room is not re-planned:
+        its arrangement takes the new settings (multitab.m_recompute)."""
+        if self.is_multi():
+            return self.m_recompute()
+        self._m_panels(False)
         try:
             inp = self._inputs()
         except Exception:
@@ -1643,6 +1653,8 @@ class CreateTab(object):
         lay = self.layout
         if lay is None:
             return None
+        if getattr(lay, "multi", False):
+            return self.m_plan_data()
         f, Wx, Dy = L.view(lay, self.hand())
         g = self.world_map(lay)
         if g is not None:
@@ -1670,6 +1682,9 @@ class CreateTab(object):
         data = self.plan_data()
         if data is None:
             return
+        if getattr(self.layout, "multi", False):
+            self.plan.show(data, self.m_mates(self.sel_key))
+            return
         keys = set(i.key for i in data.scene.insts) | set(g.key for g in data.ghosts)
         k = self.sel_key
         if k is not None and k not in keys and k != "door" and not k.startswith("wall:"):
@@ -1679,17 +1694,27 @@ class CreateTab(object):
 
     def select(self, key):
         """Select an item key / "door" / "wall:<w>" (None: the room) and show its context panel."""
+        if getattr(self.layout, "multi", False):
+            self.sel_key = MS_.owner(key) if key else None
+            self.plan.select(self.m_mates(self.sel_key))
+            self._m_selected()
+            return
         self.sel_key = key
         self.plan.select([key] if key else [])
         self.show_selected(self.plan.data)
 
     def _plan_clicked(self, sel_id):
+        if getattr(self.layout, "multi", False):
+            o = MS_.owner(sel_id) if sel_id else None
+            return self.select(None if o == self.sel_key else o)
         self.select(None if sel_id == self.sel_key else sel_id)
 
     def show_selected(self, data):
         c = self.c
         key = self.sel_key
         lay = self.layout
+        if getattr(lay, "multi", False):
+            return self._m_selected()
         c["pnlSelChecks"].Children.Clear()
         if key is None or lay is None or data is None:
             self._panel(None)
@@ -2027,6 +2052,8 @@ class CreateTab(object):
         self.app.say(u"Working in Revit…")
         if self.edit is not None:
             ok = self.app.run_in_revit(self._update_in_revit)
+        elif self.is_multi():
+            ok = self.app.run_in_revit(self.m_place)
         else:
             ok = self.app.run_in_revit(self._place_in_room if by_room and self.line_base is None
                                        else self._place_in_revit)
@@ -2220,7 +2247,10 @@ class CreateTab(object):
         st["user_pins"] = dict(self.user_pins)
         st["place_mode"] = "wall" if self.chk("rbPlaceWall") else "room"
         st["flow_world"] = self.flow_world
-        if self.layout is not None:
+        st["users"] = "multi" if self.is_multi() else "single"
+        if self.is_multi():
+            st["multi_state"] = copy.deepcopy(self.mstate)
+        elif self.layout is not None and hasattr(self.layout, "tpl"):
             st["tpl"] = list(self.layout.tpl)
         return st
 

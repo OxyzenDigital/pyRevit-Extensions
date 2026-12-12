@@ -750,6 +750,51 @@ def test_fixture_count():
 
 
 
+def test_multiedit():
+    """Arranging a multi-stall room by hand (multiedit.py): an edit changes only what it is about, the checks see
+    what is in the way, and the fixes clear it with the smallest move without re-planning the room."""
+    from adarestroom import multistall as M, multiedit as E
+    st = M.start_state(M.Counts(3, 2, 2), sex="men")
+    lay0 = M.realize(st)
+    check(lay0.passed, "start arrangement passes")
+    st2 = E.move(st, "lav1", 24.0)
+    check(E.position(st2, "lav1") == E.position(st, "lav1") + 24.0 and E.position(st2, "lav2") == E.position(st, "lav2")
+          and st2["stalls"] == st["stalls"], "a move changes only what was moved")
+    check(st["lavs"][0]["along"] == lay0.lavs[0]["along"], "an edit does not change the state it was given")
+    lay2 = M.realize(st2)
+    check(any(c.ref == "Overlap" and "lav1" in c.keys for c in lay2.failures), "two lavatories on one spot: overlap")
+    fs = E.fixes(st2, moved="lav1")
+    check(bool(fs) and fs[0].key == "lav2", "the first fix moves the other lavatory, not the one you moved {0}".format(fs))
+    check(M.realize(fs[0].state).passed and E.position(fs[0].state, "lav1") == E.position(st2, "lav1"),
+          "the fix clears it and keeps where you put yours")
+    st3 = E.move(st, "urinal1", -6.0)
+    check(any(c.ref == "IPC 405.3.1" for c in M.realize(st3).failures), "a urinal 9\" from a partition fails IPC 405.3.1")
+    f3 = E.fixes(st3, moved="urinal1")
+    check(any(M.realize(f.state).passed for f in f3), "a fix puts it back 15\" clear {0}".format(f3))
+    st4 = E.to_wall(st, "door", "right")
+    l4 = M.realize(st4)
+    check(l4.door["wall"] == "right" and l4.passed, "the entry door to the right wall, where nothing is in its way "
+                                                     "{0}".format([c.text for c in l4.failures]))
+    st5, k = E.add(st, "lav")
+    check(k == "lav3" and M.realize(st5).passed, "a lavatory added where it is clear")
+    st6 = E.remove(st, "stall2")
+    check(len(st6["stalls"]) == 2 and any(c.ref == "IPC 2902.1" for c in M.realize(st6).failures),
+          "a stall taken out: fewer fixtures than the count asks fails")
+    check(E.remove(st, "stall1") == st and not E.can_remove(st, "stall1_wc"), "the accessible stall stays")
+    st7, done = E.make_room(st2, "lav1")
+    check(M.realize(st7).passed and len(done) == 1, "make room: one move clears it {0}".format(done))
+    from adarestroom import multiview as MV
+    sc = MV.Scene(M.realize(E.to_wall(st, "door", "right")))
+    check(sc.door["wall"] == "right" and abs(sc.door["hinge"][0] - st["W"]) < 1e-6,
+          "the plan draws the entry door on its wall")
+    keys = set(i.key for i in sc.insts)
+    check({"stall1_wc", "urinal1", "lav1"} <= keys and all(i.body is not None for i in sc.insts),
+          "the plan has every item with its outline")
+    st8 = E.move(st, "stall1", 40.0)
+    l8 = M.realize(st8)
+    check(any("corner" in c.text for c in l8.failures), "the accessible stall out of the corner fails ADA 604.8.1.1")
+
+
 def test_urinal_riser_over_main():
     """A wall-hung urinal 3.5\" in front of the main: its riser moves along the wall, still over the main, so the
     riser stands plumb from the main to its tee (a deeper riser leaned and the tee could not be made)."""
@@ -798,18 +843,18 @@ def test_multistall():
           "accessible stall 60\" x 59\"+, door out-swing within 4\" of the far side (ADA 604.8.1)")
     check(16.0 <= acc["wc_u"] <= 18.0, "accessible stall WC 16\"-18\" from the side wall")
     check(len(lay.screens) == 1, "a screen between two urinals")
-    check(lay.door["u0"] - (lay.lavs[-1] + C.LAVATORIES[0].width / 2.0) >= M.LATCH_PUSH,
+    check(lay.door["u0"] - (lay.lavs[-1]["along"] + C.LAVATORIES[0].width / 2.0) >= M.LATCH_PUSH,
           "lavatories clear of the entry door's latch side")
     small = M.plan(M.Counts(3, 2, 2), W=150.0, D=120.0)
     refs = set(c.ref for c in small.failures)
-    check({"Size", "ADA 304.3", "IPC 405.3.1"} <= refs, "a room too small fails size, turning space and spacing {0}".format(
-        sorted(refs)))
+    check({"Size", "ADA 304.3"} <= refs, "a room too small fails size and turning space {0}".format(sorted(refs)))
     check(M.plan(M.Counts(2), wc=C.WATER_CLOSETS[1]).passed, "wall-hung WC: 56\" deep stall minimum")
     for cnt in (M.Counts(2, 1, 2), M.Counts(3, 0, 2), M.Counts(4, 2, 3), M.Counts(8, 0, 3)):
         back, _e = M.back_fixtures(cnt)
         lays = M.plan(cnt)
-        near = min(abs(a - b) for a in lays.lavs for b in back)
-        check(near >= M.DRAIN_CLEAR - 1e-6 and all(y - x >= 30.0 for x, y in zip(lays.lavs, lays.lavs[1:])),
+        al = [x["along"] for x in lays.lavs]
+        near = min(abs(a - b) for a in al for b in back)
+        check(near >= M.DRAIN_CLEAR - 1e-6 and all(y - x >= 30.0 for x, y in zip(al, al[1:])),
               "lavatories set between the back-wall fixtures along the row ({0:g}\" from the nearest) for the "
               "drain wyes".format(near))
 
@@ -841,6 +886,7 @@ if __name__ == "__main__":
     test_fixture_count()
     test_multistall()
     test_urinal_riser_over_main()
+    test_multiedit()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

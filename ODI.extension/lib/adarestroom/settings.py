@@ -23,6 +23,9 @@ SPEC = [
     ("what", u"Restroom", True, [
         ("radio", u"Room type", [("rbUnisex", u"Unisex", True, None), ("rbMen", u"Men", False, None),
                                  ("rbWomen", u"Women", False, None)], None),
+        ("radio", u"Users", [("rbSingle", u"Single-user", True, u"One person at a time: a room of its own"),
+                             ("rbMulti", u"Multi-user (stalls)", False,
+                              u"Stalls, urinals and lavatories for the fixture count (men or women)")], None),
         ("info", "txtSub", u""),
     ]),
     ("count", u"Fixture count", False, [

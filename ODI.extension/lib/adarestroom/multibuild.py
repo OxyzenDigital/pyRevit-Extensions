@@ -45,6 +45,25 @@ def _partition(doc, sym, fr, it, notes):
     return inst
 
 
+def _face_door(doc, inst, fr, d):
+    """Swing the entry door into the room (or out) with its hinge at the state's end of the opening. Revit doors
+    swing toward FacingOrientation; HandOrientation points toward the hinge (as builder.py reads them)."""
+    try:
+        doc.Regenerate()
+        n = fr.vec(*L.wall_normal(d["wall"]))          # into the room
+        want_in = d["swing"] == "in"
+        if (inst.FacingOrientation.DotProduct(n) > 0) != want_in:
+            inst.flipFacing()
+        # hinge end: "hi" = the end where `along` grows; the hand flips when the door is the wrong way
+        along = {"back": (1.0, 0.0), "front": (1.0, 0.0), "left": (0.0, 1.0), "right": (0.0, 1.0)}[d["wall"]]
+        a = fr.vec(*along)
+        hinge_hi = inst.HandOrientation.DotProduct(a) > 0      # HandOrientation points toward the hinge (builder)
+        if hinge_hi != (d["hinge"] == "hi"):
+            inst.flipHand()
+    except Exception:
+        pass
+
+
 def build(doc, lay, origin, u_vec, v_vec, level, opts, fams, settings=None):
     """Own transaction. opts: builder.BuildOptions (base_walls, base_wall_type, door_symbol, rooms, wall_finish).
     Returns {rid, ids, restrooms: [marker id], notes}."""
@@ -85,8 +104,9 @@ def build(doc, lay, origin, u_vec, v_vec, level, opts, fams, settings=None):
                         sym.Activate()
                         doc.Regenerate()
                     d = lay.door
-                    pt = fr.pt((d["u0"] + d["u1"]) / 2.0, D + t + bt / 2.0)
-                    inst = doc.Create.NewFamilyInstance(pt, sym, walls["front"], level, StructuralType.NonStructural)
+                    pt = fr.pt(*L.wall_point(d["wall"], d["along"], -(t + bt / 2.0), W, D))
+                    inst = doc.Create.NewFamilyInstance(pt, sym, walls[d["wall"]], level, StructuralType.NonStructural)
+                    _face_door(doc, inst, fr, d)
                     B.fit_door_instance(inst, d["leaf"], notes)
                     keep(inst, "door")
                 except Exception as ex:
@@ -142,7 +162,8 @@ def build(doc, lay, origin, u_vec, v_vec, level, opts, fams, settings=None):
                 notes.append(u"Room not placed: {0}".format(ex))
         st = dict(settings or {})
         st.update({"multi": True, "W": W, "D": D, "t": t_in, "rid": rid, "design": rid, "sex": lay.sex,
-                   "counts": [lay.counts.wc, lay.counts.urinals, lay.counts.lav, lay.counts.ambulatory]})
+                   "counts": [lay.counts.wc, lay.counts.urinals, lay.counts.lav, lay.counts.ambulatory],
+                   "state": lay.state})
         TR.set_record(marks[0], {"role": B.FRAME_U, "id": rid, "settings": st})
         tx.Commit()
     except Exception:

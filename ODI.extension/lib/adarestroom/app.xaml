@@ -301,6 +301,63 @@
                                                     </Expander>
                                                 </StackPanel>
 
+                                                <!-- MULTI-STALL ROOM: arranging by hand (docs/UI_STANDARD.md section 4) -->
+                                                <StackPanel x:Name="pnlMulti" Visibility="Collapsed">
+                                                    <Expander Header="Arrange" Style="{DynamicResource Cat}" IsExpanded="True">
+                                                        <StackPanel>
+                                                            <Border Style="{DynamicResource Row}">
+                                                                <WrapPanel>
+                                                                    <Button x:Name="btnMLeft" Content="&#x25C0;" MinWidth="28" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                                                            ToolTip="Move one step along its wall (6&quot;; Shift: 1&quot;). The arrow keys too."/>
+                                                                    <Button x:Name="btnMRight" Content="&#x25B6;" MinWidth="28" Margin="0,0,8,0" Style="{DynamicResource Tool}"
+                                                                            ToolTip="Move one step along its wall (6&quot;; Shift: 1&quot;). The arrow keys too."/>
+                                                                    <Button x:Name="btnMFlip" Content="Flip" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                                                            ToolTip="A stall: its WC to the other side. The entry door: its hinge to the other end."/>
+                                                                    <Button x:Name="btnMSwing" Content="Swing" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                                                            ToolTip="The entry door: swing in or out"/>
+                                                                    <Button x:Name="btnMRemove" Content="Take out" Padding="6,0" Style="{DynamicResource Tool}"
+                                                                            ToolTip="Take it out of the room (Delete). Not the accessible stall or the entry door."/>
+                                                                </WrapPanel>
+                                                            </Border>
+                                                            <Border Style="{DynamicResource Row}">
+                                                                <Grid>
+                                                                    <Grid.ColumnDefinitions>
+                                                                        <ColumnDefinition Width="110"/>
+                                                                        <ColumnDefinition Width="*"/>
+                                                                    </Grid.ColumnDefinitions>
+                                                                    <TextBlock Text="On the wall" Style="{DynamicResource RowLabel}"/>
+                                                                    <ComboBox x:Name="cbMWall" Grid.Column="1" DisplayMemberPath="Label"
+                                                                              ToolTip="A lavatory or the entry door: the wall it is on (it goes where it is least in the way)"/>
+                                                                </Grid>
+                                                            </Border>
+                                                            <Border Style="{DynamicResource Row}">
+                                                                <WrapPanel>
+                                                                    <TextBlock Text="Add" Style="{DynamicResource RowLabel}" Width="40"/>
+                                                                    <Button x:Name="btnMAddLav" Content="Lavatory" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"/>
+                                                                    <Button x:Name="btnMAddUrinal" Content="Urinal" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"/>
+                                                                    <Button x:Name="btnMAddStall" Content="Stall" Padding="6,0" Style="{DynamicResource Tool}"/>
+                                                                </WrapPanel>
+                                                            </Border>
+                                                            <Border Style="{DynamicResource Row}">
+                                                                <WrapPanel>
+                                                                    <Button x:Name="btnMUndo" Content="Undo" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                                                            ToolTip="Back one change (Ctrl+Z)"/>
+                                                                    <Button x:Name="btnMMakeRoom" Content="Make room" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                                                            ToolTip="Move what is in the way, as little as it takes"/>
+                                                                    <Button x:Name="btnMArrange" Content="Arrange for me" Padding="6,0" Style="{DynamicResource Tool}"
+                                                                            ToolTip="Start again from the fixture count: a new arrangement (Undo brings yours back)"/>
+                                                                </WrapPanel>
+                                                            </Border>
+                                                            <Border Style="{DynamicResource Row}">
+                                                                <TextBlock x:Name="txtMHint" Style="{DynamicResource Hint}"/>
+                                                            </Border>
+                                                        </StackPanel>
+                                                    </Expander>
+                                                    <Expander Header="Checks" Style="{DynamicResource Cat}" IsExpanded="True">
+                                                        <StackPanel x:Name="pnlMChecks" Margin="6,4"/>
+                                                    </Expander>
+                                                </StackPanel>
+
                                                 <!-- WALL -->
                                                 <StackPanel x:Name="pnlWall" Visibility="Collapsed">
                                                     <Expander Header="Dimensions" Style="{DynamicResource Cat}">

@@ -3,6 +3,16 @@
 ## Unreleased
 
 ### Added
+- **Multi-user (multi-stall) rooms.** Under Room type, set Users to Multi-user and pick Men or Women. The room comes
+  from the fixture count: the accessible stall in a corner, an ambulatory stall when 6 or more WCs and urinals are
+  needed, the other stalls, then urinals with screens along the back wall; lavatories and the entry door on the
+  corridor wall; a 60" turning space. Arrange it by hand: click a stall, urinal, lavatory or the entry door, step it
+  with ◀ ▶ or the arrow keys (Shift: 1"), put a lavatory or the door on another wall, flip, take out, add, undo
+  (Ctrl+Z). What you move stays where you put it. When a move leaves something in the way, the other things give
+  way as little as it takes; when they cannot, the move is refused and How to pass shows the moves that would make
+  room. **Arrange for me** is the only thing that starts again. Placed with toilet partitions from the generated
+  `ODI - Toilet Partition` family (panels, pilasters, stall doors, urinal screens, 12" off the floor), grab bars,
+  base walls, the entry door and a Room; the drains and water serve its fixtures.
 - **Fixture count** (Create, first in the settings): pick the occupancy and type the occupant load, and the tool says
   how many water closets, urinals and lavatories the men's and women's rooms need (IPC Table 2902.1, occupants split
   evenly, IPC 2902.1.1; urinals for up to half the men's WCs, two thirds in assembly and schools, IPC 419.2), whether
