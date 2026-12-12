@@ -746,7 +746,7 @@ class CoffeeApp(forms.WPFWindow, UW.Bridge):
             return u"Nothing drawn."
         self.base = b
         host = wall_at(uidoc.Document, level, b)
-        self.ends = line_ends(uidoc.Document, level, b, host, L.plan(self.cfg).L)
+        self.ends = line_ends(uidoc.Document, level, b, L.plan(self.cfg).L)
         cfg = self.cfg
         if host is None:
             cfg.host_h = None
@@ -894,21 +894,14 @@ def wall_at(doc, level, base):
     return wall_on(doc, level, base.origin, base.along)[0]
 
 
-def line_ends(doc, level, base, host, length):
+def line_ends(doc, level, base, length):
     """(the end of the picked line at the customer's right, the one at their left), for the corner of an L. The
-    first end is the base's origin. The other is the far end of the reference plane that was picked or kept, or of
-    the wall behind when the line starts at that wall's end, brought to the face of a wall that crosses there. When
-    that is not known, or the line is shorter than the station (`length` inches, as designed now), it is where the
-    station ends now."""
+    first end is the base's origin, the other its end (placing.Base.end: a plane's, wall's or line's far end, or the
+    second point picked), brought to the face of a wall that crosses there. When the line has no far end, or is
+    shorter than the station (`length` inches, as designed now), it is where the station ends now."""
     p, a, run = base.origin, base.along, length * B.IN
-    e = doc.GetElement(base.plane) if base.plane is not None else None
-    pq = placing.ends_of(e) if e is not None else None
     along = lambda x: (x.X - p.X) * a.X + (x.Y - p.Y) * a.Y
-    if pq is None and host is not None:
-        pq = placing.ends_of(host)
-        if pq is not None and min(abs(along(x)) for x in pq) > 1.5:       # the wall goes on past where the line starts
-            pq = None
-    t = max(along(x) for x in pq) if pq is not None else None
+    t = base.length
     if t is not None:
         for w in FilteredElementCollector(doc).OfClass(Wall).WhereElementIsNotElementType():
             c = getattr(w.Location, "Curve", None)
