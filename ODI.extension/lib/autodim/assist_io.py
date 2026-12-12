@@ -437,7 +437,8 @@ def verify(doc, view, disc, picked_keys, pending, theme=None):
     t.Start()
     try:
         plan = A.plan_view(doc, view, rs, picked, tier, theme, ())
-        acts, _drop = PL.reconcile(plan["placed"] + plan.get("already_dims", []), A.reconcile_records(doc, view)[0],
+        recs, flagged = A.reconcile_records(doc, view)
+        acts, _drop = PL.reconcile(plan["placed"] + plan.get("already_dims", []), recs,
                                    R.paper_to_model(0.25, view.Scale), A.dim_id)
         cov, _n, _u = _coverage(doc, view, disc, tier, kind, 0.5, rs.tol_ft)
     finally:
@@ -464,6 +465,9 @@ def verify(doc, view, disc, picked_keys, pending, theme=None):
         lines.append(u"Tick Reconcile existing and Apply to fix them (one undo).")
     else:
         lines.append(u"The dimensions already in the view agree with the plan.")
+    if flagged:
+        lines.append(u"Reconcile leaves alone {0} dimension(s) flagged as not this plan's: Remove them one by one "
+                     u"in the list.".format(flagged))
     lines.append(u"Strings the plan would add: {0}.".format(len(plan["placed"])))
     return lines
 
