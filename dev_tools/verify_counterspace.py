@@ -355,6 +355,14 @@ for cfg in (L.sized(L.Config()),
     check(cost < 0.01 and len(m) == len(REC.expected(L.plan_all(cfg))) and _same_pieces(g, cfg),
           "read back from its pieces: %s, %s food, %s drive-through: the same pieces in the same places" % (
               cfg.shape, cfg.food, cfg.drive))
+wrong = set()
+for c in (L.Config(food="service", store_sf=3400.0, drive="back", glazing=True), L.Config(shape="island"),
+          L.Config(shape="L", lighting="panel", top_mat="quartz")):
+    for _t, k, n, _x, _y, _z in REC.expected(L.plan_all(L.sized(c))):
+        if REC.key_of_family(n) != k:
+            wrong.add((k, n))
+check(not wrong and REC.key_of_family(u"ODI - Clearance Zone") is None,
+      "a piece placed without its key is known by its family's name: %s" % sorted(wrong))
 mo = _model_of(L.sized(L.Config(food="service", store_sf=3400.0)))
 mo = mo[:3] + mo[4:]
 mo[6] = (mo[6][0], mo[6][1], mo[6][2] + 10.0, mo[6][3])

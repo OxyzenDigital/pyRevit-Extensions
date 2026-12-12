@@ -541,15 +541,21 @@ def adopted(doc, unit):
     """The record of a counter space placed before records were kept, read back from its pieces (not stored), or
     None when the unit is not a counter space."""
     from Autodesk.Revit.DB import Ceiling, FamilyInstance
-    pieces, clg = [], []
+    pieces, clg, walls = [], [], 0
     for i in unit.ids():
         e = doc.GetElement(i)
         if isinstance(e, Ceiling):
             clg.append(e)
             continue
+        if isinstance(e, Wall):
+            walls += 1
+            continue
         if not isinstance(e, FamilyInstance):
             continue
-        k = _key(e)
+        fam = e.Symbol.Family.Name
+        if fam.startswith(u"ODI - Clearance"):
+            continue
+        k = _key(e) or REC.key_of_family(fam)              # placed before the cameras could carry their key
         p = getattr(e.Location, "Point", None)
         if k and p is not None:
             pieces.append((k, e.Symbol.Family.Name, p, e))
@@ -582,6 +588,8 @@ def adopted(doc, unit):
     if best is None:
         return None
     cost, cfg, ws, match, V, X, ref = best
+    if walls:
+        cfg.backing = "new"                            # the walls behind were drawn with it
     a = REC.anchor(REC.expected(ws))
     p0 = XYZ(ref.X, ref.Y, 0.0) - X * (a[0] * IN) - V * (a[1] * IN)
     sp = ws[0].sp
@@ -651,6 +659,8 @@ def build(doc, sp, origin, U, V, level, opts, fams, uid=None, name=None):
     kit = CL.get_kit(doc, notes) if opts.clearances else None
     try:
         OP.ensure_item_params(doc, doc.Application)
+        OP.bind_params(doc, doc.Application, OP.ITEM_PARAMS,            # the cameras' category too: its pieces
+                       OP.item_categories(doc, ["OST_SecurityDevices"]))  # are known by their key
         OP.ensure_unit_params(doc, doc.Application)
     except Exception as ex:
         notes.append(u"ODI Item and Unit parameters not bound: {0}".format(ex))

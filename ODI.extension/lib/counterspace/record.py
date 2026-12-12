@@ -215,6 +215,21 @@ NEAR = 12.0                  # inches: a placed piece this close to where a desi
 MISS = 2.0                   # the score of a piece the design has and the model has not, or the other way round
 
 
+def key_of_family(name):
+    """The kind of piece a Counter Space family is, from its name (for a piece placed without its key), or None."""
+    from counterspace import famspecs as F
+    fams = [(f, k) for k, f in F.BASE_FAMILY.items()]
+    fams += [(it.family, k) for k, it in C.ITEMS.items() if getattr(it, "family", None)]
+    if isinstance(getattr(F, "SIZED", None), dict):
+        fams += [(f, k) for k, f in F.SIZED.items()]
+    fams += [(C.top_family(m), "countertop") for m, _t in C.TOPS]
+    best = None
+    for f, k in fams:
+        if (name == f or name.startswith(f + u" ")) and (best is None or len(f) > len(best[0])):
+            best = (f, k)
+    return best[1] if best else None
+
+
 def expected(wings):
     """[(tag, key, family name, x, y, z)] of every piece the wings place, in the main wing's frame (inches), in the
     builder's order."""
