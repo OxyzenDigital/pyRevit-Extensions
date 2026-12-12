@@ -286,6 +286,10 @@ The walk order is taken from left to right, and the floor sink and the filter wh
 what stands elsewhere as moved, and Update puts it there. A station with no countertop, or with more than two, is not
 read; the status bar says why.
 
+Limits: reading in is done once per station. A straight run takes well under a second; an L takes about 15 s
+(13 to 18 s measured in Revit, December 2026), because each corner and return length is tried in turn. The status
+bar says it is reading meanwhile.
+
 **Update.** After Place the station stays open in the window, and the Primary button reads **Update**. A placed
 station is also opened by starting the tool with any part of it selected, or with **Edit** on the Check tab. Update
 takes the station's elements out and builds it again as it is in the window: on the same line and level, with the
