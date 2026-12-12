@@ -542,7 +542,9 @@ def _stand(unit, at, sc):
 
 
 def pipe_problems(mp, limit=None):
-    return problems(mp, kinds=(PIPE,), limit=limit) + mp.data.get("low", [])
+    """What the pipe search tries to get rid of: the problems, low inverts, and a rolled wye (fine, but a plain 45 is
+    simpler to build: kept only when no other choice has one)."""
+    return problems(mp, kinds=(PIPE,), limit=limit) + mp.data.get("low", []) + mp.data.get("rolled", [])
 
 
 def _plan_once(sc, cfg, t_wall, specs, tweak, ducts=True, pipes=True):
@@ -1430,10 +1432,16 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         along_d = _dot2(q, dl)
         sv = _unit2((q[0] - dl[0] * along_d, q[1] - dl[1] * along_d))
         side_d = abs(_dot2(q, sv))                      # how far beside the outlet line the drain comes out
-        off = SIDE_IN if side_d - SIDE_IN >= 2.0 * fm + 1.0 else side_d     # the 45 straight from it when close
-        ent = (jpt[0] + off * (sv[0] - dl[0]), jpt[1] + off * (sv[1] - dl[1]))
+        need = 2.0 * fm + 1.0                           # a 45 needs room for its two fittings
+        off = SIDE_IN if side_d - SIDE_IN >= need else side_d      # the 45 straight from it when close
+        lat, rise = off, 0.0
+        if off < need:                                  # too close beside the line: the wye rolled up, the 45 coming
+            off, lat = need, side_d                     # in from above (IPC 706.3), long enough for its fittings
+            rise = math.sqrt(need * need - side_d * side_d)
+            mp.data.setdefault("rolled", []).append(u"san drain into the outlet line on a rolled wye")
+        ent = (jpt[0] + lat * sv[0] - off * dl[0], jpt[1] + lat * sv[1] - off * dl[1])
         ea_, gy = _wall_xy(wall, ent[0], ent[1], W, D)
-        z_ent = jpt[2] + s * off * SQ2
+        z_ent = jpt[2] + s * off * SQ2 + rise
         z1 = z_ent + s * abs(e_x - ea_)
         if z1 > zo - s * (abs(gy) - t_wall):
             z1 = zo - s * (abs(gy) - t_wall)

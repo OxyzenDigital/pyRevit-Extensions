@@ -322,6 +322,27 @@ def test_long_galley():
     check(len(ks) == 1 and sc.cfg.side(ks[0].wall) == "wall", "galley grill: the Class K extinguisher is on a built wall")
 
 
+def test_rolled_wye():
+    """A sanitary drain close beside the interceptor outlet line comes in on a rolled wye: at 45 degrees to the line,
+    long enough for its fittings; only where no plain 45 can be had."""
+    from commkitchen import mep as M
+    sc, _i = L.plan(L.Config(sides={"left": "open"}, shape="ell-right"))
+    m = M.get(sc)
+    check(not M.problems(m), "L open left: no pipe problem {0}".format(M.problems(m)[:2]))
+    for key, _to, jpt in m.data.get("joins", []):
+        net = [n for n in m.nets if n.key == key][0]
+        for a, b, d, r in net.edges:
+            p, q = net.pts[a], net.pts[b]
+            if r == "building drain" and jpt in (p, q):
+                o = p if q == jpt else q
+                v = [o[i] - jpt[i] for i in range(3)]
+                ln = math.sqrt(sum(x * x for x in v))
+                dl = m.data["ggi_join"][3]
+                cosang = -(v[0] * dl[0] + v[1] * dl[1]) / ln
+                check(abs(math.degrees(math.acos(min(1.0, cosang))) - 45.0) < 2.0 and ln >= 12.0,
+                      "L open left: the drain enters at 45 degrees, {0:.1f}\" long".format(ln))
+
+
 def test_window():
     """The window follows the ODI UI standard (docs/UI_STANDARD.md): every control the Python uses is in app.xaml; no
     style block and no colours in it (odishared.ui.theme); the kit's form, checks and bridge; the standard's words."""
@@ -910,6 +931,7 @@ if __name__ == "__main__":
     test_files()
     test_window()
     test_long_galley()
+    test_rolled_wye()
     if "--png" in sys.argv:
         render("default", sc, R.run(sc))
         render("fixed_16x14", fx, R.run(fx))

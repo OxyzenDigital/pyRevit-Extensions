@@ -72,11 +72,14 @@
   26'-8" x 11'-0" with nothing to fix. Kitchens that fitted before keep their room.
 - With every wall full and the way in an open side, the **Class K extinguisher** goes on the outside of the built
   wall at that end, with a note, as it already does beside a closed door.
+- **A drain close beside the interceptor outlet line** (an L with its left side open) left a 7" piece between the
+  wye and its 45. Where the drain runs less than a fitting's length beside the line, it now comes in from above on a
+  rolled wye, still at 45 degrees (IPC 706.3), with room for both fittings. A plain 45 is kept wherever one can be
+  had.
 
 ### Known
-- Two variants keep an MEP warning to look at in Revit: "Grill, larger" as an L (the cooling supply's branch to
-  one diffuser crosses the flex of another in the same column) and an L with its left side open (the sanitary
-  drain meets the interceptor outlet line 5" beside it, leaving a 7" piece between its fittings).
+- "Grill, larger" as an L keeps one duct clash to look at in Revit: the cooling supply's branch to one diffuser
+  crosses the flex of another in the same column.
 - The pull station is shown at the door, with a note, where the door is closer than 10 ft to the hood.
 
 ## 1.5.0 — 2026-12-07
