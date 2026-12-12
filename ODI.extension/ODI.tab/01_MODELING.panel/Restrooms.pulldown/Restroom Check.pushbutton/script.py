@@ -26,6 +26,6 @@ RESOURCES_DIR = os.path.abspath(os.path.join(_HERE, "..", "_Resources"))
 if __name__ == "__main__":
     try:
         from adarestroom import app
-        app.launch(RESOURCES_DIR)
+        app.launch(RESOURCES_DIR, prefer="check")
     except Exception:
         forms.alert(u"Restroom Check could not start:\n\n" + traceback.format_exc())

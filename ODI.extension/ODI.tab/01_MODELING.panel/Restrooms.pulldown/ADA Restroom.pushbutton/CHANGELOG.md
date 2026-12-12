@@ -15,6 +15,10 @@
   failed tee and open ends: the one that would not fit jogs 45 deg along the header / line, above the flood rim.
 - **Trap primer joined**: the floor drain's primer is teed off the lavatory's cold-water riser and joined to the
   drain, part of the cold-water network (it was three loose pipes).
+- **Opens the room as built**: with any part of a placed restroom selected, both buttons open it as it stands in
+  the model (Create in edit mode, Check reading its room); the Restroom Check button shows Check. A new layout (the
+  optimized solutions) only when nothing of a restroom is selected. Since placed restrooms got their own Room, the
+  window had taken them for plain rooms and opened Create on a new default layout.
 - **Revit's wye**: the drain uses Revit's own `Wye 45 Deg - PVC - Sch 40 - DWV` when it is in the project or in
   `_Resources` (else the ODI wye, with a note); the wye's sizes are read from the family itself.
 - **Room numbers in system names**: the names now carry the room's number and name ("SAN L1-104 MEN'S

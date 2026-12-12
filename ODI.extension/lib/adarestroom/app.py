@@ -132,25 +132,29 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.create = CT.CreateTab(self, HOST_APP.doc, resources_dir)
 
     # -- routing ---------------------------------------------------------------------------------
-    def route(self, first=False):
+    def route(self, first=False, prefer=None):
         """Open the tab that fits what is selected in Revit (call in Revit API context).
 
-        A selected room opens Check, a selected placed restroom opens it for editing. With nothing
-        relevant selected the window stays as you left it: the tab you were on, with its work (`first`:
-        the tab used last time)."""
+        Part of a placed restroom selected: Create opens it for editing as it stands in the model (walls, door,
+        fixtures as built), and Check reads its room; the window shows Create (`prefer` 'check': Check). A room the
+        tool did not place: Check. Only with nothing relevant selected does Create start a new layout (the
+        optimized solutions); then the window stays as you left it (`first`: the tab used last time)."""
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         ids = list(uidoc.Selection.GetElementIds())
         room = RS.selected_room(doc, uidoc) if ids else None
+        mine = E.belongs(doc, ids) if ids else None
+        if mine is not None and self.create.start_edit(mine):
+            if room is not None:
+                self.selected = set(B.eid_val(i) for i in ids)
+                self.load(room)
+            self.tabs.SelectedItem = self.tabCheck if (prefer == "check" and room is not None) else self.tabCreate
+            return
         if first:
             self.create.start_new()
         if room is not None:
             self.selected = set(B.eid_val(i) for i in ids)
             self.tabs.SelectedItem = self.tabCheck
             self.load(room)
-            return
-        mine = E.belongs(doc, ids) if ids else None
-        if mine is not None and self.create.start_edit(mine):
-            self.tabs.SelectedItem = self.tabCreate
             return
         if first:
             self.tabs.SelectedItem = self.tabCheck if self._last_tab() == "check" else self.tabCreate
@@ -807,9 +811,9 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.show_selected()
 
 
-def launch(resources_dir):
+def launch(resources_dir, prefer=None):
     """Ribbon button entry: open the window (or bring it up, odishared.ui.window.launch) on the tab that fits the
-    selection."""
+    selection (`prefer` 'check': the Restroom Check button)."""
     made = []
 
     def make():
@@ -818,13 +822,13 @@ def launch(resources_dir):
         events.handle("view-activated", "doc-closed")(win.on_context_changed)
         if not HOST_APP.is_older_than(2023):
             events.handle("selection-changed")(win.on_selection_changed)
-        win.route(first=True)
+        win.route(first=True, prefer=prefer)
         made.append(win)
         return win
     win = UW.launch(ENVVAR_KEY, make)
     if win is not None and not made:
         try:
-            win.route()
+            win.route(prefer=prefer)
         except Exception:
             pass
     return win
