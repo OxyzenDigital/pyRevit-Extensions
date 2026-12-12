@@ -255,8 +255,9 @@ no lights over the counter, or no cameras each raise a warning.
 - A drive-through at the closed end has no wall in an L (it is the corner): put it in the wall behind.
 - Both wings are one unit in the model, with one panel numbering for their circuits. The second wing has its own
   ceiling beyond the main one's, its own lights, and no cameras (the registers are on the main run).
-- When the main wall's line is picked on a wall, its end is the wall's location line at the corner: draw a
-  reference plane from the corner's inside face instead, so the second wing stands against the face.
+- The corner is the picked line's end. Where a wall crosses there, the line ends at that wall's face
+  (odishared.placing), so the second wing stands against the face. A line longer than the main run is filled from
+  the corner end.
 
 ## 9. Arranging by hand, and the window
 
