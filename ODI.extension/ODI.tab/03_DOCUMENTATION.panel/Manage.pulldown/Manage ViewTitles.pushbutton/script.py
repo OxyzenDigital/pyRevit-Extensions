@@ -15,9 +15,8 @@ import System
 from System.Collections.Generic import List
 from System.ComponentModel import INotifyPropertyChanged, PropertyChangedEventArgs
 from System import Double
-from System.Windows.Media import SolidColorBrush, Color as WpfColor, Colors
 from System.Windows.Input import Cursors, ICommand, Key
-from System.Windows.Controls import ContextMenu, MenuItem
+from System.Windows.Controls import ContextMenu, MenuItem, Control, TextBlock
 
 from Autodesk.Revit.DB import (
     FilteredElementCollector, BuiltInCategory, Transaction, ViewSheetSet, 
@@ -25,7 +24,8 @@ from Autodesk.Revit.DB import (
     UnitUtils, SpecTypeId, UnitFormatUtils, ElementId, ElementType, ScheduleSheetInstance, BoundingBoxXYZ,
     Line
 )
-from pyrevit import revit, forms, script, HOST_APP
+from pyrevit import revit, forms, script
+from odishared.ui import theme
 
 doc = revit.doc
 uidoc = revit.uidoc
@@ -245,7 +245,7 @@ class ViewNode(NodeBase):
         else:
             self._detail_number = "-"
             self._has_title_number = False
-            self._title_status = "No Title Number"
+            self._title_status = "No title number"
             self._is_checked = False
         self.ViewTypeDisplay = str(view.ViewType)
 
@@ -290,7 +290,7 @@ class ManageViewsViewModel(ViewModelBase):
     def __init__(self, window):
         ViewModelBase.__init__(self)
         self.window = window
-        self._status_text = "Ready"
+        self._status_text = "Ready."
         self._sheets = []
         self._current_views = []
         # Show sensible defaults in inches initially (will reformat to project units on first edit)
@@ -491,6 +491,17 @@ class ManageViewsViewModel(ViewModelBase):
     def StatusText(self, value):
         self._status_text = value
         self.OnPropertyChanged("StatusText")
+        sev, self._next_sev = getattr(self, "_next_sev", None), None
+        try:
+            self.window.colour_status(sev)
+        except Exception:
+            pass
+
+    def report(self, text, sev=None):
+        """Show a result or a problem in the window's status line, in the colour of its severity
+        ("fail" | "warn" | "ok" | "info"; None: plain)."""
+        self._next_sev = sev
+        self.StatusText = text
         
     def can_select_all(self, param=None): return any(not v.IsChecked for v in self.get_all_valid_views_in_nodes(self.Sheets)) if self.Sheets else False
     def can_select_none(self, param=None): return any(v.IsChecked for v in self.get_all_valid_views_in_nodes(self.Sheets)) if self.Sheets else False
@@ -633,17 +644,17 @@ class ManageViewsViewModel(ViewModelBase):
                 self.CurrentViews = self.get_all_views_in_nodes(self.Sheets)
                 valid_count = len(self.get_all_valid_views_in_nodes(self.Sheets))
                 ignored_count = len(self.CurrentViews) - valid_count
-                self.StatusText = "Scanned active sheet. {} title views, ignored {} without title number.".format(valid_count, ignored_count)
+                self.StatusText = "Read the active sheet: {} views with a title number; {} without one are left out.".format(valid_count, ignored_count)
             finally:
                 self.window.Cursor = Cursors.Arrow
                 self.refresh_commands()
         else:
-            forms.alert("Active view is not a Sheet. Scanning full project instead.")
             self.scan_project()
+            self.report("The active view is not a sheet, so every sheet was read. " + self.StatusText, "info")
 
     def scan_project(self, param=None):
         self.window.Cursor = Cursors.Wait
-        self.StatusText = "Scanning project..."
+        self.StatusText = "Reading every sheet..."
         try:
             tree_nodes = []
             all_sheets = sorted(FilteredElementCollector(doc).OfClass(ViewSheet).ToElements(), key=lambda s: s.SheetNumber)
@@ -670,7 +681,7 @@ class ManageViewsViewModel(ViewModelBase):
             self.CurrentViews = self.get_all_views_in_nodes(self.Sheets)
             valid_count = len(self.get_all_valid_views_in_nodes(self.Sheets))
             ignored_count = len(self.CurrentViews) - valid_count
-            self.StatusText = "Scanned {} sheet sets: {} title views, ignored {} without title number.".format(len(tree_nodes)-1, valid_count, ignored_count)
+            self.StatusText = "Read {} sheet sets: {} views with a title number; {} without one are left out.".format(len(tree_nodes)-1, valid_count, ignored_count)
         finally:
             self.window.Cursor = Cursors.Arrow
             self.refresh_commands()
@@ -695,7 +706,7 @@ class ManageViewsViewModel(ViewModelBase):
         
     def draw_crosshair(self, parameter=None):
         self.window.Cursor = Cursors.Wait
-        self.StatusText = "Aligning sheet origins to absolute (0,0)..."
+        self.StatusText = "Moving the title blocks to the origin (0,0)..."
         
         # Get all sheets in the project
         all_sheets = FilteredElementCollector(doc).OfClass(ViewSheet).ToElements()
@@ -837,7 +848,7 @@ class ManageViewsViewModel(ViewModelBase):
                     
                 t.Commit()
                 
-            self.StatusText = "Aligned {} sheets to absolute origin.".format(adjusted_sheets_count)
+            self.report("Moved the title blocks of {} sheets to the origin (0,0). The sheet by sheet list is in the output window.".format(adjusted_sheets_count), "ok")
             
             # Print the summary as a beautiful table in pyRevit output window
             output = script.get_output()
@@ -849,8 +860,7 @@ class ManageViewsViewModel(ViewModelBase):
             output.show()
             
         except Exception as e:
-            self.StatusText = "Failed to align sheets."
-            forms.alert("Error occurred during alignment:\n{}".format(traceback.format_exc()))
+            self.report("The title blocks were not moved: {}".format(e), "fail")
         finally:
             self.window.Cursor = Cursors.Arrow
 
@@ -976,7 +986,7 @@ class ManageViewsViewModel(ViewModelBase):
     def arrange_titles(self, parameter):
         checked_views = self.get_checked_views()
         self.window.Cursor = Cursors.Wait
-        self.StatusText = "Arranging View Titles..."
+        self.StatusText = "Arranging the view titles..."
         try:
             vp_types = FilteredElementCollector(doc).OfClass(ElementType).OfCategory(BuiltInCategory.OST_Viewports).ToElements()
             oxyzen_types = []
@@ -1074,10 +1084,16 @@ class ManageViewsViewModel(ViewModelBase):
                 count = self._arrange_titles_logic(pending, min_spacing)
 
                 t.Commit()
-            self.StatusText = "Arranged titles for {} views.".format(count)
+            n_fix = len([v for v in checked_views if getattr(v, "TitleStatus", "") == "Collision"])
+            n_look = len([v for v in checked_views if getattr(v, "TitleStatus", "") == "Oversized"])
+            text = "Arranged the titles of {} views.".format(count)
+            if n_fix:
+                text += " {} to fix: the title runs into another view.".format(n_fix)
+            if n_look:
+                text += " {} to look at: the view is larger than the sheet's space.".format(n_look)
+            self.report(text, "fail" if n_fix else ("warn" if n_look else "ok"))
         except Exception as e:
-            self.StatusText = "Error occurred."
-            forms.alert("An error occurred:\\n{}".format(traceback.format_exc()))
+            self.report("The titles were not arranged: {}".format(e), "fail")
         finally: self.window.Cursor = Cursors.Arrow
 
     # ======================================================================
@@ -1243,14 +1259,14 @@ class ManageViewsViewModel(ViewModelBase):
             t.Commit()
         except Exception as e:
             t.RollBack()
-            self.StatusText = "Error during Arrange Titles."
-            forms.alert("An error occurred:\\n{}".format(traceback.format_exc()))
+            self.report("The titles were not arranged: {}".format(e), "fail")
         return count
 
     def auto_pack(self, parameter):
         checked_views = self.get_checked_views()
         self.window.Cursor = Cursors.Wait
-        self.StatusText = "Auto-Packing Sheets..."
+        self.StatusText = "Packing the sheets..."
+        pack_notes = []
         try:
             views_by_sheet = {}
             for v_node in checked_views:
@@ -1318,8 +1334,8 @@ class ManageViewsViewModel(ViewModelBase):
                 # quick oversize check
                 for item in sim_vp:
                     if item['w'] > usable_width - 1e-6:
-                        msg = "Auto-Pack warning: viewport {} on sheet {} width ({:.3f}) exceeds usable width ({:.3f}).".format(item['id'], get_id(sheet.Id), item['w'], usable_width)
-                        print(msg)
+                        msg = "viewport {} on sheet {} is wider ({:.3f}) than the space for it ({:.3f})".format(item['id'], get_id(sheet.Id), item['w'], usable_width)
+                        pack_notes.append(msg)
 
                 # Simulate row packing using 1/2" view to title logic
                 rows = []
@@ -1351,8 +1367,8 @@ class ManageViewsViewModel(ViewModelBase):
                 required_vertical = sum(rows) + max(0, num_rows - 1) * min_spacing
 
                 if required_vertical > usable_height + 1e-6:
-                    msg = "Auto-Pack warning: sheet {} required vertical space ({:.3f}) exceeds usable height ({:.3f}).".format(get_id(sheet.Id), required_vertical, usable_height)
-                    print(msg)
+                    msg = "the views of sheet {} need more height ({:.3f}) than there is ({:.3f})".format(get_id(sheet.Id), required_vertical, usable_height)
+                    pack_notes.append(msg)
 
             # start group now that pre-flight passed
             with TransactionGroup(doc, "Auto-Pack Sheet") as tg:
@@ -1586,10 +1602,13 @@ class ManageViewsViewModel(ViewModelBase):
 
                     t2.Commit()
                 tg.Assimilate()
-            self.StatusText = "Auto-packed {} views.".format(count)
+            if pack_notes:
+                self.report("Packed {} views. {} to look at: {}{}".format(
+                    count, len(pack_notes), pack_notes[0], "; and more." if len(pack_notes) > 1 else "."), "warn")
+            else:
+                self.report("Packed {} views.".format(count), "ok")
         except Exception as e:
-            self.StatusText = "Error occurred."
-            forms.alert("An error occurred:\n{}".format(traceback.format_exc()))
+            self.report("The sheets were not packed: {}".format(e), "fail")
         finally: self.window.Cursor = Cursors.Arrow
 
 
@@ -1598,8 +1617,7 @@ class ManageViewsWindow(forms.WPFWindow):
     def __init__(self):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), 'ui.xaml'))
         
-        self.HeaderDrag.MouseLeftButtonDown += lambda s, a: self.DragMove()
-        self.Btn_WinClose.Click += lambda s, a: self.Close()
+        theme.apply(self)
         self.Closing += lambda s, a: self.viewModel.save_config()
         self.systemTree.SelectedItemChanged += self.tree_selection_changed
         self.systemTree.MouseDoubleClick += self.tree_double_click
@@ -1611,7 +1629,6 @@ class ManageViewsWindow(forms.WPFWindow):
             tb.LostFocus += self.format_textbox
             tb.KeyDown += self.format_textbox
         
-        self.apply_revit_theme()
         self.viewModel = ManageViewsViewModel(self)
         self.DataContext = self.viewModel
         self.Title += " [{}]".format(UnitHelper.get_unit_symbol())
@@ -1651,9 +1668,11 @@ class ManageViewsWindow(forms.WPFWindow):
                 elif sender.Name == "Tb_BottomMargin": self.viewModel.BottomMargin = formatted_text
                 elif sender.Name == "Tb_ViewPadding": self.viewModel.ViewPadding = formatted_text
 
-                if hasattr(sender, "BorderBrush"): sender.BorderBrush = SolidColorBrush(WpfColor.FromRgb(75, 85, 99) if getattr(self, "_is_dark", False) else WpfColor.FromRgb(209, 213, 219))
+                sender.ClearValue(Control.BorderBrushProperty)
         except:
-            if hasattr(sender, "BorderBrush"): sender.BorderBrush = SolidColorBrush(Colors.Red)
+            # a length that does not read: the field's border in the To fix colour
+            try: sender.BorderBrush = theme.sev_brush("fail", theme.is_dark(self))
+            except: pass
 
     def tree_double_click(self, sender, args):
         try:
@@ -1676,29 +1695,15 @@ class ManageViewsWindow(forms.WPFWindow):
                     revit.uidoc.Selection.SetElementIds(elem_ids)
         except: pass
 
-    def apply_revit_theme(self):
-        self._is_dark = False
+    def colour_status(self, sev):
+        """The status line in the colour of its severity ("fail" | "warn" | "ok" | "info"), or plain (None)."""
         try:
-            if int(HOST_APP.version) >= 2024:
-                from Autodesk.Revit.UI import UIThemeManager, UITheme
-                if UIThemeManager.CurrentTheme == UITheme.Dark: self._is_dark = True
-        except: pass
-        if self._is_dark:
-            res = self.Resources
-            res["WindowBrush"] = SolidColorBrush(WpfColor.FromRgb(45, 52, 64))
-            res["ToolbarBrush"] = SolidColorBrush(WpfColor.FromRgb(31, 41, 55))
-            res["ControlBrush"] = SolidColorBrush(WpfColor.FromRgb(35, 41, 51))
-            res["CardBrush"] = SolidColorBrush(WpfColor.FromRgb(55, 65, 81))
-            res["CardBorderBrush"] = SolidColorBrush(WpfColor.FromRgb(75, 85, 100))
-            res["TextBrush"] = SolidColorBrush(WpfColor.FromRgb(240, 240, 240))
-            res["TextLightBrush"] = SolidColorBrush(WpfColor.FromRgb(160, 165, 175))
-            res["HeaderTextBrush"] = SolidColorBrush(WpfColor.FromRgb(255, 255, 255))
-            res["BorderBrush"] = SolidColorBrush(WpfColor.FromRgb(75, 85, 100))
-            res["ButtonBrush"] = SolidColorBrush(WpfColor.FromRgb(60, 68, 82))
-            res["HoverBrush"] = SolidColorBrush(WpfColor.FromRgb(70, 85, 105))
-            res["SelectionBrush"] = SolidColorBrush(WpfColor.FromRgb(30, 58, 138))
-            res["SelectionBorderBrush"] = SolidColorBrush(WpfColor.FromRgb(59, 130, 246))
-            res["SelectionTextBrush"] = SolidColorBrush(Colors.White)
+            if sev:
+                self.txtStatus.Foreground = theme.sev_brush(sev, theme.is_dark(self))
+            else:
+                self.txtStatus.ClearValue(TextBlock.ForegroundProperty)
+        except Exception:
+            pass
 
 if __name__ == '__main__':
     ManageViewsWindow().ShowDialog()
