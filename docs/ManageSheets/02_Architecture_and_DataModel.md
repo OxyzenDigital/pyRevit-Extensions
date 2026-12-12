@@ -6,7 +6,7 @@ Manage Sheets v5.0 enforces strict separation between pure NCS domain logic, Rev
 ```text
 script.py (pyRevit pushbutton entry: single-instance modeless window + events)
    └── panel.py (ManageSheetsPanel: WPF controller, ICollectionView, theming, Revit dispatch)
-          ├── ui.xaml (Pure WPF View: WindowChrome, CollectionsTree, SheetsGrid, ViewsGrid)
+          ├── ui.xaml (Pure WPF View on the shared UI kit: CollectionsTree, SheetsGrid, ViewsGrid, status bar)
           ├── data_model.py (Strict MVVM ViewModels: ManageSheetsViewModel, SheetAlignItem, PlacedViewItem)
           │      └── ncs_engine.py (Pure Python NCS/AIA engine: zero Revit/WPF imports)
           │             └── classification.py / classification.json (Modifier catalog)
@@ -63,22 +63,22 @@ Both `SheetAlignItem` and `PlacedViewItem` use an internal `_suppress_recalc` fl
 ---
 
 ### 4. View (`ui.xaml`)
-- **Custom Borderless Window:** `WindowStyle="None"` with `<WindowChrome CaptionHeight="34" ResizeBorderThickness="6" GlassFrameThickness="1" CornerRadius="0" UseAeroCaptionButtons="False"/>` and custom title bar buttons (`Btn_Minimize`, `Btn_Maximize`, `Btn_Close`, `RootBorder`).
-- **Rule Bar & Stale Banner:** `WrapPanel` hosting `NumberFormatOptions`, `AutoSequenceEnabled`, `NameOrderOptions`, `CaseModeOptions`, `ViewSyncOptions`, `SearchText`, `ShowChangedOnly`, and batch action buttons (`Auto-Align`, `Revert All`, `Check Visible`, `Uncheck Visible`), followed by a collapsible `DocumentStaleVisible` warning banner.
+- **Utility window on the shared UI kit (`docs/UI_STANDARD.md` section 9):** the normal window frame, no style block or colours of its own (`{DynamicResource Kit*}` brushes and kit styles only), a headline with the project under it, the rule bar, the lists, then the buttons bottom right (**Reload**, **Print report**, **Close** (`Btn_Close`), and the Primary **Apply** button last), and a status bar (`Txt_Status`, bound to `StatusMessage`) at the very bottom.
+- **Rule Bar & Stale Banner:** `WrapPanel` hosting `NumberFormatOptions`, `AutoSequenceEnabled`, `NameOrderOptions`, `CaseModeOptions`, `ViewSyncOptions`, `SearchText`, `ShowChangedOnly`, and batch action buttons (**Align all**, **Revert all**, **Select all**, **Select none**), followed by a collapsible `DocumentStaleVisible` warning banner.
 - **Split-Pane Workspace:**
-  - **Left Pane:** Scope radio buttons (`ScopeIsSelection` / `ScopeIsAll`), `Grab Current Selection`, and `CollectionsTree` (`HierarchicalDataTemplate` binding `Children`, `Name`, `DisplayCount`, `FontWeight`, `IsExpanded`, `IsSelected`).
-  - **Right Pane Top (`SheetsGrid`):** Virtualized `DataGrid` (`EnableRowVirtualization="True"`, `EnableColumnVirtualization="True"`, `VirtualizingPanel.IsVirtualizing="True"`, `VirtualizingPanel.IsVirtualizingWhenGrouping="True"`, `VirtualizingPanel.VirtualizationMode="Standard"`, `ScrollViewer.CanContentScroll="True"`) with `<DataGrid.GroupStyle>` displaying `Collection: {Name} ({ItemCount})`. The `Proposed Name` column uses `<ComboBox IsEditable="True" ItemsSource="{Binding NameCandidates}" Text="{Binding ProposedName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>` per the `AGENTS.md` ComboBox dark-mode rule.
-  - **Right Pane Bottom (`ViewsGrid`):** Bound to `SelectedSheet.Views` (`DataContext="{Binding SelectedSheet}"`), displaying `DetailNumber`, `ViewType`, `LevelName`, `ScaleDisplay`, `OriginalTitle`/`OriginalViewName`, `ProposedTitle`, `ProposedViewName` (disabled when `CanEditBrowserName` is False), status pill (`StatusCode`), and `Revert`. Empty/unselected state renders `NoViewsHintText` via `ShowNoViewsHint`.
-- **Semantic `StatusCode` Triggers:** `StatusBadgeBorderStyle` and `StatusBadgeTextStyle` bind to `StatusCode`:
-  - `"OK"` (default): `SuccessBrush` / `SuccessTextBrush`
-  - `"CHANGED"`: `UpdateBrush` / `UpdateTextBrush`
-  - `"CONFLICT"`: `ErrorBrush` / `ErrorTextBrush`
+  - **Left Pane:** Scope radio buttons (`ScopeIsSelection` / `ScopeIsAll`), **Use current selection**, and `CollectionsTree` (`HierarchicalDataTemplate` binding `Children`, `Name`, `DisplayCount`, `FontWeight`, `IsExpanded`, `IsSelected`).
+  - **Right Pane Top (`SheetsGrid`):** Virtualized `DataGrid` (`EnableRowVirtualization="True"`, `EnableColumnVirtualization="True"`, `VirtualizingPanel.IsVirtualizing="True"`, `VirtualizingPanel.IsVirtualizingWhenGrouping="True"`, `VirtualizingPanel.VirtualizationMode="Standard"`, `ScrollViewer.CanContentScroll="True"`) with `<DataGrid.GroupStyle>` showing each collection as a kit `Cat` bar, `{Name} ({ItemCount})`. The **New name** column uses `<ComboBox IsEditable="True" ItemsSource="{Binding NameCandidates}" Text="{Binding ProposedName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/>`.
+  - **Right Pane Bottom (`ViewsGrid`):** Bound to `SelectedSheet.Views` (`DataContext="{Binding SelectedSheet}"`), displaying `DetailNumber`, `ViewType`, `LevelName`, `ScaleDisplay`, `OriginalTitle`/`OriginalViewName`, `ProposedTitle`, `ProposedViewName` (disabled when `CanEditBrowserName` is False), status (`StatusCode`), and `Revert`. Empty/unselected state renders `NoViewsHintText` via `ShowNoViewsHint`.
+- **`StatusCode` triggers:** the Status column's text is coloured by severity with the kit's brushes:
+  - `"OK"` (default): "Aligned" (sheets: `StatusText`), `KitOk`
+  - `"CHANGED"`: "Staged", `KitInfo`
+  - `"CONFLICT"`: "✗ To fix", `KitFail`, with the reason in the tooltip
 
 ---
 
 ### 5. Controller (`panel.py`) & Entry Point (`script.py`)
 - **`ICollectionView` Filtering & Grouping (`_setup_collection_view`):** Wraps `self.vm.Sheets` via `CollectionViewSource.GetDefaultView`, adds `PropertyGroupDescription("SheetCollection")`, and attaches `System.Predicate[object](self._filter_sheet_predicate)` combining scope, `CollectionsTree` node (`All` / `Collection` / `Discipline`), `ShowChangedOnly`, and `SearchText`.
-- **Light/Dark Theming (`apply_theme`):** Detects `UIThemeManager.CurrentTheme == UITheme.Dark` and populates all `AGENTS.md` semantic brushes (`WindowBrush`, `ToolbarBrush`, `ControlBrush`, `FooterBrush`, `AltRowBrush`, `TextBrush`, `TextLightBrush`, `BorderBrush`, `ButtonBrush`, `HoverBrush`, `AccentBrush`, `OnAccentTextBrush`, `SelectionBrush`, `SelectionBorderBrush`, `SelectionTextBrush`, `InactiveSelectionBrush`, `Card*`, `Success*`, `Update*`, `Error*`), plus `SystemColors.HighlightBrushKey`, `SystemColors.HighlightTextBrushKey`, `SystemColors.InactiveSelectionHighlightBrushKey`, and `SystemColors.InactiveSelectionHighlightTextBrushKey` to prevent unreadable inactive DataGrid selections in Dark mode.
+- **Light/Dark Theming (`apply_theme`):** `odishared.ui.theme.apply(self)`: the kit's brushes and styles, light or dark as Revit (selection brushes included). **Status line (`say`):** results and input problems go to the status bar, coloured by severity (`theme.sev_brush`); a message the view model sets itself is shown plain.
 
 ---
 

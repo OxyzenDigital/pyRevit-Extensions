@@ -297,7 +297,7 @@ class PlacedViewItem(ViewModelBase):
             return u"Shared view ({}): browser name is locked to prevent cross-sheet collisions.".format(
                 self._view_type or u"Shared"
             )
-        return u"Unique Project Browser view name"
+        return u"Unique browser name in the Project Browser"
 
     @property
     def OriginalTitle(self):
@@ -1056,7 +1056,7 @@ class ManageSheetsViewModel(ViewModelBase):
     def ProjectTitleText(self):
         if self._doc_title:
             return u"Project: {}".format(self._doc_title)
-        return u"No Active Project"
+        return u"No project open"
 
     @property
     def CollectionTree(self):
@@ -1098,10 +1098,10 @@ class ManageSheetsViewModel(ViewModelBase):
     @property
     def SelectedSheetHeader(self):
         if self._selected_sheet is None:
-            return u"Select a sheet above to inspect or rename placed views"
+            return u"Select a sheet above to see or rename its placed views"
         s = self._selected_sheet
         display_name = s.ProposedName or s.OriginalName
-        return u"Placed Views on {} \u2014 {} ({})".format(
+        return u"Placed views on {} \u2014 {} ({})".format(
             s.OriginalNumber or u"—",
             display_name or u"Untitled",
             s.ViewsCountText,
@@ -1136,7 +1136,7 @@ class ManageSheetsViewModel(ViewModelBase):
 
     @property
     def AllScopeLabel(self):
-        return u"All Sheets ({})".format(len(self._sheets))
+        return u"All sheets ({})".format(len(self._sheets))
 
     @property
     def HasRevitSelection(self):
@@ -1306,8 +1306,8 @@ class ManageSheetsViewModel(ViewModelBase):
             return u"Applying..."
         cnt = self._checked_changed_count()
         if cnt > 0:
-            return u"Apply ({})".format(cnt)
-        return u"Apply Changes"
+            return u"Apply to {} sheet{}".format(cnt, u"" if cnt == 1 else u"s")
+        return u"Apply"
 
     @property
     def DocumentStaleVisible(self):
@@ -1635,7 +1635,7 @@ class ManageSheetsViewModel(ViewModelBase):
     def rebuild_collection_tree(self):
         all_count = len(self._sheets)
         root_node = CollectionFilterNode(
-            name=u"All Sheets",
+            name=u"All sheets",
             node_type=u"All",
             tag=None,
             count=all_count,

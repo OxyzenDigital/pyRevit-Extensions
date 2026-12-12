@@ -19,19 +19,20 @@ try:
     clr.AddReference("PresentationFramework")
     clr.AddReference("WindowsBase")
     import System
-    from System.Windows import SystemColors, Thickness, WindowState
+    from System.Windows.Controls import TextBlock
     from System.Windows.Data import CollectionViewSource, PropertyGroupDescription
-    from System.Windows.Media import BrushConverter
     _HAS_WPF = True
 except Exception:
     System = None
-    SystemColors = None
-    Thickness = None
-    WindowState = None
+    TextBlock = None
     CollectionViewSource = None
     PropertyGroupDescription = None
-    BrushConverter = None
     _HAS_WPF = False
+
+try:
+    from odishared.ui import theme
+except Exception:                      # CPython checks (dev_tools/verify_managesheets.py): no WPF
+    theme = None
 
 try:
     from pyrevit import forms, script, HOST_APP
@@ -79,15 +80,6 @@ def _to_str(val):
         return str(val)
 
 
-def is_dark_theme():
-    """Return True if Revit's active UI theme is Dark; safe False fallback outside Revit."""
-    try:
-        from Autodesk.Revit.UI import UIThemeManager, UITheme
-        return UIThemeManager.CurrentTheme == UITheme.Dark
-    except Exception:
-        return False
-
-
 class ManageSheetsPanel(_WPFWindowBase):
     """Modeless WPF controller for Manage Sheets v5.0."""
 
@@ -107,6 +99,7 @@ class ManageSheetsPanel(_WPFWindowBase):
         self._sheets_view = None
         self._closing = False
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
+        self._saying = False
 
         self.apply_theme()
 
@@ -122,6 +115,10 @@ class ManageSheetsPanel(_WPFWindowBase):
         )
         self.vm.apply_preferences(self._load_preferences())
         self.DataContext = self.vm
+        try:
+            self.vm.add_PropertyChanged(self._on_vm_changed)
+        except Exception:
+            pass
 
         self._wire_ui_events()
         self._restore_window_bounds()
@@ -133,107 +130,48 @@ class ManageSheetsPanel(_WPFWindowBase):
 
     def _wire_ui_events(self):
         try:
-            if hasattr(self, "Btn_Minimize") and self.Btn_Minimize is not None:
-                self.Btn_Minimize.Click += self.on_minimize_clicked
-            if hasattr(self, "Btn_Maximize") and self.Btn_Maximize is not None:
-                self.Btn_Maximize.Click += self.on_maximize_clicked
             if hasattr(self, "Btn_Close") and self.Btn_Close is not None:
                 self.Btn_Close.Click += self.on_close_clicked
             if hasattr(self, "CollectionsTree") and self.CollectionsTree is not None:
                 self.CollectionsTree.SelectedItemChanged += self.on_tree_selection_changed
             if hasattr(self, "SheetsGrid") and self.SheetsGrid is not None:
                 self._setup_collection_view()
-            if hasattr(self, "StateChanged"):
-                self.StateChanged += self.on_window_state_changed
             if hasattr(self, "Closed"):
                 self.Closed += self.on_window_closed
         except Exception:
             pass
 
     def apply_theme(self):
-        """Apply AGENTS.md Semantic Brush Dictionary + DataGrid SystemColors overrides."""
-        if BrushConverter is None or not hasattr(self, "Resources"):
+        """The ODI look (odishared.ui.theme): kit brushes and styles, light or dark as Revit."""
+        if theme is None or not hasattr(self, "Resources"):
             return
+        theme.apply(self)
 
-        bc = BrushConverter()
-        if is_dark_theme():
-            colors = {
-                "WindowBrush": "#1F2937",
-                "ToolbarBrush": "#1F2937",
-                "ControlBrush": "#111827",
-                "FooterBrush": "#111827",
-                "AltRowBrush": "#1F2937",
-                "TextBrush": "#F9FAFB",
-                "TextLightBrush": "#9CA3AF",
-                "BorderBrush": "#4B5563",
-                "ButtonBrush": "#374151",
-                "HoverBrush": "#374151",
-                "AccentBrush": "#3B82F6",
-                "OnAccentTextBrush": "#FFFFFF",
-                "SelectionBrush": "#1E3A8A",
-                "SelectionBorderBrush": "#3B82F6",
-                "SelectionTextBrush": "White",
-                "InactiveSelectionBrush": "#374151",
-                "CardBrush": "#374151",
-                "CardBorderBrush": "#4B5563",
-                "CardTextBrush": "#FFFFFF",
-                "CardSubTextBrush": "#D1D5DB",
-                "CardLabelBrush": "#9CA3AF",
-                "CardValueBrush": "#FFFFFF",
-                "CardAccentBrush": "#60A5FA",
-                "SuccessBrush": "#064E3B",
-                "SuccessTextBrush": "#6EE7B7",
-                "UpdateBrush": "#78350F",
-                "UpdateTextBrush": "#FDE047",
-                "ErrorBrush": "#7F1D1D",
-                "ErrorTextBrush": "#FECACA",
-            }
-        else:
-            colors = {
-                "WindowBrush": "#F3F3F3",
-                "ToolbarBrush": "#EBF4FA",
-                "ControlBrush": "#FFFFFF",
-                "FooterBrush": "#EFEFEF",
-                "AltRowBrush": "#FAFAFA",
-                "TextBrush": "#333333",
-                "TextLightBrush": "#888888",
-                "BorderBrush": "#CCCCCC",
-                "ButtonBrush": "#DDDDDD",
-                "HoverBrush": "#E5E5E5",
-                "AccentBrush": "#0078D7",
-                "OnAccentTextBrush": "#FFFFFF",
-                "SelectionBrush": "#CCE8FF",
-                "SelectionBorderBrush": "#0078D7",
-                "SelectionTextBrush": "Black",
-                "InactiveSelectionBrush": "#E0E0E0",
-                "CardBrush": "#FFFFFF",
-                "CardBorderBrush": "#DCDCDC",
-                "CardTextBrush": "#000000",
-                "CardSubTextBrush": "#666666",
-                "CardLabelBrush": "#888888",
-                "CardValueBrush": "#000000",
-                "CardAccentBrush": "#0078D7",
-                "SuccessBrush": "#DCFCE7",
-                "SuccessTextBrush": "#166534",
-                "UpdateBrush": "#FEF3C7",
-                "UpdateTextBrush": "#92400E",
-                "ErrorBrush": "#FEE2E2",
-                "ErrorTextBrush": "#991B1B",
-            }
+    def say(self, text, sev=None):
+        """The status line, coloured by severity ("fail" | "warn" | "ok" | "info"); plain for None."""
+        self._saying = True
+        try:
+            self.vm.StatusMessage = text
+        finally:
+            self._saying = False
+        self._colour_status(sev)
 
-        for key, hex_val in colors.items():
-            brush = bc.ConvertFromString(hex_val)
-            self.Resources[key] = brush
+    def _colour_status(self, sev):
+        txt = getattr(self, "Txt_Status", None)
+        if txt is None or TextBlock is None:
+            return
+        try:
+            if sev is None or theme is None:
+                txt.ClearValue(TextBlock.ForegroundProperty)
+            else:
+                txt.Foreground = theme.sev_brush(sev, theme.is_dark(self))
+        except Exception:
+            pass
 
-        if SystemColors is not None:
-            self.Resources[SystemColors.HighlightBrushKey] = bc.ConvertFromString(colors["SelectionBrush"])
-            self.Resources[SystemColors.HighlightTextBrushKey] = bc.ConvertFromString(colors["SelectionTextBrush"])
-            self.Resources[SystemColors.InactiveSelectionHighlightBrushKey] = bc.ConvertFromString(
-                colors["InactiveSelectionBrush"]
-            )
-            self.Resources[SystemColors.InactiveSelectionHighlightTextBrushKey] = bc.ConvertFromString(
-                colors["TextBrush"]
-            )
+    def _on_vm_changed(self, sender, args):
+        # a status set without say() (the view model's own messages) drops the colour of the last one
+        if getattr(args, "PropertyName", None) == "StatusMessage" and not self._saying:
+            self._colour_status(None)
 
     def _restore_window_bounds(self):
         if script is not None and hasattr(script, "restore_window_position"):
@@ -400,8 +338,8 @@ class ManageSheetsPanel(_WPFWindowBase):
         doc, uidoc = self._get_active_doc_and_uidoc()
         if doc is None:
             self.vm.DocumentStaleVisible = True
-            self.vm.DocumentStaleMessage = u"No active Revit project document."
-            self.vm.StatusMessage = u"No active Revit document."
+            self.vm.DocumentStaleMessage = u"! No Revit project is open."
+            self.say(u"No Revit project is open.", "warn")
             return
         harvest = revit_io.harvest_model(doc, uidoc)
         self.vm.load_harvest_data(harvest, preserve_scope=preserve_scope)
@@ -412,7 +350,7 @@ class ManageSheetsPanel(_WPFWindowBase):
         def _worker():
             doc, uidoc = self._get_active_doc_and_uidoc()
             if doc is None:
-                self._dispatch_ui(lambda: setattr(self.vm, "StatusMessage", u"No active Revit document."))
+                self._dispatch_ui(lambda: self.say(u"No Revit project is open.", "warn"))
                 return
             harvest = revit_io.harvest_model(doc, uidoc)
 
@@ -424,7 +362,7 @@ class ManageSheetsPanel(_WPFWindowBase):
             self._dispatch_ui(_ui_done)
 
         if not self._run_in_revit(_worker):
-            self.vm.StatusMessage = u"Revit is busy; could not queue reload."
+            self.say(u"Revit is busy. Try Reload again.", "warn")
 
     def on_grab_selection(self):
         def _worker():
@@ -440,7 +378,7 @@ class ManageSheetsPanel(_WPFWindowBase):
                     self.vm.load_harvest_data(harvest, preserve_scope=False)
                 else:
                     self.vm.update_revit_selection(sel_ids)
-                self.vm.StatusMessage = u"Grabbed {} selected sheet(s) from Revit.".format(len(sel_ids))
+                self.say(u"Scope: {} sheet(s) selected in Revit.".format(len(sel_ids)))
 
             self._dispatch_ui(_ui_done)
 
@@ -459,9 +397,9 @@ class ManageSheetsPanel(_WPFWindowBase):
 
             def _ui_done():
                 if ok:
-                    self.vm.StatusMessage = u"Activated sheet '{}' in Revit.".format(sheet_item.OriginalNumber)
+                    self.say(u"Opened sheet {} in Revit.".format(sheet_item.OriginalNumber))
                 else:
-                    self.vm.StatusMessage = u"Could not activate sheet '{}'.".format(sheet_item.OriginalNumber)
+                    self.say(u"Could not open sheet {} in Revit.".format(sheet_item.OriginalNumber), "fail")
 
             self._dispatch_ui(_ui_done)
 
@@ -470,22 +408,22 @@ class ManageSheetsPanel(_WPFWindowBase):
     def on_apply(self):
         ops = self.vm.get_staged_ops()
         if not ops:
-            self.vm.StatusMessage = u"No checked changes to apply."
+            self.say(u"Nothing to apply: no included sheet has a change.", "info")
             return
         if self.vm.HasConflicts:
-            self.vm.StatusMessage = u"Resolve conflicts before applying."
+            self.say(u"Fix the sheets marked To fix before applying.", "fail")
             return
 
         expected_doc_key = self.vm.DocKey
         self.vm.IsBusy = True
-        self.vm.StatusMessage = u"Applying {} sheet update(s) to Revit...".format(len(ops))
+        self.say(u"Applying {} sheet change(s) to Revit...".format(len(ops)))
 
         def _worker():
             doc, uidoc = self._get_active_doc_and_uidoc()
             if doc is None:
                 def _no_doc():
                     self.vm.IsBusy = False
-                    self.vm.StatusMessage = u"Apply aborted: no active Revit document."
+                    self.say(u"Nothing applied: no Revit project is open.", "fail")
                 self._dispatch_ui(_no_doc)
                 return
 
@@ -498,11 +436,11 @@ class ManageSheetsPanel(_WPFWindowBase):
                     self.vm.IsBusy = False
                     self.vm.DocumentStaleVisible = True
                     self.vm.DocumentStaleMessage = (
-                        u"Active Revit document changed to '{}'. Reload before applying.".format(
+                        u"! The active project is now '{}'. Click Reload before applying.".format(
                             getattr(doc, "Title", u"Untitled")
                         )
                     )
-                    self.vm.StatusMessage = u"Apply cancelled: active document changed."
+                    self.say(u"Nothing applied: the active project changed. Reload first.", "warn")
                 self._dispatch_ui(_stale)
                 return
 
@@ -520,30 +458,30 @@ class ManageSheetsPanel(_WPFWindowBase):
                 s_cnt = int(res.get("sheets_updated", 0))
                 v_cnt = int(res.get("views_updated", 0))
                 if errors:
-                    self.vm.StatusMessage = u"Applied with errors: {}".format(u"; ".join(errors[:2]))
+                    self.say(u"Revit refused: {}".format(u"; ".join(errors[:2])), "fail")
                 elif parked:
-                    self.vm.StatusMessage = u"Updated {} sheet(s), {} view(s); auto-parked {} blocker(s).".format(
+                    self.say(u"Updated {} sheet(s) and {} view(s); moved {} sheet(s) in the way aside first.".format(
                         s_cnt, v_cnt, len(parked)
-                    )
+                    ), "ok")
                 else:
-                    self.vm.StatusMessage = u"Applied: {} sheet(s) and {} view(s) updated.".format(s_cnt, v_cnt)
+                    self.say(u"Updated {} sheet(s) and {} view(s).".format(s_cnt, v_cnt), "ok")
 
             self._dispatch_ui(_ui_done)
 
         if not self._run_in_revit(_worker):
             self.vm.IsBusy = False
-            self.vm.StatusMessage = u"Revit is busy; could not queue Apply."
+            self.say(u"Revit is busy. Nothing applied; try again.", "warn")
 
     def on_print_report(self):
         md = self.vm.build_markdown_report()
         if self._output is not None:
             try:
                 self._output.print_md(md)
-                self.vm.StatusMessage = u"Printed alignment report to pyRevit output."
+                self.say(u"Report written to the pyRevit output window.")
                 return
             except Exception:
                 pass
-        self.vm.StatusMessage = u"Report generated ({} chars).".format(len(md))
+        self.say(u"Report made ({} characters), but there is no output window to show it.".format(len(md)), "warn")
 
     # ------------------------------------------------------------------
     # Revit Background Events & UI Event Handlers
@@ -559,7 +497,7 @@ class ManageSheetsPanel(_WPFWindowBase):
         doc, _uidoc = self._get_active_doc_and_uidoc()
         if doc is None:
             self.vm.DocumentStaleVisible = True
-            self.vm.DocumentStaleMessage = u"Active document was closed. Open a project and click Reload."
+            self.vm.DocumentStaleMessage = u"! The project was closed. Open a project and click Reload."
             return
 
         live_title = _to_str(getattr(doc, "Title", u"Untitled"))
@@ -574,8 +512,8 @@ class ManageSheetsPanel(_WPFWindowBase):
         else:
             self.vm.DocumentStaleVisible = True
             self.vm.DocumentStaleMessage = (
-                u"Active Revit document switched to '{}' while you have manual edits. "
-                u"Click Reload to sync before applying."
+                u"! The active project is now '{}' and you have edits here. "
+                u"Click Reload before applying."
             ).format(live_title)
 
     def on_tree_selection_changed(self, sender, e):
@@ -584,28 +522,8 @@ class ManageSheetsPanel(_WPFWindowBase):
             self._active_tree_node = new_val
             self.refresh_collection_view()
 
-    def on_minimize_clicked(self, sender, e):
-        if WindowState is not None:
-            self.WindowState = WindowState.Minimized
-
-    def on_maximize_clicked(self, sender, e):
-        if WindowState is not None:
-            if self.WindowState == WindowState.Maximized:
-                self.WindowState = WindowState.Normal
-            else:
-                self.WindowState = WindowState.Maximized
-
     def on_close_clicked(self, sender, e):
         self.Close()
-
-    def on_window_state_changed(self, sender, e):
-        if Thickness is None or WindowState is None:
-            return
-        if hasattr(self, "RootBorder") and self.RootBorder is not None:
-            if self.WindowState == WindowState.Maximized:
-                self.RootBorder.Padding = Thickness(6)
-            else:
-                self.RootBorder.Padding = Thickness(0)
 
     def on_window_closed(self, sender, e):
         self._closing = True

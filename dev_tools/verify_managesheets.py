@@ -168,10 +168,8 @@ def main():
 
     xaml_names = set(re.findall(r'(?:Name|x:Name)=["\']([a-zA-Z0-9_]+)["\']', ui_content))
     required_controls = [
-        "RootBorder",
-        "Btn_Minimize",
-        "Btn_Maximize",
         "Btn_Close",
+        "Txt_Status",
         "CollectionsTree",
         "SheetsGrid",
         "ViewsGrid",
@@ -197,22 +195,27 @@ def main():
         'Text="{Binding NoViewsHintText}"' in ui_content and "ShowNoViewsHint" in ui_content,
         "Bottom-pane hint TextBlock must bind to NoViewsHintText and ShowNoViewsHint",
     )
+    # The look is the shared UI kit's (docs/UI_STANDARD.md section 9): theme.apply, no styles of its own.
     assert_true(
-        "GroupExpanderStyle" in ui_content and 'TargetType="{x:Type Expander}"' in ui_content,
-        "ui.xaml must define GroupExpanderStyle and default Expander style",
+        '<Expander Style="{DynamicResource Cat}">' in ui_content and "Expander.Header>" in ui_content,
+        "SheetsGrid groups must use the kit's Cat expander with a collection header",
     )
-    assert_true(
-        'ContentSource="Content"' in ui_content and "Expander.HeaderTemplate" in ui_content,
-        "ui.xaml must wire ContentSource=\"Content\" and Expander.HeaderTemplate",
-    )
-    dg_cell_idx = ui_content.find('<Style TargetType="{x:Type DataGridCell}">')
-    assert_true(dg_cell_idx != -1, "DataGridCell style missing in ui.xaml")
-    dg_cell_end = ui_content.find("</Style>", dg_cell_idx)
-    dg_cell_block = ui_content[dg_cell_idx:dg_cell_end]
-    assert_true(
-        'Property="VerticalAlignment" Value="Stretch"' in dg_cell_block and "VerticalContentAlignment" in dg_cell_block,
-        "DataGridCell style must use VerticalAlignment=Stretch and VerticalContentAlignment",
-    )
+    assert_true("WindowStyle" not in ui_content and "WindowChrome" not in ui_content,
+                "ui.xaml must use the normal window frame (no WindowStyle / WindowChrome)")
+    assert_true("StaticResource" not in ui_content.replace("{StaticResource BoolToVis}", ""),
+                "ui.xaml may use StaticResource only for the BoolToVis converter (kit styles are DynamicResource)")
+    old_keys = re.findall(r'\{DynamicResource (?!Kit)[A-Za-z]*Brush\}', ui_content)
+    assert_true(not old_keys, "Old brush keys left in ui.xaml: {}".format(old_keys))
+    assert_true('Style="{DynamicResource Primary}"' in ui_content and 'Style="{DynamicResource StatusBar}"' in ui_content,
+                "ui.xaml must have the kit's Primary button and status bar")
+    for grid_name in ("SheetsGrid", "ViewsGrid"):
+        g_idx = ui_content.find('x:Name="{}"'.format(grid_name))
+        g_tag = ui_content[g_idx:ui_content.find(">", g_idx)]
+        for attr in ('AutoGenerateColumns="False"', 'CanUserAddRows="False"', 'CanUserDeleteRows="False"',
+                     'SelectionMode="Single"', 'SelectionUnit="FullRow"'):
+            assert_true(attr in g_tag, "{} must set {}".format(grid_name, attr))
+    assert_true("theme.apply(self)" in panel_content and "UIThemeManager" not in panel_content,
+                "panel.py must take its look from odishared.ui.theme")
     print("[CONTROLS OK] Required and wired controls verified")
 
     # ------------------------------------------------------------------
