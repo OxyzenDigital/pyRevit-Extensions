@@ -215,11 +215,9 @@ def plan_view(doc, view, rs, picked, tier, theme=None, hand=()):
         if theme and r.kind == "to_grid":
             continue                       # the engine locates the items
         if r.kind in ("to_grid", "to_edge"):
-            items, by_id = IO.read_items(doc, view, r.categories)
-            # an element marked for another discipline (ODI Discipline / ODI Family Discipline) is not this plan's
-            keep = set(i for i, e in by_id.items() if IO.belongs(e, rs.discipline, R))
-            items = [it for it in items if it.id in keep]
-            by_id = dict((i, e) for i, e in by_id.items() if i in keep)
+            # an element marked for another discipline (ODI Discipline / ODI Family Discipline) is not this plan's,
+            # nor one the rule does not take (its ODI Item Key / name: curbs, drains)
+            items, by_id = IO.rule_items(doc, view, r, rs.discipline, R, P.ITEM_KEY, P.FAMILY_ITEM)
             item_by_id.update(by_id)
             if r.kind == "to_grid":
                 items_by_rule[r.key] = items
@@ -416,9 +414,9 @@ def _lean(doc, view, rs, picked, theme, pwalls, grids, item_by_id, bounds):
     for r in picked:
         if r.kind != "to_grid":
             continue
-        its, ids = IO.read_items(doc, view, r.categories)
+        its, ids = IO.rule_items(doc, view, r, rs.discipline, R, P.ITEM_KEY, P.FAMILY_ITEM)
         for it in its:
-            if it.id in seen or not IO.belongs(ids[it.id], rs.discipline, R):
+            if it.id in seen:
                 continue
             seen.add(it.id)
             kind = "column" if it.category in COLUMN_CATS else "item"

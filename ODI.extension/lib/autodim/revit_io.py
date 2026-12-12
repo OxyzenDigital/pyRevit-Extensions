@@ -2602,6 +2602,20 @@ def read_edge_items(doc, view, insts, fams, grid_by_id, z):
     return items, refs, notes
 
 
+def rule_items(doc, view, rule, discipline, R, key_param=None, family_key_param=None):
+    """read_items for an element rule: its categories, minus elements marked for another discipline and those the
+    rule does not take (Rule.takes: ODI Item Key or family / type name). -> (items, {id: instance})."""
+    items, by_id = read_items(doc, view, rule.categories)
+    keep = set()
+    for i, e in by_id.items():
+        if not belongs(e, discipline, R):
+            continue
+        key = (_text(e, key_param) or _sym_text(e, family_key_param)) if key_param else u""
+        if rule.takes(key, _names(e)):
+            keep.add(i)
+    return [it for it in items if it.id in keep], dict((i, e) for i, e in by_id.items() if i in keep)
+
+
 def belongs(inst, discipline, R):
     """False when the element is marked (ODI Discipline / ODI Family Discipline) for another discipline."""
     marked = R.parse_discipline(_text(inst, R.DISCIPLINE_PARAM)) or         R.parse_discipline(_sym_text(inst, R.FAMILY_DISCIPLINE_PARAM))

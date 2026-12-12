@@ -62,7 +62,7 @@ SPACE_PRIORITY = ("dimensions", "grids", "annotations")
 class Rule(object):
     def __init__(self, key, kind, label, on=True, categories=(), paper_offset_in=0.0, sides="bubbles",
                  ref=CENTER, tiers=ALL_TIERS, views=(FLOOR,), rank=0, note=u"", clear=False,
-                 structural_only=False):
+                 structural_only=False, keys=(), words=(), not_keys=(), not_words=()):
         self.key = key
         self.kind = kind
         self.label = label
@@ -77,6 +77,22 @@ class Rule(object):
         self.note = note
         self.clear = clear                    # interior / callout: CLEAR dims across egress / clearance rooms
         self.structural_only = structural_only  # interior: only walls marked Structural
+        # element rules: only items whose ODI Item Key is in keys or whose family / type name has one of words
+        # (none given: every item of the categories); never those not_keys / not_words name
+        self.keys = tuple(k.lower() for k in keys)
+        self.words = tuple(w.upper() for w in words)
+        self.not_keys = tuple(k.lower() for k in not_keys)
+        self.not_words = tuple(w.upper() for w in not_words)
+
+    def takes(self, item_key=u"", name=u""):
+        """Does this element rule take an item with this ODI Item Key and family / type name?"""
+        k = (item_key or u"").strip().lower()
+        up = (name or u"").upper()
+        if k in self.not_keys or any(w in up for w in self.not_words):
+            return False
+        if not self.keys and not self.words:
+            return True
+        return k in self.keys or any(w in up for w in self.words)
 
     @property
     def built(self):
@@ -142,11 +158,16 @@ def _grid_rules():
     ]
 
 
+CURB_KEYS, CURB_WORDS = ("curb",), ("CURB",)
+DRAIN_KEYS = ("floor_drain", "floor_sink", "cleanout")
+DRAIN_WORDS = ("FLOOR DRAIN", "FLOOR SINK", "CLEANOUT", "CLEAN OUT")
+
+
 def _roof_penetrations(prefix):
     return Rule(prefix + "_roof", "to_grid", u"Roof penetrations to datum / grid (roof plans)",
                 categories=("OST_MechanicalEquipment", "OST_PipeAccessory", "OST_GenericModel"),
-                paper_offset_in=0.375, views=(ROOF,), tiers=PLAN_UP,
-                note=u"Vents, curbs, RTUs, fans: center from two references. Curbs to edge once to_edge is built.")
+                paper_offset_in=0.375, views=(ROOF,), tiers=PLAN_UP, not_keys=CURB_KEYS, not_words=CURB_WORDS,
+                note=u"Vents, RTUs, fans: center from two references. Curbs: their edges (the curbs rule).")
 
 
 RULESETS = {
@@ -175,6 +196,10 @@ RULESETS = {
         Rule("mech_equipment", "to_edge", u"Mechanical equipment edge to datum / grid", ref=EDGE,
              categories=("OST_MechanicalEquipment",), paper_offset_in=0.375, tiers=PLAN_UP),
         _roof_penetrations("mech"),
+        Rule("mech_curbs", "to_edge", u"Roof curbs edge to datum / grid (roof plans)", ref=EDGE,
+             categories=("OST_GenericModel", "OST_SpecialityEquipment", "OST_MechanicalEquipment"),
+             keys=CURB_KEYS, words=CURB_WORDS, paper_offset_in=0.375, views=(ROOF,), tiers=PLAN_UP,
+             note=u"A curb by its ODI Item Key \"curb\" or \"CURB\" in its name: the edge nearer the grid."),
         Rule("mech_ducts", "curve_to_grid", u"Duct mains to grid", on=False,
              categories=("OST_DuctCurves",), tiers=PLAN_UP),
     ]),
@@ -186,7 +211,13 @@ RULESETS = {
     ]),
     PLUMB: RuleSet(PLUMB, _grid_rules() + [
         Rule("plb_fixtures", "to_grid", u"Plumbing fixtures, center from two sources",
-             categories=("OST_PlumbingFixtures",), paper_offset_in=0.375, tiers=PLAN_UP),
+             categories=("OST_PlumbingFixtures",), paper_offset_in=0.375, tiers=PLAN_UP,
+             not_keys=DRAIN_KEYS, not_words=DRAIN_WORDS),
+        Rule("plb_drains", "to_grid", u"Floor drains, floor sinks and cleanouts, center to datum / grid",
+             categories=("OST_PlumbingFixtures", "OST_PlumbingEquipment", "OST_PipeAccessory", "OST_PipeFitting",
+                         "OST_SpecialityEquipment", "OST_GenericModel"),
+             keys=DRAIN_KEYS, words=DRAIN_WORDS, paper_offset_in=0.375, tiers=PLAN_UP,
+             note=u"By ODI Item Key (floor_drain, floor_sink, cleanout) or name; any category they are modelled in."),
         Rule("plb_equipment", "to_edge", u"Plumbing equipment edge to datum / grid", ref=EDGE,
              categories=("OST_PlumbingEquipment",), paper_offset_in=0.375, tiers=PLAN_UP),
         _roof_penetrations("plb"),

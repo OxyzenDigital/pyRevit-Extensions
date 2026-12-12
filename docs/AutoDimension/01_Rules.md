@@ -84,8 +84,10 @@ clearance zones in the room, or an override on the Room (*ODI Dim Clear*, yes/no
 | Discipline | What | Measured to | From |
 |---|---|---|---|
 | Mechanical | Equipment | **Edge** of equipment | Two references (one per direction) |
-| Mechanical / Plumbing | **Roof penetrations** (roof plans): vents, curbs, RTUs, fans | Center (curbs: edge) | Two references |
+| Mechanical / Plumbing | **Roof penetrations** (roof plans): vents, RTUs, fans | Center | Two references |
+| Mechanical | **Roof curbs** (roof plans): ODI Item Key `curb` or "CURB" in the name | **Edge** nearer the grid | Two references |
 | Plumbing | Fixtures | **Center** of fixture | Two sources (one per direction) |
+| Plumbing | **Floor drains, floor sinks, cleanouts**: ODI Item Key `floor_drain` / `floor_sink` / `cleanout` or the name, in any category they are modelled in (fixtures, accessories, pipe fittings, generic models) | **Center** | Two sources |
 | Electrical | Equipment | **Edge** | Two references |
 | Electrical | **Lights** (lighting plan / RCP) | **Center** | Two sources |
 
@@ -129,6 +131,7 @@ Strings are spaced evenly (see `string_gap_in`).
 | Assistant window (Auto Dimension button): preview over a plan backdrop, rule / string / room / datum choices pending, coverage after Apply, one-undo Apply (see 02_Assistant.md section 10) | Built, tested in Revit 2027 |
 | Exterior: nearest side within reach, short strings for deep walls, no witness line across a wall, overall between visible extremes, repeated depths dropped | Built, tested in Revit 2027 |
 | Elements center to nearest grid (columns, plumbing fixtures, lights, roof penetrations) | Built |
+| Roof curbs edge to grid (`mech_curbs`); floor drains, floor sinks and cleanouts by their own rule (`plb_drains`), left out of the fixtures rule; a rule takes items by ODI Item Key or name (`Rule.keys` / `words`, `not_keys` / `not_words`) | Built, tested in Revit 2027 |
 | Title block edge (and annotation crop) check: spacing tightens to fit, down to 60%; what still doesn't fit is reported | Built, tested in Revit 2027 |
 | Tags, text, room / area / space tags scoot across a string: **outward** (away from the building) unless that leaves the title block, then the shorter way; moved tags don't land on each other; pinned ones stay | Built, tested in Revit 2027 |
 | Interior partitions: chain strings from the exterior wall each string meets before its first partition (core exterior face; the bottom-left corner in a plain rectangle), else the nearest grid; each partition located once per direction, to the stud / core face looking toward the datum; walls in line with one already located are not repeated; strings sit midway between the walls they run along, inside the crop | Built, tested in Revit 2027 |

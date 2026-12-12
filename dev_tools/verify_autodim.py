@@ -58,6 +58,19 @@ check(not R.RULESETS[R.MECH].rule("mech_ducts").built, "duct runs to grid not bu
 check("mech_roof" in [r.key for r in R.RULESETS[R.MECH].for_view(R.PLAN, R.ROOF)]
       and "mech_roof" not in [r.key for r in R.RULESETS[R.MECH].for_view(R.PLAN, R.FLOOR)],
       "roof penetrations only on roof plans")
+mech, plb = R.RULESETS[R.MECH], R.RULESETS[R.PLUMB]
+check(mech.rule("mech_curbs").built and mech.rule("mech_curbs").kind == "to_edge"
+      and "mech_curbs" in [r.key for r in mech.for_view(R.PLAN, R.ROOF)], "roof curbs: edge to grid, roof plans")
+check(mech.rule("mech_curbs").takes(u"curb", u"") and mech.rule("mech_curbs").takes(u"", u"RTU Curb 48x48")
+      and not mech.rule("mech_curbs").takes(u"", u"Exhaust Fan"), "the curbs rule takes curbs only")
+check(not mech.rule("mech_roof").takes(u"", u"Roof Curb") and mech.rule("mech_roof").takes(u"", u"Exhaust Fan"),
+      "roof penetrations leave curbs to the curbs rule")
+check(plb.rule("plb_drains").takes(u"cleanout", u"") and plb.rule("plb_drains").takes(u"", u"Floor Drain - 4in")
+      and plb.rule("plb_drains").takes(u"", u"Wall Clean Out") and not plb.rule("plb_drains").takes(u"", u"Lavatory"),
+      "floor drains, floor sinks and cleanouts by key or name")
+check(not plb.rule("plb_fixtures").takes(u"floor_sink", u"") and plb.rule("plb_fixtures").takes(u"", u"Lavatory"),
+      "fixtures leave drains and floor sinks to their own rule")
+check("OST_PipeFitting" in plb.rule("plb_drains").categories, "cleanouts modelled as pipe fittings are read")
 check(R.needs_finish_faces(u"CORRIDOR 104") and R.needs_finish_faces(u"Office", flagged=True)
       and not R.needs_finish_faces(u"Office"), "egress / clearance rooms measure finish to finish")
 
