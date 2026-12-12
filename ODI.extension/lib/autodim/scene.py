@@ -67,6 +67,18 @@ def _gcd(a, b):
     return a or 1
 
 
+def arc_wall_poly(centre, r, a0, a1, width, n=24):
+    """A curved wall's footprint: the band width wide round its location arc (radius r about centre, from angle
+    a0 to a1 counter-clockwise, radians), as one polygon - the outer arc, then the inner one back."""
+    while a1 <= a0:
+        a1 += 2.0 * math.pi
+    h = width / 2.0
+    angs = [a0 + (a1 - a0) * i / float(n) for i in range(n + 1)]
+    outer = [(centre[0] + (r + h) * math.cos(a), centre[1] + (r + h) * math.sin(a)) for a in angs]
+    inner = [(centre[0] + (r - h) * math.cos(a), centre[1] + (r - h) * math.sin(a)) for a in reversed(angs)]
+    return outer + inner
+
+
 def wall_poly(w):
     """A planner PWall's footprint: the location line run between its exterior and interior finish faces."""
     u = PL.unit((w.p1[0] - w.p0[0], w.p1[1] - w.p0[1]))
@@ -159,6 +171,13 @@ def build(snap, skip=(), round_in=0.5, labels=None, cover_rows=None, add=(), sho
                               tip=u"{0}{1}{2}{3}".format(w["type"], u", exterior" if w["exterior"] else u"",
                                                          u", ODI Dim Datum" if w.get("datum") else u"",
                                                          u", existing" if w.get("phase") == "existing" else u"")))
+
+    # emphasis on roof plans: each roof's outline, crickets marked (the purpose layer marks drains, curbs...)
+    for rf in snap.get("roofs", []):
+        for loop in rf["loops"]:
+            if len(loop) >= 3:
+                L["emphasis"].append(Prim("poly", loop, "cricket" if rf.get("cricket") else "roof", ("roof", rf["id"]),
+                                          width=1.5, tip=rf.get("name") or u"Roof"))
 
     for op in snap.get("openings", []):
         major = op["width"] >= 6.0 or op["exterior"]

@@ -203,7 +203,6 @@ Comparing two themes on the same plan is a matter of switching the theme and rea
 
 ## Not yet
 
-- **Curtain-wall mullions** on exterior strings.
 - **String count in furniture plans** is still above the office's (58 vs 36 in L01-B). The remaining 13 short
   segments are fixtures 12-16" off a wall; their text is moved out in Revit, which the preview does not show yet.
 - **Speed**: plan B takes 4.9 s in IronPython (0.25 s in CPython). Run caching (below) took it from 17 s; what is
@@ -212,7 +211,6 @@ Comparing two themes on the same plan is a matter of switching the theme and rea
 - **Grids in a linked model**: the office's grids live in the structural link; the engine reads them for planning
   tests, but placing dimensions to them needs link references.
 - **The last 2 items not located in furniture plan B**: not diagnosed.
-- **Ceiling grid set-out** plus fixture cell counts in RCPs.
 - **Lane distance** to the located elements as a cost (proximity).
 - Room-tag and text avoidance as a cost (today tags move afterwards).
 - Openings in curved walls.

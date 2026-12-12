@@ -3608,3 +3608,63 @@ def opening_graphics(doc, view):
                         "box": (bb.Min.X, bb.Min.Y, bb.Max.X, bb.Max.Y) if bb is not None else None})
     return out
 
+
+def roof_outlines(doc, view, cricket_words=()):
+    """The window's roof layer: roofs the view shows (host), each upward face's outline in plan -> [{id, name,
+    loops [[(x, y)]], cricket}]."""
+    from Autodesk.Revit.DB import Options, PlanarFace, RoofBase, Solid
+    out = []
+    opt = Options()
+    for e in FilteredElementCollector(doc, view.Id).OfClass(RoofBase):
+        if wall_phase(e, view) == "demolished":
+            continue
+        loops = []
+        for o in e.get_Geometry(opt) or []:
+            if not isinstance(o, Solid):
+                continue
+            for f in o.Faces:
+                try:
+                    up = f.ComputeNormal(f.GetBoundingBox().Min).Z if not isinstance(f, PlanarFace) \
+                        else f.FaceNormal.Z
+                except Exception:
+                    continue
+                if up <= 1e-3:
+                    continue                    # the underside and the edge faces
+                for loop in f.EdgeLoops:
+                    pts = []
+                    for ed in loop:
+                        for q in list(ed.Tessellate())[:-1]:
+                            pts.append((q.X, q.Y))
+                    if len(pts) >= 3:
+                        loops.append(pts)
+                    break                       # the face's outer loop only
+        nm, tn = getattr(e, "Name", u"") or u"", _type_name_of(e) or u""
+        names = nm if (not tn or tn == nm) else (tn if not nm else nm + u" " + tn)
+        out.append({"id": eid(e.Id), "name": names or u"Roof", "loops": loops,
+                    "cricket": any(w in names.upper() for w in cricket_words)})
+    return out
+
+
+def curved_walls(doc, view):
+    """The window's backdrop: walls on an arc the view shows (host) -> [{id, centre, r, a0, a1, width, type}]."""
+    import math
+    from Autodesk.Revit.DB import Arc, Wall
+    out = []
+    for w in FilteredElementCollector(doc, view.Id).OfClass(Wall):
+        try:
+            c = w.Location.Curve
+        except Exception:
+            continue
+        if not isinstance(c, Arc) or wall_phase(w, view) == "demolished":
+            continue
+        ce = c.Center
+        p0, p1 = c.GetEndPoint(0), c.GetEndPoint(1)
+        a0 = math.atan2(p0.Y - ce.Y, p0.X - ce.X)
+        a1 = math.atan2(p1.Y - ce.Y, p1.X - ce.X)
+        if c.Normal.Z < 0:
+            a0, a1 = a1, a0                     # the arc runs clockwise: the same band counter-clockwise
+        if c.IsBound and abs(c.Length - c.Radius * 2.0 * math.pi) < 1e-6:
+            a1 = a0 + 2.0 * math.pi
+        out.append({"id": eid(w.Id), "centre": (ce.X, ce.Y), "r": c.Radius, "a0": a0, "a1": a1, "width": w.Width,
+                    "type": _type_name(w.WallType)})
+    return out

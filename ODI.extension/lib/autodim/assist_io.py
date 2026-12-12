@@ -261,6 +261,19 @@ def snapshot(doc, view, disc, picked_keys, pending, skip=(), theme=None):
         if not pw:
             pw = IO.read_walls(doc, view, plan["z"], R.WALL_DATUM_PARAM)[0]
         snap["walls"] = _wall_records(doc, pw)
+        try:                                    # curved walls: drawn in the backdrop (not set out as straight walls)
+            for cw in IO.curved_walls(doc, view):
+                snap["walls"].append({"id": cw["id"], "poly": S.arc_wall_poly(cw["centre"], cw["r"], cw["a0"], cw["a1"],
+                                                                             cw["width"]),
+                                      "exterior": False, "structural": False, "datum": False,
+                                      "type": cw["type"] + u", curved", "phase": "new"})
+        except Exception:
+            pass
+        if kind == R.ROOF:
+            try:
+                snap["roofs"] = IO.roof_outlines(doc, view, R.CRICKET_WORDS)
+            except Exception:
+                snap["roofs"] = []
         ext_ids = set(w.id for w in pw if w.exterior)
         snap["openings"] = _openings(doc, view, ext_ids)
         try:
@@ -378,8 +391,14 @@ def apply(doc, view, disc, picked_keys, pending, skip, theme=None, add=()):
     if rep["tags_moved"] or rep["tags_stuck"]:
         lines.append(u"Tags moved out of the strings: {0}{1}".format(
             rep["tags_moved"], u", could not clear {0}".format(rep["tags_stuck"]) if rep["tags_stuck"] else u""))
+    if rep.get("wrong"):
+        lines.append(u"Value check: {0} string(s) read a different length than planned (a family plane not where "
+                     u"its box shows it); taken out, listed below".format(rep["wrong"]))
+    if rep.get("text_placed"):
+        lines.append(u"Tile count notes: {0}".format(rep["text_placed"]))
     if rep["failed"]:
-        lines.append(u"Could not place {0}: {1}".format(len(rep["failed"]), u"; ".join(rep["failed"][:3])))
+        lines.append(u"Could not place {0}:".format(len(rep["failed"])))
+        lines += [u"  " + x for x in rep["failed"]]
     return lines
 
 

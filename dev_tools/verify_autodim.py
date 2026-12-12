@@ -768,6 +768,10 @@ ex2 = [(105, frozenset([1, 2]), (0, 14), (30, 14), [])]
 ac2, dr2 = PL.reconcile(pd_, ex2, 0.5, lambda d: d.rule_key + str(sorted(d.key())))
 check(ac2 == [("move", 105, (0.0, -4.0))] and dr2 == set(["x[1, 2]"]),
       "reconcile: a dimension on the plan's references but another line moves there; not placed twice")
+# curved walls drawn in the backdrop (2026-12-11)
+awp = SC.arc_wall_poly((0.0, 0.0), 10.0, 0.0, 3.14159265358979 / 2, 1.0, n=4)
+check(len(awp) == 10 and abs(awp[0][0] - 10.5) < 1e-9 and abs(awp[4][1] - 10.5) < 1e-9 and abs(awp[5][1] - 9.5) < 1e-9
+      and abs(awp[-1][0] - 9.5) < 1e-9, "curved wall: the band round its arc, outer arc then inner back")
 # Add string in elevations (decided 2026-12-11)
 esn_ = {"grids": [{"id": 1, "p0": (-5, 0), "p1": (40, 0)}, {"id": 2, "p0": (-5, 12), "p1": (40, 12)},
                   {"id": 3, "p0": (0, -5), "p1": (0, 20)}],

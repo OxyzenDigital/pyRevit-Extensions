@@ -1,7 +1,8 @@
 # Auto Dimension — ODI Rulebook
 
 The rules the **Auto Dimension** button follows. Code lives in `ODI.extension/lib/autodim/`; the values
-below are in `rules.py`. Status: **draft, agreed in principle 2026-12-09**, open points at the end.
+below are in `rules.py`. Status: **agreed 2026-12-09; the user's 15 answers of 2026-12-11 are built** (sections 6a-6g, marked
+"decided 2026-12-11").
 
 Background: AIA Best Practices, *The lost art of dimensioning* (Schmalz) — dimension from the column lines,
 round to 1/2", open strings, locate each element once per direction, fewest strings.
@@ -112,6 +113,18 @@ a linked main is reported, not dimensioned.
 Items are found by ODI Item Key or name, as the MEP rules are. Ridges and valleys are not dimensioned. A
 glazed roof's curtain grid is not dimensioned (the skylight is, by its edges).
 
+## 6b. Notes instead of strings (decided 2026-12-11)
+
+- **Typical doors.** A door whose jamb is 4" from the finish face of the wall it is next to (or 6", allowing a
+  2" frame) gets no string; the plan gets one note, **DOORS 4" FROM ADJACENT WALL U.N.O.**, at the lower left
+  inside the crop (once per view). Doors at any other distance are located as before.
+- **± on existing.** A segment that ends on an existing wall (to remain) reads with ± after its value.
+  Nothing else gets it, and the tool never writes VIF (left to the user).
+- **Curtain walls and storefronts**: the total opening only (03_Engine.md).
+
+References are the datum (§5) first, the nearest grid second, and a core wall face when it is closer and in
+the same room.
+
 ## 6c. Stairs, shafts, demolition (decided 2026-12-11)
 
 - **Stairs** (enlarged plans only, `arch_stairs`): each straight run's side edges, from the nearest grid,
@@ -185,18 +198,6 @@ from the level below. There is one string per kind, type and height; more of the
   enlarged, furniture plans), and so do **plan detail views** (detail callouts looking down, cut between this level
   and the next) on a sheet. Schedules and drafting views do not: they reference no model.
 
-## 6b. Notes instead of strings (decided 2026-12-11)
-
-- **Typical doors.** A door whose jamb is 4" from the finish face of the wall it is next to (or 6", allowing a
-  2" frame) gets no string; the plan gets one note, **DOORS 4" FROM ADJACENT WALL U.N.O.**, at the lower left
-  inside the crop (once per view). Doors at any other distance are located as before.
-- **± on existing.** A segment that ends on an existing wall (to remain) reads with ± after its value.
-  Nothing else gets it, and the tool never writes VIF (left to the user).
-- **Curtain walls and storefronts**: the total opening only (03_Engine.md).
-
-References are the datum (§5) first, the nearest grid second, and a core wall face when it is closer and in
-the same room.
-
 ## 7. Space and clearing the path
 
 Priority for space on the sheet, highest first:
@@ -224,7 +225,7 @@ Strings are spaced evenly (see `string_gap_in`).
 - **C.** 1/4", 1/8", 1/16" plans are all Plan tier; enlarged = a view whose parent view is at a smaller scale.
 - **D.** Building corner: the tool picks the bottom-left exterior corner.
 
-## Build status (2026-12-09)
+## Build status (2026-12-11)
 
 | Piece | Status |
 |---|---|

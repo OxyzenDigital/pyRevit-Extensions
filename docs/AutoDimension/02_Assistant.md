@@ -80,7 +80,7 @@ Three layers:
 
 | Plan type | Purpose layer |
 |---|---|
-| **Roof** | Roof edges outside to outside; ridges, valleys, slope-change lines; crickets; slope arrows and values; roof drains on the roof and overflow / scuppers on the parapet; curbs, RTUs, vents; roof hatch; curtain grid on glass roofs |
+| **Roof** | Roof edges outside to outside (each roof's outline drawn); crickets; parapet / coping width; roof drains, overflows, scuppers; curbs, RTUs, vents, skylights, walk pads, roof piping; roof hatch and ladder. Not ridges or valleys (decided 2026-12-11) |
 | **Floor (arch)** | Partitions, openings, CLEAR rooms, stairs, shafts |
 | **RCP** | Lights, diffusers, ceiling grid origin, soffits, height changes |
 | **Plumbing floor** | Floor sinks, floor drains, cleanouts, fixtures, interceptors, chases |
@@ -230,10 +230,10 @@ uses). `DocumentChanged` / `ViewActivated` mark the preview out of date.
 1. Snapshot / plan / apply split + **coverage checker** — **built** as the *Dimension Check* button (plans,
    elevations, sections; discipline marking; dimension the missing center items).
 2. Requirement tables per plan type: roof, plumbing floor, arch floor first.
-3. The modeless window: backdrop, checkbox tree, live preview, pending edits, Apply. **Not built yet**: the
-   design and mockup are done, and the engine pieces it needs (pure planner, coverage) are in place.
-4. Reconcile: move, align, correct, rebuild.
-5. Roof detection: ridges, valleys, crickets, drains, curtain grid.
+3. The modeless window: backdrop, checkbox tree, live preview, pending edits, Apply — **built** (section 10).
+4. Reconcile: move, de-duplicate, correct, rebuild — **built** (section 5).
+5. Roof plans: edges, parapet, crickets, drains, curbs, equipment, hatch, ladder, pads — **built**. Ridges and
+   valleys are not dimensioned (decided 2026-12-11); curtain grids of glass roofs are not read yet.
 
 ## 9. Locating each object from its nearest datum (direction)
 
@@ -267,10 +267,13 @@ Equipment and items locate to the nearest grid. Interior partition strings start
 | **Themes** (Lean, Layout, Schematic, Enlarged, or the classic rules) driving the locate-everything engine (`03_Engine.md`): partitions, doors in partitions, columns and items located once each, with a score line (located n of m, strings, segments, lanes, short segments, not located) | Built, tested in Revit 2027 |
 | **Alternatives**: the best other strings per target, drawn dotted; click to add (pending, part of the one-undo Apply) | Built, tested in Revit 2027 |
 | Select + Delete, Ctrl+box select, Apply selected, drag a string's offset, corner-click datum, marker shows its strings, hover lists references, Verify only, Dimension it per row, Out of date banner, ask before closing, reconcile existing (any dimension, one undo, listed), Settings tab with presets in the project, raster underlay toggle, Add string in elevations (2026-12-11) | Built; pure parts checked in `verify_autodim.py`; presets, reconcile and Verify only tested in Revit 2027; the window's gestures not yet run by hand |
-| Roof purpose layer, curved walls drawn in the backdrop | Not built (curved walls and arc grids are dimensioned, section 6g of 01_Rules.md) |
+| Roofs drawn on roof plans (outlines, crickets marked; drains, curbs and the rest as coverage markers); curved walls drawn in the backdrop; the value check after Apply listed on its own line (2026-12-11) | Built; the readers tested in Revit 2027 |
 
 ## Open points
 
-- Requirement tables for RCP, mechanical, electrical, structural and enlarged plans.
-- Which ODI Item Keys the roof and plumbing items use in your families (`roof_drain`, `floor_sink`, ...).
+- Requirement tables for mechanical, electrical and enlarged plans beyond what 01_Rules.md lists (RCP and
+  structural are in sections 6d and 6e).
+- Which ODI Item Keys the roof and plumbing items use in your families (`roof_drain`, `floor_sink`, ...); today
+  names are matched as well.
+- Curtain grids of glass roofs.
 - Raster underlay: off by default, with a toggle (decided 2026-12-11).

@@ -53,6 +53,7 @@ PALETTE = {
         "alt": ("#A8A29E", None), "hand_pick": ("#0EA5E9", "#330EA5E9"),
         "far": ("#2563EB", "#222563EB"),
         "wall_old": ("#C4C4C4", "#E5E5E5"),
+        "roof": ("#0F766E", "#0F0F766E"), "cricket": ("#0D9488", "#330D9488"),
     },
     True: {
         "room": ("#00000000", "#10FFFFFF"), "circ": ("#00000000", "#3360A5FA"),
@@ -70,6 +71,7 @@ PALETTE = {
         "alt": ("#78716C", None), "hand_pick": ("#38BDF8", "#4438BDF8"),
         "far": ("#60A5FA", "#2260A5FA"),
         "wall_old": ("#4B5563", "#374151"),
+        "roof": ("#2DD4BF", "#112DD4BF"), "cricket": ("#5EEAD4", "#335EEAD4"),
     },
 }
 # the four status slots take their colours from odishared.ui.severity (one meaning in every ODI window); the
