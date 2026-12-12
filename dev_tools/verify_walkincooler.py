@@ -351,6 +351,13 @@ def test_sources():
     check(AB0.built_plan(VM.CoolerAppViewModel(), []).item("sink") is None, "built plan: no sink without one")
     vmb.sink = (3.0, 60.0, u"Floor Sink")
     check(AB0.built_plan(vmb, []).item("sink") is None, "built plan: a far floor sink does not shrink the plan")
+    # door frames: a vendor table; the default vendor's sizes are the drawing's
+    frames, fkey = C.load_door_frames()
+    check(fkey in frames and C.DOOR_FRAME.key == fkey, "door_frames.json: the default vendor is in the table")
+    check(abs(C.DOOR_GAP_IN * 25.4 - 22.5) < 1e-9 and abs(C.DOOR_HEAD_SILL_IN * 25.4 - 60.5) < 1e-9
+          and C.DOOR_MULLION_IN == 3.5 and C.DOOR_JAMB_IN == 1.75, "door_frames.json: the typical frame's sizes")
+    csrc = io.open(os.path.join(LIB_DIR, "walkincooler", "clash.py"), encoding="utf-8").read()
+    check("RevitLinkInstance" in csrc and "GetTotalTransform" in csrc, "clash check: loaded linked models, read only")
     f = R.Finding("k", R.PASS, u"Title", u"detail", None)
     from odishared.ui import severity as SV
     check(SV.of(f) == SV.OK and f.text == u"Title" and SV.of(R.Finding("k", R.FAIL, u"t")) == SV.FAIL,

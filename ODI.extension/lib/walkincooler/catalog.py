@@ -390,15 +390,42 @@ ACR_OD = [0.375, 0.5, 0.625, 0.875, 1.125, 1.375, 1.625, 2.125]
 LONG_RUN_FT = 75.0
 CONDENSATE_NOMINAL_IN = 0.75
 
-# Glass display door frame (TYP, from a vendor's fabrication drawing: 4 doors of 762 x 2006.5 mm in a wall opening of
-# 3138 x 2067 mm, frame 3165 x 2094 mm tip to tip, 695 mm of glass seen per door). The door size in the list is the
-# leaf; the leaves stand DOOR_GAP_IN apart, so the opening in the cooler wall is doors x (leaf + DOOR_GAP_IN) wide
-# and leaf + DOOR_HEAD_SILL_IN high.
-DOOR_GAP_IN = 22.5 / 25.4       # between two door leaves, and half of it at each end
-DOOR_HEAD_SILL_IN = 60.5 / 25.4     # opening height over the leaf height: frame head and sill
-DOOR_MULLION_IN = 3.5           # frame and door rails seen between the glass of two doors
-DOOR_JAMB_IN = 1.75             # ... and at each end, at the head and at the sill
-DOOR_FLANGE_IN = 13.5 / 25.4    # the frame's flange over the wall face, all round (tip to tip)
+# Glass display door frame: the vendor table door_frames.json (one entry per vendor; 'default' is used). Adding a
+# vendor is a change to that file, not to the code. The door size in the list is the leaf; the leaves stand
+# DOOR_GAP_IN apart, so the opening in the cooler wall is doors x (leaf + DOOR_GAP_IN) wide and leaf +
+# DOOR_HEAD_SILL_IN high.
+class DoorFrame(object):
+    """One vendor's frame, from door_frames.json."""
+
+    def __init__(self, d):
+        self.key, self.name, self.source = d["key"], d.get("name") or d["key"], d.get("source") or u""
+        self.gap_in = float(d["gap_mm"]) / 25.4
+        self.head_sill_in = float(d["head_sill_mm"]) / 25.4
+        self.mullion_in = float(d["mullion_in"])
+        self.jamb_in = float(d["jamb_in"])
+        self.flange_in = float(d.get("flange_mm") or 0.0) / 25.4
+        self.type_suffix = d.get("type_suffix") or u""
+
+
+def load_door_frames(path=None):
+    """(frames by key, the default key) from the vendor table."""
+    import io
+    import json
+    import os
+    path = path or os.path.join(os.path.dirname(os.path.abspath(__file__)), "door_frames.json")
+    with io.open(path, encoding="utf-8") as fh:
+        data = json.load(fh)
+    frames = dict((v["key"], DoorFrame(v)) for v in data["vendors"])
+    return frames, data.get("default") or data["vendors"][0]["key"]
+
+
+DOOR_FRAMES, DOOR_FRAME_KEY = load_door_frames()
+DOOR_FRAME = DOOR_FRAMES[DOOR_FRAME_KEY]
+DOOR_GAP_IN = DOOR_FRAME.gap_in             # between two door leaves, and half of it at each end
+DOOR_HEAD_SILL_IN = DOOR_FRAME.head_sill_in     # opening height over the leaf height: frame head and sill
+DOOR_MULLION_IN = DOOR_FRAME.mullion_in     # frame and door rails seen between the glass of two doors
+DOOR_JAMB_IN = DOOR_FRAME.jamb_in           # ... and at each end, at the head and at the sill
+DOOR_FLANGE_IN = DOOR_FRAME.flange_in       # the frame's flange over the wall face, all round (tip to tip)
 
 
 def door_pitch_in(leaf_w_in):

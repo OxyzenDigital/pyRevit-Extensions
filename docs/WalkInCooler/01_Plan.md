@@ -288,7 +288,8 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
   condensing unit, pipes) and other element, each with "Show both", "Leave it" and, where the tool can act, a fix:
   remove the shelving unit, drain at the other end, condensing unit to a clear spot, slide a ceiling light clear of
   the unit cooler. Box panels against structure or ducts are a recommendation only. Pipes through roof, floor,
-  ceiling and walls are one note (sleeve and seal). Linked models are not tested. The headline reads "Correct" when
+  ceiling and walls are one note (sleeve and seal). Loaded linked models are tested too, read only: a clash with a linked element names the link, "Show both" shows the
+  link, and the only fixes offered are the ones that change the cooler (shelving, drain end). The headline reads "Correct" when
   nothing is left to fix or warn about, with how many findings were left by choice.
 - **Pipe sleeves** (`odishared/sleeves.py`, for any tool that draws pipes): where a pipe of the unit passes through a
   wall, roof, floor, ceiling or one of the cooler's own panels, a sleeve is drawn round it with the pipes: bore = pipe
@@ -301,8 +302,9 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
   cooler wall is doors x (leaf + 22.5 mm) wide and leaf + 60.5 mm high; a 30 in door is on 30.89 in centres. The
   curtain wall type `ODI - Cooler Doors W" x H" Frame` has its own mullions: 3 1/2 in between doors, 1 3/4 in jambs,
   head and sill, so every door shows the same glass (695.6 mm for a 30 in door; the drawing: 692 to 695.3) and the
-  parts add up to the bank with nothing left. The frame's flange (13.5 mm all round) is not modelled. One vendor,
-  one frame size: other vendors' opening tables may differ.
+  parts add up to the bank with nothing left. The frame's flange (13.5 mm all round) is not modelled. The frame
+  sizes are a vendor table, `walkincooler/door_frames.json`: one vendor today; another is added there (its sizes, its
+  own type suffix) and made the default, without a code change.
 - **Coolers made before the door frame** keep their type (`ODI - Cooler Doors W" x H"`, the door width as spacing,
   2 1/2 in mullions) and are read as they are; Update gives them the frame, which makes the bank 0.89 in wider per
   door and 2.38 in higher.

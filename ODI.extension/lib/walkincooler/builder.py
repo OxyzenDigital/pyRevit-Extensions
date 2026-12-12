@@ -358,8 +358,10 @@ def _cooler_door_type_name(door_width_ft, door_height_ft):
     # which existing coolers in a model still depend on.
     # "Frame": the type has the door frame's own mullions and the vendor's opening size (doors x spacing); the
     # types without it have Revit's 2.5" mullions on a spacing of the door width, and older coolers keep them.
-    return 'ODI - Cooler Doors {0:.0f}" x {1:.0f}" Frame'.format(
-        door_width_ft * 12.0 - CAT.DOOR_GAP_IN, door_height_ft * 12.0 - CAT.DOOR_HEAD_SILL_IN)
+    # A vendor added to door_frames.json has its own types (its type_suffix), so two vendors' frames never mix.
+    return u'ODI - Cooler Doors {0:.0f}" x {1:.0f}" Frame{2}'.format(
+        door_width_ft * 12.0 - CAT.DOOR_GAP_IN, door_height_ft * 12.0 - CAT.DOOR_HEAD_SILL_IN,
+        (u" " + CAT.DOOR_FRAME.type_suffix) if CAT.DOOR_FRAME.type_suffix else u"")
 
 
 def _find_cooler_door_type(door_width_ft, door_height_ft):

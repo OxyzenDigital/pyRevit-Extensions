@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """Focused clash check of one walk-in cooler: its own parts against the model elements around them, and its ceiling
 lights against its unit coolers. Not a model-wide clash run: only what the tool placed is tested, each part against
-what really overlaps it (touching faces and hosts do not count).
+what really overlaps it (touching faces and hosts do not count). Loaded linked models are tested too, read only.
 
 find(r, ctx) -> [Clash]; findings(r, ctx) -> rules.Finding list with the choices to fix, show or leave each one."""
 from System.Collections.Generic import List
@@ -21,7 +21,9 @@ from Autodesk.Revit.DB import (
     GeometryInstance,
     Options,
     Outline,
+    RevitLinkInstance,
     Solid,
+    SolidUtils,
     Transaction,
     XYZ,
 )
@@ -58,9 +60,12 @@ class Clash(object):
         self.roles = set()
         self.volume = 0.0
         self.condensate = False
+        self.link = None            # the RevitLinkInstance when `other` is in a linked model
 
     @property
     def key(self):
+        if self.link is not None:
+            return "clash:{0}:link{1}:{2}".format(self.group, B.get_id_val(self.link.Id), B.get_id_val(self.other.Id))
         return "clash:{0}:{1}".format(self.group, B.get_id_val(self.other.Id))
 
 
@@ -91,18 +96,7 @@ def _solids_of(el, cache):
 
 def _overlap(a, b, cache=None):
     """Volume two elements share, None when it cannot be worked out. `cache`: solids by element id, for one run."""
-    sa, sb = _solids_of(a, cache), _solids_of(b, cache)
-    if not sa or not sb:
-        return None
-    vol, failed = 0.0, False
-    for x in sa:
-        for y in sb:
-            try:
-                s = BooleanOperationsUtils.ExecuteBooleanOperation(x, y, BooleanOperationsType.Intersect)
-                vol += s.Volume if s is not None else 0.0
-            except Exception:
-                failed = True
-    return None if (failed and vol <= 0.0) else vol
+    return _volume(_solids_of(a, cache), _solids_of(b, cache))
 
 
 def _cat_in(el, cats):
@@ -227,7 +221,102 @@ def find(r, ctx):
                 except Exception:
                     pass
             r.watch.add(B.get_id_val(o.Id))
+    _linked(boxes, found, passed)
     return sorted(found.values(), key=lambda c: -c.volume), len(passed)
+
+
+def _corners(bb):
+    return [XYZ(x, y, z) for x in (bb.Min.X, bb.Max.X) for y in (bb.Min.Y, bb.Max.Y) for z in (bb.Min.Z, bb.Max.Z)]
+
+
+def _outline(pts):
+    return Outline(XYZ(min(p.X for p in pts), min(p.Y for p in pts), min(p.Z for p in pts)),
+                   XYZ(max(p.X for p in pts), max(p.Y for p in pts), max(p.Z for p in pts)))
+
+
+def _linked(boxes, found, passed):
+    """The cooler's parts against the elements of the loaded linked models (read only: a linked element is never
+    changed, and only shown with the link). Each part's solids are carried into the link's coordinates."""
+    doc = B.doc
+    try:
+        links = list(FilteredElementCollector(doc).OfClass(RevitLinkInstance))
+    except Exception:
+        return
+    mine_solids = {}
+    for li in links:
+        try:
+            ldoc = li.GetLinkDocument()
+        except Exception:
+            ldoc = None
+        if ldoc is None:
+            continue
+        inv = li.GetTotalTransform().Inverse
+        lid = B.get_id_val(li.Id)
+        parts = [(el, role, _outline([inv.OfPoint(p) for p in _corners(bb)])) for el, role, bb in boxes]
+        whole = _outline([p for _e, _r, o in parts for p in (o.MinimumPoint, o.MaximumPoint)])
+        near = []
+        for o in FilteredElementCollector(ldoc).WhereElementIsNotElementType().WherePasses(
+                BoundingBoxIntersectsFilter(whole)):
+            cat = o.Category
+            if cat is None or cat.CategoryType != CategoryType.Model or _cat_in(o, NOT_SOLID):
+                continue
+            try:
+                ob = o.get_BoundingBox(None)
+            except Exception:
+                ob = None
+            if ob is not None:
+                near.append((o, ob.Min, ob.Max, _cat_in(o, PASSED)))
+        if not near:
+            continue
+        theirs = {}
+        lname = u"{0}".format(B.get_element_name(li) or ldoc.Title).split(u" : ")[0]
+        for el, role, ol in parts:
+            a, b = ol.MinimumPoint, ol.MaximumPoint
+            close = [n for n in near if n[1].X <= b.X and n[2].X >= a.X and n[1].Y <= b.Y and n[2].Y >= a.Y
+                     and n[1].Z <= b.Z and n[2].Z >= a.Z]
+            if not close:
+                continue
+            key_m = (lid, B.get_id_val(el.Id))
+            if key_m not in mine_solids:
+                mine_solids[key_m] = [SolidUtils.CreateTransformed(s, inv) for s in _solids(el)]
+            sa = mine_solids[key_m]
+            if not sa:
+                continue
+            group = GROUP_OF.get(role, BOX)
+            for o, _lo, _hi, is_passed in close:
+                oid = B.get_id_val(o.Id)
+                if oid not in theirs:
+                    theirs[oid] = _solids(o)
+                vol = _volume(sa, theirs[oid])
+                if vol is None or vol < (MIN_PIPE_FT3 if group in (LINE, SHELF) else MIN_FT3):
+                    continue
+                if group == LINE and is_passed:
+                    passed.add((lid, oid))
+                    continue
+                key = (group, "link{0}:{1}".format(lid, oid))
+                c = found.get(key)
+                if c is None:
+                    c = found[key] = Clash(group, o, u"{0} ({1}) in {2}".format(
+                        o.Category.Name, B.get_element_name(o) or oid, lname), o.Category)
+                    c.link = li
+                c.own.append(B.get_id_val(el.Id))
+                c.roles.add(role)
+                c.volume += vol
+
+
+def _volume(sa, sb):
+    """Volume solids sa and sb share; None when nothing could be worked out."""
+    if not sa or not sb:
+        return None
+    vol, failed = 0.0, False
+    for x in sa:
+        for y in sb:
+            try:
+                s = BooleanOperationsUtils.ExecuteBooleanOperation(x, y, BooleanOperationsType.Intersect)
+                vol += s.Volume if s is not None else 0.0
+            except Exception:
+                failed = True
+    return None if (failed and vol <= 0.0) else vol
 
 
 def lights_by_evap(r):
@@ -246,6 +335,10 @@ def lights_by_evap(r):
 
 def _advice(c):
     """(what to do as text, fix or None) of a clash with another model element."""
+    if c.link is not None and c.group not in (SHELF, LINE):
+        what = (u"Recommended: move the cooler's part by hand, or ask the owner of the linked model to move what is "
+                u"in its way. A linked model is not changed from here.")
+        return what, None
     other_is_mech = _cat_in(c.other, (BuiltInCategory.OST_MechanicalEquipment,))
     if c.group == SHELF:
         return (u"Recommended: take out the shelving unit that stands in it; the others stay.",
@@ -282,7 +375,7 @@ def findings(r, ctx):
     for c in clashes[:MAX_FINDINGS]:
         left = c.key in accepted
         text, fix = _advice(c)
-        ids = c.own[:40] + [B.get_id_val(c.other.Id)]
+        ids = c.own[:40] + [B.get_id_val((c.link or c.other).Id)]       # a linked element: its link is shown
         show = (u"Show both", {"show": ids})
         f = R.Finding(c.key, R.INFO if left else R.WARN,
                       u"Clash: {0} with {1}{2}".format(GROUP_NAMES[c.group].lower(), c.name,
@@ -313,7 +406,8 @@ def findings(r, ctx):
                              u"clearances\".", None))
     if not clashes and not out:
         out.append(R.Finding("clash_none", R.PASS, u"No clash with the elements around the cooler",
-                             u"Every part the tool placed was tested against the model elements that overlap it.",
+                             u"Every part the tool placed was tested against the model elements that overlap it, in this model "
+                             u"and in the loaded linked models.",
                              None))
     return out
 

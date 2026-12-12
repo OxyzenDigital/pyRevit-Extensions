@@ -1,0 +1,24 @@
+{
+  "_about": [
+    "Glass display door frames, one entry per vendor. The tool uses the vendor named by 'default' for new coolers.",
+    "To add a vendor: copy an entry, give it its own key, name, source and type_suffix (its curtain wall types are then",
+    "kept apart from the others), fill in its sizes from the vendor's opening table, and set 'default' to its key.",
+    "gap_mm: between two door leaves (half of it at each end); head_sill_mm: opening height over the leaf height;",
+    "mullion_in: frame seen between the glass of two doors; jamb_in: at each end, head and sill; flange_mm: the frame's",
+    "flange over the wall face, all round (drawn as a note only)."
+  ],
+  "default": "typ",
+  "vendors": [
+    {
+      "key": "typ",
+      "name": "Typical frame (vendor fabrication drawing)",
+      "source": "4 doors of 762 x 2006.5 mm in a wall opening of 3138 x 2067 mm, frame 3165 x 2094 mm tip to tip, 695 mm of glass seen per door",
+      "gap_mm": 22.5,
+      "head_sill_mm": 60.5,
+      "mullion_in": 3.5,
+      "jamb_in": 1.75,
+      "flange_mm": 13.5,
+      "type_suffix": ""
+    }
+  ]
+}
