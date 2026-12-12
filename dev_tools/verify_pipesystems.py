@@ -658,7 +658,7 @@ def main():
     for xaml_path in (ui_path, qm_ui_path):
         with open(xaml_path, "r", encoding="utf-8") as xf:
             xaml_text = xf.read()
-        for token in ('Width="1140"', 'Height="680"', "RightAlignedCellTextStyle", 'Text="Search..."'):
+        for token in ('Width="1140"', 'Height="680"', 'Text="Search"'):
             assert_true(
                 token in xaml_text,
                 "Expected '{}' in {}".format(token, os.path.relpath(xaml_path, REPO_ROOT)),
@@ -1179,15 +1179,10 @@ def main():
     )
     ctrl._closing = False
 
+    # The window follows Revit's theme (docs/UI_STANDARD.md): a saved ThemeMode no longer overrides it.
     ctrl.vm.ThemeMode = u"Dark"
     ctrl.apply_theme()
-    assert_eq(ctrl._resolved_is_dark, True, "apply_theme() Dark sets _resolved_is_dark=True")
-    ctrl.vm.ThemeMode = u"Light"
-    ctrl.apply_theme()
-    assert_eq(ctrl._resolved_is_dark, False, "apply_theme() Light sets _resolved_is_dark=False")
-    ctrl.vm.ThemeMode = u"Auto"
-    ctrl.apply_theme()
-    assert_eq(ctrl._resolved_is_dark, False, "apply_theme() Auto outside Revit resolves False")
+    assert_eq(ctrl._resolved_is_dark, False, "apply_theme() follows Revit (False outside Revit)")
 
     test_run_in_revit_routing(panel, ctrl)
     test_commit_dim_transparency(panel)

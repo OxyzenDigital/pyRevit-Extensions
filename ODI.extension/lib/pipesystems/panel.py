@@ -19,14 +19,12 @@ try:
     clr.AddReference("PresentationFramework")
     clr.AddReference("WindowsBase")
     import System
-    from System.Windows import Thickness, WindowState
-    from System.Windows.Controls import ContextMenu, MenuItem, Separator
+    from System.Windows.Controls import ContextMenu, MenuItem, Separator, TextBlock
     from System.Windows.Input import Key
     _HAS_WPF = True
 except Exception:
     System = None
-    Thickness = None
-    WindowState = None
+    TextBlock = None
     ContextMenu = None
     MenuItem = None
     Separator = None
@@ -43,6 +41,11 @@ except Exception:
     TaskDialog = None
     TaskDialogCommonButtons = None
     TaskDialogResult = None
+
+try:
+    from Autodesk.Revit.DB import TransactionGroup
+except Exception:
+    TransactionGroup = None
 
 try:
     from pyrevit import forms, script, HOST_APP
@@ -78,6 +81,11 @@ except Exception:
         from .. import odi_theme
     except Exception:
         odi_theme = None
+
+try:
+    from odishared.ui import theme as kit_theme      # the ODI look (docs/UI_STANDARD.md section 9)
+except Exception:
+    kit_theme = None                                 # outside Revit (dev_tools/verify_pipesystems.py)
 
 
 ENVVAR_WINDOW_KEY = "ODI_MANAGEPIPESYSTEMS_WINDOW"
@@ -145,6 +153,8 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
         self._syncing_ui_selection = False
         self._dragging_transparency_slider = False
         self._last_applied_dim_transparency = None
+        self._status_sev = None
+        self._saying = False
 
         self.vm = data_model.ManagePipeSystemsViewModel()
         self.vm.apply_preferences(self._load_preferences())
@@ -152,6 +162,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
         if attach_revit and _WPFWindowBase is not object:
             self.apply_theme()
             self.DataContext = self.vm
+            self.vm.add_PropertyChanged(self._on_vm_changed)
             self._wire_ui_events()
             self._setup_context_menus()
             self._restore_window_bounds()
@@ -164,12 +175,6 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
 
     def _wire_ui_events(self):
         try:
-            if hasattr(self, "Btn_Theme") and self.Btn_Theme is not None:
-                self.Btn_Theme.Click += self.on_theme_clicked
-            if hasattr(self, "Btn_Minimize") and self.Btn_Minimize is not None:
-                self.Btn_Minimize.Click += self.on_minimize_clicked
-            if hasattr(self, "Btn_Maximize") and self.Btn_Maximize is not None:
-                self.Btn_Maximize.Click += self.on_maximize_clicked
             if hasattr(self, "Btn_Close") and self.Btn_Close is not None:
                 self.Btn_Close.Click += self.on_close_clicked
 
@@ -222,8 +227,6 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
             if hasattr(self, "Btn_WriteParam") and self.Btn_WriteParam is not None:
                 self.Btn_WriteParam.Click += self.on_write_param_clicked
 
-            if hasattr(self, "StateChanged"):
-                self.StateChanged += self.on_window_state_changed
             if hasattr(self, "Closed"):
                 self.Closed += self.on_window_closed
         except Exception:
@@ -241,48 +244,71 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
 
             if hasattr(self, "SystemsTree") and self.SystemsTree is not None:
                 tree_menu = ContextMenu()
-                tree_menu.Items.Add(_make_item(u"Zoom to Elements", self.on_tree_double_click))
-                tree_menu.Items.Add(_make_item(u"Isolate / Unisolate", self.on_isolate_clicked))
+                tree_menu.Items.Add(_make_item(u"Zoom to elements", self.on_tree_double_click))
+                tree_menu.Items.Add(_make_item(u"Isolate / unisolate", self.on_isolate_clicked))
                 if Separator is not None:
                     tree_menu.Items.Add(Separator())
                 tree_menu.Items.Add(_make_item(u"Colorize", self.on_colorize_clicked))
-                tree_menu.Items.Add(_make_item(u"Reset Colors", self.on_reset_colors_clicked))
+                tree_menu.Items.Add(_make_item(u"Reset colors", self.on_reset_colors_clicked))
                 if Separator is not None:
                     tree_menu.Items.Add(Separator())
-                tree_menu.Items.Add(_make_item(u"Disconnect & Gap", self.on_disconnect_clicked))
+                tree_menu.Items.Add(_make_item(u"Disconnect & gap", self.on_disconnect_clicked))
                 self.SystemsTree.ContextMenu = tree_menu
 
             if hasattr(self, "ItemsGrid") and self.ItemsGrid is not None:
                 grid_menu = ContextMenu()
-                grid_menu.Items.Add(_make_item(u"Zoom to Elements", self.on_grid_double_click))
-                grid_menu.Items.Add(_make_item(u"Isolate / Unisolate", self.on_isolate_clicked))
+                grid_menu.Items.Add(_make_item(u"Zoom to elements", self.on_grid_double_click))
+                grid_menu.Items.Add(_make_item(u"Isolate / unisolate", self.on_isolate_clicked))
                 if Separator is not None:
                     grid_menu.Items.Add(Separator())
                 grid_menu.Items.Add(_make_item(u"Colorize", self.on_colorize_clicked))
-                grid_menu.Items.Add(_make_item(u"Reset Colors", self.on_reset_colors_clicked))
+                grid_menu.Items.Add(_make_item(u"Reset colors", self.on_reset_colors_clicked))
                 if Separator is not None:
                     grid_menu.Items.Add(Separator())
-                grid_menu.Items.Add(_make_item(u"Disconnect & Gap", self.on_disconnect_clicked))
+                grid_menu.Items.Add(_make_item(u"Disconnect & gap", self.on_disconnect_clicked))
                 self.ItemsGrid.ContextMenu = grid_menu
         except Exception:
             pass
 
     def apply_theme(self):
-        """Resolve Auto/Light/Dark theme and apply AGENTS.md Semantic Brush Dictionary."""
-        mode = getattr(self.vm, "ThemeMode", u"Auto")
+        """Give the window the ODI look (odishared.ui.theme), light or dark as Revit is."""
         if odi_theme is not None:
-            is_dark = bool(odi_theme.resolve_is_dark(mode))
-            self._resolved_is_dark = is_dark
-            odi_theme.apply_window_theme(self, is_dark)
+            is_dark = bool(odi_theme.resolve_is_dark(u"Auto"))
         else:
-            mode_str = _to_str(mode)
-            if mode_str == u"Dark":
-                is_dark = True
-            elif mode_str == u"Light":
-                is_dark = False
+            is_dark = bool(revit_io.is_dark_theme())
+        self._resolved_is_dark = is_dark
+        if kit_theme is not None and hasattr(self, "Resources"):
+            kit_theme.apply(self, dark=is_dark)
+            self._color_status()
+
+    def say(self, msg, sev=None):
+        """The status line, coloured by its severity ("fail" | "warn" | "ok" | "info"); plain when sev is None."""
+        self._saying = True
+        try:
+            if getattr(self, "vm", None) is not None:
+                self.vm.StatusMessage = _to_str(msg)
+        finally:
+            self._saying = False
+        self._status_sev = sev
+        self._color_status()
+
+    def _color_status(self):
+        txt = getattr(self, "Txt_Status", None)
+        if txt is None or TextBlock is None:
+            return
+        try:
+            if self._status_sev is None or kit_theme is None:
+                txt.ClearValue(TextBlock.ForegroundProperty)
             else:
-                is_dark = bool(revit_io.is_dark_theme())
-            self._resolved_is_dark = is_dark
+                txt.Foreground = kit_theme.sev_brush(self._status_sev, kit_theme.is_dark(self))
+        except Exception:
+            pass
+
+    def _on_vm_changed(self, sender, args):
+        # a status set without say() (the view model's own) drops the colour of the last one
+        if getattr(args, "PropertyName", None) == "StatusMessage" and not self._saying:
+            self._status_sev = None
+            self._color_status()
 
     def _attach_revit_theme_listener(self):
         if odi_theme is not None:
@@ -298,15 +324,14 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
         if odi_theme is not None:
             odi_theme.detach_revit_theme_listener(HOST_APP, events, handler)
 
-    def _safe_set_status(self, msg):
+    def _safe_set_status(self, msg, sev="fail"):
         try:
-            if getattr(self, "vm", None) is not None:
-                self.vm.StatusMessage = _to_str(msg)
+            self.say(msg, sev)
         except Exception:
             pass
 
     def _on_revit_theme_changed(self):
-        if not self._closing and self.vm.ThemeMode == u"Auto":
+        if not self._closing:
             self.apply_theme()
 
     def _restore_window_bounds(self):
@@ -430,7 +455,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
             if doc is None:
                 self.vm.BannerVisible = True
                 self.vm.BannerMessage = u"No active Revit project document."
-                self.vm.StatusMessage = u"No active Revit document."
+                self.say(u"No active Revit document.", "fail")
                 return
 
             mode = "view" if self.vm.ScopeIsView else "selection"
@@ -451,8 +476,8 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
             if self._is_older_revit_selection_banner_needed():
                 self.vm.BannerVisible = True
                 self.vm.BannerMessage = (
-                    u"Live Selection tracking requires Revit 2023+. "
-                    u"Use Scan / Refresh to grab the current selection."
+                    u"Live selection needs Revit 2023 or later. "
+                    u"Click Scan to read the current selection."
                 )
             self.vm.load_harvest(harvest, preserve_checks=False)
         except Exception as ex:
@@ -567,12 +592,12 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                     self._dispatch_ui(_clear_banner)
             elif self.vm.ScopeIsView:
                 if doc_key != self._current_doc_key or view_id_int != self._current_view_id:
-                    label = view_name or u"Active View"
+                    label = view_name or u"the active view"
 
                     def _show_stale():
                         self.vm.BannerVisible = True
                         self.vm.BannerMessage = (
-                            u"Active view changed to '{}'. Click Scan / Refresh to scan this view.".format(label)
+                            u"Active view changed to '{}'. Click Scan to scan this view.".format(label)
                         )
 
                     self._dispatch_ui(_show_stale)
@@ -606,7 +631,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                     def _no_doc():
                         self.vm.BannerVisible = True
                         self.vm.BannerMessage = u"No active Revit project document."
-                        self.vm.StatusMessage = u"No active Revit document."
+                        self.say(u"No active Revit document.", "fail")
                     self._dispatch_ui(_no_doc)
                     return
 
@@ -631,8 +656,8 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                     if self._is_older_revit_selection_banner_needed():
                         self.vm.BannerVisible = True
                         self.vm.BannerMessage = (
-                            u"Live Selection tracking requires Revit 2023+. "
-                            u"Use Scan / Refresh to grab the current selection."
+                            u"Live selection needs Revit 2023 or later. "
+                            u"Click Scan to read the current selection."
                         )
                     else:
                         self.vm.BannerVisible = False
@@ -642,7 +667,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not switch scope."
+                self.say(u"Revit is busy; could not switch scope.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Scope switch failed: {}".format(ex))
 
@@ -659,7 +684,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                     def _no_doc():
                         self.vm.BannerVisible = True
                         self.vm.BannerMessage = u"No active Revit project document."
-                        self.vm.StatusMessage = u"No active Revit document."
+                        self.say(u"No active Revit document.", "fail")
                     self._dispatch_ui(_no_doc)
                     return
 
@@ -690,7 +715,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not refresh."
+                self.say(u"Revit is busy; could not refresh.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Refresh failed: {}".format(ex))
 
@@ -799,9 +824,9 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.dimmed_ids = new_dimmed
                     if errors:
-                        self.vm.StatusMessage = u" | ".join(errors)
+                        self.say(u" | ".join(errors), "fail")
                     elif ids:
-                        self.vm.StatusMessage = u"Selected {} element(s).".format(len(ids))
+                        self.say(u"Selected {} element(s).".format(len(ids)))
 
                 self._dispatch_ui(_ui_done)
 
@@ -866,9 +891,9 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.dimmed_ids = new_dimmed
                     if errors:
-                        self.vm.StatusMessage = u" | ".join(errors)
+                        self.say(u" | ".join(errors), "fail")
                     elif ids:
-                        self.vm.StatusMessage = u"Selected {} element(s).".format(len(ids))
+                        self.say(u"Selected {} element(s).".format(len(ids)))
 
                 self._dispatch_ui(_ui_done)
 
@@ -950,7 +975,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.dimmed_ids = new_dimmed
                     if err_msg:
-                        self.vm.StatusMessage = err_msg
+                        self.say(err_msg, "fail")
 
                 self._dispatch_ui(_ui_done)
 
@@ -1023,9 +1048,9 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.dimmed_ids = new_dimmed
                     if err_msg:
-                        self.vm.StatusMessage = err_msg
+                        self.say(err_msg, "fail")
                     else:
-                        self.vm.StatusMessage = u"Dim transparency set to {}%.".format(transparency)
+                        self.say(u"Dim transparency set to {}%.".format(transparency))
 
                 self._dispatch_ui(_ui_done)
 
@@ -1042,13 +1067,13 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
         if not visible_filters:
             return []
         if TaskDialog is not None and TaskDialogCommonButtons is not None and TaskDialogResult is not None:
-            td = TaskDialog("Active View Filters Detected")
+            td = TaskDialog("Manage Pipe Systems")
             td.MainInstruction = (
                 "The active view has {} visible view filter(s) that may override element colors.".format(
                     len(visible_filters)
                 )
             )
-            td.MainContent = "Temporarily hide these view filters so element color overrides are visible?"
+            td.MainContent = "Hide these view filters for now, so the color overrides show?"
             td.CommonButtons = TaskDialogCommonButtons.Yes | TaskDialogCommonButtons.No
             if td.Show() == TaskDialogResult.Yes:
                 return visible_filters
@@ -1067,7 +1092,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
         try:
             rgb_by_id = self.vm.build_color_assignments()
             if not rgb_by_id:
-                self.vm.StatusMessage = u"Select or check a system, network, or element first."
+                self.say(u"Select or check a system, network, or element first.", "warn")
                 return
 
             def _worker():
@@ -1081,12 +1106,12 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.apply_color_map_updates(rgb_by_id)
                     self._record_disabled_filters(hide_filters)
-                    self.vm.StatusMessage = u"Colorized {} element(s).".format(count)
+                    self.say(u"Colorized {} element(s).".format(count), "ok")
 
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not colorize elements."
+                self.say(u"Revit is busy; could not colorize elements.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Colorize failed: {}".format(ex))
 
@@ -1095,11 +1120,11 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
             target_ids = self.vm.get_target_element_ids()
             if not target_ids:
                 if not self.vm.persistent_rgb_map and not self.vm.disabled_filter_ids:
-                    self.vm.StatusMessage = u"No applied colors to reset."
+                    self.say(u"No applied colors to reset.", "warn")
                     return
                 if self.vm.persistent_rgb_map and forms is not None and hasattr(forms, "alert"):
                     confirmed = forms.alert(
-                        "Reset all {} tool-applied color override(s) in the active view?".format(
+                        "Reset all {} color override(s) this tool gave in the active view?".format(
                             len(self.vm.persistent_rgb_map)
                         ),
                         yes=True,
@@ -1127,12 +1152,12 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                     if restore_filters:
                         self.vm.disabled_filter_ids = []
                         self.vm._notify_action_flags()
-                    self.vm.StatusMessage = u"Reset color overrides for {} element(s).".format(len(target_ids))
+                    self.say(u"Reset color overrides for {} element(s).".format(len(target_ids)), "ok")
 
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not reset colors."
+                self.say(u"Revit is busy; could not reset colors.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Reset colors failed: {}".format(ex))
 
@@ -1145,9 +1170,10 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
 
                     def _ui_done():
                         self.vm.IsIsolated = False
-                        self.vm.StatusMessage = (
-                            u"Restored view isolation." if ok else u"Could not unisolate view."
-                        )
+                        if ok:
+                            self.say(u"Ended the isolation in the view.", "ok")
+                        else:
+                            self.say(u"Could not end the isolation in the view.", "fail")
 
                     self._dispatch_ui(_ui_done)
 
@@ -1164,7 +1190,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                             seen.add(ival)
                             target_ids.append(ival)
             if not target_ids:
-                self.vm.StatusMessage = u"No elements to isolate."
+                self.say(u"No elements to isolate.", "warn")
                 return
 
             def _worker_isolate():
@@ -1174,9 +1200,9 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 def _ui_done():
                     if ok:
                         self.vm.IsIsolated = True
-                        self.vm.StatusMessage = u"Isolated {} element(s) in active view.".format(len(target_ids))
+                        self.say(u"Isolated {} element(s) in active view.".format(len(target_ids)), "ok")
                     else:
-                        self.vm.StatusMessage = u"Could not isolate elements."
+                        self.say(u"Could not isolate elements.", "fail")
 
                 self._dispatch_ui(_ui_done)
 
@@ -1196,12 +1222,12 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
         try:
             selected = self.vm.SelectedTreeNode
             if not isinstance(selected, data_model.SystemNode):
-                self.vm.StatusMessage = u"Select a System node in the tree to rename."
+                self.say(u"Select a system in the list to rename it.", "warn")
                 return
 
             new_name = _to_str(self.vm.NewSystemName).strip()
             if not new_name:
-                self.vm.StatusMessage = u"New system name cannot be empty."
+                self.say(u"New system name cannot be empty.", "warn")
                 return
 
             mep_sys_id = selected.MepSystemId
@@ -1231,12 +1257,12 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
 
                 def _ui_done():
                     self.vm.load_harvest(harvest, preserve_checks=True)
-                    self.vm.StatusMessage = msg
+                    self.say(msg, "ok")
 
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not rename system."
+                self.say(u"Revit is busy; could not rename system.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Rename failed: {}".format(ex))
 
@@ -1244,7 +1270,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
         try:
             param_map = self.vm.build_write_param_map()
             if not param_map:
-                self.vm.StatusMessage = u"Check at least one system or network first."
+                self.say(u"Check at least one system or network first.", "warn")
                 return
 
             def _worker_fetch_params():
@@ -1254,18 +1280,18 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 param_names = revit_io.get_writable_string_parameters(doc, list(param_map.keys()))
                 if not param_names:
                     self._dispatch_ui(
-                        lambda: self._safe_set_status(u"No writable text parameters found on checked elements.")
+                        lambda: self.say(u"The checked elements have no text parameter to write to.", "warn")
                     )
                     return
 
                 def _pick_and_write():
                     if forms is None or not hasattr(forms, "SelectFromList"):
-                        self.vm.StatusMessage = u"Parameter selection dialog unavailable."
+                        self.say(u"Parameter selection dialog unavailable.", "fail")
                         return
                     selected_param = forms.SelectFromList.show(
                         param_names,
-                        title="Select Parameter to Write Name",
-                        button_name="Write Network Names",
+                        title="Pick the parameter to write the network names to",
+                        button_name="Write network names",
                     )
                     if isinstance(selected_param, (list, tuple)):
                         selected_param = selected_param[0] if selected_param else None
@@ -1279,19 +1305,17 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                         count = revit_io.write_parameter_values(d, selected_param, param_map)
 
                         def _ui_done():
-                            self.vm.StatusMessage = u"Updated {} element(s) ('{}').".format(
-                                count, selected_param
-                            )
+                            self.say(u"Wrote '{}' on {} element(s).".format(selected_param, count), "ok")
 
                         self._dispatch_ui(_ui_done)
 
                     if not self._run_in_revit(_worker_write):
-                        self.vm.StatusMessage = u"Revit is busy; could not write parameter values."
+                        self.say(u"Revit is busy; could not write parameter values.", "warn")
 
                 self._dispatch_ui(_pick_and_write)
 
             if not self._run_in_revit(_worker_fetch_params):
-                self.vm.StatusMessage = u"Revit is busy; could not inspect element parameters."
+                self.say(u"Revit is busy; could not inspect element parameters.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Write parameter failed: {}".format(ex))
 
@@ -1299,7 +1323,7 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
         try:
             target_ids = self.vm.get_target_element_ids()
             if not target_ids:
-                self.vm.StatusMessage = u"Select or check pipe or terminal elements first."
+                self.say(u"Select or check pipe or terminal elements first.", "warn")
                 return
 
             mode = "view" if self.vm.ScopeIsView else "selection"
@@ -1310,11 +1334,20 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 doc, uidoc = self._get_active_doc_and_uidoc()
                 if doc is None:
                     return
-                if dim_ids:
-                    revit_io.restore_dim_background(doc, uidoc, dim_ids, rgb_map)
-                self._last_applied_dim_transparency = None
+                # one undo step: taking the dimming off and the disconnect
+                tg = None
+                if TransactionGroup is not None and dim_ids:
+                    tg = TransactionGroup(doc, "Manage Pipe Systems: Disconnect & Gap")
+                    tg.Start()
+                try:
+                    if dim_ids:
+                        revit_io.restore_dim_background(doc, uidoc, dim_ids, rgb_map)
+                    self._last_applied_dim_transparency = None
 
-                disconnect_count = revit_io.disconnect_and_gap_elements(doc, uidoc, target_ids)
+                    disconnect_count = revit_io.disconnect_and_gap_elements(doc, uidoc, target_ids)
+                finally:
+                    if tg is not None and tg.HasStarted() and not tg.HasEnded():
+                        tg.Assimilate()
                 harvest = revit_io.harvest_pipe_elements(doc, uidoc, mode=mode)
                 self._current_doc_key = harvest.get("doc_key", "")
                 self._current_view_id = int(harvest.get("view_id_int", -1))
@@ -1330,59 +1363,22 @@ class ManagePipeSystemsPanel(_WPFWindowBase):
                 def _ui_done():
                     self.vm.dimmed_ids = []
                     self.vm.load_harvest(harvest, preserve_checks=False)
-                    self.vm.StatusMessage = u"Disconnected {} connection(s).".format(disconnect_count)
+                    self.say(u"Disconnected {} connection(s).".format(disconnect_count), "ok")
 
                 self._dispatch_ui(_ui_done)
 
             if not self._run_in_revit(_worker):
-                self.vm.StatusMessage = u"Revit is busy; could not disconnect elements."
+                self.say(u"Revit is busy; could not disconnect elements.", "warn")
         except Exception as ex:
             self._safe_set_status(u"Disconnect failed: {}".format(ex))
 
     # ------------------------------------------------------------------
-    # Theme & Window Controls
+    # Close
     # ------------------------------------------------------------------
-
-    def on_theme_clicked(self, sender, e):
-        try:
-            self.vm.cycle_theme_mode()
-            self.apply_theme()
-            self._save_preferences(self.vm.export_preferences())
-        except Exception as ex:
-            self._safe_set_status(u"Theme change failed: {}".format(ex))
-
-    def on_minimize_clicked(self, sender, e):
-        try:
-            if WindowState is not None:
-                self.WindowState = WindowState.Minimized
-        except Exception:
-            pass
-
-    def on_maximize_clicked(self, sender, e):
-        try:
-            if WindowState is not None:
-                if self.WindowState == WindowState.Maximized:
-                    self.WindowState = WindowState.Normal
-                else:
-                    self.WindowState = WindowState.Maximized
-        except Exception:
-            pass
 
     def on_close_clicked(self, sender, e):
         try:
             self.Close()
-        except Exception:
-            pass
-
-    def on_window_state_changed(self, sender, e):
-        try:
-            if Thickness is None or WindowState is None:
-                return
-            if hasattr(self, "RootBorder") and self.RootBorder is not None:
-                if self.WindowState == WindowState.Maximized:
-                    self.RootBorder.Padding = Thickness(6)
-                else:
-                    self.RootBorder.Padding = Thickness(0)
         except Exception:
             pass
 

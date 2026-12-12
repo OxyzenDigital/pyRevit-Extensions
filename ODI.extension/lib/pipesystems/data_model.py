@@ -374,7 +374,7 @@ class NodeBase(ViewModelBase):
         self._count_badge = u"-"
         self._is_split = False
         self._status_code = u"OK"
-        self._status_text = u"OK"
+        self._status_text = u"\u2713 Connected"
 
         self._color_rgb = None
         self._assigned_color_brush = None
@@ -570,7 +570,7 @@ class ElementNode(NodeBase):
         self._count_badge = u"1 Elem"
         self._is_split = False
         self._status_code = u"OK"
-        self._status_text = u"OK"
+        self._status_text = u"\u2713 Connected"
 
 
 class NetworkNode(NodeBase):
@@ -630,7 +630,7 @@ class NetworkNode(NodeBase):
         self._count_badge = self._count
         self._is_split = False
         self._status_code = u"OK"
-        self._status_text = u"OK"
+        self._status_text = u"\u2713 Connected"
 
         child_source = terminals if terminals else all_els
         child_source = sorted(
@@ -722,7 +722,7 @@ class SystemNode(NodeBase):
         if net_count > 1:
             self._is_split = True
             self._status_code = u"SPLIT"
-            self._status_text = u"SPLIT ({})".format(net_count)
+            self._status_text = u"! Split ({})".format(net_count)
             self._fixture_units = u"{:.1f} (Split)".format(float(resolved_fu))
             self._count_badge = u"{} Networks".format(net_count)
             for net in net_nodes:
@@ -730,7 +730,7 @@ class SystemNode(NodeBase):
         else:
             self._is_split = False
             self._status_code = u"OK"
-            self._status_text = u"OK"
+            self._status_text = u"\u2713 Connected"
             self._fixture_units = u"{:.1f}".format(float(resolved_fu))
             self._count_badge = u"{} Elem".format(len(self._all_elements))
             if net_nodes:
@@ -780,10 +780,10 @@ class TypeNode(NodeBase):
         self._is_split = split_count > 0
         if self._is_split:
             self._status_code = u"SPLIT"
-            self._status_text = u"SPLIT ({})".format(split_count)
+            self._status_text = u"! Split ({})".format(split_count)
         else:
             self._status_code = u"OK"
-            self._status_text = u"OK"
+            self._status_text = u"\u2713 Connected"
 
 
 class ClassificationNode(NodeBase):
@@ -827,10 +827,10 @@ class ClassificationNode(NodeBase):
         self._is_split = split_sys_count > 0
         if self._is_split:
             self._status_code = u"SPLIT"
-            self._status_text = u"SPLIT ({})".format(split_sys_count)
+            self._status_text = u"! Split ({})".format(split_sys_count)
         else:
             self._status_code = u"OK"
-            self._status_text = u"OK"
+            self._status_text = u"\u2713 Connected"
 
 
 # ---------------------------------------------------------------------------
@@ -887,9 +887,9 @@ class ManagePipeSystemsViewModel(ViewModelBase):
         self._selected_grid_items = []
         self._new_system_name = u""
 
-        self._header_title = u"No Systems Loaded"
-        self._header_type_label = u"SCOPE"
-        self._header_breadcrumb = u"Active View"
+        self._header_title = u"No systems loaded"
+        self._header_type_label = u"Scope"
+        self._header_breadcrumb = u"Active view"
         self._header_abbreviation = u""
         self._header_fixture_units = u"0.0"
         self._header_length_text = u"0.00"
@@ -924,7 +924,7 @@ class ManagePipeSystemsViewModel(ViewModelBase):
             return doc_title
         if view_name:
             return view_name
-        return u"No Active Model"
+        return u"No active model"
 
     @property
     def ThemeMode(self):
@@ -1007,7 +1007,7 @@ class ManagePipeSystemsViewModel(ViewModelBase):
 
     @property
     def LockButtonText(self):
-        return u"Locked" if self._is_selection_locked else u"Lock Selection"
+        return u"Locked" if self._is_selection_locked else u"Lock selection"
 
     @property
     def CanLockSelection(self):
@@ -1259,22 +1259,22 @@ class ManagePipeSystemsViewModel(ViewModelBase):
     @property
     def EmptyStateTitle(self):
         if self.HasData and (self.HasSearchText or self._show_split_only):
-            return u"No Matching Pipe Systems"
+            return u"No matching pipe systems"
         if self._selected_tree_node is not None:
-            return u"No Child Items"
+            return u"No rows under this item"
         if self.ScopeIsSelection:
-            return u"Select Pipe Elements in Revit"
-        return u"No Pipe Systems Loaded"
+            return u"Select pipe elements in Revit"
+        return u"No pipe systems loaded"
 
     @property
     def EmptyStateSubtitle(self):
         if self.HasData and (self.HasSearchText or self._show_split_only):
-            return u"Clear search or disable Split Only to see all analyzed systems."
+            return u"Clear the search or Split only to see every system."
         if self._selected_tree_node is not None:
             return u"This node has no nested rows to display."
         if self.ScopeIsSelection:
-            return u"Select pipes, fittings, accessories, or fixtures in Revit, or switch to Active View."
-        return u"Click Refresh to scan pipes, fittings, and fixtures in the active view."
+            return u"Select pipes, fittings, accessories or fixtures in Revit, or switch to Active view."
+        return u"Click Scan to read the pipes, fittings and fixtures in the active view."
 
     # ------------------------------------------------------------------
     # Color & Action Enable Flags & Footer Status
@@ -1314,10 +1314,10 @@ class ManagePipeSystemsViewModel(ViewModelBase):
     @property
     def ModeBadgeText(self):
         if self.ScopeIsView:
-            return u"VIEW"
+            return u"Scope: active view"
         if self._is_selection_locked:
-            return u"LOCKED"
-        return u"LIVE"
+            return u"Scope: locked selection"
+        return u"Scope: live selection"
 
     @property
     def ModeBadgeStatus(self):
@@ -1579,7 +1579,7 @@ class ManagePipeSystemsViewModel(ViewModelBase):
         node = self._selected_tree_node
         if node is None:
             if self._total_systems_count > 0:
-                self._header_title = u"All Pipe Systems"
+                self._header_title = u"All pipe systems"
                 self._header_count_text = u"{} Systems".format(self._total_systems_count)
                 if self._total_split_count > 0:
                     self._header_split_summary = u"{} split / {} total systems".format(
@@ -1591,16 +1591,16 @@ class ManagePipeSystemsViewModel(ViewModelBase):
                         self._total_systems_count
                     )
             else:
-                self._header_title = u"No Systems Loaded"
+                self._header_title = u"No systems loaded"
                 self._header_count_text = u"0 Systems"
                 self._header_split_summary = (
-                    u"Click Refresh to scan active view."
+                    u"Click Scan to read the active view."
                     if self.ScopeIsView
                     else u"Select pipe elements in Revit."
                 )
 
-            self._header_type_label = u"SCOPE"
-            self._header_breadcrumb = u"Active View" if self.ScopeIsView else u"Live Selection"
+            self._header_type_label = u"Scope"
+            self._header_breadcrumb = u"Active view" if self.ScopeIsView else u"Live selection"
             self._header_abbreviation = u""
             total_fu = sum((n._raw_fu for n in self._tree_nodes), 0.0)
             total_len = sum((n._raw_length for n in self._tree_nodes), 0.0)
@@ -1611,7 +1611,7 @@ class ManagePipeSystemsViewModel(ViewModelBase):
             self._header_is_split = self._total_split_count > 0
         else:
             self._header_title = node.Name
-            self._header_type_label = node.Type.upper()
+            self._header_type_label = node.Type
             self._header_breadcrumb = node.Breadcrumb
             self._header_abbreviation = node.Abbreviation
             self._header_fixture_units = node.FixtureUnits
