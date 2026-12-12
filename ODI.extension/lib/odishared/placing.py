@@ -28,11 +28,17 @@ PLANE = u"ODI {0} line"       # name of the reference plane two picked points le
 
 
 class Base(object):
-    """origin: the insertion point; along: the way the line was drawn; into: to the space's side (unit, level)."""
+    """origin: the insertion point; along: the way the line was drawn; into: to the space's side (unit, level);
+    length: feet from origin along the line to its far end (None when only a direction is known); end: that far end."""
 
-    def __init__(self, origin, along, into):
+    def __init__(self, origin, along, into, length=None):
         self.origin, self.along, self.into = origin, along, into
+        self.length = length if length is None or length > 0.01 else None
         self.plane = None                                # ElementId of the reference plane the line was drawn as
+
+    @property
+    def end(self):
+        return None if self.length is None else self.origin + self.along * self.length
 
     def frame(self, length):
         """(origin, U, V) of a space `length` feet long with U x V up, never the mirror image: when the line was drawn
@@ -215,7 +221,7 @@ def base(p, q, s, walls=(), axes=()):
                 if abs(c) <= w[2] + REACH:
                     o = o + k * (c + w[2])
                     break
-    return Base(o, d, n)
+    return Base(o, d, n, _dot(XYZ(q.X - o.X, q.Y - o.Y, 0.0), d))
 
 
 def _dir(w):
