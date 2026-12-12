@@ -94,10 +94,15 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   (`dwvmath.py`, `dwv.py`):
   - slope 1/4" per ft up to 2 1/2", 1/8" per ft from 3" (IPC 704.1);
   - a wye and a 1/8 bend where drains turn horizontal; a sanitary tee only drain to vent (IPC 706.3);
-  - trap arm lengths and vent sizes (IPC 906, 909); cleanouts (IPC 708.1); vent run to the VTR as set.
+  - trap arm lengths and vent sizes (IPC 906, 909); cleanouts (IPC 708.1); vent run to the VTR as set;
+  - vent junctions on the header and on each side-wall vent line at least a fitting apart (`vent_gap`): a vent
+    that would land too close rises, jogs 45 deg along the header / line and rises into its tee, the jog above the
+    flood rim (IPC 905.4).
 - The **waste-water compass** says which way the waste leaves the row; past the end of the row the main bends toward
   it at 22.5°, 45° or 90°.
-- A floor drain, if chosen, goes where nobody walks, with a trap primer line from the lavatory's cold water.
+- A floor drain, if chosen, goes where nobody walks. Its trap primer (IPC 1002.4) is part of the water network: a
+  tee on the nearest lavatory's cold-water riser, 1/2" down below the floor, across under the drain and into its
+  primer connection, joined all the way (`supply.primer`).
 - **Pipe types**: Revit's own, copied once from the Plumbing template of the running Revit
   (`Templates/English-Imperial/Plumbing-Default.rte`, opened read-only, closed unsaved): "PVC - DWV" (PVC Sch 40:
   bend, sanitary tee, reducer, coupling, plug) for the drains and vents, "Standard" (copper) for the water. A type of

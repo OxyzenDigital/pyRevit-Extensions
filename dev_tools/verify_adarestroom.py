@@ -403,6 +403,34 @@ def test_dwv():
           "line wye's bend sits right under its riser")
     check(near_["B"][2] < near_["T"][2] - DW.tee_gap(near_["nd"]) + 1e-6, "riser has room between bend and tee")
     check(far_["R"][2] > near_["LW"][2] > ln["B0"][2], "line falls toward the main")
+    # a side-wall riser 3.5" off the main: its vent junction would sit 3.5" from the header's - it jogs out
+    near = [_fx("wc1", "floor", (18, 12, -0.5), (18, -2.5), 3, 2, 4, 17, wc=True),
+            _fx("lav1", "wall", (78, 1.0, 17), (81.5, 1.0), 1.5, 1.25, 1, 34, side=True),
+            _fx("lav2", "wall", (78, 6.0, 17), (81.5, 6.0), 1.5, 1.25, 1, 34, side=True)]
+    r = DW.plan(near, DW.Options(p_main=-2.5, a_lo=0, a_hi=79))
+    lns = [l for l in r["lines"]]
+    qs = [-2.5] + [it["Q"][1] for l in lns for it in l["members"]]
+    gaps = [abs(qs[i + 1] - qs[i]) for i in range(len(qs) - 1)]
+    v = max(l["vent"] for l in lns) if lns else 1.25
+    jogged = [it for l in lns for it in l["members"] if it.get("jog")]
+    check(lns and min(gaps) >= DW.vent_gap(v) - 1e-6 and jogged,
+          "vent junctions a fitting apart, the near vents jogged out (gaps %s)" % [round(g, 1) for g in gaps])
+    check(all(it["jog"][0][2] >= 34 + 6 and it["jog"][1][2] < it["Q"][2] and
+              abs(abs(it["jog"][1][1] - it["jog"][0][1]) - (it["jog"][1][2] - it["jog"][0][2])) < 1e-6 and
+              abs(it["jog"][1][1] - it["jog"][0][1]) >= DW.jog_min(it["vent"]) - 1e-6 for it in jogged),
+          "vent jogs 45 deg, above the flood rim, below its junction")
+    check(r["ok"], "near side vents plan clean: {0}".format([c.text for c in r["checks"] if not c.ok]))
+    # two risers over the main 4" apart: their header junctions a fitting apart, one jogs along the header
+    close = [_fx("wc1", "floor", (18, 12, -0.5), (18, -2.5), 3, 2, 4, 17.0, wc=True),
+             _fx("lav1", "wall", (22, 2, 17), (22, -2.5), 1.5, 1.25, 1, 34.0),
+             _fx("lav2", "wall", (60, 2, 17), (60, -2.5), 1.5, 1.25, 1, 34.0)]
+    r = DW.plan(close, DW.Options(p_main=-2.5, a_lo=0, a_hi=79))
+    ha = sorted([h["H"][0] for h in r["headers"]] + [r["vent_riser"][0]])
+    gaps = [ha[i + 1] - ha[i] for i in range(len(ha) - 1)]
+    check(min(gaps) >= DW.vent_gap(r["vent_header"]) - 1e-6 and any(it.get("jog") for it in r["fixtures"]),
+          "header junctions a fitting apart, the close riser jogged along the header (%s)" % [round(g, 1) for g in gaps])
+    check(not [c for c in r["checks"] if not c.ok and "vent" in c.text.lower()],
+          "close risers: no vent check fails: {0}".format([c.text for c in r["checks"] if not c.ok]))
     check(near_["Q"][2] < near_["H"][2] and far_["Q"][2] < near_["Q"][2], "vent line rises toward the header")
     check(all(abs(x["stack"][0] - ln["a"]) < 1e-6 and abs(x["T"][0] - ln["a"]) < 1e-6 for x in ln["members"]),
           "risers of one side wall line up over their drain line")

@@ -1186,14 +1186,13 @@ def build_rough_in(doc, lay, fr, opts, calc, placed, rid, notes):
     def mk(key, a, b, dia, role):
         if opts.dwv and key in ("san", "vent"):
             return            # the DWV network (dwv.py) drains and vents the fixtures
-        if key in ("cw", "hw") and role != "trap_primer":
-            return            # the domestic water network (supply.py) feeds the fixtures
+        if key in ("cw", "hw"):
+            return            # the domestic water network (supply.py) feeds the fixtures and the trap primer
         p = _pipe(doc, systems, ptype, lvl, key, a, b, dia, rid, role)
         if p is not None:
             out.append(p.Id)
         return p
 
-    cw_lav = None                       # where the lavatory's cold water riser is (the trap primer starts there)
     per_wall_vents = {}
     for key, tagname, out_z, sup_z in (("wc", "WC", None, None), ("lav", "LAV", 17.0, 21.0), ("urinal", "UR", 17.0, 44.0)):
         it = lay.item(key)
@@ -1237,8 +1236,6 @@ def build_rough_in(doc, lay, fr, opts, calc, placed, rid, notes):
                         end.ConnectTo(con)
                     except Exception as ex:
                         notes.append(u"{0}: {1} pipe not connected to the fixture ({2})".format(key, sk.upper(), ex))
-                if (sk, key) == ("cw", "lav"):
-                    cw_lav = r0
                 continue
             a = it.along + (off if sk == "cw" or key == "lav" else 0.0)
             pu, pv = L.wall_point(w, a, -(cav / 2.0), W, D)
@@ -1258,14 +1255,7 @@ def build_rough_in(doc, lay, fr, opts, calc, placed, rid, notes):
         mk("san", fr.pt(du, dv, -0.25), fr.pt(du, dv, -12.0), r["drain"], "san_fd")
         mk("san", fr.pt(du, dv, -12.0), fr.pt(cu, cv, -12.0), r["drain"], "san_fd")
         mk("vent", fr.pt(cu, cv, -12.0), fr.pt(cu, cv, above), r["vent"], "vent_fd")
-        lv = lay.item("lav")
-        if lv is not None and "cw" in systems:
-            pu, pv = L.wall_point(lv.wall, lv.along + 4.0, -(cav / 2.0), W, D)
-            top = cw_lav or fr.pt(pu, pv, 21.0)
-            low = XYZ(top.X, top.Y, fr.pt(pu, pv, -6.0).Z)
-            mk("cw", top, low, 0.5, "trap_primer")
-            mk("cw", low, fr.pt(du + 2.5, dv, -6.0), 0.5, "trap_primer")
-            mk("cw", fr.pt(du + 2.5, dv, -6.0), fr.pt(du + 2.5, dv, -2.75), 0.5, "trap_primer")
+        # the trap primer is drawn with the water network, teed off the lavatory's riser (supply.primer)
 
     # vent headers above the ceiling, one per wet wall
     for w, lst in per_wall_vents.items():

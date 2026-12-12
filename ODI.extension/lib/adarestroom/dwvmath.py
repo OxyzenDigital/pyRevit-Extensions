@@ -103,6 +103,36 @@ def min_arm(nd):
     return tee_reach(nd) + 1.0
 
 
+def vent_fit(v):
+    """Centre-to-end of a vent tee or bend of size v (in), with a margin."""
+    return 1.6 * v + 0.5
+
+
+def vent_gap(v):
+    """Least distance between two junctions on a vent line (a tee or bend each, and a stub of pipe between)."""
+    return 2.0 * vent_fit(v) + 0.5
+
+
+def bend45(v):
+    """Centre-to-end of a 1/8 bend of size v (in), PVC DWV with a margin."""
+    return 1.2 * v + 0.6
+
+
+def tee_branch(vh, v):
+    """How far below a header (size vh) a vent of size v must stop to take the tee's branch and a stub of pipe."""
+    return 1.75 * vh + 1.0 + 0.5 * v
+
+
+def jog_min(v):
+    """Least sideways move of a vent's 45 deg jog (two 1/8 bends and a stub of pipe between)."""
+    return (2.0 * bend45(v) + 1.0) / math.sqrt(2.0)
+
+
+def jog_top(z_into, vh, v):
+    """Height of a jog's upper bend under a junction at z_into: the junction's branch, the bend, a stub of pipe."""
+    return z_into - tee_branch(vh, v) - bend45(v) - 1.5
+
+
 def tee_gap(nd):
     """Vertical room a riser needs between the sanitary tee and the bend at its foot."""
     return 2.5 * nd + 1.0
@@ -196,6 +226,75 @@ def _bend_room(nd):
 def _bend45_room(nd):
     """Run a 1/8 bend takes from its centre point (with a short stub), inches."""
     return 0.6 * nd + 1.0
+
+
+def _vent_lines(lines, opt, zh, vsr, headers):
+    """Each side line's header point H and its members' junctions Q, laid out from the header out a fitting apart
+    (vent_gap); a riser whose junction had to move rises, jogs 45 deg out along the line and rises into it
+    (it["jog"]). Appends the lines to headers; returns [(item, height of its jog)]."""
+    jogs = []
+    for ln in lines:
+        H = (ln["a"], opt.p_main, zh(ln["a"]))
+        ln["H"] = H
+        ln["vent"] = max(it["vent"] for it in ln["members"])
+        gap, jm = vent_gap(ln["vent"]), jog_min(ln["vent"])
+        last = opt.p_main
+        for it in ln["members"]:
+            p_s = it["stack"][1]
+            sg = ln["s"]
+            q = p_s
+            if sg * (q - last) < gap - 1e-6:          # too close to the junction before: move it out along the line
+                q = last + sg * gap
+                if 1e-6 < abs(q - p_s) < jm:
+                    q = p_s + sg * max(jm, abs(q - p_s))
+            last = q
+            it["Q"] = (ln["a"], q, H[2] - vsr * abs(q - opt.p_main))
+            it["H"] = H
+            it["jog"] = None
+            if abs(q - p_s) > 1e-6:
+                dq = abs(q - p_s)
+                z2 = jog_top(it["Q"][2], ln["vent"], it["vent"])
+                z1 = z2 - dq
+                it["jog"] = ((ln["a"], p_s, z1), (ln["a"], q, z2))
+                jogs.append((it, z1))
+        headers.append({"H": H, "kind": "line", "ref": ln})
+    return jogs
+
+
+def _space_header(headers, a_r, vh, zh):
+    """Header junctions a fitting apart along the row (vent_gap of the header size): a riser vent too close to
+    another junction (or to the vent riser's bend) moves along the header, rising, jogging 45 deg and rising into
+    it (it["jog"]). Lines' junctions and the vent riser stay. Returns [(item, height of its jog)]."""
+    gap = vent_gap(vh)
+    fixed = [a_r] + [h["H"][0] for h in headers if h["kind"] != "riser"]
+    movers = sorted([h for h in headers if h["kind"] == "riser"], key=lambda h: abs(a_r - h["H"][0]))
+    placed, jogs = list(fixed), []
+    for h in movers:
+        it = h["ref"]
+        a0 = h["H"][0]
+        jm = jog_min(it["vent"])
+        q = a0
+        for _round in range(8):
+            near = [x for x in placed if abs(x - q) < gap - 1e-6]
+            if not near:
+                break
+            x = min(near, key=lambda v: abs(v - q))
+            sg = 1.0 if (q - x) > 0 or (q == x and a_r < x) else -1.0
+            q = x + sg * gap
+            if 1e-6 < abs(q - a0) < jm:
+                q = a0 + (1.0 if q > a0 else -1.0) * jm
+        placed.append(q)
+        if abs(q - a0) > 1e-6:
+            Hn = (q, h["H"][1], zh(q))
+            h["H"] = Hn
+            it["H"] = Hn
+            dq = abs(q - a0)
+            z2 = jog_top(Hn[2], vh, it["vent"])
+            z1 = z2 - dq
+            p_s = it["stack"][1]
+            it["jog"] = ((a0, p_s, z1), (q, p_s, z2))
+            jogs.append((it, z1))
+    return jogs
 
 
 def plan(fixtures, opt):
@@ -523,15 +622,13 @@ def plan(fixtures, opt):
         if not it["side"]:
             it["H"] = (it["stack"][0], opt.p_main, zh(it["stack"][0]))
             headers.append({"H": it["H"], "kind": "riser", "ref": it})
-    for ln in lines:
-        H = (ln["a"], opt.p_main, zh(ln["a"]))
-        ln["H"] = H
-        ln["vent"] = max(it["vent"] for it in ln["members"])
-        for it in ln["members"]:
-            p_s = it["stack"][1]
-            it["Q"] = (ln["a"], p_s, H[2] - vsr * abs(p_s - opt.p_main))
-            it["H"] = H
-        headers.append({"H": H, "kind": "line", "ref": ln})
+    jogs = _vent_lines(lines, opt, zh, vsr, headers)
+    jogs += _space_header(headers, a_r, res["vent_header"], zh)
+    if jogs:
+        low = min(z for _it, z in jogs)
+        ch.append(Check(low >= rim + 6.0 - 1e-6, "IPC 905.4",
+                        u"{0}: vent moved along its vent line / header to fit its tee, offset at {1:.0f}\" AFF ({2:.0f}\" min, 6\" "
+                        u"above the flood rim)".format(u", ".join(it["fx"]["key"] for it, _z in jogs), low, rim + 6.0)))
     res["headers"] = headers
     ch.append(Check(True, "IPC 909 / 910", u"Every trap is vented: {0} riser vent(s) for {1} fixture(s)".format(len(items), len(fixtures))))
     ch.append(Check(True, "IPC 708.1", u"Cleanouts: upper end of the main and near the building sewer connection"))

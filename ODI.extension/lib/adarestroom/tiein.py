@@ -244,7 +244,8 @@ class Row(object):
         TR.set_record(m, rec)
 
 
-PREFIX = {"san": ("dwv_",), "vent": ("dwv_",), "cw": ("sup_",), "hw": ("sup_",)}
+PREFIX = {"san": ("dwv_",), "vent": ("dwv_",), "cw": ("sup_", "trap_primer"), "hw": ("sup_",)}   # trap_primer: the
+# loose primer pipes earlier versions drew with the room
 
 
 def _dia(e):
@@ -803,16 +804,37 @@ def to_tie(net, start, t, sys, dia, role, slope=None):
 
 
 def finish(doc, row, systems, notes):
-    """After a build, inside its transaction: store the tie-ins, name the systems, check the result.
-    Returns dict(ties, names, clean, kept, lines)."""
+    """After a build, inside its transaction: store the tie-ins, one system per network, check the result.
+    Returns dict(ties, clean, kept, lines). The systems are named afterwards (name_after)."""
     doc.Regenerate()
     ties, g, regions, kept = find_ties(doc, row, systems, [])      # a coupling at the tie-in moves it a little
     settle(doc, regions, systems, row.fixtures)
     row.store(dict((s, t) for s, t in ties.items() if t))
-    names = name_systems(doc, row, regions, systems, notes)
     res, kept2 = check(doc, row, systems)
-    return {"ties": ties, "names": names, "clean": res, "kept": kept2,
-            "lines": report_lines(res, kept2, names)}
+    return {"ties": ties, "names": {}, "clean": res, "kept": kept2, "lines": report_lines(res, kept2)}
+
+
+def name_after(doc, pairs, systems):
+    """Name the systems once the build has committed (Revit settles its systems on commit, and a name given
+    before may go with a system it folds away). pairs: [(Row, result dict)]; sets result names / clean_lines.
+    Own transaction."""
+    from Autodesk.Revit.DB import Transaction, TransactionStatus
+    t = Transaction(doc, "ODI pipe system names")
+    t.Start()
+    try:
+        for row, r in pairs:
+            notes = []
+            regions = find_ties(doc, row, systems, [], cut_ok=False)[2]
+            names = name_systems(doc, row, regions, systems, notes)
+            r["names"] = names
+            r["clean_lines"] = report_lines(r.get("clean") or {}, r.get("kept") or [], names)
+            r["notes"] = r.get("notes", []) + notes
+        t.Commit()
+    except Exception as ex:
+        if t.GetStatus() == TransactionStatus.Started:
+            t.RollBack()
+        for _row, r in pairs:
+            r.setdefault("notes", []).append(u"Pipe systems not named: {0}".format(ex))
 
 
 def room_checks(doc, rid):

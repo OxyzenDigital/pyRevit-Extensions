@@ -87,6 +87,134 @@ def gather(doc, row, rf, p_main):
     return fixtures, cons, notes
 
 
+PRIMER = 0.5                    # in: trap primer line (IPC 1002.4)
+PRIMER_ROLE = ROLE + "cw_primer"
+
+
+def floor_drains(doc, row):
+    out = []
+    for inf in row:
+        for mid in inf.member_ids:
+            e = doc.GetElement(mid)
+            if isinstance(e, FamilyInstance) and (B.parse_tag(e)[1] or "").startswith("floor_drain"):
+                out.append(e)
+    return out
+
+
+def _vertical_riser(doc, con, depth=5):
+    """The vertical cold-water pipe feeding a fixture connector: walked out from the connector through the pipes
+    and fittings joined to it (never through a fixture). Pipe or None."""
+    from Autodesk.Revit.DB.Plumbing import Pipe
+    fit = (B.eid_val(ElementId(BuiltInCategory.OST_PipeFitting)), B.eid_val(ElementId(BuiltInCategory.OST_PipeAccessory)))
+    seen = set([B.eid_val(con.Owner.Id)])
+    todo = [(r.Owner, 0) for r in con.AllRefs if r.Owner is not None]
+    while todo:
+        e, d = todo.pop(0)
+        if B.eid_val(e.Id) in seen or d > depth:
+            continue
+        seen.add(B.eid_val(e.Id))
+        if isinstance(e, Pipe):
+            try:
+                crv = e.Location.Curve
+                if abs(crv.Direction.Z) > 0.99 and crv.Length > 10.0 * IN:
+                    return e
+            except Exception:
+                pass
+        elif not (e.Category is not None and B.eid_val(e.Category.Id) in fit):
+            continue
+        for c in DWV._connectors(e):
+            for r in c.AllRefs:
+                o = r.Owner
+                if o is not None and o.Id != e.Id and B.eid_val(o.Id) not in seen and \
+                        (isinstance(o, Pipe) or (o.Category is not None and B.eid_val(o.Category.Id) in fit)):
+                    todo.append((o, d + 1))
+    return None
+
+
+def _primer_end(fd):
+    """(connector, None) of the floor drain's primer connection, or (None, point at its body)."""
+    c = water_connectors(fd).get("cw")
+    if c is not None:
+        return c, None
+    p = fd.Location.Point if hasattr(fd.Location, "Point") else None
+    return None, p
+
+
+def primer(doc, net, rf, fd, lav_cws, notes):
+    """Trap primer (IPC 1002.4): a tee on the cold-water riser of the nearest lavatory, 1/2" down below the floor,
+    across under the floor drain and into its primer connection, joined all the way."""
+    from Autodesk.Revit.DB.Plumbing import PlumbingUtils
+    con, body = _primer_end(fd)
+    goal = con.Origin if con is not None else body
+    if goal is None or not lav_cws:
+        notes.append(u"Floor drain: no lavatory cold water to take the trap primer from - add it by hand.")
+        return
+    lav = min(lav_cws, key=lambda c: (c.Origin.X - goal.X) ** 2 + (c.Origin.Y - goal.Y) ** 2)
+    riser = _vertical_riser(doc, lav)
+    if riser is None:
+        net.failed.append(u"trap primer: the lavatory's cold-water riser was not found")
+        return
+    crv = riser.Location.Curve
+    lo = crv.GetEndPoint(0) if crv.GetEndPoint(0).Z < crv.GetEndPoint(1).Z else crv.GetEndPoint(1)
+    tap = XYZ(lo.X, lo.Y, lo.Z + 6.0 * IN)
+    try:
+        new_id = PlumbingUtils.BreakCurve(doc, riser.Id, tap)
+    except Exception as ex:
+        net.failed.append(u"trap primer: riser not cut for the tee ({0})".format(ex))
+        return
+    doc.Regenerate()
+    upper, lower = riser, doc.GetElement(new_id)
+    if lower is not None:
+        net.keep(lower, B.parse_tag(riser)[1] or ROLE + "cw_branch")
+    # out of the riser toward the drain, along the room's axes
+    d = goal.Subtract(tap)
+    ax = rf.A if abs(d.DotProduct(rf.A)) >= abs(d.DotProduct(rf.P)) else rf.P
+    ax = ax if d.DotProduct(ax) >= 0 else ax.Negate()
+    b1 = tap.Add(ax.Multiply(4.0 * IN))
+    floor_z = rf.level.Elevation if hasattr(rf, "level") and rf.level is not None else 0.0
+    zl = min(goal.Z - 3.0 * IN, floor_z - 6.0 * IN)
+    pts = [tap, b1, XYZ(b1.X, b1.Y, zl)]
+    other = rf.P if ax.IsAlmostEqualTo(rf.A) or ax.IsAlmostEqualTo(rf.A.Negate()) else rf.A
+    rest = goal.Subtract(pts[-1])
+    pts.append(pts[-1].Add(ax.Multiply(rest.DotProduct(ax))))
+    pts.append(pts[-1].Add(other.Multiply(goal.Subtract(pts[-1]).DotProduct(other))))
+    pts.append(goal)
+    clean = [pts[0]]
+    for q in pts[1:]:
+        if q.DistanceTo(clean[-1]) > 0.5 * IN:
+            clean.append(q)
+    k = 1                                          # drop the middle of straight runs
+    while k < len(clean) - 1:
+        u = clean[k].Subtract(clean[k - 1]).Normalize()
+        v = clean[k + 1].Subtract(clean[k]).Normalize()
+        if u.IsAlmostEqualTo(v):
+            clean.pop(k)
+        else:
+            k += 1
+    pipes = []
+    for i in range(1, len(clean)):
+        p = net.pipe("cw", clean[i - 1], clean[i], PRIMER, PRIMER_ROLE)
+        pipes.append(p)
+        if p is None:
+            net.failed.append(u"trap primer: a piece was not drawn")
+            return
+    doc.Regenerate()
+    try:
+        doc.Create.NewTeeFitting(DWV._near(upper, tap), DWV._near(lower, tap), DWV._near(pipes[0], tap))
+    except Exception as ex:
+        net.failed.append(u"trap primer: tee on the lavatory riser not placed ({0})".format(ex))
+    for i in range(1, len(pipes)):
+        net.elbow_at(pipes[i - 1], pipes[i], clean[i], PRIMER_ROLE)
+    if con is not None:
+        try:
+            DWV._near(pipes[-1], goal).ConnectTo(con)
+        except Exception as ex:
+            net.failed.append(u"trap primer: not joined to the floor drain ({0})".format(ex))
+    else:
+        notes.append(u"Floor drain {0} has no primer connection: the primer line ends at its body - join it "
+                     u"by hand.".format(DWV._name(fd.Symbol)))
+
+
 def setup(doc, notes):
     """Inside a transaction. {ptype, cw, hw, sizes} or None."""
     from Autodesk.Revit.DB import MEPSystemClassification as MSC
@@ -176,6 +304,9 @@ def build_row(doc, row, opt, ties=None):
         else:
             net.tee(got[0], got[1], got[2], at, tag)
     doc.Regenerate()
+    for fd in floor_drains(doc, row):
+        primer(doc, net, rf, fd, [c["cw"] for k, c in cons.items() if k.startswith("lav") and "cw" in c], notes)
+    doc.Regenerate()
     if ties:
         from adarestroom import tiein as TI
         for key, at in pl.feed.items():
@@ -214,7 +345,7 @@ def build(doc, restroom_ids, opt):
         PT.ensure(doc, opt["app"], type_notes, (PT.WATER,))  # outside the transaction (opens the template)
     infos = DWV._infos(doc)
     rows = DWV.row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
-    results = []
+    results, pairs = [], []
     t = Transaction(doc, "ODI domestic water network")
     t.Start()
     try:
@@ -230,11 +361,13 @@ def build(doc, restroom_ids, opt):
             r["notes"] = pnotes + r["notes"]
             r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])
             results.append(r)
+            pairs.append((R, r))
         t.Commit()
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:
             t.RollBack()
         raise
+    TI.name_after(doc, pairs, ("cw", "hw"))
     return results
 
 

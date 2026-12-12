@@ -918,7 +918,14 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
         rp, rs = risers.get(id(it), (None, it["nd"]))
         T = it["T"]
         top = it["Q"] if it["side"] else it["H"]
-        lo, hi = net.vent_up(T, top, rs, it["vent"])
+        jog = it.get("jog")
+        lo, hi = net.vent_up(T, jog[0] if jog else top, rs, it["vent"])
+        if jog:                                     # 45 deg out along the vent line to where its tee fits
+            j = net.pipe("vent", jog[0], jog[1], it["vent"], "dwv_vent")
+            net.elbow(hi, j, jog[0], "dwv_vent")
+            hi2 = net.pipe("vent", jog[1], top, it["vent"], "dwv_vent")
+            net.elbow(j, hi2, jog[1], "dwv_vent")
+            hi = hi2
         tops[id(it)] = hi
         levels = []
         for arm in it["arms"]:
@@ -1065,7 +1072,7 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
     PT.ensure(doc, app, type_notes, (PT.DWV,))                 # outside the transaction (opens the template)
     infos = _infos(doc)
     rows = row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
-    results = []
+    results, pairs = [], []
     t = Transaction(doc, "ODI DWV network")
     t.Start()
     try:
@@ -1079,9 +1086,11 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
             r["notes"] = pnotes + r["notes"]
             r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])
             results.append(r)
+            pairs.append((R, r))
         t.Commit()
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:
             t.RollBack()
         raise
+    TI.name_after(doc, pairs, ("san", "vent"))
     return results, how

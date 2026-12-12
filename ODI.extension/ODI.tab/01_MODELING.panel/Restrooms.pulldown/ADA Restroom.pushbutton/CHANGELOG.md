@@ -11,6 +11,10 @@
   overlapping pipes, ends not joined, separate networks, fixtures not reaching the tie-in.
 - **Revit's own pipe types**: "PVC - DWV" and "Standard" (copper), with their fittings, are copied from Revit's
   Plumbing template when the project lacks them.
+- **Vents that fit**: two vents meeting the header or a vent line too close for their fittings no longer leave a
+  failed tee and open ends: the one that would not fit jogs 45 deg along the header / line, above the flood rim.
+- **Trap primer joined**: the floor drain's primer is teed off the lavatory's cold-water riser and joined to the
+  drain, part of the cold-water network (it was three loose pipes).
 - **System names** after the rooms: "SAN L1-104 MEN'S RESTROOM", "DCW L1-104/105 RESTROOMS"; one system per network.
 - **Multi-user (multi-stall) rooms.** Under Room type, set Users to Multi-user and pick Men or Women. The room comes
   from the fixture count: the accessible stall in a corner, an ambulatory stall when 6 or more WCs and urinals are
