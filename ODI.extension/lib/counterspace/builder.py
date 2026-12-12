@@ -129,8 +129,9 @@ def _ceiling_type(doc):
 
     def rank(t):
         n = _name(t).lower()
-        return (0 if ("acoustic" in n or "act" in n or "2 x 4" in n or "2x4" in n or "600" in n) else
-                1 if "compound" in n else 2, n)
+        tile = ("acoustic" in n or "act " in n or n.startswith("act") or "tile" in n or "2' x 4'" in n or
+                "600 x 1200" in n or "600 x 600" in n)
+        return (0 if tile else 2 if ("plywood" in n or "stud" in n) else 1, n)
     return min(types, key=rank) if types else None
 
 
