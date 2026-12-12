@@ -207,7 +207,8 @@ def item_categories(doc, extra=()):
              "OST_FireAlarmDevices", "OST_DuctTerminal", "OST_GenericModel", "OST_ElectricalFixtures",
              "OST_ElectricalEquipment", "OST_LightingFixtures", "OST_LightingDevices", "OST_Furniture",
              "OST_Casework", "OST_PipeAccessory", "OST_FoodServiceEquipment", "OST_FireProtection",
-             "OST_Sprinklers", "OST_Doors", "OST_SpecialityEquipment", "OST_MedicalEquipment"] + list(extra)
+             "OST_Sprinklers", "OST_Doors", "OST_MedicalEquipment", "OST_SecurityDevices", "OST_DataDevices",
+             "OST_CommunicationDevices"] + list(extra)
     out, seen = [], set()
     for n in names:
         bic = getattr(BuiltInCategory, n, None)
