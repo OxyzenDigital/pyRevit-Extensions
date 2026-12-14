@@ -193,9 +193,10 @@ def _taps(key, fixtures, sign):
     return taps
 
 
-def plan(fixtures, p_main, ceiling_h, a_lo, a_hi, feed="lo", reach=None):
+def plan(fixtures, p_main, ceiling_h, a_lo, a_hi, feed="lo", reach=None, main_z_offset=0.0):
     """The network for these fixtures (Fixture). feed: 'lo' / 'hi', the end of the row the supply comes from.
-    reach: {key: a} - the main starts at least that far out (the tie-in it is routed to)."""
+    reach: {key: a} - the main starts at least that far out (the tie-in it is routed to).
+    main_z_offset: common vertical adjustment to both mains, in inches."""
     reach = reach or {}
     pl = Plan()
     above = ceiling_h + 12.0
@@ -203,7 +204,7 @@ def plan(fixtures, p_main, ceiling_h, a_lo, a_hi, feed="lo", reach=None):
         mine = [f for f in fixtures if key in f.con and f.branch.get(key)]
         if not mine:
             continue
-        z, pm = above + MAIN_ABOVE[key], p_main + MAIN_OUT[key]
+        z, pm = above + MAIN_ABOVE[key] + main_z_offset, p_main + MAIN_OUT[key]
         sign = 1.0 if feed != "hi" else -1.0                  # + : the water flows toward higher a
         taps = _taps(key, mine, sign)
         start = taps[0][0] - sign * FEED_PAST

@@ -132,8 +132,10 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   it at 22.5°, 45° or 90°. The water mains use the same selected end of the row; their open feed ends do not yet
   turn to the compass direction.
 - Before committing water pipes, the tool checks straight pipe centerlines against other new, existing and loaded
-  linked pipes, including their outside diameters, insulation and a 1/4" gap. It rejects a detected conflict,
-  nearby curved pipes and unloaded links rather than automatically rerouting. Intended connections are exempt
+  linked pipes, including their outside diameters, insulation and a 1/4" gap. On a pipe conflict it tries lowering
+  both mains by 3" and then 6", retaining their relative spacing and staying at least 12" above the specified ceiling.
+  Failed trials roll back; a remaining conflict, nearby curved pipe or unloaded link blocks the build.
+  This bounded adjustment cannot route around every obstruction. Intended connections are exempt
   only near their joint. This check does not cover fitting envelopes or non-pipe obstacles; DWV is not checked by it.
   Link traversal requires further validation with real linked models.
 - These checks do not establish clash-free networks, code-compliant venting or a complete system. New-room

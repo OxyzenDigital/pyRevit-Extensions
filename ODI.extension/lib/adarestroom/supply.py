@@ -20,6 +20,7 @@ IN = B.IN
 ROLE = "sup_"
 SPECS = {"wc": C.WATER_CLOSETS, "lav": C.LAVATORIES, "urinal": C.URINALS}
 WANT = {"cw": "DomesticColdWater", "hw": "DomesticHotWater"}
+MAIN_Z_OFFSETS = (0.0, -3.0, -6.0)  # inches; stay at least 12 inches above the specified ceiling
 
 
 def _spec(info, role):
@@ -335,7 +336,7 @@ def remove_stubs(doc, rids):
     return len(ids)
 
 
-def build_row(doc, row, opt, ties=None):
+def build_row(doc, row, opt, ties=None, main_z_offset=0.0):
     """Draw one row's network. Inside a transaction. Returns {ids, plan, notes, failed}. ties: {'cw' / 'hw':
     tie-in dict}: the main's feed end is routed there (tiein)."""
     ties = ties or {}
@@ -350,10 +351,13 @@ def build_row(doc, row, opt, ties=None):
     for k, t in (ties or {}).items():                    # the main starts out at the tie-in, never past it
         if t:
             reach[k] = rf.apz(XYZ(*t["pt"]))[0]
-    pl = S.plan(fixtures, kw["p_main"], opt.get("ceiling_h", 96.0), kw["a_lo"], kw["a_hi"], feed, reach)
-    errors = pl.problems + S.clearance_errors(pl)
-    if errors:
-        raise ValueError(u"Water network not built: " + u"; ".join(errors))
+    pl = S.plan(fixtures, kw["p_main"], opt.get("ceiling_h", 96.0), kw["a_lo"], kw["a_hi"], feed, reach,
+                main_z_offset=main_z_offset)
+    if pl.problems:
+        raise ValueError(u"Water network not built: " + u"; ".join(pl.problems))
+    clashes = S.clearance_errors(pl)
+    if clashes:
+        return {"ids": [], "plan": pl, "notes": notes, "failed": clashes, "clashes": clashes}
     drains = floor_drains(doc, row)
     if drains:
         raise ValueError(u"Water network not built: floor drain trap protection requires a suitable primer device "
@@ -414,10 +418,46 @@ def build_row(doc, row, opt, ties=None):
     left = [f for f, cc in cons.items() for k, c in cc.items() if not c.IsConnected]
     if left:
         net.failed.append(u"not connected to the fixture: " + u", ".join(sorted(set(left))))
+    clashes = []
     if not net.failed:
         from adarestroom import pipeclash as PC
-        net.failed += PC.check(doc, net.ids)
-    return {"ids": net.ids, "plan": pl, "notes": notes, "failed": net.failed}
+        clashes = PC.check(doc, net.ids)
+        net.failed += clashes
+    return {"ids": net.ids, "plan": pl, "notes": notes, "failed": net.failed, "clashes": clashes}
+
+
+def build_clear_row(doc, row, opt, ties):
+    """Try bounded main elevations in rollbackable trials; commit only a pipe-clear result."""
+    from Autodesk.Revit.DB import SubTransaction, TransactionStatus
+    attempts = []
+    for offset in MAIN_Z_OFFSETS:
+        trial = SubTransaction(doc)
+        if trial.Start() != TransactionStatus.Started:
+            raise RuntimeError(u"Could not start a water routing trial.")
+        try:
+            result = build_row(doc, row, opt, ties, main_z_offset=offset)
+            clashes = result.get("clashes") or []
+            if clashes:
+                attempts.append(u'{0:g}" adjustment: {1}'.format(offset, u"; ".join(clashes)))
+                if trial.RollBack() != TransactionStatus.RolledBack:
+                    raise RuntimeError(u"Could not roll back a conflicting water routing trial.")
+                continue
+            errors = S.build_errors(result["plan"], result["failed"], result["ids"])
+            if errors:
+                raise ValueError(u"Water network rolled back: " + u"; ".join(errors))
+            if trial.Commit() != TransactionStatus.Committed:
+                raise RuntimeError(u"Could not commit the water routing trial.")
+            if offset:
+                result["notes"].append(u'Water mains lowered {0:g}" to avoid detected pipe conflicts; '
+                                       u"review fittings and other obstacles.".format(-offset))
+            return result
+        except Exception as ex:
+            if trial.GetStatus() == TransactionStatus.Started:
+                if trial.RollBack() != TransactionStatus.RolledBack:
+                    raise RuntimeError(u"Could not roll back a water routing trial after: {0}".format(ex))
+            raise
+    raise ValueError(u"Water network not built: no tested main elevation cleared the pipe conflicts. "
+                     u"New pipe IDs in these trials are temporary. " + u" | ".join(attempts))
 
 
 def build(doc, restroom_ids, opt):
@@ -441,7 +481,7 @@ def build(doc, restroom_ids, opt):
             rids = list(R.rids)
             remove_network(doc, rids)
             remove_stubs(doc, rids)
-            r = build_row(doc, row, opt, dict((k, v) for k, v in ties.items() if v))
+            r = build_clear_row(doc, row, opt, dict((k, v) for k, v in ties.items() if v))
             errors = S.build_errors(r["plan"], r["failed"], r["ids"])
             if errors:
                 raise ValueError(u"Water network rolled back: " + u"; ".join(errors))

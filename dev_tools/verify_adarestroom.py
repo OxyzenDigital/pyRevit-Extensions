@@ -145,6 +145,91 @@ def test_network_atomicity():
           "plumbing rollback is reported as a failure rather than a successful placement")
 
 
+def test_water_route_trials():
+    import builtins
+    import types
+    from adarestroom import supplymath as S
+
+    class Status(object):
+        Started, Committed, RolledBack = "started", "committed", "rolled back"
+
+    class Trial(object):
+        def __init__(self, doc):
+            self.doc, self.status = doc, None
+
+        def Start(self):
+            self.before = list(self.doc)
+            self.status = Status.Started
+            return self.status
+
+        def GetStatus(self):
+            return self.status
+
+        def RollBack(self):
+            self.doc[:] = self.before
+            self.status = Status.RolledBack
+            return self.status
+
+        def Commit(self):
+            self.status = Status.Committed
+            return self.status
+
+    attempted = []
+    blocked = set([0.0])
+
+    def build_row(doc, row, opt, ties, main_z_offset=0):
+        attempted.append(main_z_offset)
+        doc.append(main_z_offset)
+        plan = S.Plan()
+        plan.run("cw", (0, 0, 0), (12, 0, 0), 0.5, "sup_main")
+        clashes = ["pipe conflict"] if main_z_offset in blocked else []
+        return {"plan": plan, "ids": [1], "notes": [], "failed": clashes, "clashes": clashes}
+
+    db = types.SimpleNamespace(SubTransaction=Trial, TransactionStatus=Status)
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "Autodesk.Revit.DB":
+            return db
+        return real_import(name, globals, locals, fromlist, level)
+
+    path = os.path.join(LIB_DIR, "adarestroom", "supply.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_clear_row")
+    scope = {"build_row": build_row, "S": S, "MAIN_Z_OFFSETS": (0.0, -3.0, -6.0),
+             "__builtins__": dict(vars(builtins), __import__=fake_import)}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
+    doc = ["existing"]
+    result = scope["build_clear_row"](doc, None, {}, {})
+    check(attempted == [0.0, -3.0] and doc == ["existing", -3.0] and result["notes"],
+          "water routing rolls back a conflicting trial and keeps the first clear elevation")
+    attempted[:] = []
+    blocked.update((-3.0, -6.0))
+    doc = ["existing"]
+    try:
+        scope["build_clear_row"](doc, None, {}, {})
+    except ValueError as ex:
+        check("no tested main elevation" in str(ex) and "pipe IDs in these trials are temporary" in str(ex)
+              and doc == ["existing"] and len(attempted) == 3,
+              "water routing leaves no trial changes when all elevations conflict")
+    else:
+        check(False, "water routing rejects a conflict at every tested elevation")
+
+    def broken_build(doc, row, opt, ties, main_z_offset=0):
+        doc.append(main_z_offset)
+        raise ValueError("fixture connection failed")
+
+    scope["build_row"] = broken_build
+    doc = ["existing"]
+    try:
+        scope["build_clear_row"](doc, None, {}, {})
+    except ValueError as ex:
+        check("fixture connection failed" in str(ex) and doc == ["existing"],
+              "water routing rolls back and reports non-clash failures without retrying")
+    else:
+        check(False, "water routing rejects a fixture connection failure")
+
+
 def test_formatting():
     check(C.fmt_ft_in(91) == "7'-7\"", "fmt 91in")
     check(C.fmt_ft_in(60.5) == "5'-0 1/2\"", "fmt 60.5in")
@@ -1034,6 +1119,19 @@ def test_supply():
     from adarestroom import catalog as C
     from adarestroom import plumbing as P
     from adarestroom import pipegraph as G
+    fixtures = [S.Fixture("wc", {"cw": ((10, 2, 20), (10, -4))}, 5, 0, {"cw": 0.5}),
+                S.Fixture("lav", {"cw": ((48, 2, 21), (48, -4)), "hw": ((42, 2, 21), (42, -4))},
+                          2, 1.5, {"cw": 0.5, "hw": 0.5})]
+    original = S.plan(fixtures, -4, 96, 0, 96)
+    shifted = S.plan(fixtures, -4, 96, 0, 96, main_z_offset=-3.0)
+    obstacle = ((-4, -1, 114), (-4, 4, 114))
+    def nearest(plan):
+        return min(G.segment_distance(a, b, obstacle[0], obstacle[1]) for _k, a, b, _d, _role in plan.runs)
+    check(nearest(original) < 1e-6 and nearest(shifted) >= 1.125 and not S.clearance_errors(shifted),
+          "lowering both water mains clears a crossing pipe without creating planned internal clashes")
+    check(original.ends == shifted.ends and
+          all(abs(original.feed[k][2] - shifted.feed[k][2] - 3.0) < 1e-6 for k in original.feed),
+          "main elevation adjustment preserves fixture endpoints and feed-side selection")
     short = ((0, 0, 0), (1.9, 0, 0))
     near_parallel = ((0, 0, 0), (10, 0.3, 0))
     elbow = ((0, 0, 0), (0, 10, 0))
@@ -1416,6 +1514,7 @@ if __name__ == "__main__":
     test_plumbing()
     test_power_circuits()
     test_network_atomicity()
+    test_water_route_trials()
     test_optimizer()
     test_air_and_strobe()
     test_baby_dryer_and_electrical()
