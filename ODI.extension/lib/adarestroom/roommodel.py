@@ -355,3 +355,46 @@ def existing_item_conflicts(found, planned_keys, held_wc=None):
         if f.key in keys or is_grab or unknown_fixture:
             conflicts.append(f)
     return conflicts
+
+
+def fixture_connector_checks(records):
+    """Report only connector state; connectivity does not establish a compliant network."""
+    out = []
+    expected = {"wc": ("san", "cw"), "lav": ("san", "cw", "hw"),
+                "urinal": ("san", "cw"), "floor_drain": ("san",),
+                "sink": ("san", "cw", "hw"), "mop_sink": ("san", "cw", "hw")}
+    labels = {"san": u"sanitary", "cw": u"cold water", "hw": u"hot water"}
+    for record in records:
+        start = len(out)
+        key, name = record["key"], record["name"]
+        conns = record["connectors"]
+        if conns is None:
+            out.append(R.Check(False, "Pipes", u"{0}: connectors could not be read ({1}).".format(
+                               name, record.get("error") or u"unknown error"),
+                               "warn", keys=(key,)))
+            continue
+        if not conns:
+            out.append(R.Check(False, "Pipes", u"{0}: no piping connectors found; verify the family and systems."
+                               .format(name), "warn", keys=(key,)))
+            continue
+        for conn in conns:
+            label = labels.get(conn["system"], u"unclassified")
+            if conn["connected"] is None:
+                out.append(R.Check(False, "Pipes", u"{0}: {1} connector state could not be read."
+                                   .format(name, label), "warn", keys=(key,)))
+            elif not conn["connected"]:
+                out.append(R.Check(False, "Pipes", u"{0}: {1} connector is open.".format(name, label),
+                                   keys=(key,)))
+            elif not conn["system"] or conn["assigned"] is not True:
+                out.append(R.Check(False, "Pipes", u"{0}: connected {1} connector has no verified piping system."
+                                   .format(name, label), "warn", keys=(key,)))
+        systems = set(c["system"] for c in conns if c["system"])
+        for system in expected.get(key, ()):
+            if system not in systems:
+                out.append(R.Check(False, "Pipes", u"{0}: no {1} connector recognized; verify the family and "
+                                   u"system, including any mixed or waterless fixture.".format(name, labels[system]),
+                                   "warn", keys=(key,)))
+        if len(out) == start:
+            out.append(R.Check(True, "Pipes", u"{0}: piping connectors are connected; network and sizing "
+                               u"remain to be checked.".format(name), keys=(key,)))
+    return out

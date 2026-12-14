@@ -598,6 +598,9 @@ def test_existing_room():
         def _save_last(self):
             self.saved = True
 
+        def chk(self, name):
+            return name == "chkPipes"
+
     doc, host, uidoc, severity = Box(), Box(), Box(), Box()
     doc.GetElement = lambda eid: eid
     host.doc, host.uidoc = doc, uidoc
@@ -617,6 +620,43 @@ def test_existing_room():
     result = scope["_place_in_room"](window)
     check(not window.saved and "cannot yet be safely reused" in result,
           "an unrecognized plumbing fixture blocks apply before model changes")
+    scene = Box()
+    scene.nearby_piping = lambda unused_doc, unused_room: [17]
+    scope["RS"] = scene
+    window = Window(fresh, fresh)
+    result = scope["_place_in_room"](window)
+    check(not window.saved and "existing pipe or fitting" in result,
+          "nearby existing piping blocks network creation before model changes")
+    scene.nearby_piping = lambda unused_doc, unused_room: []
+    window = Window(fresh, fresh)
+    result = scope["_place_in_room"](window)
+    check(not window.saved and "until new routes can be checked" in result,
+          "unverified automatic piping is blocked even without existing nearby pipes")
+
+
+def test_fixture_connectors():
+    def record(connectors, **extra):
+        return dict({"key": "other", "name": "Fixture", "connectors": connectors}, **extra)
+
+    def conn(system, connected, assigned):
+        return {"system": system, "connected": connected, "assigned": assigned}
+
+    checks = RM.fixture_connector_checks([record([conn("cw", False, None)])])
+    check(len(checks) == 1 and not checks[0].ok and checks[0].severity == "fail",
+          "open fixture connector fails")
+    for rec in (record([]), record(None, error="unavailable"), record([conn("cw", None, None)]),
+                record([conn(None, True, True)]),
+                record([conn("cw", True, False)])):
+        checks = RM.fixture_connector_checks([rec])
+        check(len(checks) == 1 and not checks[0].ok and checks[0].severity == "warn",
+              "unknown fixture connector state remains unverified")
+    checks = RM.fixture_connector_checks([record([conn("cw", True, True)]),
+                                          record([conn("cw", False, None)])])
+    check(len(checks) == 2 and checks[0].ok and not checks[1].ok and "sizing" in checks[0].text,
+          "fixture connector results are independent and do not claim sizing")
+    checks = RM.fixture_connector_checks([record([conn("cw", True, True), conn("san", True, True)], key="lav")])
+    check(len(checks) == 1 and not checks[0].ok and "hot water" in checks[0].text,
+          "a lavatory without a recognized hot-water connector requires review")
 
 
 def _box(x0, y0, z0, x1, y1, z1):
@@ -810,8 +850,12 @@ def test_window():
     pv = io.open(os.path.join(lib, "planview.py"), encoding="utf-8").read()
     check("RV.marker(" in pv and "RV.show(" in src and "chkMarks" in xaml and "chkCkMarks" in xaml,
           "review markers on both plans; Check zooms to the item in Revit")
-    check("TaskDialog" not in src and src.count("forms.alert(") == 3,
-          "results in the window; dialogs confirm placement, failed checks and drain rebuild")
+    check("TaskDialog" not in src and src.count("forms.alert(") == 4,
+          "results in the window; dialogs confirm placement and repair actions")
+    old_reconnect = next(el for el in ET.fromstring(xaml).iter()
+                         if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name") == "btnReconnect")
+    check(old_reconnect.attrib.get("IsEnabled") == "False",
+          "unverified pipe-moving rebuild is unavailable")
     check("expPlaced" in xaml and "_show_placed(" in src, "the result of Place / Update shows under Placed last")
 
 
@@ -1098,6 +1142,25 @@ def test_pipegraph():
     """Tie-ins and the clean result, on a hand-made graph: two fixtures, a tee, the main out to the tie-in, your
     pipe going on past it, another room's pipe beside it."""
     from adarestroom import pipegraph as G
+    def end(eid, system="cw", point=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0), radius=0.025):
+        return {"id": eid, "system": system, "point": point, "direction": direction, "radius": radius}
+
+    f = end((1, 0))
+    p = end((2, 0), direction=(-1.0, 0.0, 0.0))
+    check(G.matching_open_ends([f], [p]) == [((1, 0), (2, 0))], "exact pipe ends match")
+    check(not G.matching_open_ends([f], [end((2, 0), point=(0.0, 0.0, 0.001), direction=(-1.0, 0.0, 0.0))]),
+          "offset pipe ends are not moved to connect")
+    for bad in (end((2, 0), system="hw", direction=(-1.0, 0.0, 0.0)),
+                end((2, 0), direction=(-1.0, 0.0, 0.0), radius=0.05),
+                end((2, 0), direction=(0.0, 1.0, 0.0))):
+        check(not G.matching_open_ends([f], [bad]), "different system, size or direction is not connected")
+    check(not G.matching_open_ends([f], [p, end((3, 0), direction=(-1.0, 0.0, 0.0))]),
+          "one fixture matching two pipe ends is ambiguous")
+    check(not G.matching_open_ends([f, end((4, 0))], [p]), "two fixtures matching one pipe end are ambiguous")
+    fnet, pnet = dict(f, network=1), dict(p, network=2)
+    check(not G.matching_open_ends([fnet], [pnet]), "different existing piping systems are not merged")
+    check(G.matching_open_ends([fnet], [dict(pnet, network=1)]) == [((1, 0), (2, 0))],
+          "ends in the same existing system may be matched")
     N, C = G.Node, G.Conn
 
     def g0():
@@ -1192,6 +1255,7 @@ if __name__ == "__main__":
     test_dwv()
     test_fixed_fail()
     test_existing_room()
+    test_fixture_connectors()
     test_standards()
     test_selection_routing()
     test_button_files()

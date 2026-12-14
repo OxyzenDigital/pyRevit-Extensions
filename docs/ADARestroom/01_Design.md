@@ -51,8 +51,15 @@ window starts a new smallest-room search using the current fixture and accessory
   choose its family.
 - **Check** reads a placed restroom (or any toilet room with fixtures in it) back from the model and checks it.
   A single-user room without a recognized water closet or lavatory fails the restroom fixture check; unrecognized
-  families may need identification. A line of the Checks list, or a marker on the plan, selects the item in Revit
-  and zooms to it.
+  families may need identification. Recognized fixtures are also checked for open or unclassified piping connectors
+  and missing expected connector types. Connected connectors do not prove that the network, sizing or venting is
+  correct. A line of the Checks list, or a marker on the plan, selects the item in Revit and zooms to it.
+  **Connect matching ends** previews a limited repair for existing single-user rooms: it connects only unique,
+  coincident, same-service, same-size, oppositely oriented fixture and pipe connectors whose assigned systems do not
+  conflict. It does not move or route
+  pipes or repair the remainder of the network. Apply refuses a changed preview and rolls back if a connection
+  fails, geometry moves, or Revit creates a pipe or fitting. The older pipe-rebuild action is disabled until movement
+  and new routing can be checked for clashes.
 
 Both tabs show one Checks list: what is to fix, then what to look at, then what is met.
 
@@ -63,7 +70,9 @@ Both tabs show one Checks list: what is to fix, then what to look at, then what 
   must be a closed rectangle with its door, if any, in the corridor wall. After picking or changing a room, review the
   refreshed preview and choose Place again; confirmation is required before placement. Existing items that the
   placement path cannot safely reuse block placement rather than being duplicated. This is not yet a complete repair
-  workflow; existing systems and unrecognized equipment require separate review.
+  workflow; existing systems and unrecognized equipment require separate review. Automatic network creation in an
+  existing room is blocked until new routes can be checked for clashes. A conservative nearby host-model piping
+  check explains when existing pipes may be affected; it is not a clash test and does not inspect linked models.
 - **Along a line**: no Room (Esc), or a row of several: pick a reference plane, wall or line along the corridor
   wall and the side the restroom is on (Esc again: two points). **Reference plane** opens Revit's own tool first.
 - **Against a wall, with offsets**: pick the wall and a point near the end to measure from.

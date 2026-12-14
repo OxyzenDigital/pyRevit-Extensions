@@ -2215,6 +2215,15 @@ class CreateTab(MT.MultiMixin):
                 return self._done(u"Not placed: existing items cannot yet be safely reused ({0}). "
                                   u"Review the existing room; automatic repair is not available.".format(
                                       u", ".join(f.name for f in conflicts)), SV.FAIL)
+            if self.chk("chkDwv") or self.chk("chkPipes"):
+                pipes = RS.nearby_piping(doc, room)
+                if pipes:
+                    return self._done(u"Not placed: {0} existing pipe or fitting element(s) are near this room. "
+                                      u"Automatic network creation cannot safely preserve them yet; review the "
+                                      u"existing piping before proceeding.".format(len(pipes)), SV.FAIL)
+                return self._done(u"Not placed: automatic piping in an existing room is unavailable until "
+                                  u"new routes can be checked for clashes. Disable pipe creation to place "
+                                  u"other items, or review the existing system.", SV.FAIL)
             self._save_last()
             if not _confirm_failures(lay, "Place"):
                 return self._done(u"Not placed.")

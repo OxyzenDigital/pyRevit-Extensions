@@ -81,6 +81,28 @@ def _unit(v):
     return tuple(x / n for x in v) if n > 1e-12 else (0.0, 0.0, 0.0)
 
 
+def matching_open_ends(fixtures, pipes, tol=1e-6):
+    """Unambiguous same-size, opposing, coincident connectors; does not route or move anything."""
+    candidates = {}
+    for f in fixtures:
+        found = []
+        for p in pipes:
+            if f["system"] != p["system"] or _dist(f["point"], p["point"]) > tol or \
+                    abs(f["radius"] - p["radius"]) > tol or _dot(f["direction"], p["direction"]) > -0.999:
+                continue
+            if f.get("network") is not None and p.get("network") is not None and f["network"] != p["network"]:
+                continue
+            found.append(p["id"])
+        candidates[f["id"]] = found
+    counts = {}
+    for matches in candidates.values():
+        for pid in matches:
+            counts[pid] = counts.get(pid, 0) + 1
+    pairs = [(fid, matches[0]) for fid, matches in candidates.items()
+             if len(matches) == 1 and counts[matches[0]] == 1]
+    return sorted(pairs)
+
+
 # ---------------------------------------------------------------------------
 # The region inside the tie-in
 # ---------------------------------------------------------------------------

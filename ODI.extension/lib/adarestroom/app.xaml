@@ -424,11 +424,15 @@
                                         ToolTip="Open this restroom in the Create tab, as it stands now, to change its layout"/>
                                 <Button x:Name="btnSelectWhole" Content="Select whole restroom" Margin="6,0,0,0" Visibility="Collapsed"
                                         ToolTip="Select everything of this restroom in Revit (its items, finishes, door, Room, clearances and what else stands in it) to move or copy it as one"/>
-                                <Button x:Name="btnReconnect" Content="Reconnect pipes" Margin="6,0,0,0" Visibility="Collapsed"
-                                        ToolTip="Connect the fixtures to their pipes again after a swap or a move. When a pipe no longer lines up, it offers to rebuild the drains and vents."/>
+                                <Button x:Name="btnReconnect" Content="Rebuild pipes" Margin="6,0,0,0" Visibility="Collapsed"
+                                        IsEnabled="False" ToolTipService.ShowOnDisabled="True"
+                                        ToolTip="Unavailable until pipe movement and rebuilding can be validated for clashes. Use Connect matching ends for exact existing connections."/>
                                 <Button x:Name="btnRefresh" Content="Refresh" Margin="6,0,0,0"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
+                                <Button x:Name="btnConnectExact" Content="Connect matching ends…" Margin="0,0,14,0"
+                                        Visibility="Collapsed"
+                                        ToolTip="Preview and connect unambiguous fixture and pipe ends that already coincide. No pipes are moved or routed."/>
                                 <CheckBox x:Name="chkFollow" Content="Follow selection" IsChecked="True" Margin="0,0,14,0"
                                           ToolTip="Switch to the room of whatever you select in Revit"/>
                                 <CheckBox x:Name="chkInView" Content="Clearances in Revit view" IsChecked="True"

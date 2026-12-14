@@ -318,6 +318,23 @@ def candidates(doc, lo, hi, pad=1.0, phase=None):
     return items, doors
 
 
+def nearby_piping(doc, room):
+    """Host-model piping near the room, including space above and below the room."""
+    bb = room.get_BoundingBox(None)
+    if bb is None:
+        raise ValueError(u"The room has no bounding box; existing piping cannot be checked.")
+    outline = Outline(XYZ(bb.Min.X - 1.0, bb.Min.Y - 1.0, bb.Min.Z - 4.0),
+                      XYZ(bb.Max.X + 1.0, bb.Max.Y + 1.0, bb.Max.Z + 4.0))
+    cats = List[BuiltInCategory]()
+    for cat in (BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_FlexPipeCurves,
+                BuiltInCategory.OST_PipeFitting, BuiltInCategory.OST_PipeAccessory):
+        cats.Add(cat)
+    phase = TR.phase_of(room)
+    elements = (FilteredElementCollector(doc).WherePasses(ElementMulticategoryFilter(cats))
+                .WherePasses(BoundingBoxIntersectsFilter(outline)).WhereElementIsNotElementType())
+    return sorted(B.eid_val(e.Id) for e in elements if TR.stands(e, phase))
+
+
 def measure(items, fr, W, D, base=None):
     """The candidates standing in the room as Found, measured in frame fr. base: the RoomFrame they were placed
     in (for what was changed since)."""
