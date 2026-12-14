@@ -10,6 +10,13 @@ What the ADA Restroom tool (Modeling > Restrooms) builds and checks, and why. Ev
 
 Verify every value against the adopted local code and the manufacturers' cut sheets before issuing drawings.
 
+For the Dallas, Texas project, the city's [construction-code page](https://dallascityhall.com/departments/sustainabledevelopment/buildinginspection/pages/know_code.aspx)
+lists the 2021 IPC with Dallas amendments. The permit date and applicable electrical edition are not yet confirmed:
+the city page's electrical listing is inconsistent with its linked amendments, while
+[TDLR adopted the 2026 NEC](https://www.tdlr.texas.gov/news/rulemaking/2026/09/01/commission-adopts-rules-12/)
+as the state electrical code effective September 1, 2026. Confirm the permit's edition and amendments with the AHJ;
+these references do not establish that the tool checks all applicable provisions.
+
 ## 1. What it makes
 
 A single-user toilet room: one water closet, one lavatory, a urinal in a men's room, grab bars, the accessories
