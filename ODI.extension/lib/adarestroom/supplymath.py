@@ -13,6 +13,8 @@ feeds the water heater upstream), hot water for their hot WSFU. Branches keep th
 (IPC 604.5). supply.py draws what plan() returns in Revit."""
 
 from adarestroom import plumbing as P
+from adarestroom import pipegraph as G
+from odishared import flow as F
 
 KEYS = ("cw", "hw")
 MAIN_ABOVE = {"cw": 6.0, "hw": 9.0}      # above the plenum line (ceiling + 12"): HW passes over CW
@@ -22,6 +24,14 @@ MIN_GAP = 10.0                           # tees on one main at least this far ap
 OFFSET_MIN = 6.0                         # a branch moved along the main: its run back to the riser at least this
 MIN_MAIN = {"cw": 0.75, "hw": 0.5}       # IPC 604: 3/4" building supply; hot main as its branches
 MAX_VEL = {"cw": P.MAX_VEL_COLD, "hw": P.MAX_VEL_HOT}
+PIPE_CLEARANCE = 0.25                    # inches, beyond pipe outside radii
+
+
+def feed_side(outlet, flow, along, across):
+    """Use the drain's compass-selected end for the water mains."""
+    if flow is not None:
+        return F.row_outlet(flow, along, across).side
+    return "hi" if outlet == "hi" else "lo"
 
 
 class Fixture(object):
@@ -47,9 +57,10 @@ def size_main(key, fixtures):
         raise ValueError(u"{0} demand exceeds the implemented WSFU table; size it separately.".format(key.upper()))
     gpm = P.demand_gpm(wsfu, valve)
     least = max([MIN_MAIN[key]] + [f.branch.get(key) or 0.0 for f in fixtures])
-    size = P.pipe_for_flow(gpm, MAX_VEL[key], min_size=least)
-    if size < least or P.velocity(gpm, size) > MAX_VEL[key] + 1e-9:
-        raise ValueError(u"{0} demand exceeds the implemented pipe sizing range.".format(key.upper()))
+    size = P.aquapex_for_flow(gpm, MAX_VEL[key], min_size=least)
+    if size is None:
+        raise ValueError(u"{0} demand or branch size exceeds the documented AquaPEX red/blue sizing range; "
+                         u"a separately designed larger supply is required.".format(key.upper()))
     return size, gpm
 
 
@@ -77,6 +88,44 @@ def build_errors(plan, failed, ids):
         errors.append(u"No water network was planned.")
     if not ids:
         errors.append(u"No water elements were created.")
+    return errors
+
+
+def clearance_errors(plan):
+    """Check planned pipe-to-pipe clearance; intended fitting connections are exempt."""
+    joined, errors = set(), []
+    for kind, key, at, _role, pieces in plan.joints:
+        expected = 2 if kind == "elbow" else 3 if kind == "tee" else 0
+        if len(pieces) != expected or not expected or any(
+                not isinstance(i, int) or i < 0 or i >= len(plan.runs) or plan.runs[i][0] != key or
+                min(G._dist(at, p) for p in plan.runs[i][1:3]) > 0.05 for i in pieces):
+            errors.append(u"{0} {1}: fitting does not join its planned pipe ends.".format(key.upper(), kind))
+            continue
+        for i in range(len(pieces)):
+            for j in range(i + 1, len(pieces)):
+                joined.add(tuple(sorted((pieces[i], pieces[j]))))
+    outside = dict((nom, od) for nom, _inside, od in P.AQUAPEX)
+    for i, (key, a, b, dia, _role) in enumerate(plan.runs):
+        if G._dist(a, b) < 0.24:
+            errors.append(u"{0} run {1}: pipe is too short for Revit.".format(key.upper(), i + 1))
+        if dia not in outside:
+            errors.append(u'{0} run {1}: outside diameter for {2:g}" AquaPEX is not documented.'.format(
+                key.upper(), i + 1, dia))
+            continue
+        for j in range(i + 1, len(plan.runs)):
+            other, c, d, other_dia, _other_role = plan.runs[j]
+            if other_dia not in outside:
+                continue
+            if (i, j) in joined:
+                if G._collinear_overlap((a, b), (c, d)) > 1e-6:
+                    errors.append(u"{0} run {1} overlaps joined {2} run {3}.".format(
+                        key.upper(), i + 1, other.upper(), j + 1))
+                continue
+            required = (outside[dia] + outside[other_dia]) / 2.0 + PIPE_CLEARANCE
+            distance = G.segment_distance(a, b, c, d)
+            if distance < required - 1e-6:
+                errors.append(u'{0} run {1} and {2} run {3}: {4:.3f}" centre spacing; {5:.3f}" required.'
+                              .format(key.upper(), i + 1, other.upper(), j + 1, distance, required))
     return errors
 
 
@@ -181,7 +230,7 @@ def plan(fixtures, p_main, ceiling_h, a_lo, a_hi, feed="lo", reach=None):
                 pl.joints[before[0]] = j[:4] + ((before[1], main, before[2]),)
             pl.lines.append(u"{0} main to {1}: {2} ({3:.1f} gpm, {4:.1f} fps)".format(
                 key.upper(), u" + ".join(f.key for _r, g in risers for f in g), P.fmt_pipe(dia), gpm,
-                P.velocity(gpm, dia)))
+                P.aquapex_velocity(gpm, dia)))
             prev = a
             last = i == len(taps) - 1
             at = (a, pm, z)

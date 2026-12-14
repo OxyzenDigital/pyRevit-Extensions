@@ -13,6 +13,7 @@ from Autodesk.Revit.DB import BuiltInCategory, ElementId, FamilyInstance, Filter
 from adarestroom import builder as B
 from adarestroom import catalog as C
 from adarestroom import dwv as DWV
+from adarestroom import plumbing as P
 from adarestroom import supplymath as S
 
 IN = B.IN
@@ -47,8 +48,8 @@ def water_connectors(inst):
 
 
 def gather(doc, row, rf, p_main):
-    """[supplymath.Fixture], {fixture key: {key: Connector}}, notes, for one row."""
-    fixtures, cons, notes, count = [], {}, [], {}
+    """Return fixtures, their connectors, notes and missing-connector errors for one row."""
+    fixtures, cons, notes, errors, count = [], {}, [], [], {}
     for inf in row:
         t = inf.t or 0.0
         for mid in inf.member_ids:
@@ -60,9 +61,11 @@ def gather(doc, row, rf, p_main):
             if spec is None:
                 continue
             wc = water_connectors(e)
+            missing = [k.upper() for k, size in (("cw", spec.cw), ("hw", spec.hw)) if size and k not in wc]
+            if missing:
+                errors.append(u"{0} is missing required {1} connector(s).".format(
+                    DWV._name(e.Symbol), u" / ".join(missing)))
             if not wc:
-                if spec.cw:
-                    notes.append(u"{0} has no water connector: no branch drawn to it.".format(DWV._name(e.Symbol)))
                 continue
             count[role] = count.get(role, 0) + 1
             key = u"{0}{1}".format(DWV.SHORT.get(role, role).lower(), count[role])
@@ -84,7 +87,7 @@ def gather(doc, row, rf, p_main):
             if con:
                 fixtures.append(S.Fixture(key, con, spec.wsfu, spec.wsfu_h, branch, spec.flush_valve))
                 cons[key] = dict((k, wc[k]) for k in con)
-    return fixtures, cons, notes
+    return fixtures, cons, notes, errors
 
 
 PRIMER = 0.5                    # in: trap primer line (IPC 1002.4)
@@ -215,16 +218,86 @@ def primer(doc, net, rf, fd, lav_cws, notes):
                      u"by hand.".format(DWV._name(fd.Symbol)))
 
 
-def setup(doc, notes):
-    """Inside a transaction. {ptype, cw, hw, sizes} or None."""
+def _routing_part(doc, ptype, group, size):
+    from Autodesk.Revit.DB import RoutingCondition, RoutingConditions, RoutingPreferenceErrorLevel
+    conditions = RoutingConditions(getattr(RoutingPreferenceErrorLevel, "None"))
+    conditions.AppendCondition(RoutingCondition(size * IN))
+    return doc.GetElement(ptype.RoutingPreferenceManager.GetMEPPartId(group, conditions))
+
+
+def _propex(elem):
+    if elem is None:
+        return False
+    label = (getattr(elem, "FamilyName", "") + " " + DWV._name(elem)).upper()
+    return "UPONOR" in label and "PROPEX" in label
+
+
+def _water_type(doc, key, sizes, notes):
+    from Autodesk.Revit.DB import RoutingPreferenceRule, RoutingPreferenceRuleGroupType as G
+    from Autodesk.Revit.DB.Plumbing import PipeSegment, PipeType
+    color = "BLUE" if key == "cw" else "RED"
+    types = list(FilteredElementCollector(doc).OfClass(PipeType))
+    variant_name = u"ODI - Uponor AquaPEX {0} - ProPEX".format(color.title())
+    variants = [pt for pt in types if DWV._name(pt) == variant_name]
+    candidates = [pt for pt in types if all(word in DWV._name(pt).upper()
+                  for word in ("UPONOR", "AQUAPEX", color)) and DWV._name(pt) != variant_name]
+    if len(candidates) != 1:
+        raise ValueError(u"{0}: expected one Uponor AquaPEX {1} pipe type; found {2}. "
+                         u"Load or identify the intended type.".format(key.upper(), color.lower(), len(candidates)))
+    base = candidates[0]
+    groups = ((G.Elbows, u"elbow"), (G.Junctions, u"tee"), (G.Transitions, u"transition"))
+    missing = [g for g, _label in groups if any(not _propex(_routing_part(doc, base, g, d)) for d in sizes)]
+    pt = base
+    if missing:
+        if variants:
+            pt = variants[0]
+        else:
+            replacements = []
+            for group in missing:
+                options = [e for e in DWV._rules(doc, base, group) if _propex(e)]
+                ids = dict((B.eid_val(e.Id), e.Id) for e in options)
+                if len(ids) != 1:
+                    raise ValueError(u"{0}: no unique Uponor ProPEX fitting in {1} routing preferences.".format(
+                        key.upper(), DWV._name(base)))
+                replacements.append((group, list(ids.values())[0]))
+            pt = base.Duplicate(variant_name)
+            for group, part_id in replacements:
+                pt.RoutingPreferenceManager.AddRule(group, RoutingPreferenceRule(part_id, "ODI ProPEX"), 0)
+            notes.append(u'Using "{0}", a copy of "{1}" with ProPEX fittings prioritized; the original is unchanged.'
+                         .format(variant_name, DWV._name(base)))
+    for size in sizes:
+        standard = next((x for x in P.AQUAPEX if abs(x[0] - size) < 1e-6), None)
+        if standard is None:
+            raise ValueError(u'{0}: {1:g}" is not a documented AquaPEX {2} size.'.format(key.upper(), size, color.lower()))
+        segment = _routing_part(doc, pt, G.Segments, size)
+        label = DWV._name(segment).upper() if segment is not None else ""
+        if not isinstance(segment, PipeSegment) or not all(x in label for x in ("UPONOR", "AQUAPEX", color)):
+            raise ValueError(u'{0}: the {1:g}" routing segment is not Uponor AquaPEX {2}.'.format(
+                key.upper(), size, color.lower()))
+        actual = [s for s in segment.GetSizes() if abs(s.NominalDiameter / IN - size) < 0.001]
+        if not actual or abs(actual[0].InnerDiameter / IN - standard[1]) > 0.01 or \
+                abs(actual[0].OuterDiameter / IN - standard[2]) > 0.01:
+            raise ValueError(u'{0}: the {1:g}" segment dimensions do not match the AquaPEX submittal.'.format(
+                key.upper(), size))
+        for group, label in groups:
+            if not _propex(_routing_part(doc, pt, group, size)):
+                raise ValueError(u'{0}: no Uponor ProPEX {1} is selected for {2:g}".'.format(key.upper(), label, size))
+    return pt
+
+
+def setup(doc, notes, plan, needs_primer=False):
+    """Inside a transaction. Resolve validated hot and cold AquaPEX types and system IDs."""
     from Autodesk.Revit.DB import MEPSystemClassification as MSC
     from Autodesk.Revit.DB.Plumbing import PipingSystemType
-    ptype, systems = B._pipe_setup(doc)
-    if ptype is None:
-        notes.append(u"Water network skipped: no Pipe Type in the project (load a plumbing template).")
-        return None
+    _ptype, systems = B._pipe_setup(doc)
+    sizes = dict((key, set(r[3] for r in plan.runs if r[0] == key)) for key in S.KEYS)
+    if needs_primer:
+        sizes["cw"].add(PRIMER)
+    ptypes = dict((key, _water_type(doc, key, sorted(values), notes)) for key, values in sizes.items() if values)
     for key, cls, nm in (("cw", MSC.DomesticColdWater, "Domestic Cold Water"),
                          ("hw", MSC.DomesticHotWater, "Domestic Hot Water")):
+        if key not in ptypes:
+            continue
         if key not in systems:
             try:
                 systems[key] = PipingSystemType.Create(doc, cls, nm).Id
@@ -232,7 +305,7 @@ def setup(doc, notes):
             except Exception as ex:
                 notes.append(u"Piping system type {0} missing and not created: {1}".format(nm, ex))
                 return None
-    return {"ptype": ptype, "cw": systems["cw"], "hw": systems["hw"], "sizes": set()}
+    return {"ptypes": ptypes, "cw": systems.get("cw"), "hw": systems.get("hw"), "sizes": sizes}
 
 
 def remove_network(doc, rids):
@@ -268,15 +341,24 @@ def build_row(doc, row, opt, ties=None):
     ties = ties or {}
     notes = []
     rf, _fx, kw, gnotes, ref = DWV.gather(doc, row, opt.get("ceiling_h", 96.0))
-    fixtures, cons, fnotes = gather(doc, row, rf, kw["p_main"])
+    fixtures, cons, fnotes, connector_errors = gather(doc, row, rf, kw["p_main"])
     notes += [n for n in gnotes if n.startswith(u"No wall behind")] + fnotes
-    feed = "hi" if opt.get("outlet") == "hi" else "lo"
+    if connector_errors:
+        raise ValueError(u"Water network not built: " + u"; ".join(connector_errors))
+    feed = S.feed_side(opt.get("outlet"), opt.get("flow"), (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y))
     reach = {}
     for k, t in (ties or {}).items():                    # the main starts out at the tie-in, never past it
         if t:
             reach[k] = rf.apz(XYZ(*t["pt"]))[0]
     pl = S.plan(fixtures, kw["p_main"], opt.get("ceiling_h", 96.0), kw["a_lo"], kw["a_hi"], feed, reach)
-    ss = setup(doc, notes)
+    errors = pl.problems + S.clearance_errors(pl)
+    if errors:
+        raise ValueError(u"Water network not built: " + u"; ".join(errors))
+    drains = floor_drains(doc, row)
+    if drains:
+        raise ValueError(u"Water network not built: floor drain trap protection requires a suitable primer device "
+                         u"or other approved trap-seal protection; a direct water connection is not a primer.")
+    ss = setup(doc, notes, pl, bool(drains))
     if ss is None or not pl.runs:
         if not pl.runs:
             notes.append(u"No fixture has a water connector: no water network.")
@@ -305,7 +387,7 @@ def build_row(doc, row, opt, ties=None):
         else:
             net.tee(got[0], got[1], got[2], at, tag)
     doc.Regenerate()
-    for fd in floor_drains(doc, row):
+    for fd in drains:
         primer(doc, net, rf, fd, [c["cw"] for k, c in cons.items() if k.startswith("lav") and "cw" in c], notes)
     doc.Regenerate()
     if ties:
@@ -332,6 +414,9 @@ def build_row(doc, row, opt, ties=None):
     left = [f for f, cc in cons.items() for k, c in cc.items() if not c.IsConnected]
     if left:
         net.failed.append(u"not connected to the fixture: " + u", ".join(sorted(set(left))))
+    if not net.failed:
+        from adarestroom import pipeclash as PC
+        net.failed += PC.check(doc, net.ids)
     return {"ids": net.ids, "plan": pl, "notes": notes, "failed": net.failed}
 
 
@@ -339,11 +424,8 @@ def build(doc, restroom_ids, opt):
     """Own transaction. Builds (or rebuilds) the water network of every row containing one of the restrooms.
     opt: ceiling_h, outlet ('lo' / 'hi': the feed end; the drains' outlet end by default)."""
     from Autodesk.Revit.DB import Transaction, TransactionStatus
-    from adarestroom import pipetypes as PT
     from adarestroom import tiein as TI
     type_notes = []
-    if opt.get("app") is not None:
-        PT.ensure(doc, opt["app"], type_notes, (PT.WATER,))  # outside the transaction (opens the template)
     infos = DWV._infos(doc)
     rows = DWV.row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
     if not rows:

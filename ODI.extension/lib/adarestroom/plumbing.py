@@ -30,6 +30,9 @@ DEMAND_VALVE = [(0, 0.0), (1, 15.0), (5, 15.0), (6, 17.4), (7, 19.8), (8, 22.2),
 COPPER_L_ID = [(0.5, 0.545), (0.75, 0.785), (1.0, 1.025), (1.25, 1.265), (1.5, 1.505), (2.0, 1.985),
                (2.5, 2.465), (3.0, 2.945)]
 
+# Uponor AquaPEX red / blue straight-length submittals: nominal, inside and outside diameter, inches.
+AQUAPEX = [(0.5, 0.475, 0.625), (0.75, 0.671, 0.875), (1.0, 0.862, 1.125)]
+
 MAX_VEL_COLD = 8.0   # fps (IPC E202 typ.)
 MAX_VEL_HOT = 5.0    # fps (erosion limit for copper, typ.)
 PSI_PER_FT = 0.433
@@ -65,6 +68,21 @@ def velocity(gpm, nom):
         if abs(n - nom) < 1e-6:
             return gpm / (2.448 * d * d)
     return 0.0
+
+
+def aquapex_velocity(gpm, nom):
+    for n, inside, _outside in AQUAPEX:
+        if abs(n - nom) < 1e-6:
+            return gpm / (2.448 * inside * inside)
+    raise ValueError("Unsupported AquaPEX red/blue size: {0:g} inches.".format(nom))
+
+
+def aquapex_for_flow(gpm, max_fps, min_size=0.5):
+    """Smallest documented red/blue AquaPEX size within the selected velocity limit, or None."""
+    for nom, inside, _outside in AQUAPEX:
+        if nom >= min_size and gpm <= 2.448 * inside * inside * max_fps + 1e-9:
+            return nom
+    return None
 
 
 def branch_size(total_dfu, min_size):
@@ -125,6 +143,8 @@ def calculate(loads, static_psi=60.0, elev_ft=4.0, loss_psi=8.0):
     min_cw = 1.0 if any(r["cw"] and r["cw"] >= 1.0 for r in rows) else 0.75
     cw_main = pipe_for_flow(gpm_total, MAX_VEL_COLD, min_size=min_cw)
     hw_main = pipe_for_flow(gpm_hot, MAX_VEL_HOT, min_size=0.5) if wsfu_h > 0 else None
+    pex_cw = aquapex_for_flow(gpm_total, MAX_VEL_COLD, min_cw) if wsfu <= DEMAND_VALVE[-1][0] else None
+    pex_hw = aquapex_for_flow(gpm_hot, MAX_VEL_HOT) if 0 < wsfu_h <= DEMAND_TANK[-1][0] else None
 
     residual = static_psi - PSI_PER_FT * elev_ft - loss_psi
     pressure_ok = residual >= need_psi
@@ -160,6 +180,8 @@ def calculate(loads, static_psi=60.0, elev_ft=4.0, loss_psi=8.0):
         "cw_vel": velocity(gpm_total, cw_main),
         "hw_main": hw_main,
         "hw_vel": velocity(gpm_hot, hw_main) if hw_main else 0.0,
+        "pex_cw": pex_cw,
+        "pex_hw": pex_hw,
         "need_psi": need_psi,
         "static_psi": static_psi,
         "residual_psi": residual,
@@ -180,6 +202,11 @@ def summary_lines(calc):
         fmt_pipe(calc["hw_main"]), calc["gpm_hot"], calc["hw_vel"]) if calc["hw_main"] else ""
     out.append(u"Supply (copper reference, not PEX): {0:.1f} WSFU -> {1:.1f} gpm, CW {2} ({3:.1f} fps){4}".format(
         calc["wsfu"], calc["gpm"], fmt_pipe(calc["cw_main"]), calc["cw_vel"], hw))
+    cold = fmt_pipe(calc["pex_cw"]) if calc["pex_cw"] else u"not available within documented red/blue sizes"
+    hot = (fmt_pipe(calc["pex_hw"]) if calc["pex_hw"] else u"not available within documented red/blue sizes") \
+        if calc["wsfu_h"] else u"not required"
+    out.append(u"Preliminary AquaPEX (velocity only): blue CW {0}; red HW {1}. Verify pressure losses and fittings."
+               .format(cold, hot))
     out.append(u"Pressure: {0:.0f} psi static -> {1:.1f} psi residual vs {2:.0f} psi required: {3}".format(
         calc["static_psi"], calc["residual_psi"], calc["need_psi"], "OK" if calc["pressure_ok"] else "LOW"))
     return out

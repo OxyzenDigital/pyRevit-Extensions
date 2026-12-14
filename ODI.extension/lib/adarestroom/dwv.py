@@ -541,15 +541,20 @@ class Net(object):
         except Exception:
             pass
         dp = p.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM)
-        if dp is not None and not dp.IsReadOnly:
+        if dp is None:
+            raise ValueError(u'{0}: pipe diameter is unavailable.'.format(role))
+        if not dp.IsReadOnly:
             dp.Set(dia * IN)
+        if abs(dp.AsDouble() / IN - dia) > 0.001:
+            raise ValueError(u'{0}: Revit did not set the requested {1:g}" diameter.'.format(role, dia))
         return self.keep(p, role, extra)
 
     def pipe(self, key, a, b, dia, role, extra=None):
         """a, b: row points or Connectors. Returns the Pipe (None if too short / failed)."""
         from Autodesk.Revit.DB.Plumbing import Pipe
         from Autodesk.Revit.DB import Connector
-        doc, tid, lid = self.doc, self.ss["ptype"].Id, self.rf.level.Id
+        ptype = self.ss["ptypes"][key] if "ptypes" in self.ss else self.ss["ptype"]
+        doc, tid, lid = self.doc, ptype.Id, self.rf.level.Id
         pa = a.Origin if isinstance(a, Connector) else (a if isinstance(a, XYZ) else self.rf.xyz(a))
         pb = b.Origin if isinstance(b, Connector) else (b if isinstance(b, XYZ) else self.rf.xyz(b))
         if pa.DistanceTo(pb) < 0.02:

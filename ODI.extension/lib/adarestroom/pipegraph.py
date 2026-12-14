@@ -76,6 +76,62 @@ def _dot(p, q):
     return sum(x * y for x, y in zip(p, q))
 
 
+def segment_closest(a, b, c, d):
+    """Return shortest distance and closest points of two finite 3D segments."""
+    u, v, w = _sub(b, a), _sub(d, c), _sub(a, c)
+    aa, bb, cc = _dot(u, u), _dot(u, v), _dot(v, v)
+    dd, ee = _dot(u, w), _dot(v, w)
+
+    def point_segment(p, x, direction, length2):
+        if length2 < 1e-20:
+            return x
+        t = max(0.0, min(1.0, _dot(_sub(p, x), direction) / length2))
+        return tuple(xi + t * vi for xi, vi in zip(x, direction))
+
+    candidates = [(a, point_segment(a, c, v, cc)), (b, point_segment(b, c, v, cc)),
+                  (point_segment(c, a, u, aa), c), (point_segment(d, a, u, aa), d)]
+    denom = aa * cc - bb * bb
+    if denom > 1e-20 * max(1.0, aa * cc):
+        t, s = (bb * ee - cc * dd) / denom, (aa * ee - bb * dd) / denom
+        if 0.0 <= t <= 1.0 and 0.0 <= s <= 1.0:
+            p = tuple(x + t * y for x, y in zip(a, u))
+            q = tuple(x + s * y for x, y in zip(c, v))
+            candidates.append((p, q))
+    p, q = min(candidates, key=lambda pair: _dist(pair[0], pair[1]))
+    return _dist(p, q), p, q
+
+
+def segment_distance(a, b, c, d):
+    return segment_closest(a, b, c, d)[0]
+
+
+def joint_clearance_ok(mine, other, mine_points, other_points, required):
+    """Allow proximity at a connection, but check each pipe outside its joint zone."""
+    _distance, p, q = segment_closest(mine[0], mine[1], other[0], other[1])
+    margin = 2.0 * required
+    if (_collinear_overlap(mine, other) > 1e-6 or
+            not any(_dist(p, point) <= margin for point in mine_points) or
+            not any(_dist(q, point) <= margin for point in other_points)):
+        return False
+
+    def trim(ends, points):
+        a, b = ends
+        length = _dist(a, b)
+        trim_a = margin if any(_dist(a, p) < 1e-4 for p in points) else 0.0
+        trim_b = margin if any(_dist(b, p) < 1e-4 for p in points) else 0.0
+        if not (trim_a or trim_b):
+            return ends
+        if trim_a + trim_b >= length:
+            return None
+        u = tuple((y - x) / length for x, y in zip(a, b))
+        return (tuple(x + trim_a * v for x, v in zip(a, u)),
+                tuple(x - trim_b * v for x, v in zip(b, u)))
+
+    m, o = trim(mine, mine_points), trim(other, other_points)
+    return ((m is None or segment_distance(m[0], m[1], other[0], other[1]) >= required - 1e-6) and
+            (o is None or segment_distance(mine[0], mine[1], o[0], o[1]) >= required - 1e-6))
+
+
 def _unit(v):
     n = math.sqrt(_dot(v, v))
     return tuple(x / n for x in v) if n > 1e-12 else (0.0, 0.0, 0.0)

@@ -74,6 +74,13 @@ def test_plumbing():
     check(not v["pressure_ok"], "30 psi too low for 25 psi flush valve after losses")
     check(v["cw_main"] >= 1.0, "flush valve needs 1in min supply")
     check(any("not PEX" in line for line in P.summary_lines(v)), "copper sizing is identified as not PEX")
+    check(P.aquapex_for_flow(5.0, 8.0) == 0.75 and
+          abs(P.aquapex_velocity(5.0, 0.75) - 5.0 / (2.448 * 0.671 ** 2)) < 1e-9,
+          "AquaPEX sizing uses the manufacturer's inside diameter")
+    cap = 2.448 * 0.862 ** 2 * 8.0
+    check(P.aquapex_for_flow(cap, 8.0) == 1.0 and P.aquapex_for_flow(cap + 0.01, 8.0) is None,
+          "AquaPEX sizing respects the one-inch documented red/blue limit")
+    check(v["pex_cw"] is None, "flush-valve demand beyond one-inch AquaPEX is not silently undersized")
     over = P.calculate([P.FixtureLoad("LAV", C.LAVATORIES[0], qty=100)])
     check(any("capped" in note for note in over["notes"]), "demand above the table is identified as capped")
     hi = P.calculate([P.FixtureLoad("LAV", C.LAVATORIES[0])], static_psi=95.0)
@@ -922,6 +929,36 @@ def test_supply():
     from adarestroom import supplymath as S
     from adarestroom import catalog as C
     from adarestroom import plumbing as P
+    from adarestroom import pipegraph as G
+    short = ((0, 0, 0), (1.9, 0, 0))
+    near_parallel = ((0, 0, 0), (10, 0.3, 0))
+    elbow = ((0, 0, 0), (0, 10, 0))
+    at = [(0, 0, 0)]
+    check(not G.joint_clearance_ok(short, near_parallel, at, at, 1.0),
+          "a short connected pipe does not exempt a nearby long parallel run")
+    check(G.joint_clearance_ok(short, elbow, at, at, 1.0),
+          "a short pipe connected at an elbow is allowed")
+    check(not G.joint_clearance_ok(short, ((0, 0, 0), (10, 0, 0)), at, at, 1.0),
+          "connected pipes with overlapping centerlines are rejected")
+    check(S.feed_side("lo", 0.0, (1.0, 0.0), (0.0, 1.0)) == "hi" and
+          S.feed_side("hi", 180.0, (1.0, 0.0), (0.0, 1.0)) == "lo" and
+          S.feed_side("hi", None, (1.0, 0.0), (0.0, 1.0)) == "hi",
+          "water feed uses the waste compass end, falling back to the selected outlet")
+    clearance = S.Plan()
+    clearance.run("cw", (0, 0, 0), (10, 0, 0), 0.5, "sup_main")
+    clearance.run("hw", (0, 0, 0.874), (10, 0, 0.874), 0.5, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "water clearance rejects less than OD radii plus 1/4 inch")
+    clearance.runs[1] = ("hw", (0, 0, 0.875), (10, 0, 0.875), 0.5, "sup_main")
+    check(not S.clearance_errors(clearance), "water clearance accepts exactly OD radii plus 1/4 inch")
+    clearance.runs[1] = ("hw", (5, -5, 0), (5, 5, 0), 0.5, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "water clearance detects crossing services")
+    clearance.runs[1] = ("cw", (10, 0, 0), (10, 5, 0), 0.5, "sup_main")
+    clearance.joint("elbow", "cw", (10, 0, 0), "sup_main", (0, 1))
+    check(not S.clearance_errors(clearance), "water clearance permits a planned elbow")
+    clearance.runs[1] = ("cw", (10, 0, 0), (5, 0, 0), 0.5, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "water clearance rejects overlapping joined runs")
+    clearance.runs[1] = ("cw", (5, -5, 0), (5, 5, 0), 0.5, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "an invalid joint does not exempt crossing pipes")
     empty = S.Plan()
     check(bool(S.build_errors(empty, [], [])), "water build rejects an empty plan")
     empty.run("cw", (0, 0, 0), (1, 0, 0), 0.5, "sup_main")
@@ -945,23 +982,23 @@ def test_supply():
         check("sizing range" in str(ex), "water build refuses a branch larger than the sizing range")
     else:
         check(False, "water build refuses a branch larger than the sizing range")
-    wc, lav, ur = C.WATER_CLOSETS[1], C.LAVATORIES[0], C.URINALS[0]          # flush valve WC, lav, urinal
+    wc, lav, ur = C.WATER_CLOSETS[0], C.LAVATORIES[0], C.URINALS[0]
 
     def fx(key, spec, a):
         con = {"cw": ((a + 4, 2.0, 20.0), (a + 4, -4.0))}
         if spec.hw:
             con["hw"] = ((a - 4, 2.0, 20.0), (a - 4, -4.0))
-        return S.Fixture(key, con, spec.wsfu, spec.wsfu_h, {"cw": spec.cw, "hw": spec.hw}, spec.flush_valve)
+        return S.Fixture(key, con, spec.wsfu * 0.5, spec.wsfu_h * 0.5, {"cw": spec.cw, "hw": spec.hw})
     row = [fx("wc1", wc, 12.0), fx("lav1", lav, 48.0), fx("ur1", ur, 84.0), fx("wc2", wc, 120.0), fx("lav2", lav, 156.0)]
     pl = S.plan(row, -4.0, 96.0, 0.0, 170.0)
     mains = [r for r in pl.runs if r[0] == "cw" and r[4] == "sup_main"]
     check(len(mains) == 5, "one piece of CW main per branch")
     check(all(x[3] >= y[3] for x, y in zip(mains, mains[1:])), "CW main never grows downstream")
     first = S.size_main("cw", row)
-    check(mains[0][3] == first[0] and first[0] >= 1.0, "CW main at the feed sized for every fixture, flush valves: "
+    check(mains[0][3] == first[0] and first[0] >= 1.0, "CW main at the feed sized for every fixture: "
           "{0}".format(P.fmt_pipe(first[0])))
     check(mains[-1][3] >= wc.cw or mains[-1][3] >= lav.cw, "last piece of main at least its branch")
-    check(P.velocity(first[1], first[0]) <= P.MAX_VEL_COLD + 1e-6, "CW velocity within 8 fps")
+    check(P.aquapex_velocity(first[1], first[0]) <= P.MAX_VEL_COLD + 1e-6, "CW velocity within 8 fps")
     hw = [r for r in pl.runs if r[0] == "hw" and r[4] == "sup_main"]
     check(len(hw) == 2 and all(r[3] >= 0.5 for r in hw), "HW main to the two lavatories only")
     ends = [e for e in pl.ends]

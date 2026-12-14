@@ -113,10 +113,11 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   from the wet wall's chase (hot passes 3" over cold), a branch from each down the wall to the fixture. Each piece of
   main is sized for the WSFU it carries (IPC E103.3, Hunter's curve; flush-valve curve where a flush valve is
   downstream; 8 fps cold, 5 fps hot; 3/4" cold main at least); branches keep the fixture's own size (IPC 604.5).
-  Back-to-back fixtures share a riser. The mains end open at the row's end for the building supply.
-  Water sizing currently uses copper dimensions, not Uponor PEX: do not treat it as a PEX design. The supply
-  transaction rolls back when planning or connection errors are reported. The water planner refuses demand beyond
-  its implemented WSFU table or a branch beyond its sizing range; the preliminary summary labels capped demand.
+  Back-to-back fixtures share a riser. The mains end open at the row's end for the building supply. The water
+  planner uses the published inside diameters of 1/2", 3/4" and 1" Uponor AquaPEX red/blue pipe. These are
+  preliminary velocity-based sizes, not a complete pressure-loss design. It refuses demand beyond the implemented
+  WSFU table or red/blue size range. The summary distinguishes the older copper reference from AquaPEX.
+  The supply transaction rolls back when planning, missing fixture connectors or connection errors are reported.
 - **DWV network** (on by default): drain main under the row with wyes, risers, vents and cleanouts, connected
   (`dwvmath.py`, `dwv.py`):
   - a failed planning check, missing sanitary fixtures or reported connection failure rolls back the DWV build;
@@ -128,18 +129,27 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
     that would land too close rises, jogs 45 deg along the header / line and rises into its tee, the jog above the
     flood rim (IPC 905.4).
 - The **waste-water compass** says which way the waste leaves the row; past the end of the row the main bends toward
-  it at 22.5°, 45° or 90°.
-- These rollback checks do not establish clash clearance, code-compliant venting or a complete system. New-room
-  automatic networks still require independent review, including existing and linked models, before use. Water and
-  DWV use separate transactions: if one fails, a successful build of the other is not rolled back.
-- A floor drain, if chosen, goes where nobody walks. Its trap primer (IPC 1002.4) is part of the water network: a
-  tee on the nearest lavatory's cold-water riser, 1/2" down below the floor, across under the drain and into its
-  primer connection, joined all the way (`supply.primer`).
-- **Pipe types**: Revit's own, copied once from the Plumbing template of the running Revit
-  (`Templates/English-Imperial/Plumbing-Default.rte`, opened read-only, closed unsaved): "PVC - DWV" (PVC Sch 40:
-  bend, sanitary tee, reducer, coupling, plug) for the drains and vents, "Standard" (copper) for the water. A type of
-  that name already in the project is used as it is; without the template the project's own types are used, and the
-  tool says so (`pipetypes.py`).
+  it at 22.5°, 45° or 90°. The water mains use the same selected end of the row; their open feed ends do not yet
+  turn to the compass direction.
+- Before committing water pipes, the tool checks straight pipe centerlines against other new, existing and loaded
+  linked pipes, including their outside diameters, insulation and a 1/4" gap. It rejects a detected conflict,
+  nearby curved pipes and unloaded links rather than automatically rerouting. Intended connections are exempt
+  only near their joint. This check does not cover fitting envelopes or non-pipe obstacles; DWV is not checked by it.
+  Link traversal requires further validation with real linked models.
+- These checks do not establish clash-free networks, code-compliant venting or a complete system. New-room
+  automatic networks require independent review before use. Water and DWV use separate transactions: if one fails,
+  a successful build of the other is not rolled back.
+- A floor drain, if chosen, goes where nobody walks. Automatic water network construction is blocked when a floor
+  drain is present: the existing direct water line does not model a suitable trap primer device or another approved
+  trap-seal protection method. The method and its installation must be selected and modeled before this can build.
+- **Pipe types**: Revit's "PVC - DWV" may be copied from its Plumbing template for drains and vents. Water requires
+  loaded Uponor AquaPEX Blue and Red pipe types with matching segments and ProPEX elbow, tee and transition rules.
+  Their sizes and selected routing parts are checked before building; there is no copper fallback. If an existing
+  type has a suitable ProPEX rule but prioritizes another fitting, an ODI-named copy prioritizes ProPEX without
+  changing the project's original type. Verify actual fitting availability and hydraulic design before use.
+
+  AquaPEX dimensions: [red straight-length submittal](https://www.uponor.com/en-us/productfamily/getsubmittalpdf?id=22429)
+  and [blue straight-length submittal](https://www.uponor.com/en-us/productfamily/getsubmittalpdf?id=22426).
 
 ### Tie-ins and Update (`tiein.py`, `pipegraph.py`)
 
