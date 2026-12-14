@@ -2164,11 +2164,11 @@ class CreateTab(MT.MultiMixin):
                 return self._done(u"Not placed.")
             fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
             try:
-                res = B.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams, self.calc,
-                              settings=self.save_store())
+                res, dwv_lines = _apply_layout_and_networks(
+                    doc, self, lambda: B.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams, self.calc,
+                                               settings=self.save_store()), resources_dir=self.resources_dir)
             except Exception:
-                return self._failed(u"Not placed: building the restroom failed.")
-            dwv_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir)
+                return self._failed(u"Not placed: the restroom or its selected plumbing failed.")
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed {0} restroom(s): ODI Restroom ID {1}".format(count, u", ".join(res["rids"]))], dwv_lines)
             self._done(u"Placed {0}. It is open in the Check tab when you want to review it.".format(
@@ -2238,8 +2238,9 @@ class CreateTab(MT.MultiMixin):
             a = sp["a"]
             frame = frame_from(a, a + sp["R"], a + sp["Y"], lay, self.hand(), opts.wall_finish.thickness)
             fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
-            res = build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), sp)
-            dwv_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir)
+            res, dwv_lines = _apply_layout_and_networks(
+                doc, self, lambda: build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), sp),
+                resources_dir=self.resources_dir)
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed in {0}: ODI Restroom ID {1}".format(sp["name"], res["rid"])], dwv_lines)
             self.space = None
@@ -2263,13 +2264,15 @@ class CreateTab(MT.MultiMixin):
             old_rids = DWV.row_rids(doc, info, self.level)
             keep = rv["keep"] if (rv and self.chk("chkKeepMine")) else None
             try:
-                res = E.update(doc, info, lay, opts, fams, self.calc, settings, all_copies=self.chk("chkAllCopies"),
-                               move_walls=self.chk("chkMoveWalls"), level_fallback=self.level,
-                               door_symbol=opts.door_symbol if (info.settings or {}).get("chkBaseWalls") else None,
-                               keep=keep, own=self.reading.mine if self.reading is not None else ())
+                res, dwv_lines = _apply_layout_and_networks(
+                    doc, self, lambda: E.update(
+                        doc, info, lay, opts, fams, self.calc, settings, all_copies=self.chk("chkAllCopies"),
+                        move_walls=self.chk("chkMoveWalls"), level_fallback=self.level,
+                        door_symbol=opts.door_symbol if (info.settings or {}).get("chkBaseWalls") else None,
+                        keep=keep, own=self.reading.mine if self.reading is not None else ()),
+                    old_rids, self.resources_dir)
             except Exception:
-                return self._failed(u"Not updated: updating the restroom failed.")
-            dwv_lines = _run_dwv(doc, self, res["restrooms"], old_rids, resources_dir=self.resources_dir)
+                return self._failed(u"Not updated: the restroom or its selected plumbing failed.")
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Updated: {0}  ({1} restroom(s))".format(res["name"], len(res["restrooms"]))], dwv_lines)
             self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(
@@ -2626,6 +2629,30 @@ def _run_dwv(doc, win, restroom_ids, extra_rids=None, resources_dir=None):
 def _plumbing_failed(lines):
     return any(x.strip().lower().startswith((u"not connected", u"dwv network failed", u"water network failed",
                                              u"plumbing networks failed")) for x in (lines or []))
+
+
+def _apply_layout_and_networks(doc, win, build_layout, extra_rids=None, resources_dir=None):
+    """Commit a layout and its selected plumbing together, or restore the original model."""
+    from Autodesk.Revit.DB import TransactionGroup, TransactionStatus
+    group = TransactionGroup(doc, "ODI restroom layout and plumbing")
+    if group.Start() != TransactionStatus.Started:
+        raise RuntimeError(u"Could not start the restroom layout transaction group.")
+    try:
+        result = build_layout()
+        lines = _run_dwv(doc, win, result["restrooms"], extra_rids, resources_dir)
+        if _plumbing_failed(lines):
+            raise ValueError(u"Selected plumbing failed; the layout and network changes were rolled back.\n" +
+                             u"\n".join(lines))
+        if group.Assimilate() != TransactionStatus.Committed:
+            raise RuntimeError(u"Restroom layout transaction group did not commit.")
+        return result, lines
+    except Exception as ex:
+        if group.GetStatus() == TransactionStatus.Started:
+            status = group.RollBack()
+            if status != TransactionStatus.RolledBack:
+                raise RuntimeError(u"Restroom build failed ({0}); rollback returned {1}. Review the model."
+                                   .format(ex, status))
+        raise
 
 
 def _summary(win, lay, opts, fam_notes, res, head, extra=None):

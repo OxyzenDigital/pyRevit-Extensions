@@ -144,6 +144,38 @@ def test_network_atomicity():
           not scope["_plumbing_failed"](["Domestic water network:"]),
           "plumbing rollback is reported as a failure rather than a successful placement")
 
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_apply_layout_and_networks")
+    scope.update({"_run_dwv": lambda doc, win, ids, extra, resources:
+                  (doc.append("plumbing") or ["Plumbing networks failed; test failure"])})
+    scope["__builtins__"] = dict(vars(builtins), __import__=fake_import)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), tabpath, "exec"), scope)
+    doc = ["existing layout"]
+    def layout():
+        doc.append("new layout")
+        return {"restrooms": [7]}
+    try:
+        scope["_apply_layout_and_networks"](doc, None, layout)
+    except ValueError as ex:
+        check(doc == ["existing layout"] and "test failure" in str(ex),
+              "failed plumbing restores the preceding room layout and reports the cause")
+    else:
+        check(False, "layout group rejects failed plumbing")
+    scope["_run_dwv"] = lambda doc, win, ids, extra, resources: (doc.append("plumbing") or ["success"])
+    result, lines = scope["_apply_layout_and_networks"](doc, None, layout)
+    check(doc == ["existing layout", "new layout", "plumbing"] and result["restrooms"] == [7] and lines == ["success"],
+          "successful layout and plumbing commit together")
+    doc = ["existing layout"]
+    def failed_layout():
+        doc.append("partial layout")
+        raise ValueError("layout failed")
+    try:
+        scope["_apply_layout_and_networks"](doc, None, failed_layout)
+    except ValueError as ex:
+        check(doc == ["existing layout"] and "layout failed" in str(ex),
+              "layout errors also roll back and retain their cause")
+    else:
+        check(False, "layout group rejects failed placement")
+
     apppath = os.path.join(LIB_DIR, "adarestroom", "app.py")
     tree = ast.parse(open(apppath, encoding="utf-8").read())
     node = next(n for cls in tree.body if isinstance(cls, ast.ClassDef)

@@ -143,8 +143,9 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   by it. Link traversal requires further validation with real linked models.
 - These checks do not establish clash-free networks, code-compliant venting or a complete system. New-room
   automatic networks require independent review before use. Selected water and DWV builds are grouped: failure
-  of either rolls back both network builds, including when both are selected through Reconnect. The preceding room
-  placement, layout update or direct reconnections are not rolled back.
+  of either rolls back both network builds, including when both are selected through Reconnect. Place and Update group
+  their room layout and selected plumbing, so a failed network build also rolls back the layout. Families loaded before
+  placement and direct reconnections made before a Reconnect rebuild are not part of that layout group.
 - A floor drain, if chosen, goes where nobody walks. Automatic water network construction is blocked when a floor
   drain is present: the existing direct water line does not model a suitable trap primer device or another approved
   trap-seal protection method. The method and its installation must be selected and modeled before this can build.
