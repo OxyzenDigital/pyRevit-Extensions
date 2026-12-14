@@ -43,9 +43,14 @@ def size_main(key, fixtures):
         return None, 0.0
     valve = key == "cw" and any(f.valve for f in fixtures)
     wsfu = sum(f.wsfu if key == "cw" else f.wsfu_h for f in fixtures)
+    if wsfu > (P.DEMAND_VALVE if valve else P.DEMAND_TANK)[-1][0]:
+        raise ValueError(u"{0} demand exceeds the implemented WSFU table; size it separately.".format(key.upper()))
     gpm = P.demand_gpm(wsfu, valve)
     least = max([MIN_MAIN[key]] + [f.branch.get(key) or 0.0 for f in fixtures])
-    return P.pipe_for_flow(gpm, MAX_VEL[key], min_size=least), gpm
+    size = P.pipe_for_flow(gpm, MAX_VEL[key], min_size=least)
+    if size < least or P.velocity(gpm, size) > MAX_VEL[key] + 1e-9:
+        raise ValueError(u"{0} demand exceeds the implemented pipe sizing range.".format(key.upper()))
+    return size, gpm
 
 
 class Plan(object):
@@ -63,6 +68,16 @@ class Plan(object):
 
     def joint(self, kind, key, at, role, pieces):
         self.joints.append((kind, key, at, role, tuple(pieces)))
+
+
+def build_errors(plan, failed, ids):
+    """Problems that must prevent a water network from being committed."""
+    errors = list(plan.problems) + list(failed)
+    if not plan.runs:
+        errors.append(u"No water network was planned.")
+    if not ids:
+        errors.append(u"No water elements were created.")
+    return errors
 
 
 def _risers(key, fixtures):

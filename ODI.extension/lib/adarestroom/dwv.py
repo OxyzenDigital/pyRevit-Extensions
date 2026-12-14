@@ -944,6 +944,7 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
     need_cross = any(it["shared"] for it in res["fixtures"])
     ss = setup_system(doc, dict(opt, need_cross=need_cross), notes, res["checks"])
     if ss is None:
+        out["failed"].append(u"DWV pipe or system type setup failed: " + u"; ".join(notes))
         return out
     net = Net(doc, rf, ss, rid or ref.rid, notes)
     m, r = res["main"], res["r"]
@@ -1190,6 +1191,8 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
     PT.ensure(doc, app, type_notes, (PT.DWV,))                 # outside the transaction (opens the template)
     infos = _infos(doc)
     rows = row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
+    if not rows:
+        raise ValueError(u"DWV network not built: no restroom row was found.")
     results, pairs = [], []
     geo = None
     t = Transaction(doc, "ODI DWV network")
@@ -1203,12 +1206,16 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
             if geo is None:
                 geo = measure_wye(doc, sym)
             r = build_row(doc, row, sym, dict(opt, wye=geo), ties=dict((k, v) for k, v in ties.items() if v))
+            if r["failed"] or not r["ids"]:
+                errors = r["failed"] or [u"No DWV elements were created."]
+                raise ValueError(u"DWV network rolled back: " + u"; ".join(errors))
             fin = TI.finish(doc, R, ("san", "vent"), pnotes)
             r["notes"] = pnotes + r["notes"]
             r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])
             results.append(r)
             pairs.append((R, r))
-        t.Commit()
+        if t.Commit() != TransactionStatus.Committed:
+            raise RuntimeError(u"DWV network transaction did not commit.")
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:
             t.RollBack()

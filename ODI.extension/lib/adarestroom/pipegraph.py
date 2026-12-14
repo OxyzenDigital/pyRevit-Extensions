@@ -365,7 +365,7 @@ def clean(g, inside, tie=None, skip_pts=(), fixtures=(), ours=()):
 
 def is_clean(res):
     return not (res["open_ends"] or res["fittings"] or res["zero"] or res["overlaps"] or res["unjoined"] or
-                res["orphans"] or res.get("no_system")) and res["networks"] <= 1 and res["reaches"]
+                res["orphans"] or res.get("no_system") or res.get("unreached")) and res["networks"] <= 1 and res["reaches"]
 
 
 def summary(res, label):
@@ -381,6 +381,8 @@ def summary(res, label):
         bad.append(u"{0} separate networks".format(res["networks"]))
     if res.get("unreached"):
         bad.append(u"{0} fixture(s) not reaching the tie-in".format(len(res["unreached"])))
+    elif not res["reaches"]:
+        bad.append(u"network does not reach the tie-in")
     return u"{0}: {1}".format(label, u"clean" if not bad else u", ".join(bad))
 
 

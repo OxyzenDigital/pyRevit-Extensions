@@ -73,6 +73,9 @@ def test_plumbing():
     v = P.calculate([P.FixtureLoad("WC", C.WATER_CLOSETS[1])], static_psi=30.0, loss_psi=8.0)
     check(not v["pressure_ok"], "30 psi too low for 25 psi flush valve after losses")
     check(v["cw_main"] >= 1.0, "flush valve needs 1in min supply")
+    check(any("not PEX" in line for line in P.summary_lines(v)), "copper sizing is identified as not PEX")
+    over = P.calculate([P.FixtureLoad("LAV", C.LAVATORIES[0], qty=100)])
+    check(any("capped" in note for note in over["notes"]), "demand above the table is identified as capped")
     hi = P.calculate([P.FixtureLoad("LAV", C.LAVATORIES[0])], static_psi=95.0)
     check(any("80 psi" in n for n in hi["notes"]), "PRV note above 80 psi")
     check(P.vent_size(3.0) == 1.5 and P.vent_size(1.5) == 1.25, "IPC 906.2 vent sizing")
@@ -919,6 +922,29 @@ def test_supply():
     from adarestroom import supplymath as S
     from adarestroom import catalog as C
     from adarestroom import plumbing as P
+    empty = S.Plan()
+    check(bool(S.build_errors(empty, [], [])), "water build rejects an empty plan")
+    empty.run("cw", (0, 0, 0), (1, 0, 0), 0.5, "sup_main")
+    check(bool(S.build_errors(empty, [], [])), "water build rejects a plan that created no elements")
+    check(not S.build_errors(empty, [], [1]), "water build accepts a plan without reported failures")
+    empty.problems.append("unplanned branch")
+    check("unplanned branch" in S.build_errors(empty, ["failed fitting"], [1]) and
+          "failed fitting" in S.build_errors(empty, ["failed fitting"], [1]),
+          "water build rejects both plan problems and connection failures")
+    oversized = S.Fixture("large", {"cw": ((0, 0, 0), (0, 0))}, 61.0, 0.0, {"cw": 0.5})
+    try:
+        S.size_main("cw", [oversized])
+    except ValueError as ex:
+        check("WSFU table" in str(ex), "water build refuses demand beyond the table")
+    else:
+        check(False, "water build refuses demand beyond the table")
+    oversized = S.Fixture("large", {"cw": ((0, 0, 0), (0, 0))}, 1.0, 0.0, {"cw": 4.0})
+    try:
+        S.size_main("cw", [oversized])
+    except ValueError as ex:
+        check("sizing range" in str(ex), "water build refuses a branch larger than the sizing range")
+    else:
+        check(False, "water build refuses a branch larger than the sizing range")
     wc, lav, ur = C.WATER_CLOSETS[1], C.LAVATORIES[0], C.URINALS[0]          # flush valve WC, lav, urinal
 
     def fx(key, spec, a):
@@ -1197,6 +1223,13 @@ def test_pipegraph():
     ns = dict(res, no_system=[101])
     check(not G.is_clean(ns) and "in no system" in G.summary(ns, "DCW"),
           "pipegraph: a fixture connector joined but in no system is not clean")
+    unreached = G.clean(g, inside, tie, (), (1, 2, 99), [10, 11, 12, 20])
+    check(unreached["unreached"] == [99] and not G.is_clean(unreached) and
+          "not reaching" in G.summary(unreached, "SAN"),
+          "pipegraph: a fixture not reaching the tie-in is not clean")
+    disconnected = dict(res, reaches=False, unreached=[])
+    check(not G.is_clean(disconnected) and "does not reach" in G.summary(disconnected, "SAN"),
+          "pipegraph: a disconnected tie-in is not reported clean")
     # dirt: an open tee hub, a loose piece of the row's, a zero-length pipe, two pipes over each other
     g.nodes[20].conns[4] = C((2, 0, 0))
     g.add(N(50, "pipe", "R1", "san", "dwv_main", {1: C((7, 7, 0)), 2: C((7, 8, 0))}, ((7, 7, 0), (7, 8, 0))))

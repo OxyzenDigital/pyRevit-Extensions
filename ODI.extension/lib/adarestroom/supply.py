@@ -280,7 +280,8 @@ def build_row(doc, row, opt, ties=None):
     if ss is None or not pl.runs:
         if not pl.runs:
             notes.append(u"No fixture has a water connector: no water network.")
-        return {"ids": [], "plan": pl, "notes": notes, "failed": []}
+        failed = [u"Water pipe or system type setup failed: " + u"; ".join(notes)] if ss is None else []
+        return {"ids": [], "plan": pl, "notes": notes, "failed": failed}
     net = DWV.Net(doc, rf, ss, ref.rid, notes)
     ends = dict(((k, f), at) for k, at, f in pl.ends)
     pipes = []
@@ -345,6 +346,8 @@ def build(doc, restroom_ids, opt):
         PT.ensure(doc, opt["app"], type_notes, (PT.WATER,))  # outside the transaction (opens the template)
     infos = DWV._infos(doc)
     rows = DWV.row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
+    if not rows:
+        raise ValueError(u"Water network not built: no restroom row was found.")
     results, pairs = [], []
     t = Transaction(doc, "ODI domestic water network")
     t.Start()
@@ -357,12 +360,16 @@ def build(doc, restroom_ids, opt):
             remove_network(doc, rids)
             remove_stubs(doc, rids)
             r = build_row(doc, row, opt, dict((k, v) for k, v in ties.items() if v))
+            errors = S.build_errors(r["plan"], r["failed"], r["ids"])
+            if errors:
+                raise ValueError(u"Water network rolled back: " + u"; ".join(errors))
             fin = TI.finish(doc, R, ("cw", "hw"), pnotes)
             r["notes"] = pnotes + r["notes"]
             r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])
             results.append(r)
             pairs.append((R, r))
-        t.Commit()
+        if t.Commit() != TransactionStatus.Committed:
+            raise RuntimeError(u"Water network transaction did not commit.")
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:
             t.RollBack()

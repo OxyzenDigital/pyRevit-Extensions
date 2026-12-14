@@ -128,7 +128,9 @@ def calculate(loads, static_psi=60.0, elev_ft=4.0, loss_psi=8.0):
 
     residual = static_psi - PSI_PER_FT * elev_ft - loss_psi
     pressure_ok = residual >= need_psi
-    notes = []
+    notes = ["Supply sizes and velocities use copper Type L inside diameters; they are not sized for Uponor PEX."]
+    if wsfu > DEMAND_VALVE[-1][0] or wsfu_h > DEMAND_TANK[-1][0]:
+        notes.append("Demand exceeds the implemented WSFU table and is capped: size the supply separately.")
     if static_psi > MAX_STATIC_PSI:
         notes.append("Static pressure {0:.0f} psi > 80 psi: provide pressure-reducing valve (IPC 604.8).".format(static_psi))
     if not pressure_ok:
@@ -176,7 +178,7 @@ def summary_lines(calc):
         calc["dfu"], fmt_pipe(calc["sanitary_branch"]), fmt_pipe(calc["vent_branch"])))
     hw = u", HW {0} at {1:.1f} gpm ({2:.1f} fps)".format(
         fmt_pipe(calc["hw_main"]), calc["gpm_hot"], calc["hw_vel"]) if calc["hw_main"] else ""
-    out.append(u"Supply: {0:.1f} WSFU -> {1:.1f} gpm, CW {2} ({3:.1f} fps){4}".format(
+    out.append(u"Supply (copper reference, not PEX): {0:.1f} WSFU -> {1:.1f} gpm, CW {2} ({3:.1f} fps){4}".format(
         calc["wsfu"], calc["gpm"], fmt_pipe(calc["cw_main"]), calc["cw_vel"], hw))
     out.append(u"Pressure: {0:.0f} psi static -> {1:.1f} psi residual vs {2:.0f} psi required: {3}".format(
         calc["static_psi"], calc["residual_psi"], calc["need_psi"], "OK" if calc["pressure_ok"] else "LOW"))

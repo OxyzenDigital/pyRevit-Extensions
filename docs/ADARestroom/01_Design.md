@@ -114,9 +114,13 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   main is sized for the WSFU it carries (IPC E103.3, Hunter's curve; flush-valve curve where a flush valve is
   downstream; 8 fps cold, 5 fps hot; 3/4" cold main at least); branches keep the fixture's own size (IPC 604.5).
   Back-to-back fixtures share a riser. The mains end open at the row's end for the building supply.
+  Water sizing currently uses copper dimensions, not Uponor PEX: do not treat it as a PEX design. The supply
+  transaction rolls back when planning or connection errors are reported. The water planner refuses demand beyond
+  its implemented WSFU table or a branch beyond its sizing range; the preliminary summary labels capped demand.
 - **DWV network** (on by default): drain main under the row with wyes, risers, vents and cleanouts, connected
   (`dwvmath.py`, `dwv.py`):
-  - a failed planning check or missing sanitary fixtures stops the DWV build; an existing network is retained;
+  - a failed planning check, missing sanitary fixtures or reported connection failure rolls back the DWV build;
+    an existing network is retained;
   - slope 1/4" per ft up to 2 1/2", 1/8" per ft from 3" (IPC 704.1);
   - a wye and a 1/8 bend where drains turn horizontal; a sanitary tee only drain to vent (IPC 706.3);
   - trap arm lengths and vent sizes (IPC 906, 909); cleanouts (IPC 708.1); vent run to the VTR as set;
@@ -125,6 +129,9 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
     flood rim (IPC 905.4).
 - The **waste-water compass** says which way the waste leaves the row; past the end of the row the main bends toward
   it at 22.5°, 45° or 90°.
+- These rollback checks do not establish clash clearance, code-compliant venting or a complete system. New-room
+  automatic networks still require independent review, including existing and linked models, before use. Water and
+  DWV use separate transactions: if one fails, a successful build of the other is not rolled back.
 - A floor drain, if chosen, goes where nobody walks. Its trap primer (IPC 1002.4) is part of the water network: a
   tee on the nearest lavatory's cold-water riser, 1/2" down below the floor, across under the drain and into its
   primer connection, joined all the way (`supply.primer`).
