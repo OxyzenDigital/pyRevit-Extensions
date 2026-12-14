@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Conservative pipe-to-pipe clearance checks for newly built restroom water pipes."""
+"""Conservative clearance checks for newly built restroom water networks."""
 
 from Autodesk.Revit.DB import BuiltInCategory, FilteredElementCollector, InsulationLiningBase, Line, RevitLinkInstance, Transform, XYZ
 from Autodesk.Revit.DB.Plumbing import Pipe
@@ -9,6 +9,15 @@ from adarestroom import dwv as D
 from adarestroom import pipegraph as G
 
 GAP = 0.25 / 12.0
+OBSTACLES = (
+    BuiltInCategory.OST_PipeFitting, BuiltInCategory.OST_PipeAccessory,
+    BuiltInCategory.OST_FlexPipeCurves, BuiltInCategory.OST_DuctCurves,
+    BuiltInCategory.OST_FlexDuctCurves, BuiltInCategory.OST_DuctFitting,
+    BuiltInCategory.OST_DuctAccessory, BuiltInCategory.OST_DuctInsulations,
+    BuiltInCategory.OST_Conduit, BuiltInCategory.OST_ConduitFitting,
+    BuiltInCategory.OST_CableTray, BuiltInCategory.OST_CableTrayFitting,
+    BuiltInCategory.OST_StructuralFraming, BuiltInCategory.OST_StructuralColumns,
+)
 
 
 def _point(p):
@@ -34,14 +43,26 @@ def _ends(pipe, transform):
     return tuple(_point(transform.OfPoint(curve.GetEndPoint(i))) for i in (0, 1))
 
 
-def _box(pipe, transform):
-    box = pipe.get_BoundingBox(None)
+def _box(element, transform):
+    box = element.get_BoundingBox(None)
     if box is None:
-        raise ValueError(u"Pipe {0} has no bounding box for clash checking.".format(B.eid_val(pipe.Id)))
+        raise ValueError(u"Element {0} has no bounding box for clash checking.".format(B.eid_val(element.Id)))
     tr = transform.Multiply(box.Transform)
     points = [_point(tr.OfPoint(XYZ(x, y, z))) for x in (box.Min.X, box.Max.X)
               for y in (box.Min.Y, box.Max.Y) for z in (box.Min.Z, box.Max.Z)]
     return tuple(min(p[i] for p in points) for i in range(3)), tuple(max(p[i] for p in points) for i in range(3))
+
+
+def _boxes_near(first, second, padding):
+    return all(first[1][i] + padding >= second[0][i] and
+               second[1][i] + padding >= first[0][i] for i in range(3))
+
+
+def _insulation(doc, element):
+    insulation = [doc.GetElement(i) for i in InsulationLiningBase.GetInsulationIds(doc, element.Id)]
+    if any(x is None for x in insulation):
+        raise ValueError(u"Element {0} has inaccessible insulation.".format(B.eid_val(element.Id)))
+    return max([x.Thickness for x in insulation] or [0.0])
 
 
 def _possibly_near(ends, radius, box, padding):
@@ -76,6 +97,53 @@ def _sources(doc, transform, chain):
             yield source
 
 
+def _obstacle_checks(doc, ids, sources):
+    elements = [doc.GetElement(i) for i in ids]
+    fitting_category = int(BuiltInCategory.OST_PipeFitting)
+    new = [e for e in elements if e is not None and
+           (isinstance(e, Pipe) or (e.Category is not None and
+                                    B.eid_val(e.Category.Id) == fitting_category))]
+    boxes = []
+    for element in new:
+        pad = _insulation(doc, element)
+        boxes.append((element, _box(element, Transform.Identity), pad, _connected_ids(element)[0]))
+    new_ids = set(B.eid_val(e.Id) for e in new)
+    errors = []
+    for source, transform, label in sources:
+        host = source == doc
+        for category in OBSTACLES:
+            for other in FilteredElementCollector(source).OfCategory(category).WhereElementIsNotElementType():
+                oid = B.eid_val(other.Id)
+                other_box = _box(other, transform)
+                other_pad = (_insulation(source, other) if category in
+                             (BuiltInCategory.OST_PipeFitting, BuiltInCategory.OST_PipeAccessory) else 0.0)
+                for element, box, pad, connected in boxes:
+                    mid = B.eid_val(element.Id)
+                    if host and (oid == mid or (oid in new_ids and oid < mid) or oid in connected):
+                        continue
+                    if _boxes_near(box, other_box, GAP + pad + other_pad):
+                        errors.append(u'Possible clearance conflict: new element {0} and {1} {2} in {3}; '
+                                      u'bounding boxes overlap within 1/4". Review before routing.'
+                                      .format(mid, other.Category.Name, oid, label))
+        for other in FilteredElementCollector(source).OfClass(Pipe):
+            oid = B.eid_val(other.Id)
+            if other.IsPlaceholder:
+                continue
+            other_box = _box(other, transform)
+            pad = _insulation(source, other)
+            for element, box, own_pad, connected in boxes:
+                if isinstance(element, Pipe):
+                    continue
+                mid = B.eid_val(element.Id)
+                if host and (oid == mid or oid in connected):
+                    continue
+                if _boxes_near(box, other_box, GAP + own_pad + pad):
+                    errors.append(u'Possible clearance conflict: new fitting {0} and pipe {1} in {2}; '
+                                  u'bounding boxes overlap within 1/4". Review before routing.'
+                                  .format(mid, oid, label))
+    return errors
+
+
 def check(doc, ids):
     """Return clashes between new water pipes and host/loaded-linked pipes. Raises when checking is impossible."""
     pipes = [doc.GetElement(i) for i in ids]
@@ -90,7 +158,8 @@ def check(doc, ids):
         new.append((pipe, ends, _radius(doc, pipe), _connected_ids(pipe)))
     new_ids = set(B.eid_val(p.Id) for p in pipes)
     errors = []
-    for source, transform, label in _sources(doc, Transform.Identity, []):
+    sources = list(_sources(doc, Transform.Identity, []))
+    for source, transform, label in sources:
         for other in FilteredElementCollector(source).OfClass(Pipe):
             if other.IsPlaceholder:
                 continue
@@ -127,4 +196,4 @@ def check(doc, ids):
                 if distance < required - 1e-6:
                     errors.append(u'New pipe {0} and pipe {1} in {2}: {3:.3f}" centre spacing; {4:.3f}" required.'
                                   .format(mine_id, other_id, label, distance * 12.0, required * 12.0))
-    return errors
+    return errors + _obstacle_checks(doc, ids, sources)

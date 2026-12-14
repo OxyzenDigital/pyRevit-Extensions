@@ -448,7 +448,7 @@ def build_clear_row(doc, row, opt, ties):
             if trial.Commit() != TransactionStatus.Committed:
                 raise RuntimeError(u"Could not commit the water routing trial.")
             if offset:
-                result["notes"].append(u'Water mains lowered {0:g}" to avoid detected pipe conflicts; '
+                result["notes"].append(u'Water mains lowered {0:g}" to avoid detected clearance conflicts; '
                                        u"review fittings and other obstacles.".format(-offset))
             return result
         except Exception as ex:
@@ -456,8 +456,8 @@ def build_clear_row(doc, row, opt, ties):
                 if trial.RollBack() != TransactionStatus.RolledBack:
                     raise RuntimeError(u"Could not roll back a water routing trial after: {0}".format(ex))
             raise
-    raise ValueError(u"Water network not built: no tested main elevation cleared the pipe conflicts. "
-                     u"New pipe IDs in these trials are temporary. " + u" | ".join(attempts))
+    raise ValueError(u"Water network not built: no tested main elevation cleared the reported conflicts. "
+                     u"New element IDs in these trials are temporary. " + u" | ".join(attempts))
 
 
 def build(doc, restroom_ids, opt):

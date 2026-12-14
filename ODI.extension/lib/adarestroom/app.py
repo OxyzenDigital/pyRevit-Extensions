@@ -499,18 +499,13 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
                     u"Rebuild {0} of this restroom (and those in the same row) to meet the fixtures? Pipes you joined to "
                     u"them yourself, like the building sewer or supply, have to be joined again.".format(
                         u" and ".join(what)), yes=True, no=True, title="Reconnect pipes"):
-                bad = []
+                wopt = dict(opt or {}, ceiling_h=(opt or {}).get("ceiling_h", 96.0))
+                DWV.build_networks(doc, HOST_APP.app, [info.gid], wopt, self.create.resources_dir,
+                                   want_dwv=opt is not None, want_water=bool(water))
                 if opt is not None:
-                    res, _how = DWV.build(doc, HOST_APP.app, [info.gid], opt, self.create.resources_dir)
-                    bad += [x for r in res for x in r["failed"]]
                     txt = u"Drains and vents rebuilt."
                 if water:
-                    from adarestroom import supply as SUP
-                    wopt = dict(opt or {}, ceiling_h=(opt or {}).get("ceiling_h", 96.0))
-                    bad += [x for r in SUP.build(doc, [info.gid], wopt) for x in r["failed"]]
                     txt = (txt + u" " if opt is not None else u"") + u"Water network rebuilt."
-                if bad:
-                    txt += u" Not connected: " + u"; ".join(bad)
             else:
                 if drains:
                     txt += u" No drain pipe meets: {0}.".format(u", ".join(drains))

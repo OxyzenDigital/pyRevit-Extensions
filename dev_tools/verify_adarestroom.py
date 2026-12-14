@@ -144,6 +144,39 @@ def test_network_atomicity():
           not scope["_plumbing_failed"](["Domestic water network:"]),
           "plumbing rollback is reported as a failure rather than a successful placement")
 
+    apppath = os.path.join(LIB_DIR, "adarestroom", "app.py")
+    tree = ast.parse(open(apppath, encoding="utf-8").read())
+    node = next(n for cls in tree.body if isinstance(cls, ast.ClassDef)
+                for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_reconnect")
+    calls = []
+    info = types.SimpleNamespace(gid=7)
+    class Transaction(object):
+        def __init__(self, doc, name):
+            pass
+        def Start(self):
+            pass
+        def RollBack(self):
+            pass
+    dwv = types.SimpleNamespace(fixtures_of=lambda doc, item: [],
+                                reconnect=lambda doc, fixtures: (0, [("wc", "Sanitary"), ("lav", "DomesticColdWater")]),
+                                options_of=lambda doc, item, infos: {"ceiling_h": 100},
+                                build_networks=lambda *a, **k: calls.append((a, k)))
+    scope = {"DWV": dwv, "Transaction": Transaction,
+             "E": types.SimpleNamespace(all_infos=lambda *a: [], find=lambda *a: info),
+             "B": types.SimpleNamespace(parse_tag=lambda e: (None, e)),
+             "HOST_APP": types.SimpleNamespace(doc=object(), app=object()),
+             "forms": types.SimpleNamespace(alert=lambda *a, **k: True),
+             "role_name": lambda role: role}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), apppath, "exec"), scope)
+    class Window(object):
+        restroom = 7
+        create = types.SimpleNamespace(level=None, resources_dir="resources")
+        def run_in_revit(self, go, done, message):
+            go()
+    scope["_reconnect"](Window(), None, None)
+    check(len(calls) == 1 and calls[0][1] == {"want_dwv": True, "want_water": True},
+          "reconnect rebuilds selected DWV and water networks in the same transaction group")
+
 
 def test_water_route_trials():
     import builtins
@@ -209,7 +242,7 @@ def test_water_route_trials():
     try:
         scope["build_clear_row"](doc, None, {}, {})
     except ValueError as ex:
-        check("no tested main elevation" in str(ex) and "pipe IDs in these trials are temporary" in str(ex)
+        check("no tested main elevation" in str(ex) and "element IDs in these trials are temporary" in str(ex)
               and doc == ["existing"] and len(attempted) == 3,
               "water routing leaves no trial changes when all elevations conflict")
     else:
@@ -228,6 +261,70 @@ def test_water_route_trials():
               "water routing rolls back and reports non-clash failures without retrying")
     else:
         check(False, "water routing rejects a fixture connection failure")
+
+
+def test_obstacle_checks():
+    import types
+
+    class Element(object):
+        def __init__(self, eid, category, box, refs=()):
+            self.Id, self.Category, self.box, self.refs = eid, types.SimpleNamespace(Id=category, Name=str(category)), box, refs
+
+    class Pipe(Element):
+        IsPlaceholder = False
+
+    class Collector(object):
+        def __init__(self, doc):
+            self.elements = doc
+
+        def OfCategory(self, category):
+            self.elements = [e for e in self.elements if e.Category.Id == category]
+            return self
+
+        def OfClass(self, cls):
+            self.elements = [e for e in self.elements if isinstance(e, cls)]
+            return self
+
+        def WhereElementIsNotElementType(self):
+            return self
+
+        def __iter__(self):
+            return iter(self.elements)
+
+    class Doc(list):
+        def GetElement(self, eid):
+            return next(e for e in self if e.Id == eid)
+
+    box = ((0, 0, 0), (1, 1, 1))
+    distant = ((1.3, 0, 0), (2, 1, 1))
+    fitting = Element(1, 10, box, refs=(2,))
+    connected = Pipe(2, 12, box, refs=(1,))
+    duct = Element(3, 11, box)
+    other_fit = Element(4, 10, box)
+    pipe = Pipe(5, 12, box)
+    doc = Doc([fitting, connected, duct, other_fit, pipe])
+    bic = types.SimpleNamespace(OST_PipeFitting=10, OST_PipeAccessory=13)
+    path = os.path.join(LIB_DIR, "adarestroom", "pipeclash.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in
+             ("_boxes_near", "_obstacle_checks")]
+    scope = {"BuiltInCategory": bic, "Pipe": Pipe, "FilteredElementCollector": Collector,
+             "Transform": types.SimpleNamespace(Identity=None), "B": types.SimpleNamespace(eid_val=int),
+             "OBSTACLES": (10, 11), "GAP": 0.25,
+             "_box": lambda e, transform: e.box, "_insulation": lambda d, e: 0,
+             "_connected_ids": lambda e: (dict((x, []) for x in e.refs), {})}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), path, "exec"), scope)
+    check_boxes = scope["_boxes_near"]
+    check(not check_boxes(box, distant, 0.25) and check_boxes(box, ((1.25, 0, 0), (2, 1, 1)), 0.25),
+          "obstacle bounding boxes respect the quarter-inch clearance boundary")
+    errors = scope["_obstacle_checks"](doc, [1, 2], [(doc, None, "host")])
+    check(any("11 3" in e for e in errors) and any("10 4" in e for e in errors)
+          and any("pipe 5" in e for e in errors) and not any("pipe 2" in e for e in errors),
+          "fitting checks flag ducts, unrelated fittings and pipes but allow direct connections")
+    linked = Doc([Element(1, 11, box)])
+    errors = scope["_obstacle_checks"](doc, [1, 2], [(linked, None, "link")])
+    check(any("11 1 in link" in e for e in errors),
+          "linked obstacles are not skipped when their IDs match host elements")
 
 
 def test_formatting():
@@ -1515,6 +1612,7 @@ if __name__ == "__main__":
     test_power_circuits()
     test_network_atomicity()
     test_water_route_trials()
+    test_obstacle_checks()
     test_optimizer()
     test_air_and_strobe()
     test_baby_dryer_and_electrical()

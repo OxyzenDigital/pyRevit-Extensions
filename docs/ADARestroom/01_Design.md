@@ -132,15 +132,19 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   it at 22.5°, 45° or 90°. The water mains use the same selected end of the row; their open feed ends do not yet
   turn to the compass direction.
 - Before committing water pipes, the tool checks straight pipe centerlines against other new, existing and loaded
-  linked pipes, including their outside diameters, insulation and a 1/4" gap. On a pipe conflict it tries lowering
+  linked pipes, including their outside diameters, insulation and a 1/4" gap. On a detected conflict it tries lowering
   both mains by 3" and then 6", retaining their relative spacing and staying at least 12" above the specified ceiling.
   Failed trials roll back; a remaining conflict, nearby curved pipe or unloaded link blocks the build.
-  This bounded adjustment cannot route around every obstruction. Intended connections are exempt
-  only near their joint. This check does not cover fitting envelopes or non-pipe obstacles; DWV is not checked by it.
-  Link traversal requires further validation with real linked models.
+  This bounded adjustment cannot route around every obstruction. Intended pipe connections are exempt
+  only near their joint. A conservative bounding-box check also blocks possible conflicts involving new fittings,
+  flex pipe, ductwork, conduit, cable trays, structural framing and structural columns. It can flag clear geometry
+  as a conflict; directly connected elements are exempt from the bounding-box check, so their geometry still needs
+  review. Walls, floors, ceilings, equipment and other obstacle categories are not checked, and DWV is not checked
+  by it. Link traversal requires further validation with real linked models.
 - These checks do not establish clash-free networks, code-compliant venting or a complete system. New-room
   automatic networks require independent review before use. Selected water and DWV builds are grouped: failure
-  of either rolls back both network builds. The preceding room placement or layout update is not rolled back.
+  of either rolls back both network builds, including when both are selected through Reconnect. The preceding room
+  placement, layout update or direct reconnections are not rolled back.
 - A floor drain, if chosen, goes where nobody walks. Automatic water network construction is blocked when a floor
   drain is present: the existing direct water line does not model a suitable trap primer device or another approved
   trap-seal protection method. The method and its installation must be selected and modeled before this can build.
