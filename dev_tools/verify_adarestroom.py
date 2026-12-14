@@ -292,6 +292,13 @@ def test_room_model():
     check(RM.recognize("Detail Items", "ODI - ADA Turning Space 60 Detail", "") == RM.IGNORE, "turning details ignored")
     check(RM.recognize("Plumbing Fixtures", "Mop Basin X", "", role="lav") == "lav", "tag wins over the name")
     check(RM.recognize("Furniture", "Chair", "") is None, "unrelated family not recognized")
+    empty, _cfg, _unknown = RM.build_scene(96, 96, None, [])
+    check(set(c.keys[0] for c in RM.fixture_presence_checks(empty)) == set(("wc", "lav")),
+          "existing room without recognized WC and lavatory fails fixture presence")
+    one, _cfg, _unknown = RM.build_scene(
+        96, 96, None, [RM.Found(1, "wc", (9.0, 0.0, 27.0, 28.0, 0.0, 32.0))])
+    check([c.keys[0] for c in RM.fixture_presence_checks(one)] == ["lav"],
+          "existing room with WC still reports missing lavatory")
     cfgs = (L.Config(corridor_w=60.0), L.Config(room_type="men", urinal=C.URINALS[0], corridor_w=60.0),
             L.Config(acc=set(["mirror", "soap", "towel", "hook", "switch", "gfci", "baby"]), corridor_w=60.0))
     for cfg in cfgs:
@@ -330,6 +337,7 @@ def test_room_model():
             check(door["wall"] == d["wall"] and door["swing"] == d["swing"] and abs(door["hinge_a"] - d["hinge_a"]) < 0.01,
                   "door read back: " + tag)
             check(sorted(i.key for i in sc.insts) == sorted(i.key for i in sc0.insts), "items read back: " + tag)
+            check(not RM.fixture_presence_checks(sc), "read-back room has its required fixtures: " + tag)
             check(not [c for c in ch if not c.ok and c.severity == "fail"], "read-back room passes: " + tag)
 
 
@@ -482,6 +490,11 @@ def test_dwv():
     # invert: too shallow fails, auto passes
     shallow = DW.plan(_row_fixtures(), DW.Options(p_main=-2.5, a_lo=0, a_hi=163, invert=12))
     check(not shallow["ok"] and any("too shallow" in c.text for c in shallow["checks"]), "shallow sewer invert fails")
+    check(any("too shallow" in text for text in DW.build_errors(shallow)),
+          "shallow sewer invert blocks network build")
+    empty = DW.plan([], DW.Options(p_main=-2.5, a_lo=0, a_hi=79))
+    check(any("No fixtures" in text for text in DW.build_errors(empty)),
+          "missing sanitary connectors block network replacement")
     # 1/8"/ft is too flat for a 2" main
     flat = DW.plan([_fx("lav1", "wall", (60, 2, 17), (60, -2.5), 1.5, 1.25, 1, 34)],
                    DW.Options(p_main=-2.5, a_lo=0, a_hi=79, slope=0.125))
@@ -534,6 +547,76 @@ def test_existing_room():
           "a real door may stand past the offset you can type")
     tab = open(os.path.join(LIB_DIR, "adarestroom", "createtab.py"), encoding="utf-8").read()
     check('kw["door_at"] = self._door_at[1]' in tab, "editing keeps a door that stands past it")
+
+    wc = RM.Found(1, "wc", (0, 0, 20, 30, 0, 30), family="WC", category="Plumbing Fixtures")
+    lav = RM.Found(2, "lav", (0, 40, 20, 60, 0, 30), family="Lav", category="Plumbing Fixtures")
+    unknown = RM.Found(3, None, (20, 40, 30, 60, 0, 30), family="Unknown", category="Plumbing Fixtures")
+    bar = RM.Found(4, "grab", (0, 0, 2, 40, 30, 32), family="Bar")
+    check(RM.existing_item_conflicts([wc, lav, unknown, bar], ["wc", "lav", "grab_side"], 1) ==
+          [lav, unknown, bar], "existing items not safely reused block placement; held WC is kept")
+    check(not RM.existing_item_conflicts([wc], ["wc"], 1), "held WC does not block placement")
+    check(RM.existing_item_conflicts([wc], ["wc"], None) == [wc], "unheld WC blocks duplicate")
+
+    tree = ast.parse(tab)
+    same = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "same_space")
+    scope = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[same], type_ignores=[])), "createtab.py", "exec"), scope)
+    space = dict(along=120.0, deep=100.0, door=dict(hinge=8.0, left=True, leaf=36.0, swing="in"),
+                 door_id=10, wc=("WC", (0, 0, 20, 30, 0, 30), 1), obstacles=(cabinet,))
+    changed = dict(space, wc=("WC", (1, 0, 21, 30, 0, 30), 1))
+    check(scope["same_space"](space, dict(space)), "unchanged room keeps its preview")
+    check(not scope["same_space"](space, changed), "moving the held WC invalidates the preview")
+    check(not scope["same_space"](space, dict(space, door_id=11)), "replacing the door invalidates the preview")
+    check(not scope["same_space"](space, dict(space, obstacles=(("Cabinet", cabinet[1], 2),))),
+          "replacing an obstacle invalidates the preview")
+
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CreateTab")
+    place = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_place_in_room")
+
+    class Box(object):
+        pass
+
+    class Window(object):
+        def __init__(self, initial, fresh):
+            self.space, self.fresh = initial, fresh
+            self.layout = Box()
+            self.layout.cfg, self.layout.items = Box(), []
+            self.layout.cfg.held_wc = None
+            self._computing = False
+            self.saved = False
+
+        def _read_space(self, room, wall):
+            self.space = self.fresh
+            return True
+
+        def _plan_now(self):
+            self.planned = True
+
+        def _done(self, message, sev=None):
+            return message
+
+        def _save_last(self):
+            self.saved = True
+
+    doc, host, uidoc, severity = Box(), Box(), Box(), Box()
+    doc.GetElement = lambda eid: eid
+    host.doc, host.uidoc = doc, uidoc
+    severity.FAIL = "fail"
+    scope.update({"HOST_APP": host, "SV": severity, "pick_space": lambda unused: ("room", "wall")})
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[place], type_ignores=[])), "createtab.py", "exec"), scope)
+    fresh = dict(space, room="room", wall="wall", found=[])
+    window = Window(None, fresh)
+    result = scope["_place_in_room"](window)
+    check(window.planned and not window.saved and "preview refreshed" in result,
+          "picking a room refreshes the preview without applying")
+    window = Window(fresh, dict(fresh, wc=changed["wc"]))
+    result = scope["_place_in_room"](window)
+    check(window.planned and not window.saved and "preview refreshed" in result,
+          "a changed room refreshes the preview without applying")
+    window = Window(fresh, dict(fresh, found=[unknown]))
+    result = scope["_place_in_room"](window)
+    check(not window.saved and "cannot yet be safely reused" in result,
+          "an unrecognized plumbing fixture blocks apply before model changes")
 
 
 def _box(x0, y0, z0, x1, y1, z1):
@@ -591,6 +674,67 @@ def test_standards():
     finally:
         shutil.rmtree(tmp)
         ST.apply({})
+
+
+def test_selection_routing():
+    path = os.path.join(LIB_DIR, "adarestroom", "app.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "RestroomApp")
+    route = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "route")
+
+    class Box(object):
+        pass
+
+    class Create(object):
+        def __init__(self):
+            self.calls = []
+
+        def start_new(self):
+            self.calls.append("new")
+
+        def _smallest(self, sender, args):
+            self.calls.append("smallest")
+
+        def start_in_room(self, room):
+            self.calls.append("room")
+            return True
+
+        def start_edit(self, element):
+            self.calls.append("edit")
+            return True
+
+    class Window(object):
+        def __init__(self):
+            self.create, self.tabs = Create(), Box()
+            self.tabCreate, self.tabCheck = object(), object()
+            self.selected = set()
+
+        def load(self, room):
+            self.loaded = room
+
+    host, room_reader, edit, builder = Box(), Box(), Box(), Box()
+    host.doc, host.uidoc = object(), Box()
+    host.uidoc.Selection = Box()
+    room_reader.selected_room = lambda doc, uidoc: "room"
+    edit.belongs = lambda doc, ids: None
+    builder.eid_val = lambda value: value
+    scope = {"HOST_APP": host, "RS": room_reader, "E": edit, "B": builder}
+    module = ast.fix_missing_locations(ast.Module(body=[route], type_ignores=[]))
+    exec(compile(module, path, "exec"), scope)
+
+    for first in (True, False):
+        host.uidoc.Selection.GetElementIds = lambda: []
+        window = Window()
+        scope["route"](window, first=first)
+        check(window.create.calls == ["new", "smallest"] and window.tabs.SelectedItem is window.tabCreate,
+              "empty selection starts smallest new layout (first={0})".format(first))
+    host.uidoc.Selection.GetElementIds = lambda: [1]
+    for placed in (False, True):
+        edit.belongs = lambda doc, ids: 1 if placed else None
+        window = Window()
+        scope["route"](window, first=True)
+        check(window.loaded == "room" and window.tabs.SelectedItem is window.tabCheck,
+              "selected {0} room shows as-built check".format("placed" if placed else "existing"))
 
 
 def test_button_files():
@@ -666,8 +810,8 @@ def test_window():
     pv = io.open(os.path.join(lib, "planview.py"), encoding="utf-8").read()
     check("RV.marker(" in pv and "RV.show(" in src and "chkMarks" in xaml and "chkCkMarks" in xaml,
           "review markers on both plans; Check zooms to the item in Revit")
-    check("TaskDialog" not in src and src.count("forms.alert(") == 2,
-          "results in the window: only the two confirmations (Place anyway, rebuild the drains) are dialogs")
+    check("TaskDialog" not in src and src.count("forms.alert(") == 3,
+          "results in the window; dialogs confirm placement, failed checks and drain rebuild")
     check("expPlaced" in xaml and "_show_placed(" in src, "the result of Place / Update shows under Placed last")
 
 
@@ -1049,6 +1193,7 @@ if __name__ == "__main__":
     test_fixed_fail()
     test_existing_room()
     test_standards()
+    test_selection_routing()
     test_button_files()
     test_window()
     test_settings()

@@ -470,7 +470,7 @@ def read_room(doc, room, cfg_kw=None):
     if fr["rect"] < 0.97:
         sc.outline = rr.boundary          # the turning circle must fit the real outline, not the rectangle
     rr.scene, rr.cfg, rr.unknown = sc, cfg, unknown
-    rr.checks = R.check(sc)
+    rr.checks = RM.fixture_presence_checks(sc) + R.check(sc)
     co = rr.corridor
     if co is not None:
         hits = len([r for r in co["rays"] if r[2] is not None])
@@ -527,7 +527,7 @@ def read_space(doc, room, wall):
     sp = dict(room=room.Id, wall=wall.Id, level=room.Level, along=along, deep=deep, wall_t=wall.Width * FT,
               a=XYZ(a[0] / FT, a[1] / FT, z), R=XYZ(r[0], r[1], 0.0), Y=XYZ(y[0], y[1], 0.0), door=None,
               door_id=door_elem.Id if door_elem is not None else None,
-              name=u"{0} {1}".format(room.Number or u"", B.elem_name(room) or u"").strip())
+              name=u"{0} {1}".format(room.Number or u"", B.elem_name(room) or u"").strip(), found=found)
     if door is not None:
         hx = to_view(*L.wall_point(side, door["hinge_a"], 0.0, W, D))[0]
         lx = to_view(*L.wall_point(side, door["latch_a"], 0.0, W, D))[0]

@@ -1267,6 +1267,7 @@ class CreateTab(MT.MultiMixin):
         try:
             self._show()
         except Exception:
+            self.layout = None
             self.c["txtHeadline"].Text = u"Display error"
             self.c["txtSub"].Text = traceback.format_exc()
 
@@ -2201,12 +2202,27 @@ class CreateTab(MT.MultiMixin):
             sp = self.space
             if picked or self._computing or self.layout is None or not same_space(was, sp):
                 self._plan_now()
+                if self.layout is None:
+                    return self._done(u"Not placed: no layout fits this room.", SV.FAIL)
+                return self._done(u"Room preview refreshed. Review it, then choose Place to continue.")
             lay = self.layout
-            if lay is None or (picked and not lay.passed):
-                return self._done(u"Not placed yet: this room fails {0} check(s). See the fixes, or Place anyway.".format(
-                    len(lay.failures)) if lay is not None else u"Not placed: no layout fits this room.")
+            if lay is None:
+                return self._done(u"Not placed: no layout fits this room.")
+            from adarestroom import roommodel as RM
+            conflicts = RM.existing_item_conflicts(sp["found"], (it.key for it in lay.items),
+                                                   getattr(lay.cfg, "held_wc", None))
+            if conflicts:
+                return self._done(u"Not placed: existing items cannot yet be safely reused ({0}). "
+                                  u"Review the existing room; automatic repair is not available.".format(
+                                      u", ".join(f.name for f in conflicts)), SV.FAIL)
             self._save_last()
             if not _confirm_failures(lay, "Place"):
+                return self._done(u"Not placed.")
+            if not forms.alert(u"Apply the displayed layout in {0}?\n\nExisting walls and the room stay. "
+                               u"The existing door and held WC stay; a door is added if missing. "
+                               u"Other displayed items and enabled finishes or systems may be created. "
+                               u"Review all systems and connections after placement.".format(sp["name"]),
+                               yes=True, no=True, title="Apply restroom layout"):
                 return self._done(u"Not placed.")
             opts = _options(self, 1)
             opts.base_walls, opts.rooms, opts.wall_t = False, False, sp["wall_t"]
@@ -2413,11 +2429,17 @@ def space_text(sp):
 def same_space(a, b):
     def num(sp):
         d = sp["door"] or {}
-        return [sp["along"], sp["deep"], d.get("hinge", -1.0), d.get("leaf", -1.0)] + [
+        wc = sp["wc"]
+        return [sp["along"], sp["deep"], d.get("hinge", -1.0), d.get("leaf", -1.0)] + (
+            list(wc[1]) if wc else []) + [
             x for o in sp["obstacles"] for x in o[1]]
     x, y = num(a), num(b)
     return len(x) == len(y) and all(abs(p - q) < 0.05 for p, q in zip(x, y)) and \
-        (a["door"] or {}).get("swing") == (b["door"] or {}).get("swing")
+        (a["door"] or {}).get("swing") == (b["door"] or {}).get("swing") and \
+        (a["door"] or {}).get("left") == (b["door"] or {}).get("left") and \
+        a["door_id"] == b["door_id"] and \
+        (a["wc"][2] if a["wc"] else None) == (b["wc"][2] if b["wc"] else None) and \
+        [o[2] for o in a["obstacles"]] == [o[2] for o in b["obstacles"]]
 
 
 def build_in_room(doc, lay, frame, opts, fams, calc, settings, sp):

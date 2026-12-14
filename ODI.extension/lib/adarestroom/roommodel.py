@@ -13,6 +13,7 @@ import math
 
 from adarestroom import catalog as C
 from adarestroom import layout as L
+from adarestroom import rules as R
 from adarestroom import sprites as SP
 
 IGNORE = "ignore"
@@ -333,3 +334,24 @@ def build_scene(W, D, door, found, cfg_kw=None):
         insts.append(inst)
     sc = SP.Scene(cfg, W, D, door, insts)
     return sc, cfg, unknown
+
+
+def fixture_presence_checks(sc):
+    """Single-user restroom essentials, including fixtures the reader could not recognize."""
+    return [R.Check(False, "Restroom", label + u" not found or recognized", keys=(key,))
+            for key, label in (("wc", u"Water closet"), ("lav", u"Lavatory"))
+            if sc.get(key) is None]
+
+
+def existing_item_conflicts(found, planned_keys, held_wc=None):
+    """Items that cannot safely be reused by the existing-room placement path."""
+    keys = set(planned_keys)
+    conflicts = []
+    for f in found:
+        if f.outside or f.elem_id == held_wc:
+            continue
+        is_grab = f.key == "grab" and any(k.startswith("grab_") for k in keys)
+        unknown_fixture = f.key is None and (f.category or u"").lower() == "plumbing fixtures"
+        if f.key in keys or is_grab or unknown_fixture:
+            conflicts.append(f)
+    return conflicts

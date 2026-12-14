@@ -672,6 +672,17 @@ def _plan(fixtures, opt):
     return res
 
 
+def build_errors(res):
+    """Blocking plan failures; warnings remain available for review."""
+    failures = [u"{0}: {1}".format(c.ref, c.text) for c in res["checks"]
+                if not c.ok and c.severity == "fail"]
+    if "main" not in res:
+        failures.extend(c.text for c in res["checks"] if not c.ok and c.severity != "fail")
+        if not failures:
+            failures.append(u"No drain network was planned.")
+    return failures
+
+
 def summary(res):
     out = []
     if "main" not in res:

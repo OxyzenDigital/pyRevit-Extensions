@@ -34,13 +34,18 @@ Everything carries `ODI Unit ID` and `ODI Unit`, so **Select Unit** finds the wh
 
 One window, two tabs, under `docs/UI_STANDARD.md`:
 
+Both ribbon entries currently open the same window with the same selection behavior. With nothing selected, the
+window starts a new smallest-room search using the current fixture and accessory choices.
+
 - **Create** lays out a new restroom or edits a placed one. The settings column is in the order you decide:
   Restroom, Size, Door and corridor, Fixtures, Accessories, Walls and finishes, Plumbing, Power and light, Placement
   in the model, In the model. The **placement steps** row sets door, WC, lavatory and urinal one by one; **Arrange for
   me** sets them all back to Auto and finds the smallest room that passes. Click an item in the plan to move it or
   choose its family.
 - **Check** reads a placed restroom (or any toilet room with fixtures in it) back from the model and checks it.
-  A line of the Checks list, or a marker on the plan, selects the item in Revit and zooms to it.
+  A single-user room without a recognized water closet or lavatory fails the restroom fixture check; unrecognized
+  families may need identification. A line of the Checks list, or a marker on the plan, selects the item in Revit
+  and zooms to it.
 
 Both tabs show one Checks list: what is to fix, then what to look at, then what is met.
 
@@ -48,7 +53,10 @@ Both tabs show one Checks list: what is to fix, then what to look at, then what 
 
 - **In a Room**: select or pick the Room, then its corridor wall. The layout is made for the real size between the
   walls, around the door that stands there. No base walls or Room are made; a door only when there is none. The room
-  must be a closed rectangle with its door, if any, in the corridor wall.
+  must be a closed rectangle with its door, if any, in the corridor wall. After picking or changing a room, review the
+  refreshed preview and choose Place again; confirmation is required before placement. Existing items that the
+  placement path cannot safely reuse block placement rather than being duplicated. This is not yet a complete repair
+  workflow; existing systems and unrecognized equipment require separate review.
 - **Along a line**: no Room (Esc), or a row of several: pick a reference plane, wall or line along the corridor
   wall and the side the restroom is on (Esc again: two points). **Reference plane** opens Revit's own tool first.
 - **Against a wall, with offsets**: pick the wall and a point near the end to measure from.
@@ -92,6 +100,7 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   Back-to-back fixtures share a riser. The mains end open at the row's end for the building supply.
 - **DWV network** (on by default): drain main under the row with wyes, risers, vents and cleanouts, connected
   (`dwvmath.py`, `dwv.py`):
+  - a failed planning check or missing sanitary fixtures stops the DWV build; an existing network is retained;
   - slope 1/4" per ft up to 2 1/2", 1/8" per ft from 3" (IPC 704.1);
   - a wye and a 1/8 bend where drains turn horizontal; a sanitary tee only drain to vent (IPC 706.3);
   - trap arm lengths and vent sizes (IPC 906, 909); cleanouts (IPC 708.1); vent run to the VTR as set;

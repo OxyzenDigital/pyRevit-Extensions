@@ -136,30 +136,33 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         """Open the tab that fits what is selected in Revit (call in Revit API context).
 
         Part of a placed restroom selected: Create opens it for editing as it stands in the model (walls, door,
-        fixtures as built), and Check reads its room; the window shows Create (`prefer` 'check': Check). A room the
-        tool did not place: Check reads it and Create lays a new restroom out within its walls (its door's wall the
-        corridor). Only with nothing relevant selected does Create start a free new layout (the optimized
-        solutions); then the window stays as you left it (`first`: the tab used last time)."""
+        fixtures as built), and Check reads its room. A room the tool did not place: Check reads it and Create
+        lays a new restroom out within its walls. Show Check when a room is available so the existing layout is
+        visible first. With nothing selected, start a new optimized layout."""
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         ids = list(uidoc.Selection.GetElementIds())
+        if not ids:
+            self.create.start_new()
+            self.create._smallest(None, None)
+            self.tabs.SelectedItem = self.tabCreate
+            return
         room = RS.selected_room(doc, uidoc) if ids else None
         mine = E.belongs(doc, ids) if ids else None
         if mine is not None and self.create.start_edit(mine):
             if room is not None:
                 self.selected = set(B.eid_val(i) for i in ids)
                 self.load(room)
-            self.tabs.SelectedItem = self.tabCheck if (prefer == "check" and room is not None) else self.tabCreate
+            self.tabs.SelectedItem = self.tabCheck if room is not None else self.tabCreate
             return
         if room is not None:                    # a room the tool did not place: both tabs work within its walls
             self.selected = set(B.eid_val(i) for i in ids)
             self.load(room)
-            fitted = self.create.start_in_room(room)
-            self.tabs.SelectedItem = self.tabCreate if (fitted and prefer != "check") else self.tabCheck
+            self.create.start_in_room(room)
+            self.tabs.SelectedItem = self.tabCheck
             return
         if first:
             self.create.start_new()
-        if first:
-            self.tabs.SelectedItem = self.tabCheck if self._last_tab() == "check" else self.tabCreate
+            self.tabs.SelectedItem = self.tabCreate
 
     def _last_tab(self):
         try:

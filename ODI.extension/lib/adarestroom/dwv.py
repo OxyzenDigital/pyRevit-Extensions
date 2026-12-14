@@ -937,9 +937,10 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
         res = D.plan(fixtures, D.Options(**kw))
         notes.append(u'Drain main set to reach the tie-in: invert {0:g}" below floor at the outlet.'.format(
             round(inv, 2)))
+    errors = D.build_errors(res)
+    if errors:
+        raise ValueError(u"DWV network not built: " + u"; ".join(errors))
     out = {"res": res, "ids": [], "notes": notes, "failed": [], "rf": rf, "log": []}
-    if "main" not in res:
-        return out
     need_cross = any(it["shared"] for it in res["fixtures"])
     ss = setup_system(doc, dict(opt, need_cross=need_cross), notes, res["checks"])
     if ss is None:
