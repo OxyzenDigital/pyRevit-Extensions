@@ -672,6 +672,12 @@ def _plan(fixtures, opt):
     return res
 
 
+def missing_wye_sizes(res, measured):
+    sizes = [res["main"]] + [ln["m"] for ln in res["lines"]
+                              if any(it["join"] == "line" for it in ln["members"])]
+    return sorted(set(size for size in sizes if size not in (measured or {})))
+
+
 def build_errors(res):
     """Blocking plan failures; warnings remain available for review."""
     failures = [u"{0}: {1}".format(c.ref, c.text) for c in res["checks"]

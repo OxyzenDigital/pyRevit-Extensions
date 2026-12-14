@@ -13,6 +13,7 @@ import re
 import traceback
 
 from Autodesk.Revit.DB import (
+    BuiltInCategory,
     BuiltInParameter,
     ConnectorElement,
     ElementId,
@@ -59,6 +60,7 @@ IN = 1.0 / 12.0
 MOUNTS = [C.Option("level", u"Floor (stands on the level)"), C.Option("wall", u"Wall (face-based)")]
 TURNS = [C.Option(str(a), u"{0} degrees".format(a) if a else u"As modelled (front to -Y)", turn=a)
          for a in (0, 90, 180, 270)]
+FITTING_PARAMS = [PA.RESTROOM_ID, PA.ITEM_KEY, PA.ITEM_SOURCE, PA.UNIT_ID, PA.UNIT_NAME]
 
 
 # ---------------------------------------------------------------------------
@@ -383,6 +385,42 @@ def inject(doc, app, sym, slot, resources_dir, level_based=False, rough=()):
     if new is None:
         raise Exception(u"{0} did not load back into the project.".format(name))
     return new, fname, added
+
+
+def inject_fitting(doc, app, sym):
+    """Add restroom tracking parameters to the loaded family without changing its connectors or routing rules."""
+    fam = sym.Family
+    if fam.IsInPlace or not fam.IsEditable:
+        raise ValueError(u"Revit does not allow this fitting family to be edited.")
+    fdoc = doc.EditFamily(fam)
+    try:
+        fm = fdoc.FamilyManager
+        existing = dict((p.Definition.Name, p) for p in fm.Parameters if p.Definition.Name in FITTING_PARAMS)
+        for name, param in existing.items():
+            if not param.IsShared or not param.IsInstance or str(param.GUID).lower() != PA.DEFS[name][1].lower():
+                raise ValueError(u'{0} already has an incompatible "{1}" parameter. '
+                                 u"Resolve the conflict in the family before preparing it.".format(fam.Name, name))
+        missing = [name for name in FITTING_PARAMS if name not in existing]
+        if not missing:
+            return []
+        t = Transaction(fdoc, "ODI fitting parameters")
+        t.Start()
+        try:
+            def add(defs):
+                for name in missing:
+                    fm.AddParameter(defs[name], GroupTypeId.IdentityData, True)
+            PA.with_definitions(app, missing, add)
+            if t.Commit() != TransactionStatus.Committed:
+                raise Exception(u"Revit did not accept the fitting parameters.")
+        except Exception:
+            if t.GetStatus() == TransactionStatus.Started:
+                t.RollBack()
+            raise
+        if fdoc.LoadFamily(doc, _Reload()) is None:
+            raise Exception(u"The prepared fitting could not be reloaded into the project.")
+        return missing
+    finally:
+        fdoc.Close(False)
 
 
 def find_type(doc, family, type_name):
@@ -755,6 +793,27 @@ class PrepareWindow(forms.WPFWindow):
                         u"Restrooms already placed stay as they are; Update changes them."], SV.OK)
 
 
+class PrepareFittingWindow(forms.WPFWindow):
+    def __init__(self, doc, app, sym):
+        forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "prepare_fitting.xaml"))
+        UT.apply(self)
+        self.doc, self.app, self.sym = doc, app, sym
+        self.txtFamily.Text = sym.FamilyName
+        self.btnPrepare.Click += self._prepare
+
+    def _prepare(self, sender, args):
+        try:
+            added = inject_fitting(self.doc, self.app, self.sym)
+            self.txtStatus.Text = (u"Added: " + u", ".join(added)) if added else \
+                u"The fitting already has all required tracking parameters."
+            self.txtStatus.Foreground = UT.sev_brush(self, SV.OK)
+        except Exception:
+            self.txtStatus.Text = u"Fitting not prepared:\n" + traceback.format_exc()
+            self.txtStatus.Foreground = UT.sev_brush(self, SV.FAIL)
+        self.btnPrepare.IsEnabled = False
+        self.btnCancel.Content = u"Close"
+
+
 def do_prepare(win):
     """Prepare the family as the window has it; the result lines (the first one for the status line)."""
     doc, sym, slot = win.doc, win.sym, win.slot
@@ -789,6 +848,9 @@ def run(resources_dir):
     except OperationCanceledException:
         return
     sym = e if isinstance(e, FamilySymbol) else e.Symbol
+    if sym.Category is not None and sym.Category.Id == ElementId(BuiltInCategory.OST_PipeFitting):
+        PrepareFittingWindow(doc, app, sym).ShowDialog()
+        return
     why = usable(doc, sym)
     if why is not None:
         forms.alert(u"{0} cannot be prepared. {1}".format(sym.FamilyName, why))

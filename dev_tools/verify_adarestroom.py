@@ -66,6 +66,20 @@ def test_power_circuits():
           "power check reports equipment that was not recognized")
 
 
+def test_wye_measurements():
+    plan = {"main": 4.0, "lines": [
+        {"m": 2.0, "members": [{"join": "line"}]},
+        {"m": 3.0, "members": [{"join": "bend"}]},
+        {"m": 2.0, "members": [{"join": "line"}]},
+    ]}
+    check(DW.missing_wye_sizes(plan, None) == [2.0, 4.0],
+          "DWV requires measured wyes for the main and side branches, without duplicates")
+    check(DW.missing_wye_sizes(plan, {4.0: (1, 1, 1)}) == [2.0],
+          "DWV identifies an unmeasured side-branch size")
+    check(not DW.missing_wye_sizes(plan, {2.0: (1, 1, 1), 4.0: (1, 1, 1)}),
+          "DWV accepts measured sizes without requiring a wye for a bend-only line")
+
+
 def test_network_atomicity():
     import builtins
     import types
@@ -1642,6 +1656,7 @@ if __name__ == "__main__":
     test_geometry()
     test_plumbing()
     test_power_circuits()
+    test_wye_measurements()
     test_network_atomicity()
     test_water_route_trials()
     test_obstacle_checks()

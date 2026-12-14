@@ -8,7 +8,7 @@ dwvmath.plan() lays the network out and checks it (IPC); this module
   1. sets up the system settings: a DWV pipe type (routing preferences: bends, sanitary tee, reducer,
      plug, and a cross for back-to-back fixtures), the drain slopes in Pipe Settings, the Sanitary and
      Vent piping system types;
-  2. places the network (tagged dwv_*, with the first room's ID): ODI wyes on the main (placed and turned by hand - Revit's
+  2. places the network (tagged dwv_*, with the first room's ID): loaded Autodesk wyes on the main (placed and turned by hand - Revit's
      routing preferences cannot use a wye as a junction), main segments between them, 1/8 bends and
      sanitary tees from the pipe type, risers, trap arms connected to the fixtures, the vent header and
      its riser, cleanouts with plugs, and the open end for the building sewer;
@@ -38,7 +38,6 @@ from Autodesk.Revit.DB.Structure import StructuralType
 from adarestroom import builder as B
 from adarestroom import catalog as C
 from adarestroom import dwvmath as D
-from adarestroom import fittings as FT
 from odishared.dwvfit import orient as _orient
 from odishared import flow as F
 
@@ -119,21 +118,25 @@ def pipe_type_names(doc):
     return [_name(pt) for pt in types]
 
 
-def _find_cross(doc):
+def _sch40_segments(doc, ptype):
+    from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
+    segments = [_name(e).upper() for e in _rules(doc, ptype, G.Segments)]
+    return bool(segments) and all("POLYVINYL CHLORIDE" in n and "SCHEDULE 40" in n for n in segments)
+
+
+def _find_cross(doc, ptype):
     from Autodesk.Revit.DB import BuiltInCategory, FamilySymbol, PartType
-    best = None
+    if not _sch40_segments(doc, ptype):
+        return None
     for s in FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeFitting):
         try:
             p = s.Family.get_Parameter(BuiltInParameter.FAMILY_CONTENT_PART_TYPE)
-            if p is None or p.AsInteger() != int(PartType.Cross):
-                continue
+            if p is not None and p.AsInteger() == int(PartType.Cross) and \
+                    s.FamilyName == u"Tee Double Sanitary - PVC - Sch 40 - DWV":
+                return s
         except Exception:
             continue
-        lab = _sym_label(s).upper()
-        score = (3 if "SANIT" in lab or "DWV" in lab else 0) + (1 if "WELD" not in lab else 0)
-        if best is None or score > best[0]:
-            best = (score, s)
-    return best[1] if best else None
+    return None
 
 
 def setup_system(doc, opt, notes, checks):
@@ -147,24 +150,34 @@ def setup_system(doc, opt, notes, checks):
     if ptype is None:
         notes.append(u"DWV network skipped: no Pipe Type in the project (load a plumbing template).")
         return None
+    if not _sch40_segments(doc, ptype):
+        raise ValueError(u'DWV network not built: pipe type "{0}" does not exclusively use PVC Schedule 40 '
+                         u'segments compatible with the loaded Schedule 40 wye.'.format(_name(ptype)))
     # A cross is needed where two back-to-back fixtures drain into one riser (double sanitary tee).
     # The project's DWV type may have none: use a copy, "ODI - DWV", that adds one - the type you
     # picked stays unchanged.
     if opt.get("need_cross") and not _rules(doc, ptype, G.Crosses):
-        cross = _find_cross(doc)
+        cross = _find_cross(doc, ptype)
         if cross is not None:
             mine = pick_pipe_type(doc, DWV_TYPE_NAME)
             if mine is None or _name(mine) != DWV_TYPE_NAME:
                 mine = ptype.Duplicate(DWV_TYPE_NAME)
+            elif _rules_ids(mine, G.Segments) != _rules_ids(ptype, G.Segments):
+                raise ValueError(u'The existing "{0}" pipe type uses a different segment than "{1}". '
+                                 u'Choose a matching DWV type before building.'.format(DWV_TYPE_NAME, _name(ptype)))
+            elif any(r.Id != cross.Id for r in _rules(doc, mine, G.Crosses)):
+                raise ValueError(u'The existing "{0}" pipe type has a different cross rule. '
+                                 u'Choose or configure the intended DWV type before building.'.format(DWV_TYPE_NAME))
             if not _rules(doc, mine, G.Crosses):
                 mine.RoutingPreferenceManager.AddRule(G.Crosses, RoutingPreferenceRule(cross.Id, "ODI DWV"))
-            notes.append(u'Pipe type "{0}": copy of "{1}" with a cross ({2}) for back-to-back fixtures on one '
-                         u'riser - swap in a double sanitary tee / double fixture fitting.'.format(
+            notes.append(u'Pipe type "{0}": copy of "{1}" with Autodesk double sanitary tee ({2}) for '
+                         u'back-to-back fixtures on one riser.'.format(
                              DWV_TYPE_NAME, _name(ptype), _sym_label(cross)))
             ptype = mine
         else:
-            notes.append(u'Pipe type "{0}" has no cross and none is loaded: back-to-back fixtures on one riser '
-                         u'are left unconnected at their tee.'.format(_name(ptype)))
+            raise ValueError(u'Pipe type "{0}" has no cross and the Autodesk Schedule 40 double sanitary tee '
+                             u'is not loaded. Load it or configure a suitable cross before building.'
+                             .format(_name(ptype)))
     got = dict((g, _rules(doc, ptype, g)) for g in (G.Elbows, G.Junctions, G.Transitions, G.Caps))
     miss = [lab for g, lab in ((G.Elbows, "bends"), (G.Junctions, "sanitary tee"), (G.Transitions, "reducer"),
                                (G.Caps, "cleanout plug")) if not got[g]]
@@ -751,23 +764,13 @@ def measure_wye(doc, sym, sizes=WYE_SIZES):
 
 
 def wye_family(doc, app, resources_dir, notes):
-    """Revit's own wye when it is in the project or in _Resources, else the ODI wye (with a note). Outside a
-    transaction (loads a family). Returns (Family, how)."""
+    """Use the loaded Autodesk Schedule 40 DWV wye; never generate a substitute."""
     from odishared import famkit as FK
-    import os
     fam = FK.find_family(doc, OOTB_WYE)
     if fam is not None:
         return fam, u"Revit's wye (in the project)"
-    rfa = os.path.join(resources_dir, OOTB_WYE + u".rfa") if resources_dir else None
-    if rfa and os.path.isfile(rfa):
-        FK.load_rfa(doc, rfa)
-        fam = FK.find_family(doc, OOTB_WYE)
-        if fam is not None:
-            return fam, u"Revit's wye (from _Resources)"
-    fam, how = FT.ensure_wye(doc, app, resources_dir)
-    notes.append(u"Wyes: Revit's '{0}' is not in the project or in _Resources, so the ODI wye is used. Load it "
-                 u"(Insert > Load Autodesk Family > Pipe > Fittings > PVC > DWV) and Update to use it.".format(OOTB_WYE))
-    return fam, how
+    raise ValueError(u'Load Autodesk "{0}" into the project before building the DWV network; '
+                     u'no generated wye will be substituted.'.format(OOTB_WYE))
 
 
 def _fmt(q):
@@ -945,6 +948,10 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
     errors = D.build_errors(res)
     if errors:
         raise ValueError(u"DWV network not built: " + u"; ".join(errors))
+    missing = D.missing_wye_sizes(res, opt.get("wye"))
+    if missing:
+        raise ValueError(u'DWV network not built: the loaded wye could not be measured at {0} inches.'
+                         .format(u", ".join(u"{0:g}".format(size) for size in missing)))
     out = {"res": res, "ids": [], "notes": notes, "failed": [], "rf": rf, "log": []}
     need_cross = any(it["shared"] for it in res["fixtures"])
     ss = setup_system(doc, dict(opt, need_cross=need_cross), notes, res["checks"])
@@ -1220,7 +1227,7 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
     from adarestroom import pipetypes as PT
     from adarestroom import tiein as TI
     type_notes = []
-    fam, how = wye_family(doc, app, resources_dir, type_notes)  # outside the transaction (loads a family)
+    fam, how = wye_family(doc, app, resources_dir, type_notes)
     sym = doc.GetElement(list(fam.GetFamilySymbolIds())[0])
     PT.ensure(doc, app, type_notes, (PT.DWV,))                 # outside the transaction (opens the template)
     infos = _infos(doc)
