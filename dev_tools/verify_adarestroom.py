@@ -41,6 +41,110 @@ def check(cond, msg):
         print("ok    " + msg)
 
 
+def test_power_circuits():
+    from adarestroom import powercheck
+    records = [
+        {"kind": "receptacle", "name": "outlet", "key": "outlet", "element_id": 123, "circuits": []},
+        {"kind": "light", "name": "light", "key": "light",
+         "circuits": [{"number": "L1", "panel": False, "rating": 20.0, "current": 21.0}]},
+        {"kind": "fan", "name": "fan", "key": "fan",
+         "circuits": [{"number": "F1", "panel": True, "rating": 20.0, "current": 0.0}]},
+    ]
+    results = powercheck.checks(records)
+    check(any("outlet" in c.text and "no power circuit" in c.text for c in results),
+          "power check flags an uncircuited outlet")
+    check(any(getattr(c, "element_id", None) == 123 for c in results),
+          "power check carries the device id for selection")
+    check(any("L1" in c.text and "no assigned panel" in c.text for c in results) and
+          any("L1" in c.text and "exceeds" in c.text for c in results),
+          "power check flags an unassigned and overloaded circuit")
+    check(any("F1" in c.text and "no usable" in c.text for c in results),
+          "power check does not treat an unmodeled load as adequate")
+    check(any("Preliminary" in c.text and c.severity == "warn" for c in results),
+          "power check does not claim electrical code compliance")
+    check(any("No light recognized" in c.text for c in powercheck.checks([])),
+          "power check reports equipment that was not recognized")
+
+
+def test_network_atomicity():
+    import builtins
+    import types
+
+    class Status(object):
+        Started, Committed, RolledBack = "started", "committed", "rolled back"
+
+    class Group(object):
+        def __init__(self, doc, name):
+            self.doc, self.status = doc, None
+
+        def Start(self):
+            self.before = list(self.doc)
+            self.status = Status.Started
+            return self.status
+
+        def GetStatus(self):
+            return self.status
+
+        def RollBack(self):
+            self.doc[:] = self.before
+            self.status = Status.RolledBack
+            return self.status
+
+        def Assimilate(self):
+            self.status = Status.Committed
+            return self.status
+
+    def dwv(doc, app, ids, opt, resources_dir=None, extra_rids=None):
+        doc.append("dwv")
+        return (["drain"], "wye")
+
+    def water(doc, ids, opt):
+        doc.append("water")
+        if opt.get("fail"):
+            raise ValueError("water failed")
+        return ["water"]
+
+    db = types.SimpleNamespace(TransactionGroup=Group, TransactionStatus=Status)
+    package = types.SimpleNamespace(supply=types.SimpleNamespace(build=water))
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "Autodesk.Revit.DB":
+            return db
+        if name == "adarestroom" and "supply" in fromlist:
+            return package
+        return real_import(name, globals, locals, fromlist, level)
+
+    path = os.path.join(LIB_DIR, "adarestroom", "dwv.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_networks")
+    scope = {"build": dwv, "__builtins__": dict(vars(builtins), __import__=fake_import)}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
+    build = scope["build_networks"]
+    doc = ["existing"]
+    try:
+        build(doc, None, [], {"fail": True})
+    except ValueError:
+        pass
+    else:
+        check(False, "network group surfaces a water build failure")
+    check(doc == ["existing"], "water build failure rolls back the preceding DWV build")
+    result = build(doc, None, [], {})
+    check(doc == ["existing", "dwv", "water"] and result["dwv"] == ["drain"] and result["water"] == ["water"],
+          "successful selected plumbing networks commit together")
+    doc = []
+    build(doc, None, [], {}, want_dwv=False)
+    check(doc == ["water"], "water-only selection does not build DWV")
+    tabpath = os.path.join(LIB_DIR, "adarestroom", "createtab.py")
+    tree = ast.parse(open(tabpath, encoding="utf-8").read())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_plumbing_failed")
+    scope = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), tabpath, "exec"), scope)
+    check(scope["_plumbing_failed"](["", "Plumbing networks failed; review the error and model:"]) and
+          not scope["_plumbing_failed"](["Domestic water network:"]),
+          "plumbing rollback is reported as a failure rather than a successful placement")
+
+
 def test_formatting():
     check(C.fmt_ft_in(91) == "7'-7\"", "fmt 91in")
     check(C.fmt_ft_in(60.5) == "5'-0 1/2\"", "fmt 60.5in")
@@ -1310,6 +1414,8 @@ if __name__ == "__main__":
     test_formatting()
     test_geometry()
     test_plumbing()
+    test_power_circuits()
+    test_network_atomicity()
     test_optimizer()
     test_air_and_strobe()
     test_baby_dryer_and_electrical()

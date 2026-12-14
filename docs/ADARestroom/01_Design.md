@@ -137,8 +137,8 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   only near their joint. This check does not cover fitting envelopes or non-pipe obstacles; DWV is not checked by it.
   Link traversal requires further validation with real linked models.
 - These checks do not establish clash-free networks, code-compliant venting or a complete system. New-room
-  automatic networks require independent review before use. Water and DWV use separate transactions: if one fails,
-  a successful build of the other is not rolled back.
+  automatic networks require independent review before use. Selected water and DWV builds are grouped: failure
+  of either rolls back both network builds. The preceding room placement or layout update is not rolled back.
 - A floor drain, if chosen, goes where nobody walks. Automatic water network construction is blocked when a floor
   drain is present: the existing direct water line does not model a suitable trap primer device or another approved
   trap-seal protection method. The method and its installation must be selected and modeled before this can build.
@@ -250,6 +250,10 @@ bars and entry door again, and rebuilds the drains and water of the row.
 Light fixture, occupancy sensor (switch or ceiling), GFCI by the lavatory, exhaust fan with a supply grille at
 80 % of the exhaust so the room stays negative (IMC 403.2.1), strobe with its lens at 80"-96" AFF (NFPA 72 18.5.5),
 emergency light over the door. The power devices carry electrical connectors; circuits are left to the engineer.
+Check reports recognized host-room receptacles, lights, exhaust fans and hand dryers with missing power circuits,
+unassigned panels, zero modeled loads or ratings, and modeled current above the circuit rating. Equipment
+recognition uses family names and room membership; linked devices and equipment not recognized are not verified.
+These preliminary checks do not establish suitable conductor sizing, GFCI protection, complete loads or code compliance.
 
 ## 9. Limits
 

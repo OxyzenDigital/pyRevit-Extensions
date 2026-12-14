@@ -225,6 +225,13 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             except Exception:
                 self.rr.checks = list(self.rr.checks) + [R.Check(
                     False, u"Pipes", u"Network checks could not run:\n" + traceback.format_exc(), "warn")]
+        if self.rr.ok:
+            try:
+                from adarestroom import powercheck
+                self.rr.checks = list(self.rr.checks) + powercheck.room_checks(doc, room)
+            except Exception:
+                self.rr.checks = list(self.rr.checks) + [R.Check(
+                    False, u"Power", u"Circuit checks could not run:\n" + traceback.format_exc(), "warn")]
         self.room_id = self.rr.room_id
         self.doc_key = self._doc_key(doc)
         self.restroom = E.belongs(doc, [_eid(f.elem_id) for f in self.rr.found if f.source == "tag"])
@@ -398,6 +405,9 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             return []
         keys = set(getattr(check, "keys", None) or ())
         out = [i.elem_id for i in rr.scene.insts if i.key in keys and i.elem_id is not None]
+        element_id = getattr(check, "element_id", None)
+        if element_id is not None and element_id not in out:
+            out.append(element_id)
         if "door" in keys and rr.door_id is not None:
             out.append(rr.door_id)
         out += [f.elem_id for f in rr.unknown if f.name in keys]

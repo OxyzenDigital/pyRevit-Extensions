@@ -462,7 +462,7 @@ class MultiMixin(object):
             if lay.failures and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nPlace it anyway, for study?".format(
                     len(lay.failures), u"\n".join(u"- " + x.text for x in lay.failures[:8])), yes=True, no=True):
                 return self._done(u"Not placed.")
-            from adarestroom.createtab import get_level, _options, _run_dwv
+            from adarestroom.createtab import get_level, _options, _run_dwv, _plumbing_failed
             level = get_level(doc)
             if level is None:
                 return self._done(u"Not placed: there is no Level in the project.", SV.FAIL)
@@ -488,10 +488,13 @@ class MultiMixin(object):
                 return self._failed(u"Not placed: building the restroom failed.")
             lines = [u"Placed a multi-user restroom: ODI Restroom ID {0}".format(res["rid"]), lay.describe()]
             lines += [u"  " + n for n in res["notes"]]
-            if opts.pipes or opts.dwv:
-                lines += _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir) or []
+            pipe_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir) \
+                if opts.pipes or opts.dwv else []
+            lines += pipe_lines
             self._dispatch(lambda: self._show_placed(lines))
-            self._done(u"Placed {0}.".format(res["rid"]), SV.OK if lay.passed else SV.WARN)
+            self._done(u"Placed {0}.".format(res["rid"]) +
+                       (u" Plumbing failed; see Placed last." if _plumbing_failed(pipe_lines) else u""),
+                       SV.FAIL if _plumbing_failed(pipe_lines) else SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
@@ -528,7 +531,7 @@ class MultiMixin(object):
             if lay.failures and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nUpdate it anyway?".format(
                     len(lay.failures), u"\n".join(u"- " + x.text for x in lay.failures[:8])), yes=True, no=True):
                 return self._done(u"Not updated.")
-            from adarestroom.createtab import _options, _run_dwv
+            from adarestroom.createtab import _options, _run_dwv, _plumbing_failed
             from adarestroom import dwv as DWV
             opts = _options(self, 1)
             names = MB.needed_families(lay)
@@ -541,11 +544,13 @@ class MultiMixin(object):
                 return self._failed(u"Not updated: updating the restroom failed.")
             lines = [u"Updated the multi-user restroom {0}".format(res["rid"]), lay.describe()]
             lines += [u"  " + n for n in res["notes"]]
-            if opts.pipes or opts.dwv:
-                lines += _run_dwv(doc, self, res["restrooms"], old_rids, resources_dir=self.resources_dir) or []
+            pipe_lines = _run_dwv(doc, self, res["restrooms"], old_rids, resources_dir=self.resources_dir) \
+                if opts.pipes or opts.dwv else []
+            lines += pipe_lines
             self._dispatch(lambda: self._show_placed(lines))
-            self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(res["rid"]),
-                       SV.OK if lay.passed else SV.WARN)
+            self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(res["rid"]) +
+                       (u" Plumbing failed; see Placed last." if _plumbing_failed(pipe_lines) else u""),
+                       SV.FAIL if _plumbing_failed(pipe_lines) else SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
             self.start_edit(res["restrooms"][0])          # keep editing what stands there now
         except Exception:

@@ -1184,6 +1184,35 @@ def out_leg(end, ex, slope):
     return bend, (bend[0] + da * LEG, bend[1] + dp * LEG, bend[2] - slope * LEG / 12.0)
 
 
+def build_networks(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None,
+                   want_dwv=True, want_water=True):
+    """Build the selected networks together, rolling all of them back if either build fails."""
+    from Autodesk.Revit.DB import TransactionGroup, TransactionStatus
+    result = {"dwv": [], "wye": None, "water": []}
+    if not want_dwv and not want_water:
+        return result
+    group = TransactionGroup(doc, "ODI restroom plumbing networks")
+    if group.Start() != TransactionStatus.Started:
+        raise RuntimeError(u"Could not start the restroom plumbing transaction group.")
+    try:
+        if want_dwv:
+            result["dwv"], result["wye"] = build(doc, app, restroom_ids, opt, resources_dir,
+                                                  extra_rids=extra_rids)
+        if want_water:
+            from adarestroom import supply as SUP
+            result["water"] = SUP.build(doc, restroom_ids, dict(opt, extra_rids=extra_rids, app=app))
+        if group.Assimilate() != TransactionStatus.Committed:
+            raise RuntimeError(u"Restroom plumbing transaction group did not commit.")
+    except Exception as ex:
+        if group.GetStatus() == TransactionStatus.Started:
+            status = group.RollBack()
+            if status != TransactionStatus.RolledBack:
+                raise RuntimeError(u"Plumbing failed ({0}); transaction group rollback returned {1}. "
+                                   u"Review the model before continuing.".format(ex, status))
+        raise
+    return result
+
+
 def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
     """Own transaction. Builds (or rebuilds) the network of every row containing one of the restrooms (edit.Info.gid).
     opt: outlet ('hi' / 'lo'), invert (in or None), slope, vent_run_ft, pipe_type (name), ceiling_h."""

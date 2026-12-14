@@ -2172,7 +2172,7 @@ class CreateTab(MT.MultiMixin):
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed {0} restroom(s): ODI Restroom ID {1}".format(count, u", ".join(res["rids"]))], dwv_lines)
             self._done(u"Placed {0}. It is open in the Check tab when you want to review it.".format(
-                res["name"]) + more, SV.OK if lay.passed else SV.WARN)
+                res["name"]) + more, SV.FAIL if _plumbing_failed(dwv_lines) else SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
@@ -2245,7 +2245,7 @@ class CreateTab(MT.MultiMixin):
             self.space = None
             self._dispatch(self._sync_enabled)
             self._done(u"Placed in {0}. It is open in the Check tab when you want to review it.".format(sp["name"]) + more,
-                       SV.OK if lay.passed else SV.WARN)
+                       SV.FAIL if _plumbing_failed(dwv_lines) else SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
@@ -2273,7 +2273,7 @@ class CreateTab(MT.MultiMixin):
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Updated: {0}  ({1} restroom(s))".format(res["name"], len(res["restrooms"]))], dwv_lines)
             self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(
-                res["name"]) + more, SV.OK if lay.passed else SV.WARN)
+                res["name"]) + more, SV.FAIL if _plumbing_failed(dwv_lines) else SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
             self.start_edit(res["restrooms"][0])          # keep editing what stands there now
         except Exception:
@@ -2601,26 +2601,31 @@ def _dwv_options(win):
 def _run_dwv(doc, win, restroom_ids, extra_rids=None, resources_dir=None):
     """Build / rebuild the DWV and the domestic water networks of the rows holding these restrooms. Returns summary
     lines."""
+    dwv, water = win.chk("chkDwv"), win.chk("chkPipes")
+    if not dwv and not water:
+        return []
+    try:
+        built = DWV.build_networks(doc, HOST_APP.app, restroom_ids, _dwv_options(win), resources_dir, extra_rids,
+                                   want_dwv=dwv, want_water=water)
+    except Exception:
+        return [u"", u"Plumbing networks failed; review the error and model:",
+                traceback.format_exc()]
     lines = []
-    if win.chk("chkDwv"):
-        try:
-            results, how = DWV.build(doc, HOST_APP.app, restroom_ids, _dwv_options(win), resources_dir,
-                                     extra_rids=extra_rids)
-            lines += [u"", u"DWV network (wye family: {0}):".format(how)]
-            for r in results:
-                lines += DWV.report(r)
-        except Exception:
-            lines += [u"", u"DWV network failed:", traceback.format_exc()]
-    if win.chk("chkPipes"):
+    if dwv:
+        lines += [u"", u"DWV network (wye family: {0}):".format(built["wye"])]
+        for r in built["dwv"]:
+            lines += DWV.report(r)
+    if water:
         from adarestroom import supply as SUP
-        opt = dict(_dwv_options(win), extra_rids=extra_rids, app=HOST_APP.app)
-        try:
-            lines += [u"", u"Domestic water network:"]
-            for r in SUP.build(doc, restroom_ids, opt):
-                lines += SUP.report(r)
-        except Exception:
-            lines += [u"", u"Water network failed:", traceback.format_exc()]
+        lines += [u"", u"Domestic water network:"]
+        for r in built["water"]:
+            lines += SUP.report(r)
     return lines
+
+
+def _plumbing_failed(lines):
+    return any(x.strip().lower().startswith((u"not connected", u"dwv network failed", u"water network failed",
+                                             u"plumbing networks failed")) for x in (lines or []))
 
 
 def _summary(win, lay, opts, fam_notes, res, head, extra=None):
@@ -2647,9 +2652,7 @@ def _summary(win, lay, opts, fam_notes, res, head, extra=None):
         lines += [u"", u"Notes:"] + res["notes"]
     lines += extra or []
     win._dispatch(lambda: win._show_placed(lines))
-    bad = [x for x in (extra or []) if x.strip().lower().startswith((u"not connected", u"dwv network failed",
-                                                                     u"water network failed"))]
-    return u"  " + SV.headline(lay.checks) + (u" Pipes: see Placed last." if bad else u"")
+    return u"  " + SV.headline(lay.checks) + (u" Pipes: see Placed last." if _plumbing_failed(extra) else u"")
 
 
 def _confirm_failures(lay, verb):
