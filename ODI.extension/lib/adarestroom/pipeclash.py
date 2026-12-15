@@ -7,8 +7,10 @@ from Autodesk.Revit.DB.Plumbing import Pipe
 from adarestroom import builder as B
 from adarestroom import dwv as D
 from adarestroom import pipegraph as G
+from adarestroom import supplymath as S
 
 GAP = 0.25 / 12.0
+WATER_INSULATION = S.WATER_INSULATION / 12.0
 OBSTACLES = (
     BuiltInCategory.OST_PipeFitting, BuiltInCategory.OST_PipeAccessory,
     BuiltInCategory.OST_FlexPipeCurves, BuiltInCategory.OST_DuctCurves,
@@ -24,7 +26,7 @@ def _point(p):
     return (p.X, p.Y, p.Z)
 
 
-def _radius(doc, pipe):
+def _radius(doc, pipe, minimum_insulation=0.0):
     segment = pipe.PipeSegment
     sizes = [] if segment is None else [s for s in segment.GetSizes() if abs(s.NominalDiameter - pipe.Diameter) < 1e-5]
     if not sizes or sizes[0].OuterDiameter <= 0:
@@ -32,7 +34,7 @@ def _radius(doc, pipe):
     insulation = [doc.GetElement(i) for i in InsulationLiningBase.GetInsulationIds(doc, pipe.Id)]
     if any(x is None for x in insulation):
         raise ValueError(u"Pipe {0} has inaccessible insulation.".format(B.eid_val(pipe.Id)))
-    return sizes[0].OuterDiameter / 2.0 + max([x.Thickness for x in insulation] or [0.0])
+    return sizes[0].OuterDiameter / 2.0 + max([minimum_insulation] + [x.Thickness for x in insulation])
 
 
 def _ends(pipe, transform):
@@ -106,6 +108,8 @@ def _obstacle_checks(doc, ids, sources):
     boxes = []
     for element in new:
         pad = _insulation(doc, element)
+        if isinstance(element, Pipe):
+            pad = max(pad, WATER_INSULATION)
         boxes.append((element, _box(element, Transform.Identity), pad, _connected_ids(element)[0]))
     new_ids = set(B.eid_val(e.Id) for e in new)
     errors = []
@@ -131,6 +135,8 @@ def _obstacle_checks(doc, ids, sources):
                 continue
             other_box = _box(other, transform)
             pad = _insulation(source, other)
+            if host and oid in new_ids:
+                pad = max(pad, WATER_INSULATION)
             for element, box, own_pad, connected in boxes:
                 if isinstance(element, Pipe):
                     continue
@@ -155,7 +161,7 @@ def check(doc, ids):
         ends = _ends(pipe, Transform.Identity)
         if ends is None:
             raise ValueError(u"New pipe {0} is not straight; clearance cannot be verified.".format(B.eid_val(pipe.Id)))
-        new.append((pipe, ends, _radius(doc, pipe), _connected_ids(pipe)))
+        new.append((pipe, ends, _radius(doc, pipe, WATER_INSULATION), _connected_ids(pipe)))
     new_ids = set(B.eid_val(p.Id) for p in pipes)
     errors = []
     sources = list(_sources(doc, Transform.Identity, []))
@@ -170,6 +176,8 @@ def check(doc, ids):
             if any(x is None for x in insulation):
                 raise ValueError(u"Pipe {0} in {1} has inaccessible insulation.".format(other_id, label))
             pad = max([x.Thickness for x in insulation] or [0.0])
+            if host and other_id in new_ids:
+                pad = max(pad, WATER_INSULATION)
             nearby = [item for item in new if (not host or other_id not in new_ids or
                       B.eid_val(item[0].Id) < other_id) and _possibly_near(item[1], item[2], box, pad)]
             if not nearby:
@@ -178,13 +186,13 @@ def check(doc, ids):
             if ends is None:
                 raise ValueError(u"Curved pipe {0} in {1} is near the new water network; review its clearance."
                                  .format(other_id, label))
-            radius = _radius(source, other)
+            radius = _radius(source, other, WATER_INSULATION if host and other_id in new_ids else 0.0)
             other_refs, other_fittings = _connected_ids(other) if host else ({}, {})
             for pipe, mine, mine_radius, mine_refs in nearby:
                 mine_id = B.eid_val(pipe.Id)
                 direct, mine_fittings = mine_refs
                 distance = G.segment_distance(mine[0], mine[1], ends[0], ends[1])
-                required = mine_radius + radius + GAP
+                required = mine_radius + radius
                 connections = []
                 if host:
                     if other_id in direct and mine_id in other_refs:

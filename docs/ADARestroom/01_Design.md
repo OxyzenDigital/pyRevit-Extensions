@@ -109,14 +109,16 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
 ## 5. Plumbing
 
 - **Supply**: static pressure, rise and losses give the pressure at the fixtures (`plumbing.py`). The cold and hot
-  water network is connected (`supplymath.py`, `supply.py`): mains 18" and 21" above the ceiling, 6" and 10" out
-  from the wet wall's chase (hot passes 3" over cold), a branch from each down the wall to the fixture. Each piece of
+  water network is connected (`supplymath.py`, `supply.py`): mains 18" and 22 1/2" above the ceiling, 6" and 10" out
+  from the wet wall's chase (hot passes 4 1/2" over cold), a branch from each down the wall to the fixture.
+  When tees would be too close, their positions preserve flow order while giving shared risers and then lavatories,
+  WCs and urinals priority. Each piece of
   main is sized for the WSFU it carries (IPC E103.3, Hunter's curve; flush-valve curve where a flush valve is
   downstream; 8 fps cold, 5 fps hot; 3/4" cold main at least); branches keep the fixture's own size (IPC 604.5).
   Back-to-back fixtures share a riser. The mains end open at the row's end for the building supply. The water
-  planner uses the published inside diameters of 1/2", 3/4" and 1" Uponor AquaPEX red/blue pipe. These are
-  preliminary velocity-based sizes, not a complete pressure-loss design. It refuses demand beyond the implemented
-  WSFU table or red/blue size range. The summary distinguishes the older copper reference from AquaPEX.
+  planner uses the inside and outside diameters of the project's selected routing segments. These are preliminary
+  velocity-based sizes, not a complete pressure-loss design. It refuses demand beyond the implemented WSFU table or
+  the selected type's usable sizes. The general plumbing summary remains a preliminary copper reference.
   The supply transaction rolls back when planning, missing fixture connectors or connection errors are reported.
 - **DWV network** (on by default): drain main under the row with wyes, risers, vents and cleanouts, connected
   (`dwvmath.py`, `dwv.py`):
@@ -131,8 +133,10 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
 - The **waste-water compass** says which way the waste leaves the row; past the end of the row the main bends toward
   it at 22.5°, 45° or 90°. The water mains use the same selected end of the row; their open feed ends do not yet
   turn to the compass direction.
-- Before committing water pipes, the tool checks straight pipe centerlines against other new, existing and loaded
-  linked pipes, including their outside diameters, insulation and a 1/4" gap. On a detected conflict it tries lowering
+- Before committing water pipes, the tool reserves 1 1/2" of insulation around each new water pipe; insulation
+  surfaces may touch. For example, two 1/2" AquaPEX pipes require 3 5/8" center-to-center. This reserves clearance
+  only: the tool does not place Revit insulation. It checks straight pipe centerlines against other new, existing and
+  loaded linked pipes, including their outside diameters and actual existing insulation. On a detected conflict it tries lowering
   both mains by 3" and then 6", retaining their relative spacing and staying at least 12" above the specified ceiling.
   Failed trials roll back; a remaining conflict, nearby curved pipe or unloaded link blocks the build.
   This bounded adjustment cannot route around every obstruction. Intended pipe connections are exempt
@@ -149,14 +153,14 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
 - A floor drain, if chosen, goes where nobody walks. Automatic water network construction is blocked when a floor
   drain is present: the existing direct water line does not model a suitable trap primer device or another approved
   trap-seal protection method. The method and its installation must be selected and modeled before this can build.
-- **Pipe types**: Revit's "PVC - DWV" may be copied from its Plumbing template for drains and vents. Water requires
-  loaded Uponor AquaPEX Blue and Red pipe types with matching segments and ProPEX elbow, tee and transition rules.
-  Their sizes and selected routing parts are checked before building; there is no copper fallback. If an existing
-  type has a suitable ProPEX rule but prioritizes another fitting, an ODI-named copy prioritizes ProPEX without
-  changing the project's original type. Verify actual fitting availability and hydraulic design before use.
-
-  AquaPEX dimensions: [red straight-length submittal](https://www.uponor.com/en-us/productfamily/getsubmittalpdf?id=22429)
-  and [blue straight-length submittal](https://www.uponor.com/en-us/productfamily/getsubmittalpdf?id=22426).
+- **Pipe types**: use **Choose project pipe types** under Plumbing to select the project's cold water, hot water,
+  DWV type and a loaded 45-degree wye family. The choices are saved with the restroom. Reconnect asks for the types
+  again before rebuilding; if a saved selection is no longer loaded, select a replacement. Water sizes and routing
+  parts come from the selected type; the tool does not manufacture replacement fittings or change its routing rules.
+  Confirm that the selected materials and fittings suit the service and the wye suits the DWV type; connector
+  measurements do not certify material compatibility. Gate valves, separate hot and cold manifolds, an optional
+  point-of-use heater and a listed trap primer are not automatically placed or connected. Verify the hydraulic
+  design before use.
 
 ### Tie-ins and Update (`tiein.py`, `pipegraph.py`)
 
@@ -257,7 +261,7 @@ bars and entry door again, and rebuilds the drains and water of the row.
 Light fixture, occupancy sensor (switch or ceiling), GFCI by the lavatory, exhaust fan with a supply grille at
 80 % of the exhaust so the room stays negative (IMC 403.2.1), strobe with its lens at 80"-96" AFF (NFPA 72 18.5.5),
 emergency light over the door. The power devices carry electrical connectors; circuits are left to the engineer.
-Check reports recognized host-room receptacles, lights, exhaust fans and hand dryers with missing power circuits,
+Check reports recognized host-room receptacles, lights, exhaust fans, hand dryers and water heaters with missing power circuits,
 unassigned panels, zero modeled loads or ratings, and modeled current above the circuit rating. Equipment
 recognition uses family names and room membership; linked devices and equipment not recognized are not verified.
 These preliminary checks do not establish suitable conductor sizing, GFCI protection, complete loads or code compliance.
@@ -268,11 +272,9 @@ These preliminary checks do not establish suitable conductor sizing, GFCI protec
   Room, and places its contents again; there is no "keep what you changed" per item as in single-user rooms (what
   you moved in Revit is read into the arrangement first, so it stays where it is).
 - A restroom inside a group can be checked but not updated; ungroup it first.
-- Pipes: load Autodesk's `Wye 45 Deg - PVC - Sch 40 - DWV` into the project before building drains. The tool does
-  not generate a substitute, and stops if the loaded family cannot be measured at a required size or the selected
-  pipe type has non-PVC-Schedule-40 segments. Its connector
-  geometry determines the laying lengths and placement axes. For a pipe type without a cross rule, only the loaded
-  Autodesk Schedule 40 double sanitary tee is offered automatically, and only for a Schedule 40 PVC segment.
+- Pipes: select a loaded 45-degree wye family for the chosen DWV type. The tool does not generate a substitute and
+  stops if its geometry cannot be measured at a required size. Its connectors determine laying lengths and placement
+  axes. For back-to-back fixtures, the selected pipe type must already have an appropriate cross routing rule.
   Select a pipe fitting or fitting type and use **Prepare Family** to add the five ODI restroom and unit tracking
   parameters to the loaded family; this does not change its connectors or routing rules. Save the project to retain
   the prepared family. A water

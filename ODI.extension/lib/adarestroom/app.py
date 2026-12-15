@@ -499,7 +499,12 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
                     u"Rebuild {0} of this restroom (and those in the same row) to meet the fixtures? Pipes you joined to "
                     u"them yourself, like the building sewer or supply, have to be joined again.".format(
                         u" and ".join(what)), yes=True, no=True, title="Reconnect pipes"):
+                if not CT.PS.SelectionWindow(self, self.create.c).ShowDialog():
+                    return txt + u" Network rebuild cancelled."
                 wopt = dict(opt or {}, ceiling_h=(opt or {}).get("ceiling_h", 96.0))
+                chosen = CT._dwv_options(self.create)
+                for key in ("pipe_type", "wye_family", "cw_pipe_type", "hw_pipe_type"):
+                    wopt[key] = chosen[key]
                 DWV.build_networks(doc, HOST_APP.app, [info.gid], wopt, self.create.resources_dir,
                                    want_dwv=opt is not None, want_water=bool(water))
                 if opt is not None:

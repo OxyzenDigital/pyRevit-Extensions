@@ -83,6 +83,9 @@ def room_checks(doc, room):
         elif category == int(BuiltInCategory.OST_MechanicalEquipment) and any(
                 word in lower for word in ("exhaust", "ventilator", "fan")):
             kind = "fan"
+        elif category == int(BuiltInCategory.OST_MechanicalEquipment) and any(
+                word in lower for word in ("water heater", "waterheater")):
+            kind = "heater"
         elif category == int(BuiltInCategory.OST_SpecialityEquipment) and "dryer" in lower:
             kind = "dryer"
         else:

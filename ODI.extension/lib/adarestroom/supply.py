@@ -13,7 +13,6 @@ from Autodesk.Revit.DB import BuiltInCategory, ElementId, FamilyInstance, Filter
 from adarestroom import builder as B
 from adarestroom import catalog as C
 from adarestroom import dwv as DWV
-from adarestroom import plumbing as P
 from adarestroom import supplymath as S
 
 IN = B.IN
@@ -226,75 +225,59 @@ def _routing_part(doc, ptype, group, size):
     return doc.GetElement(ptype.RoutingPreferenceManager.GetMEPPartId(group, conditions))
 
 
-def _propex(elem):
-    if elem is None:
-        return False
-    label = (getattr(elem, "FamilyName", "") + " " + DWV._name(elem)).upper()
-    return "UPONOR" in label and "PROPEX" in label
+def _water_type(doc, key, name):
+    from Autodesk.Revit.DB.Plumbing import PipeType
+    found = [pt for pt in FilteredElementCollector(doc).OfClass(PipeType) if DWV._name(pt) == name]
+    if not name or len(found) != 1:
+        raise ValueError(u"{0}: select one loaded project pipe type; the saved type was not found."
+                         .format(key.upper()))
+    return found[0]
 
 
-def _water_type(doc, key, sizes, notes):
-    from Autodesk.Revit.DB import RoutingPreferenceRule, RoutingPreferenceRuleGroupType as G
-    from Autodesk.Revit.DB.Plumbing import PipeSegment, PipeType
-    color = "BLUE" if key == "cw" else "RED"
-    types = list(FilteredElementCollector(doc).OfClass(PipeType))
-    variant_name = u"ODI - Uponor AquaPEX {0} - ProPEX".format(color.title())
-    variants = [pt for pt in types if DWV._name(pt) == variant_name]
-    candidates = [pt for pt in types if all(word in DWV._name(pt).upper()
-                  for word in ("UPONOR", "AQUAPEX", color)) and DWV._name(pt) != variant_name]
-    if len(candidates) != 1:
-        raise ValueError(u"{0}: expected one Uponor AquaPEX {1} pipe type; found {2}. "
-                         u"Load or identify the intended type.".format(key.upper(), color.lower(), len(candidates)))
-    base = candidates[0]
-    groups = ((G.Elbows, u"elbow"), (G.Junctions, u"tee"), (G.Transitions, u"transition"))
-    missing = [g for g, _label in groups if any(not _propex(_routing_part(doc, base, g, d)) for d in sizes)]
-    pt = base
-    if missing:
-        if variants:
-            pt = variants[0]
-        else:
-            replacements = []
-            for group in missing:
-                options = [e for e in DWV._rules(doc, base, group) if _propex(e)]
-                ids = dict((B.eid_val(e.Id), e.Id) for e in options)
-                if len(ids) != 1:
-                    raise ValueError(u"{0}: no unique Uponor ProPEX fitting in {1} routing preferences.".format(
-                        key.upper(), DWV._name(base)))
-                replacements.append((group, list(ids.values())[0]))
-            pt = base.Duplicate(variant_name)
-            for group, part_id in replacements:
-                pt.RoutingPreferenceManager.AddRule(group, RoutingPreferenceRule(part_id, "ODI ProPEX"), 0)
-            notes.append(u'Using "{0}", a copy of "{1}" with ProPEX fittings prioritized; the original is unchanged.'
-                         .format(variant_name, DWV._name(base)))
-    for size in sizes:
-        standard = next((x for x in P.AQUAPEX if abs(x[0] - size) < 1e-6), None)
-        if standard is None:
-            raise ValueError(u'{0}: {1:g}" is not a documented AquaPEX {2} size.'.format(key.upper(), size, color.lower()))
-        segment = _routing_part(doc, pt, G.Segments, size)
-        label = DWV._name(segment).upper() if segment is not None else ""
-        if not isinstance(segment, PipeSegment) or not all(x in label for x in ("UPONOR", "AQUAPEX", color)):
-            raise ValueError(u'{0}: the {1:g}" routing segment is not Uponor AquaPEX {2}.'.format(
-                key.upper(), size, color.lower()))
-        actual = [s for s in segment.GetSizes() if abs(s.NominalDiameter / IN - size) < 0.001]
-        if not actual or abs(actual[0].InnerDiameter / IN - standard[1]) > 0.01 or \
-                abs(actual[0].OuterDiameter / IN - standard[2]) > 0.01:
-            raise ValueError(u'{0}: the {1:g}" segment dimensions do not match the AquaPEX submittal.'.format(
-                key.upper(), size))
-        for group, label in groups:
-            if not _propex(_routing_part(doc, pt, group, size)):
-                raise ValueError(u'{0}: no Uponor ProPEX {1} is selected for {2:g}".'.format(key.upper(), label, size))
-    return pt
+def _water_sizes(doc, key, ptype):
+    from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
+    from Autodesk.Revit.DB.Plumbing import PipeSegment
+    candidates = set()
+    for segment in DWV._rules(doc, ptype, G.Segments):
+        if isinstance(segment, PipeSegment):
+            candidates.update(round(s.NominalDiameter / IN, 6) for s in segment.GetSizes())
+    sizes = []
+    for nom in sorted(candidates):
+        segment = _routing_part(doc, ptype, G.Segments, nom)
+        if not isinstance(segment, PipeSegment):
+            continue
+        matching = [s for s in segment.GetSizes() if abs(s.NominalDiameter / IN - nom) < 1e-5]
+        if matching:
+            s = matching[0]
+            inside, outside = s.InnerDiameter / IN, s.OuterDiameter / IN
+            if inside <= 0 or outside < inside:
+                raise ValueError(u'{0}: invalid dimensions for {1:g}" in "{2}".'
+                                 .format(key.upper(), nom, DWV._name(ptype)))
+            sizes.append((nom, inside, outside))
+    if not sizes:
+        raise ValueError(u'{0}: "{1}" has no usable routed pipe sizes.'.format(key.upper(), DWV._name(ptype)))
+    return sizes
 
 
-def setup(doc, notes, plan, needs_primer=False):
-    """Inside a transaction. Resolve validated hot and cold AquaPEX types and system IDs."""
+def setup(doc, notes, plan, ptypes, needs_primer=False):
+    """Inside a transaction. Verify selected routing parts and resolve the water system IDs."""
+    from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
     from Autodesk.Revit.DB import MEPSystemClassification as MSC
     from Autodesk.Revit.DB.Plumbing import PipingSystemType
     _ptype, systems = B._pipe_setup(doc)
     sizes = dict((key, set(r[3] for r in plan.runs if r[0] == key)) for key in S.KEYS)
     if needs_primer:
         sizes["cw"].add(PRIMER)
-    ptypes = dict((key, _water_type(doc, key, sorted(values), notes)) for key, values in sizes.items() if values)
+    for key, values in sizes.items():
+        if not values:
+            continue
+        for size in values:
+            if not any(abs(n - size) < 1e-5 for n, _inside, _outside in plan.sizes[key]):
+                raise ValueError(u'{0}: {1:g}" is unavailable in the selected pipe type.'.format(key.upper(), size))
+            for group, label in ((G.Elbows, u"elbow"), (G.Junctions, u"tee"), (G.Transitions, u"transition")):
+                if _routing_part(doc, ptypes[key], group, size) is None:
+                    raise ValueError(u'{0}: no {1} routing part is configured for {2:g}" in "{3}".'
+                                     .format(key.upper(), label, size, DWV._name(ptypes[key])))
     for key, cls, nm in (("cw", MSC.DomesticColdWater, "Domestic Cold Water"),
                          ("hw", MSC.DomesticHotWater, "Domestic Hot Water")):
         if key not in ptypes:
@@ -346,13 +329,16 @@ def build_row(doc, row, opt, ties=None, main_z_offset=0.0):
     notes += [n for n in gnotes if n.startswith(u"No wall behind")] + fnotes
     if connector_errors:
         raise ValueError(u"Water network not built: " + u"; ".join(connector_errors))
+    keys = set(key for fixture in fixtures for key in fixture.con if fixture.branch.get(key))
+    ptypes = dict((key, _water_type(doc, key, opt.get(key + "_pipe_type"))) for key in keys)
+    sizes = dict((key, _water_sizes(doc, key, ptype)) for key, ptype in ptypes.items())
     feed = S.feed_side(opt.get("outlet"), opt.get("flow"), (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y))
     reach = {}
     for k, t in (ties or {}).items():                    # the main starts out at the tie-in, never past it
         if t:
             reach[k] = rf.apz(XYZ(*t["pt"]))[0]
     pl = S.plan(fixtures, kw["p_main"], opt.get("ceiling_h", 96.0), kw["a_lo"], kw["a_hi"], feed, reach,
-                main_z_offset=main_z_offset)
+                main_z_offset=main_z_offset, sizes=sizes)
     if pl.problems:
         raise ValueError(u"Water network not built: " + u"; ".join(pl.problems))
     clashes = S.clearance_errors(pl)
@@ -362,7 +348,7 @@ def build_row(doc, row, opt, ties=None, main_z_offset=0.0):
     if drains:
         raise ValueError(u"Water network not built: floor drain trap protection requires a suitable primer device "
                          u"or other approved trap-seal protection; a direct water connection is not a primer.")
-    ss = setup(doc, notes, pl, bool(drains))
+    ss = setup(doc, notes, pl, ptypes, bool(drains))
     if ss is None or not pl.runs:
         if not pl.runs:
             notes.append(u"No fixture has a water connector: no water network.")

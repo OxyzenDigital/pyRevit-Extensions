@@ -54,6 +54,7 @@ from adarestroom import settings as SET
 from adarestroom import standards as ST
 from adarestroom import multistall as MS_
 from adarestroom import multitab as MT
+from adarestroom import pipeselection as PS
 from odishared import placing
 from odishared import compass as CP
 from odishared import flow as FL
@@ -336,11 +337,16 @@ class CreateTab(MT.MultiMixin):
         c["cbDwvOutlet"].ItemsSource = C.DWV_OUTLETS
         c["cbDwvSlope"].ItemsSource = C.DWV_SLOPES
         c["cbOccupancy"].ItemsSource = FC.OCCUPANCIES
-        try:
-            ptypes = [C.Option(n, n) for n in DWV.pipe_type_names(doc)]
-        except Exception:
-            ptypes = []
-        c["cbDwvPipeType"].ItemsSource = ptypes or [C.Option("", u"No pipe types in the project")]
+        ptypes = [C.Option("", u"Select a project pipe type")] + [C.Option(n, n) for n in DWV.pipe_type_names(doc)]
+        for key in ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType"):
+            c[key].ItemsSource = ptypes
+        wyes = sorted(set(s.FamilyName for s in FilteredElementCollector(doc).OfClass(FamilySymbol)
+                          .OfCategory(BuiltInCategory.OST_PipeFitting)))
+        c["cbDwvWye"].ItemsSource = [C.Option("", u"Select a loaded wye family")] + [C.Option(n, n) for n in wyes]
+        choose_pipes = Button()
+        choose_pipes.Content = u"Choose project pipe types..."
+        choose_pipes.Click += self._choose_pipe_types
+        c["pnlPipeTypes"].Children.Add(choose_pipes)
 
         self.acc_boxes, self.acc_drop = {}, {}
         for key, label, default in ACC_CHOICES:
@@ -421,6 +427,9 @@ class CreateTab(MT.MultiMixin):
         self._filling = False
 
     # -- settings ----------------------------------------------------------------
+    def _choose_pipe_types(self, sender, args):
+        PS.SelectionWindow(self.app, self.c).ShowDialog()
+
     def load_store(self, st):
         """Put saved settings (last use, or a placed restroom's) into the controls."""
         self._filling = True
@@ -2319,6 +2328,7 @@ STORE_KEYS = {
     "cbWallFinish": "wall_finish", "cbFloorFinish": "floor_finish", "cbCeiling": "ceiling", "cbCeilingH": "ceiling_h",
     "cbLight": "light", "cbBaseWall": "base_wall", "cbDoorFamily": "door_family",
     "cbDwvOutlet": "dwv_outlet", "cbDwvSlope": "dwv_slope", "cbDwvPipeType": "dwv_pipe_type",
+    "cbCwPipeType": "cw_pipe_type", "cbHwPipeType": "hw_pipe_type", "cbDwvWye": "dwv_wye_family",
     "cbOccupancy": "occupancy",
 }
 COMBO_KEYS = tuple(STORE_KEYS)
@@ -2593,10 +2603,14 @@ def _options(win, count=1):
 def _dwv_options(win):
     inv = _f(win.c["tbInvert"].Text, 0.0)
     pt = win.sel("cbDwvPipeType")
+    cw, hw, wye = (win.sel(k) for k in ("cbCwPipeType", "cbHwPipeType", "cbDwvWye"))
     return {
         "outlet": win.sel("cbDwvOutlet").Key, "invert": inv if inv > 0 else None,
         "slope": win.sel("cbDwvSlope").slope, "vent_run_ft": _f(win.c["tbVentRun"].Text, 25.0),
         "pipe_type": pt.Key if pt is not None and pt.Key else None, "ceiling_h": win.sel("cbCeilingH").inches,
+        "cw_pipe_type": cw.Key if cw is not None and cw.Key else None,
+        "hw_pipe_type": hw.Key if hw is not None and hw.Key else None,
+        "wye_family": wye.Key if wye is not None and wye.Key else None,
         "flow": win.flow_world,
     }
 

@@ -49,6 +49,7 @@ def test_power_circuits():
          "circuits": [{"number": "L1", "panel": False, "rating": 20.0, "current": 21.0}]},
         {"kind": "fan", "name": "fan", "key": "fan",
          "circuits": [{"number": "F1", "panel": True, "rating": 20.0, "current": 0.0}]},
+        {"kind": "heater", "name": "water heater", "key": "water heater", "circuits": []},
     ]
     results = powercheck.checks(records)
     check(any("outlet" in c.text and "no power circuit" in c.text for c in results),
@@ -60,6 +61,8 @@ def test_power_circuits():
           "power check flags an unassigned and overloaded circuit")
     check(any("F1" in c.text and "no usable" in c.text for c in results),
           "power check does not treat an unmodeled load as adequate")
+    check(any("water heater" in c.text and "no power circuit" in c.text for c in results),
+          "power check flags an uncircuited water heater")
     check(any("Preliminary" in c.text and c.severity == "warn" for c in results),
           "power check does not claim electrical code compliance")
     check(any("No light recognized" in c.text for c in powercheck.checks([])),
@@ -78,6 +81,73 @@ def test_wye_measurements():
           "DWV identifies an unmeasured side-branch size")
     check(not DW.missing_wye_sizes(plan, {2.0: (1, 1, 1), 4.0: (1, 1, 1)}),
           "DWV accepts measured sizes without requiring a wye for a bend-only line")
+
+
+def test_water_tap_priority():
+    from adarestroom import supplymath as S
+
+    def taps():
+        return [(44.0, [(0, [S.Fixture("wc1", {}, 0, 0, {})])]),
+                (48.0, [(0, [S.Fixture("lav1", {}, 0, 0, {})])]),
+                (52.0, [(0, [S.Fixture("ur1", {}, 0, 0, {})])])]
+
+    ordered = taps()
+    check(S._tap_positions(ordered, 1.0) == [38.0, 48.0, 58.0],
+          "water tees preserve the lavatory position ahead of WC and urinal without reversing flow")
+    check(S._tap_positions(list(reversed(ordered)), -1.0) == [58.0, 48.0, 38.0],
+          "water tee priority works from the opposite compass feed")
+    spaced = [ordered[0], (64.0, ordered[1][1]), (84.0, ordered[2][1])]
+    check(S._tap_positions(spaced, 1.0) == [44.0, 64.0, 84.0],
+          "water tee priority leaves adequately spaced fixtures unchanged")
+    wc, lav = C.WATER_CLOSETS[0], C.LAVATORIES[0]
+
+    def fixture(key, spec, a):
+        con = {"cw": ((a + 4, 2, 20), (a + 4, -4))}
+        if spec.hw:
+            con["hw"] = ((a - 4, 2, 20), (a - 4, -4))
+        return S.Fixture(key, con, spec.wsfu * 0.5, spec.wsfu_h * 0.5,
+                         {"cw": spec.cw, "hw": spec.hw})
+
+    for feed in ("lo", "hi"):
+        clear = S.plan([fixture("wc1", wc, 12), fixture("lav1", lav, 48)], -4, 96, 0, 80, feed)
+        crowded = S.plan([fixture("wc1", wc, 42), fixture("lav1", lav, 48)], -4, 96, 0, 80, feed)
+        check(not S.clearance_errors(clear),
+              "normal WC/lav route reserves insulation with {0} feed".format(feed))
+        check(bool(S.clearance_errors(crowded)),
+              "crowded WC/lav route reports rather than accepts insulated clashes with {0} feed".format(feed))
+
+
+def test_project_pipe_dimensions():
+    from adarestroom import supplymath as S
+    fixture = S.Fixture("lav", {}, 2, 2, {"hw": 0.5})
+    narrow = [(0.5, 0.4, 0.6), (0.75, 0.7, 0.9)]
+    wide = [(0.5, 0.7, 0.8), (0.75, 0.8, 1.0)]
+    check(S.size_main("hw", [fixture], narrow)[0] == 0.75 and
+          S.size_main("hw", [fixture], wide)[0] == 0.5,
+          "water sizing uses the selected segment's inside diameter")
+    plan = S.Plan({"cw": [(0.5, 0.4, 1.0)], "hw": [(0.5, 0.4, 2.0)]})
+    plan.run("cw", (0, 0, 0), (10, 0, 0), 0.5, "sup_main")
+    plan.run("hw", (0, 0, 4.499), (10, 0, 4.499), 0.5, "sup_main")
+    check(bool(S.clearance_errors(plan)), "water clearance uses each selected segment's outside diameter")
+    plan.runs[1] = ("hw", (0, 0, 4.5), (10, 0, 4.5), 0.5, "sup_main")
+    check(not S.clearance_errors(plan), "selected segment insulation can touch at its actual spacing")
+
+
+def test_pipe_selection_dialog():
+    import types
+    path = os.path.join(LIB_DIR, "adarestroom", "pipeselection.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    node = next(n for cls in tree.body if isinstance(cls, ast.ClassDef)
+                for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_apply")
+    scope = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
+    keys = ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType", "cbDwvWye")
+    window = types.SimpleNamespace(KEYS=keys, controls=dict((k, types.SimpleNamespace(SelectedIndex=0)) for k in keys))
+    for i, key in enumerate(keys):
+        setattr(window, key, types.SimpleNamespace(SelectedIndex=i + 1))
+    scope["_apply"](window, None, None)
+    check([window.controls[k].SelectedIndex for k in keys] == [1, 2, 3, 4] and window.DialogResult is True,
+          "pipe selection dialog applies all four choices")
 
 
 def test_network_atomicity():
@@ -195,7 +265,7 @@ def test_network_atomicity():
     node = next(n for cls in tree.body if isinstance(cls, ast.ClassDef)
                 for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_reconnect")
     calls = []
-    info = types.SimpleNamespace(gid=7)
+    info = types.SimpleNamespace(gid=7, settings={"cw_pipe_type": "Cold", "hw_pipe_type": "Hot"})
     class Transaction(object):
         def __init__(self, doc, name):
             pass
@@ -211,17 +281,23 @@ def test_network_atomicity():
              "E": types.SimpleNamespace(all_infos=lambda *a: [], find=lambda *a: info),
              "B": types.SimpleNamespace(parse_tag=lambda e: (None, e)),
              "HOST_APP": types.SimpleNamespace(doc=object(), app=object()),
+             "CT": types.SimpleNamespace(
+                 PS=types.SimpleNamespace(SelectionWindow=lambda *a: types.SimpleNamespace(ShowDialog=lambda: True)),
+                 _dwv_options=lambda win: {"pipe_type": "Drain", "wye_family": "Wye",
+                                           "cw_pipe_type": "Cold", "hw_pipe_type": "Hot"}),
              "forms": types.SimpleNamespace(alert=lambda *a, **k: True),
              "role_name": lambda role: role}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), apppath, "exec"), scope)
     class Window(object):
         restroom = 7
-        create = types.SimpleNamespace(level=None, resources_dir="resources")
+        create = types.SimpleNamespace(level=None, resources_dir="resources", c={})
         def run_in_revit(self, go, done, message):
             go()
     scope["_reconnect"](Window(), None, None)
     check(len(calls) == 1 and calls[0][1] == {"want_dwv": True, "want_water": True},
           "reconnect rebuilds selected DWV and water networks in the same transaction group")
+    check(calls[0][0][3]["cw_pipe_type"] == "Cold" and calls[0][0][3]["hw_pipe_type"] == "Hot",
+          "reconnect uses the selected water pipe types")
 
 
 def test_water_route_trials():
@@ -356,7 +432,7 @@ def test_obstacle_checks():
              ("_boxes_near", "_obstacle_checks")]
     scope = {"BuiltInCategory": bic, "Pipe": Pipe, "FilteredElementCollector": Collector,
              "Transform": types.SimpleNamespace(Identity=None), "B": types.SimpleNamespace(eid_val=int),
-             "OBSTACLES": (10, 11), "GAP": 0.25,
+             "OBSTACLES": (10, 11), "GAP": 0.25, "WATER_INSULATION": 0.0,
              "_box": lambda e, transform: e.box, "_insulation": lambda d, e: 0,
              "_connected_ids": lambda e: (dict((x, []) for x in e.refs), {})}
     exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), path, "exec"), scope)
@@ -1291,10 +1367,14 @@ def test_supply():
           "water feed uses the waste compass end, falling back to the selected outlet")
     clearance = S.Plan()
     clearance.run("cw", (0, 0, 0), (10, 0, 0), 0.5, "sup_main")
-    clearance.run("hw", (0, 0, 0.874), (10, 0, 0.874), 0.5, "sup_main")
-    check(bool(S.clearance_errors(clearance)), "water clearance rejects less than OD radii plus 1/4 inch")
-    clearance.runs[1] = ("hw", (0, 0, 0.875), (10, 0, 0.875), 0.5, "sup_main")
-    check(not S.clearance_errors(clearance), "water clearance accepts exactly OD radii plus 1/4 inch")
+    clearance.run("hw", (0, 0, 3.624), (10, 0, 3.624), 0.5, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "water clearance rejects overlapping 1.5-inch insulation")
+    clearance.runs[1] = ("hw", (0, 0, 3.625), (10, 0, 3.625), 0.5, "sup_main")
+    check(not S.clearance_errors(clearance), "water clearance accepts touching 1.5-inch insulation")
+    clearance.runs[1] = ("hw", (0, 0, 3.75), (10, 0, 3.75), 0.75, "sup_main")
+    check(not S.clearance_errors(clearance), "water clearance accounts for unequal pipe diameters")
+    clearance.runs[1] = ("hw", (0, 0, 3.749), (10, 0, 3.749), 0.75, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "unequal insulated pipe diameters cannot overlap")
     clearance.runs[1] = ("hw", (5, -5, 0), (5, 5, 0), 0.5, "sup_main")
     check(bool(S.clearance_errors(clearance)), "water clearance detects crossing services")
     clearance.runs[1] = ("cw", (10, 0, 0), (10, 5, 0), 0.5, "sup_main")
@@ -1657,6 +1737,9 @@ if __name__ == "__main__":
     test_plumbing()
     test_power_circuits()
     test_wye_measurements()
+    test_water_tap_priority()
+    test_project_pipe_dimensions()
+    test_pipe_selection_dialog()
     test_network_atomicity()
     test_water_route_trials()
     test_obstacle_checks()
