@@ -8,7 +8,7 @@ dwvmath.plan() lays the network out and checks it (IPC); this module
   1. sets up the system settings: a DWV pipe type (routing preferences: bends, sanitary tee, reducer,
      plug, and a cross for back-to-back fixtures), the drain slopes in Pipe Settings, the Sanitary and
      Vent piping system types;
-  2. places the network (tagged dwv_*, with the first room's ID): ODI wyes on the main (placed and turned by hand - Revit's
+  2. places the network (tagged dwv_*, with the first room's ID): loaded Autodesk wyes on the main (placed and turned by hand - Revit's
      routing preferences cannot use a wye as a junction), main segments between them, 1/8 bends and
      sanitary tees from the pipe type, risers, trap arms connected to the fixtures, the vent header and
      its riser, cleanouts with plugs, and the open end for the building sewer;
@@ -38,7 +38,6 @@ from Autodesk.Revit.DB.Structure import StructuralType
 from adarestroom import builder as B
 from adarestroom import catalog as C
 from adarestroom import dwvmath as D
-from adarestroom import fittings as FT
 from odishared.dwvfit import orient as _orient
 from odishared import flow as F
 
@@ -108,6 +107,7 @@ def pick_pipe_type(doc, name=None):
         for pt in types:
             if _name(pt) == name:
                 return pt
+        return None
     if not types:
         return None
     return max(types, key=lambda pt: _dwv_score(doc, pt))
@@ -119,52 +119,21 @@ def pipe_type_names(doc):
     return [_name(pt) for pt in types]
 
 
-def _find_cross(doc):
-    from Autodesk.Revit.DB import BuiltInCategory, FamilySymbol, PartType
-    best = None
-    for s in FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeFitting):
-        try:
-            p = s.Family.get_Parameter(BuiltInParameter.FAMILY_CONTENT_PART_TYPE)
-            if p is None or p.AsInteger() != int(PartType.Cross):
-                continue
-        except Exception:
-            continue
-        lab = _sym_label(s).upper()
-        score = (3 if "SANIT" in lab or "DWV" in lab else 0) + (1 if "WELD" not in lab else 0)
-        if best is None or score > best[0]:
-            best = (score, s)
-    return best[1] if best else None
-
-
 def setup_system(doc, opt, notes, checks):
     """Inside a transaction. Returns dict(ptype, san, vent) or None when the project cannot carry pipes."""
     from Autodesk.Revit.DB import MEPSystemClassification as MSC
     from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
-    from Autodesk.Revit.DB import RoutingPreferenceRule
     from Autodesk.Revit.DB.Plumbing import PipeSettings, PipingSystemType
 
-    ptype = pick_pipe_type(doc, opt.get("pipe_type"))
+    name = opt.get("pipe_type")
+    if not name:
+        raise ValueError(u"Select a project DWV pipe type before building.")
+    ptype = pick_pipe_type(doc, name)
     if ptype is None:
-        notes.append(u"DWV network skipped: no Pipe Type in the project (load a plumbing template).")
-        return None
-    # A cross is needed where two back-to-back fixtures drain into one riser (double sanitary tee).
-    # The project's DWV type may have none: use a copy, "ODI - DWV", that adds one - the type you
-    # picked stays unchanged.
+        raise ValueError(u'DWV pipe type "{0}" is no longer loaded; select a project type.'.format(name))
     if opt.get("need_cross") and not _rules(doc, ptype, G.Crosses):
-        cross = _find_cross(doc)
-        if cross is not None:
-            mine = pick_pipe_type(doc, DWV_TYPE_NAME)
-            if mine is None or _name(mine) != DWV_TYPE_NAME:
-                mine = ptype.Duplicate(DWV_TYPE_NAME)
-            if not _rules(doc, mine, G.Crosses):
-                mine.RoutingPreferenceManager.AddRule(G.Crosses, RoutingPreferenceRule(cross.Id, "ODI DWV"))
-            notes.append(u'Pipe type "{0}": copy of "{1}" with a cross ({2}) for back-to-back fixtures on one '
-                         u'riser - swap in a double sanitary tee / double fixture fitting.'.format(
-                             DWV_TYPE_NAME, _name(ptype), _sym_label(cross)))
-            ptype = mine
-        else:
-            notes.append(u'Pipe type "{0}" has no cross and none is loaded: back-to-back fixtures on one riser '
-                         u'are left unconnected at their tee.'.format(_name(ptype)))
+        raise ValueError(u'Pipe type "{0}" has no cross routing rule. Configure a compatible double sanitary '
+                         u'tee before building back-to-back fixtures.'.format(_name(ptype)))
     got = dict((g, _rules(doc, ptype, g)) for g in (G.Elbows, G.Junctions, G.Transitions, G.Caps))
     miss = [lab for g, lab in ((G.Elbows, "bends"), (G.Junctions, "sanitary tee"), (G.Transitions, "reducer"),
                                (G.Caps, "cleanout plug")) if not got[g]]
@@ -541,15 +510,20 @@ class Net(object):
         except Exception:
             pass
         dp = p.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM)
-        if dp is not None and not dp.IsReadOnly:
+        if dp is None:
+            raise ValueError(u'{0}: pipe diameter is unavailable.'.format(role))
+        if not dp.IsReadOnly:
             dp.Set(dia * IN)
+        if abs(dp.AsDouble() / IN - dia) > 0.001:
+            raise ValueError(u'{0}: Revit did not set the requested {1:g}" diameter.'.format(role, dia))
         return self.keep(p, role, extra)
 
     def pipe(self, key, a, b, dia, role, extra=None):
         """a, b: row points or Connectors. Returns the Pipe (None if too short / failed)."""
         from Autodesk.Revit.DB.Plumbing import Pipe
         from Autodesk.Revit.DB import Connector
-        doc, tid, lid = self.doc, self.ss["ptype"].Id, self.rf.level.Id
+        ptype = self.ss["ptypes"][key] if "ptypes" in self.ss else self.ss["ptype"]
+        doc, tid, lid = self.doc, ptype.Id, self.rf.level.Id
         pa = a.Origin if isinstance(a, Connector) else (a if isinstance(a, XYZ) else self.rf.xyz(a))
         pb = b.Origin if isinstance(b, Connector) else (b if isinstance(b, XYZ) else self.rf.xyz(b))
         if pa.DistanceTo(pb) < 0.02:
@@ -648,9 +622,8 @@ class Net(object):
         doc.Regenerate()
         g = wye_geometry(inst)
         X, Y = self.rf.vec(x), self.rf.vec(y)
-        if g is None:                                   # not a 3-way 45: place it as the ODI wye is drawn
-            _orient(doc, inst, pt, X, Y)
-            return self.keep(inst, role)
+        if g is None or abs(g["ang"] - 45.0) > 2.0:
+            raise ValueError(u"The selected wye is not a measurable 45-degree three-way fitting at this size.")
         Z = X.CrossProduct(Y)
         ex, ey, ez = g["ex"], g["ey"], g["ez"]          # the family's run, branch side and normal (its own axes)
         bx = X.Multiply(ex.X).Add(Y.Multiply(ey.X)).Add(Z.Multiply(ez.X))
@@ -745,24 +718,19 @@ def measure_wye(doc, sym, sizes=WYE_SIZES):
     return out
 
 
-def wye_family(doc, app, resources_dir, notes):
-    """Revit's own wye when it is in the project or in _Resources, else the ODI wye (with a note). Outside a
-    transaction (loads a family). Returns (Family, how)."""
-    from odishared import famkit as FK
-    import os
-    fam = FK.find_family(doc, OOTB_WYE)
-    if fam is not None:
-        return fam, u"Revit's wye (in the project)"
-    rfa = os.path.join(resources_dir, OOTB_WYE + u".rfa") if resources_dir else None
-    if rfa and os.path.isfile(rfa):
-        FK.load_rfa(doc, rfa)
-        fam = FK.find_family(doc, OOTB_WYE)
-        if fam is not None:
-            return fam, u"Revit's wye (from _Resources)"
-    fam, how = FT.ensure_wye(doc, app, resources_dir)
-    notes.append(u"Wyes: Revit's '{0}' is not in the project or in _Resources, so the ODI wye is used. Load it "
-                 u"(Insert > Load Autodesk Family > Pipe > Fittings > PVC > DWV) and Update to use it.".format(OOTB_WYE))
-    return fam, how
+def wye_family(doc, app, resources_dir, notes, family_name=None):
+    """Use the selected loaded wye family; never generate a substitute."""
+    from Autodesk.Revit.DB import FamilySymbol
+    if not family_name:
+        raise ValueError(u"Select a loaded 45-degree wye family for the chosen DWV pipe type.")
+    families = dict((B.eid_val(s.Family.Id), s.Family) for s in
+                    FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeFitting)
+                    if s.FamilyName == family_name)
+    if len(families) == 1:
+        return list(families.values())[0], family_name
+    if len(families) > 1:
+        raise ValueError(u'The wye family name "{0}" is ambiguous in this project.'.format(family_name))
+    raise ValueError(u'The selected wye "{0}" is no longer loaded; select a project family.'.format(family_name))
 
 
 def _fmt(q):
@@ -860,6 +828,8 @@ def options_of(doc, info, infos):
     return {"outlet": "hi" if a > (kw["a_lo"] + kw["a_hi"]) / 2.0 else "lo", "invert": num("tbInvert", 0.0) or None,
             "slope": dict((o.Key, o.slope) for o in C.DWV_SLOPES).get(st.get("dwv_slope"), 0.25),
             "vent_run_ft": num("tbVentRun", 25.0), "pipe_type": st.get("dwv_pipe_type") or None,
+            "wye_family": st.get("dwv_wye_family") or None,
+            "cw_pipe_type": st.get("cw_pipe_type") or None, "hw_pipe_type": st.get("hw_pipe_type") or None,
             "ceiling_h": cw[st["ceiling_h"]].inches if st.get("ceiling_h") in cw else 96.0,
             "flow": st.get("flow_world")}           # the way the waste water was set to go, if it was
 
@@ -937,12 +907,18 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
         res = D.plan(fixtures, D.Options(**kw))
         notes.append(u'Drain main set to reach the tie-in: invert {0:g}" below floor at the outlet.'.format(
             round(inv, 2)))
+    errors = D.build_errors(res)
+    if errors:
+        raise ValueError(u"DWV network not built: " + u"; ".join(errors))
+    missing = D.missing_wye_sizes(res, opt.get("wye"))
+    if missing:
+        raise ValueError(u'DWV network not built: the loaded wye could not be measured at {0} inches.'
+                         .format(u", ".join(u"{0:g}".format(size) for size in missing)))
     out = {"res": res, "ids": [], "notes": notes, "failed": [], "rf": rf, "log": []}
-    if "main" not in res:
-        return out
     need_cross = any(it["shared"] for it in res["fixtures"])
     ss = setup_system(doc, dict(opt, need_cross=need_cross), notes, res["checks"])
     if ss is None:
+        out["failed"].append(u"DWV pipe or system type setup failed: " + u"; ".join(notes))
         return out
     net = Net(doc, rf, ss, rid or ref.rid, notes)
     m, r = res["main"], res["r"]
@@ -1177,18 +1153,47 @@ def out_leg(end, ex, slope):
     return bend, (bend[0] + da * LEG, bend[1] + dp * LEG, bend[2] - slope * LEG / 12.0)
 
 
+def build_networks(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None,
+                   want_dwv=True, want_water=True):
+    """Build the selected networks together, rolling all of them back if either build fails."""
+    from Autodesk.Revit.DB import TransactionGroup, TransactionStatus
+    result = {"dwv": [], "wye": None, "water": []}
+    if not want_dwv and not want_water:
+        return result
+    group = TransactionGroup(doc, "ODI restroom plumbing networks")
+    if group.Start() != TransactionStatus.Started:
+        raise RuntimeError(u"Could not start the restroom plumbing transaction group.")
+    try:
+        if want_dwv:
+            result["dwv"], result["wye"] = build(doc, app, restroom_ids, opt, resources_dir,
+                                                  extra_rids=extra_rids)
+        if want_water:
+            from adarestroom import supply as SUP
+            result["water"] = SUP.build(doc, restroom_ids, dict(opt, extra_rids=extra_rids, app=app))
+        if group.Assimilate() != TransactionStatus.Committed:
+            raise RuntimeError(u"Restroom plumbing transaction group did not commit.")
+    except Exception as ex:
+        if group.GetStatus() == TransactionStatus.Started:
+            status = group.RollBack()
+            if status != TransactionStatus.RolledBack:
+                raise RuntimeError(u"Plumbing failed ({0}); transaction group rollback returned {1}. "
+                                   u"Review the model before continuing.".format(ex, status))
+        raise
+    return result
+
+
 def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
     """Own transaction. Builds (or rebuilds) the network of every row containing one of the restrooms (edit.Info.gid).
     opt: outlet ('hi' / 'lo'), invert (in or None), slope, vent_run_ft, pipe_type (name), ceiling_h."""
     from Autodesk.Revit.DB import Transaction, TransactionStatus
-    from adarestroom import pipetypes as PT
     from adarestroom import tiein as TI
     type_notes = []
-    fam, how = wye_family(doc, app, resources_dir, type_notes)  # outside the transaction (loads a family)
+    fam, how = wye_family(doc, app, resources_dir, type_notes, opt.get("wye_family"))
     sym = doc.GetElement(list(fam.GetFamilySymbolIds())[0])
-    PT.ensure(doc, app, type_notes, (PT.DWV,))                 # outside the transaction (opens the template)
     infos = _infos(doc)
     rows = row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
+    if not rows:
+        raise ValueError(u"DWV network not built: no restroom row was found.")
     results, pairs = [], []
     geo = None
     t = Transaction(doc, "ODI DWV network")
@@ -1202,12 +1207,16 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
             if geo is None:
                 geo = measure_wye(doc, sym)
             r = build_row(doc, row, sym, dict(opt, wye=geo), ties=dict((k, v) for k, v in ties.items() if v))
+            if r["failed"] or not r["ids"]:
+                errors = r["failed"] or [u"No DWV elements were created."]
+                raise ValueError(u"DWV network rolled back: " + u"; ".join(errors))
             fin = TI.finish(doc, R, ("san", "vent"), pnotes)
             r["notes"] = pnotes + r["notes"]
             r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])
             results.append(r)
             pairs.append((R, r))
-        t.Commit()
+        if t.Commit() != TransactionStatus.Committed:
+            raise RuntimeError(u"DWV network transaction did not commit.")
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:
             t.RollBack()

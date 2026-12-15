@@ -1,0 +1,19 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="Prepare Pipe Fitting" Width="460" SizeToContent="Height" ResizeMode="NoResize"
+        WindowStartupLocation="CenterScreen" ShowInTaskbar="False" Background="{DynamicResource KitChrome}">
+    <DockPanel>
+        <Border DockPanel.Dock="Bottom" Style="{DynamicResource StatusBar}">
+            <TextBlock x:Name="txtStatus" TextWrapping="Wrap" Text="Review the family, then Prepare."/>
+        </Border>
+        <StackPanel Margin="14">
+            <TextBlock x:Name="txtFamily" Style="{DynamicResource Headline}" TextWrapping="Wrap"/>
+            <TextBlock Style="{DynamicResource Hint}" Margin="0,8,0,0" TextWrapping="Wrap"
+                       Text="Adds ODI restroom and unit tracking parameters to this loaded fitting family in the project. Its connectors, sizes, and routing rules are not changed. Save the project to keep the prepared family."/>
+            <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+                <Button x:Name="btnCancel" Content="Cancel" IsCancel="True" Margin="0,0,8,0"/>
+                <Button x:Name="btnPrepare" Content="Prepare" Style="{DynamicResource Primary}"/>
+            </StackPanel>
+        </StackPanel>
+    </DockPanel>
+</Window>

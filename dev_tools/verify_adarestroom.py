@@ -41,6 +41,414 @@ def check(cond, msg):
         print("ok    " + msg)
 
 
+def test_power_circuits():
+    from adarestroom import powercheck
+    records = [
+        {"kind": "receptacle", "name": "outlet", "key": "outlet", "element_id": 123, "circuits": []},
+        {"kind": "light", "name": "light", "key": "light",
+         "circuits": [{"number": "L1", "panel": False, "rating": 20.0, "current": 21.0}]},
+        {"kind": "fan", "name": "fan", "key": "fan",
+         "circuits": [{"number": "F1", "panel": True, "rating": 20.0, "current": 0.0}]},
+        {"kind": "heater", "name": "water heater", "key": "water heater", "circuits": []},
+    ]
+    results = powercheck.checks(records)
+    check(any("outlet" in c.text and "no power circuit" in c.text for c in results),
+          "power check flags an uncircuited outlet")
+    check(any(getattr(c, "element_id", None) == 123 for c in results),
+          "power check carries the device id for selection")
+    check(any("L1" in c.text and "no assigned panel" in c.text for c in results) and
+          any("L1" in c.text and "exceeds" in c.text for c in results),
+          "power check flags an unassigned and overloaded circuit")
+    check(any("F1" in c.text and "no usable" in c.text for c in results),
+          "power check does not treat an unmodeled load as adequate")
+    check(any("water heater" in c.text and "no power circuit" in c.text for c in results),
+          "power check flags an uncircuited water heater")
+    check(any("Preliminary" in c.text and c.severity == "warn" for c in results),
+          "power check does not claim electrical code compliance")
+    check(any("No light recognized" in c.text for c in powercheck.checks([])),
+          "power check reports equipment that was not recognized")
+
+
+def test_wye_measurements():
+    plan = {"main": 4.0, "lines": [
+        {"m": 2.0, "members": [{"join": "line"}]},
+        {"m": 3.0, "members": [{"join": "bend"}]},
+        {"m": 2.0, "members": [{"join": "line"}]},
+    ]}
+    check(DW.missing_wye_sizes(plan, None) == [2.0, 4.0],
+          "DWV requires measured wyes for the main and side branches, without duplicates")
+    check(DW.missing_wye_sizes(plan, {4.0: (1, 1, 1)}) == [2.0],
+          "DWV identifies an unmeasured side-branch size")
+    check(not DW.missing_wye_sizes(plan, {2.0: (1, 1, 1), 4.0: (1, 1, 1)}),
+          "DWV accepts measured sizes without requiring a wye for a bend-only line")
+
+
+def test_water_tap_priority():
+    from adarestroom import supplymath as S
+
+    def taps():
+        return [(44.0, [(0, [S.Fixture("wc1", {}, 0, 0, {})])]),
+                (48.0, [(0, [S.Fixture("lav1", {}, 0, 0, {})])]),
+                (52.0, [(0, [S.Fixture("ur1", {}, 0, 0, {})])])]
+
+    ordered = taps()
+    check(S._tap_positions(ordered, 1.0) == [38.0, 48.0, 58.0],
+          "water tees preserve the lavatory position ahead of WC and urinal without reversing flow")
+    check(S._tap_positions(list(reversed(ordered)), -1.0) == [58.0, 48.0, 38.0],
+          "water tee priority works from the opposite compass feed")
+    spaced = [ordered[0], (64.0, ordered[1][1]), (84.0, ordered[2][1])]
+    check(S._tap_positions(spaced, 1.0) == [44.0, 64.0, 84.0],
+          "water tee priority leaves adequately spaced fixtures unchanged")
+    wc, lav = C.WATER_CLOSETS[0], C.LAVATORIES[0]
+
+    def fixture(key, spec, a):
+        con = {"cw": ((a + 4, 2, 20), (a + 4, -4))}
+        if spec.hw:
+            con["hw"] = ((a - 4, 2, 20), (a - 4, -4))
+        return S.Fixture(key, con, spec.wsfu * 0.5, spec.wsfu_h * 0.5,
+                         {"cw": spec.cw, "hw": spec.hw})
+
+    for feed in ("lo", "hi"):
+        clear = S.plan([fixture("wc1", wc, 12), fixture("lav1", lav, 48)], -4, 96, 0, 80, feed)
+        crowded = S.plan([fixture("wc1", wc, 42), fixture("lav1", lav, 48)], -4, 96, 0, 80, feed)
+        check(not S.clearance_errors(clear),
+              "normal WC/lav route reserves insulation with {0} feed".format(feed))
+        check(bool(S.clearance_errors(crowded)),
+              "crowded WC/lav route reports rather than accepts insulated clashes with {0} feed".format(feed))
+
+
+def test_project_pipe_dimensions():
+    from adarestroom import supplymath as S
+    fixture = S.Fixture("lav", {}, 2, 2, {"hw": 0.5})
+    narrow = [(0.5, 0.4, 0.6), (0.75, 0.7, 0.9)]
+    wide = [(0.5, 0.7, 0.8), (0.75, 0.8, 1.0)]
+    check(S.size_main("hw", [fixture], narrow)[0] == 0.75 and
+          S.size_main("hw", [fixture], wide)[0] == 0.5,
+          "water sizing uses the selected segment's inside diameter")
+    plan = S.Plan({"cw": [(0.5, 0.4, 1.0)], "hw": [(0.5, 0.4, 2.0)]})
+    plan.run("cw", (0, 0, 0), (10, 0, 0), 0.5, "sup_main")
+    plan.run("hw", (0, 0, 4.499), (10, 0, 4.499), 0.5, "sup_main")
+    check(bool(S.clearance_errors(plan)), "water clearance uses each selected segment's outside diameter")
+    plan.runs[1] = ("hw", (0, 0, 4.5), (10, 0, 4.5), 0.5, "sup_main")
+    check(not S.clearance_errors(plan), "selected segment insulation can touch at its actual spacing")
+
+
+def test_pipe_selection_dialog():
+    import types
+    path = os.path.join(LIB_DIR, "adarestroom", "pipeselection.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    node = next(n for cls in tree.body if isinstance(cls, ast.ClassDef)
+                for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_apply")
+    scope = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
+    keys = ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType", "cbDwvWye")
+    window = types.SimpleNamespace(KEYS=keys, controls=dict((k, types.SimpleNamespace(SelectedIndex=0)) for k in keys))
+    for i, key in enumerate(keys):
+        setattr(window, key, types.SimpleNamespace(SelectedIndex=i + 1))
+    scope["_apply"](window, None, None)
+    check([window.controls[k].SelectedIndex for k in keys] == [1, 2, 3, 4] and window.DialogResult is True,
+          "pipe selection dialog applies all four choices")
+
+
+def test_network_atomicity():
+    import builtins
+    import types
+
+    class Status(object):
+        Started, Committed, RolledBack = "started", "committed", "rolled back"
+
+    class Group(object):
+        def __init__(self, doc, name):
+            self.doc, self.status = doc, None
+
+        def Start(self):
+            self.before = list(self.doc)
+            self.status = Status.Started
+            return self.status
+
+        def GetStatus(self):
+            return self.status
+
+        def RollBack(self):
+            self.doc[:] = self.before
+            self.status = Status.RolledBack
+            return self.status
+
+        def Assimilate(self):
+            self.status = Status.Committed
+            return self.status
+
+    def dwv(doc, app, ids, opt, resources_dir=None, extra_rids=None):
+        doc.append("dwv")
+        return (["drain"], "wye")
+
+    def water(doc, ids, opt):
+        doc.append("water")
+        if opt.get("fail"):
+            raise ValueError("water failed")
+        return ["water"]
+
+    db = types.SimpleNamespace(TransactionGroup=Group, TransactionStatus=Status)
+    package = types.SimpleNamespace(supply=types.SimpleNamespace(build=water))
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "Autodesk.Revit.DB":
+            return db
+        if name == "adarestroom" and "supply" in fromlist:
+            return package
+        return real_import(name, globals, locals, fromlist, level)
+
+    path = os.path.join(LIB_DIR, "adarestroom", "dwv.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_networks")
+    scope = {"build": dwv, "__builtins__": dict(vars(builtins), __import__=fake_import)}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
+    build = scope["build_networks"]
+    doc = ["existing"]
+    try:
+        build(doc, None, [], {"fail": True})
+    except ValueError:
+        pass
+    else:
+        check(False, "network group surfaces a water build failure")
+    check(doc == ["existing"], "water build failure rolls back the preceding DWV build")
+    result = build(doc, None, [], {})
+    check(doc == ["existing", "dwv", "water"] and result["dwv"] == ["drain"] and result["water"] == ["water"],
+          "successful selected plumbing networks commit together")
+    doc = []
+    build(doc, None, [], {}, want_dwv=False)
+    check(doc == ["water"], "water-only selection does not build DWV")
+    tabpath = os.path.join(LIB_DIR, "adarestroom", "createtab.py")
+    tree = ast.parse(open(tabpath, encoding="utf-8").read())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_plumbing_failed")
+    scope = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), tabpath, "exec"), scope)
+    check(scope["_plumbing_failed"](["", "Plumbing networks failed; review the error and model:"]) and
+          not scope["_plumbing_failed"](["Domestic water network:"]),
+          "plumbing rollback is reported as a failure rather than a successful placement")
+
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_apply_layout_and_networks")
+    scope.update({"_run_dwv": lambda doc, win, ids, extra, resources:
+                  (doc.append("plumbing") or ["Plumbing networks failed; test failure"])})
+    scope["__builtins__"] = dict(vars(builtins), __import__=fake_import)
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), tabpath, "exec"), scope)
+    doc = ["existing layout"]
+    def layout():
+        doc.append("new layout")
+        return {"restrooms": [7]}
+    try:
+        scope["_apply_layout_and_networks"](doc, None, layout)
+    except ValueError as ex:
+        check(doc == ["existing layout"] and "test failure" in str(ex),
+              "failed plumbing restores the preceding room layout and reports the cause")
+    else:
+        check(False, "layout group rejects failed plumbing")
+    scope["_run_dwv"] = lambda doc, win, ids, extra, resources: (doc.append("plumbing") or ["success"])
+    result, lines = scope["_apply_layout_and_networks"](doc, None, layout)
+    check(doc == ["existing layout", "new layout", "plumbing"] and result["restrooms"] == [7] and lines == ["success"],
+          "successful layout and plumbing commit together")
+    doc = ["existing layout"]
+    def failed_layout():
+        doc.append("partial layout")
+        raise ValueError("layout failed")
+    try:
+        scope["_apply_layout_and_networks"](doc, None, failed_layout)
+    except ValueError as ex:
+        check(doc == ["existing layout"] and "layout failed" in str(ex),
+              "layout errors also roll back and retain their cause")
+    else:
+        check(False, "layout group rejects failed placement")
+
+    apppath = os.path.join(LIB_DIR, "adarestroom", "app.py")
+    tree = ast.parse(open(apppath, encoding="utf-8").read())
+    node = next(n for cls in tree.body if isinstance(cls, ast.ClassDef)
+                for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_reconnect")
+    calls = []
+    info = types.SimpleNamespace(gid=7, settings={"cw_pipe_type": "Cold", "hw_pipe_type": "Hot"})
+    class Transaction(object):
+        def __init__(self, doc, name):
+            pass
+        def Start(self):
+            pass
+        def RollBack(self):
+            pass
+    dwv = types.SimpleNamespace(fixtures_of=lambda doc, item: [],
+                                reconnect=lambda doc, fixtures: (0, [("wc", "Sanitary"), ("lav", "DomesticColdWater")]),
+                                options_of=lambda doc, item, infos: {"ceiling_h": 100},
+                                build_networks=lambda *a, **k: calls.append((a, k)))
+    scope = {"DWV": dwv, "Transaction": Transaction,
+             "E": types.SimpleNamespace(all_infos=lambda *a: [], find=lambda *a: info),
+             "B": types.SimpleNamespace(parse_tag=lambda e: (None, e)),
+             "HOST_APP": types.SimpleNamespace(doc=object(), app=object()),
+             "CT": types.SimpleNamespace(
+                 PS=types.SimpleNamespace(SelectionWindow=lambda *a: types.SimpleNamespace(ShowDialog=lambda: True)),
+                 _dwv_options=lambda win: {"pipe_type": "Drain", "wye_family": "Wye",
+                                           "cw_pipe_type": "Cold", "hw_pipe_type": "Hot"}),
+             "forms": types.SimpleNamespace(alert=lambda *a, **k: True),
+             "role_name": lambda role: role}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), apppath, "exec"), scope)
+    class Window(object):
+        restroom = 7
+        create = types.SimpleNamespace(level=None, resources_dir="resources", c={})
+        def run_in_revit(self, go, done, message):
+            go()
+    scope["_reconnect"](Window(), None, None)
+    check(len(calls) == 1 and calls[0][1] == {"want_dwv": True, "want_water": True},
+          "reconnect rebuilds selected DWV and water networks in the same transaction group")
+    check(calls[0][0][3]["cw_pipe_type"] == "Cold" and calls[0][0][3]["hw_pipe_type"] == "Hot",
+          "reconnect uses the selected water pipe types")
+
+
+def test_water_route_trials():
+    import builtins
+    import types
+    from adarestroom import supplymath as S
+
+    class Status(object):
+        Started, Committed, RolledBack = "started", "committed", "rolled back"
+
+    class Trial(object):
+        def __init__(self, doc):
+            self.doc, self.status = doc, None
+
+        def Start(self):
+            self.before = list(self.doc)
+            self.status = Status.Started
+            return self.status
+
+        def GetStatus(self):
+            return self.status
+
+        def RollBack(self):
+            self.doc[:] = self.before
+            self.status = Status.RolledBack
+            return self.status
+
+        def Commit(self):
+            self.status = Status.Committed
+            return self.status
+
+    attempted = []
+    blocked = set([0.0])
+
+    def build_row(doc, row, opt, ties, main_z_offset=0):
+        attempted.append(main_z_offset)
+        doc.append(main_z_offset)
+        plan = S.Plan()
+        plan.run("cw", (0, 0, 0), (12, 0, 0), 0.5, "sup_main")
+        clashes = ["pipe conflict"] if main_z_offset in blocked else []
+        return {"plan": plan, "ids": [1], "notes": [], "failed": clashes, "clashes": clashes}
+
+    db = types.SimpleNamespace(SubTransaction=Trial, TransactionStatus=Status)
+    real_import = builtins.__import__
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "Autodesk.Revit.DB":
+            return db
+        return real_import(name, globals, locals, fromlist, level)
+
+    path = os.path.join(LIB_DIR, "adarestroom", "supply.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_clear_row")
+    scope = {"build_row": build_row, "S": S, "MAIN_Z_OFFSETS": (0.0, -3.0, -6.0),
+             "__builtins__": dict(vars(builtins), __import__=fake_import)}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
+    doc = ["existing"]
+    result = scope["build_clear_row"](doc, None, {}, {})
+    check(attempted == [0.0, -3.0] and doc == ["existing", -3.0] and result["notes"],
+          "water routing rolls back a conflicting trial and keeps the first clear elevation")
+    attempted[:] = []
+    blocked.update((-3.0, -6.0))
+    doc = ["existing"]
+    try:
+        scope["build_clear_row"](doc, None, {}, {})
+    except ValueError as ex:
+        check("no tested main elevation" in str(ex) and "element IDs in these trials are temporary" in str(ex)
+              and doc == ["existing"] and len(attempted) == 3,
+              "water routing leaves no trial changes when all elevations conflict")
+    else:
+        check(False, "water routing rejects a conflict at every tested elevation")
+
+    def broken_build(doc, row, opt, ties, main_z_offset=0):
+        doc.append(main_z_offset)
+        raise ValueError("fixture connection failed")
+
+    scope["build_row"] = broken_build
+    doc = ["existing"]
+    try:
+        scope["build_clear_row"](doc, None, {}, {})
+    except ValueError as ex:
+        check("fixture connection failed" in str(ex) and doc == ["existing"],
+              "water routing rolls back and reports non-clash failures without retrying")
+    else:
+        check(False, "water routing rejects a fixture connection failure")
+
+
+def test_obstacle_checks():
+    import types
+
+    class Element(object):
+        def __init__(self, eid, category, box, refs=()):
+            self.Id, self.Category, self.box, self.refs = eid, types.SimpleNamespace(Id=category, Name=str(category)), box, refs
+
+    class Pipe(Element):
+        IsPlaceholder = False
+
+    class Collector(object):
+        def __init__(self, doc):
+            self.elements = doc
+
+        def OfCategory(self, category):
+            self.elements = [e for e in self.elements if e.Category.Id == category]
+            return self
+
+        def OfClass(self, cls):
+            self.elements = [e for e in self.elements if isinstance(e, cls)]
+            return self
+
+        def WhereElementIsNotElementType(self):
+            return self
+
+        def __iter__(self):
+            return iter(self.elements)
+
+    class Doc(list):
+        def GetElement(self, eid):
+            return next(e for e in self if e.Id == eid)
+
+    box = ((0, 0, 0), (1, 1, 1))
+    distant = ((1.3, 0, 0), (2, 1, 1))
+    fitting = Element(1, 10, box, refs=(2,))
+    connected = Pipe(2, 12, box, refs=(1,))
+    duct = Element(3, 11, box)
+    other_fit = Element(4, 10, box)
+    pipe = Pipe(5, 12, box)
+    doc = Doc([fitting, connected, duct, other_fit, pipe])
+    bic = types.SimpleNamespace(OST_PipeFitting=10, OST_PipeAccessory=13)
+    path = os.path.join(LIB_DIR, "adarestroom", "pipeclash.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in
+             ("_boxes_near", "_obstacle_checks")]
+    scope = {"BuiltInCategory": bic, "Pipe": Pipe, "FilteredElementCollector": Collector,
+             "Transform": types.SimpleNamespace(Identity=None), "B": types.SimpleNamespace(eid_val=int),
+             "OBSTACLES": (10, 11), "GAP": 0.25, "WATER_INSULATION": 0.0,
+             "_box": lambda e, transform: e.box, "_insulation": lambda d, e: 0,
+             "_connected_ids": lambda e: (dict((x, []) for x in e.refs), {})}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), path, "exec"), scope)
+    check_boxes = scope["_boxes_near"]
+    check(not check_boxes(box, distant, 0.25) and check_boxes(box, ((1.25, 0, 0), (2, 1, 1)), 0.25),
+          "obstacle bounding boxes respect the quarter-inch clearance boundary")
+    errors = scope["_obstacle_checks"](doc, [1, 2], [(doc, None, "host")])
+    check(any("11 3" in e for e in errors) and any("10 4" in e for e in errors)
+          and any("pipe 5" in e for e in errors) and not any("pipe 2" in e for e in errors),
+          "fitting checks flag ducts, unrelated fittings and pipes but allow direct connections")
+    linked = Doc([Element(1, 11, box)])
+    errors = scope["_obstacle_checks"](doc, [1, 2], [(linked, None, "link")])
+    check(any("11 1 in link" in e for e in errors),
+          "linked obstacles are not skipped when their IDs match host elements")
+
+
 def test_formatting():
     check(C.fmt_ft_in(91) == "7'-7\"", "fmt 91in")
     check(C.fmt_ft_in(60.5) == "5'-0 1/2\"", "fmt 60.5in")
@@ -73,6 +481,16 @@ def test_plumbing():
     v = P.calculate([P.FixtureLoad("WC", C.WATER_CLOSETS[1])], static_psi=30.0, loss_psi=8.0)
     check(not v["pressure_ok"], "30 psi too low for 25 psi flush valve after losses")
     check(v["cw_main"] >= 1.0, "flush valve needs 1in min supply")
+    check(any("not PEX" in line for line in P.summary_lines(v)), "copper sizing is identified as not PEX")
+    check(P.aquapex_for_flow(5.0, 8.0) == 0.75 and
+          abs(P.aquapex_velocity(5.0, 0.75) - 5.0 / (2.448 * 0.671 ** 2)) < 1e-9,
+          "AquaPEX sizing uses the manufacturer's inside diameter")
+    cap = 2.448 * 0.862 ** 2 * 8.0
+    check(P.aquapex_for_flow(cap, 8.0) == 1.0 and P.aquapex_for_flow(cap + 0.01, 8.0) is None,
+          "AquaPEX sizing respects the one-inch documented red/blue limit")
+    check(v["pex_cw"] is None, "flush-valve demand beyond one-inch AquaPEX is not silently undersized")
+    over = P.calculate([P.FixtureLoad("LAV", C.LAVATORIES[0], qty=100)])
+    check(any("capped" in note for note in over["notes"]), "demand above the table is identified as capped")
     hi = P.calculate([P.FixtureLoad("LAV", C.LAVATORIES[0])], static_psi=95.0)
     check(any("80 psi" in n for n in hi["notes"]), "PRV note above 80 psi")
     check(P.vent_size(3.0) == 1.5 and P.vent_size(1.5) == 1.25, "IPC 906.2 vent sizing")
@@ -292,6 +710,13 @@ def test_room_model():
     check(RM.recognize("Detail Items", "ODI - ADA Turning Space 60 Detail", "") == RM.IGNORE, "turning details ignored")
     check(RM.recognize("Plumbing Fixtures", "Mop Basin X", "", role="lav") == "lav", "tag wins over the name")
     check(RM.recognize("Furniture", "Chair", "") is None, "unrelated family not recognized")
+    empty, _cfg, _unknown = RM.build_scene(96, 96, None, [])
+    check(set(c.keys[0] for c in RM.fixture_presence_checks(empty)) == set(("wc", "lav")),
+          "existing room without recognized WC and lavatory fails fixture presence")
+    one, _cfg, _unknown = RM.build_scene(
+        96, 96, None, [RM.Found(1, "wc", (9.0, 0.0, 27.0, 28.0, 0.0, 32.0))])
+    check([c.keys[0] for c in RM.fixture_presence_checks(one)] == ["lav"],
+          "existing room with WC still reports missing lavatory")
     cfgs = (L.Config(corridor_w=60.0), L.Config(room_type="men", urinal=C.URINALS[0], corridor_w=60.0),
             L.Config(acc=set(["mirror", "soap", "towel", "hook", "switch", "gfci", "baby"]), corridor_w=60.0))
     for cfg in cfgs:
@@ -330,6 +755,7 @@ def test_room_model():
             check(door["wall"] == d["wall"] and door["swing"] == d["swing"] and abs(door["hinge_a"] - d["hinge_a"]) < 0.01,
                   "door read back: " + tag)
             check(sorted(i.key for i in sc.insts) == sorted(i.key for i in sc0.insts), "items read back: " + tag)
+            check(not RM.fixture_presence_checks(sc), "read-back room has its required fixtures: " + tag)
             check(not [c for c in ch if not c.ok and c.severity == "fail"], "read-back room passes: " + tag)
 
 
@@ -482,6 +908,11 @@ def test_dwv():
     # invert: too shallow fails, auto passes
     shallow = DW.plan(_row_fixtures(), DW.Options(p_main=-2.5, a_lo=0, a_hi=163, invert=12))
     check(not shallow["ok"] and any("too shallow" in c.text for c in shallow["checks"]), "shallow sewer invert fails")
+    check(any("too shallow" in text for text in DW.build_errors(shallow)),
+          "shallow sewer invert blocks network build")
+    empty = DW.plan([], DW.Options(p_main=-2.5, a_lo=0, a_hi=79))
+    check(any("No fixtures" in text for text in DW.build_errors(empty)),
+          "missing sanitary connectors block network replacement")
     # 1/8"/ft is too flat for a 2" main
     flat = DW.plan([_fx("lav1", "wall", (60, 2, 17), (60, -2.5), 1.5, 1.25, 1, 34)],
                    DW.Options(p_main=-2.5, a_lo=0, a_hi=79, slope=0.125))
@@ -534,6 +965,116 @@ def test_existing_room():
           "a real door may stand past the offset you can type")
     tab = open(os.path.join(LIB_DIR, "adarestroom", "createtab.py"), encoding="utf-8").read()
     check('kw["door_at"] = self._door_at[1]' in tab, "editing keeps a door that stands past it")
+
+    wc = RM.Found(1, "wc", (0, 0, 20, 30, 0, 30), family="WC", category="Plumbing Fixtures")
+    lav = RM.Found(2, "lav", (0, 40, 20, 60, 0, 30), family="Lav", category="Plumbing Fixtures")
+    unknown = RM.Found(3, None, (20, 40, 30, 60, 0, 30), family="Unknown", category="Plumbing Fixtures")
+    bar = RM.Found(4, "grab", (0, 0, 2, 40, 30, 32), family="Bar")
+    check(RM.existing_item_conflicts([wc, lav, unknown, bar], ["wc", "lav", "grab_side"], 1) ==
+          [lav, unknown, bar], "existing items not safely reused block placement; held WC is kept")
+    check(not RM.existing_item_conflicts([wc], ["wc"], 1), "held WC does not block placement")
+    check(RM.existing_item_conflicts([wc], ["wc"], None) == [wc], "unheld WC blocks duplicate")
+
+    tree = ast.parse(tab)
+    same = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "same_space")
+    scope = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[same], type_ignores=[])), "createtab.py", "exec"), scope)
+    space = dict(along=120.0, deep=100.0, door=dict(hinge=8.0, left=True, leaf=36.0, swing="in"),
+                 door_id=10, wc=("WC", (0, 0, 20, 30, 0, 30), 1), obstacles=(cabinet,))
+    changed = dict(space, wc=("WC", (1, 0, 21, 30, 0, 30), 1))
+    check(scope["same_space"](space, dict(space)), "unchanged room keeps its preview")
+    check(not scope["same_space"](space, changed), "moving the held WC invalidates the preview")
+    check(not scope["same_space"](space, dict(space, door_id=11)), "replacing the door invalidates the preview")
+    check(not scope["same_space"](space, dict(space, obstacles=(("Cabinet", cabinet[1], 2),))),
+          "replacing an obstacle invalidates the preview")
+
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "CreateTab")
+    place = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_place_in_room")
+
+    class Box(object):
+        pass
+
+    class Window(object):
+        def __init__(self, initial, fresh):
+            self.space, self.fresh = initial, fresh
+            self.layout = Box()
+            self.layout.cfg, self.layout.items = Box(), []
+            self.layout.cfg.held_wc = None
+            self._computing = False
+            self.saved = False
+
+        def _read_space(self, room, wall):
+            self.space = self.fresh
+            return True
+
+        def _plan_now(self):
+            self.planned = True
+
+        def _done(self, message, sev=None):
+            return message
+
+        def _save_last(self):
+            self.saved = True
+
+        def chk(self, name):
+            return name == "chkPipes"
+
+    doc, host, uidoc, severity = Box(), Box(), Box(), Box()
+    doc.GetElement = lambda eid: eid
+    host.doc, host.uidoc = doc, uidoc
+    severity.FAIL = "fail"
+    scope.update({"HOST_APP": host, "SV": severity, "pick_space": lambda unused: ("room", "wall")})
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[place], type_ignores=[])), "createtab.py", "exec"), scope)
+    fresh = dict(space, room="room", wall="wall", found=[])
+    window = Window(None, fresh)
+    result = scope["_place_in_room"](window)
+    check(window.planned and not window.saved and "preview refreshed" in result,
+          "picking a room refreshes the preview without applying")
+    window = Window(fresh, dict(fresh, wc=changed["wc"]))
+    result = scope["_place_in_room"](window)
+    check(window.planned and not window.saved and "preview refreshed" in result,
+          "a changed room refreshes the preview without applying")
+    window = Window(fresh, dict(fresh, found=[unknown]))
+    result = scope["_place_in_room"](window)
+    check(not window.saved and "cannot yet be safely reused" in result,
+          "an unrecognized plumbing fixture blocks apply before model changes")
+    scene = Box()
+    scene.nearby_piping = lambda unused_doc, unused_room: [17]
+    scope["RS"] = scene
+    window = Window(fresh, fresh)
+    result = scope["_place_in_room"](window)
+    check(not window.saved and "existing pipe or fitting" in result,
+          "nearby existing piping blocks network creation before model changes")
+    scene.nearby_piping = lambda unused_doc, unused_room: []
+    window = Window(fresh, fresh)
+    result = scope["_place_in_room"](window)
+    check(not window.saved and "until new routes can be checked" in result,
+          "unverified automatic piping is blocked even without existing nearby pipes")
+
+
+def test_fixture_connectors():
+    def record(connectors, **extra):
+        return dict({"key": "other", "name": "Fixture", "connectors": connectors}, **extra)
+
+    def conn(system, connected, assigned):
+        return {"system": system, "connected": connected, "assigned": assigned}
+
+    checks = RM.fixture_connector_checks([record([conn("cw", False, None)])])
+    check(len(checks) == 1 and not checks[0].ok and checks[0].severity == "fail",
+          "open fixture connector fails")
+    for rec in (record([]), record(None, error="unavailable"), record([conn("cw", None, None)]),
+                record([conn(None, True, True)]),
+                record([conn("cw", True, False)])):
+        checks = RM.fixture_connector_checks([rec])
+        check(len(checks) == 1 and not checks[0].ok and checks[0].severity == "warn",
+              "unknown fixture connector state remains unverified")
+    checks = RM.fixture_connector_checks([record([conn("cw", True, True)]),
+                                          record([conn("cw", False, None)])])
+    check(len(checks) == 2 and checks[0].ok and not checks[1].ok and "sizing" in checks[0].text,
+          "fixture connector results are independent and do not claim sizing")
+    checks = RM.fixture_connector_checks([record([conn("cw", True, True), conn("san", True, True)], key="lav")])
+    check(len(checks) == 1 and not checks[0].ok and "hot water" in checks[0].text,
+          "a lavatory without a recognized hot-water connector requires review")
 
 
 def _box(x0, y0, z0, x1, y1, z1):
@@ -591,6 +1132,67 @@ def test_standards():
     finally:
         shutil.rmtree(tmp)
         ST.apply({})
+
+
+def test_selection_routing():
+    path = os.path.join(LIB_DIR, "adarestroom", "app.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "RestroomApp")
+    route = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "route")
+
+    class Box(object):
+        pass
+
+    class Create(object):
+        def __init__(self):
+            self.calls = []
+
+        def start_new(self):
+            self.calls.append("new")
+
+        def _smallest(self, sender, args):
+            self.calls.append("smallest")
+
+        def start_in_room(self, room):
+            self.calls.append("room")
+            return True
+
+        def start_edit(self, element):
+            self.calls.append("edit")
+            return True
+
+    class Window(object):
+        def __init__(self):
+            self.create, self.tabs = Create(), Box()
+            self.tabCreate, self.tabCheck = object(), object()
+            self.selected = set()
+
+        def load(self, room):
+            self.loaded = room
+
+    host, room_reader, edit, builder = Box(), Box(), Box(), Box()
+    host.doc, host.uidoc = object(), Box()
+    host.uidoc.Selection = Box()
+    room_reader.selected_room = lambda doc, uidoc: "room"
+    edit.belongs = lambda doc, ids: None
+    builder.eid_val = lambda value: value
+    scope = {"HOST_APP": host, "RS": room_reader, "E": edit, "B": builder}
+    module = ast.fix_missing_locations(ast.Module(body=[route], type_ignores=[]))
+    exec(compile(module, path, "exec"), scope)
+
+    for first in (True, False):
+        host.uidoc.Selection.GetElementIds = lambda: []
+        window = Window()
+        scope["route"](window, first=first)
+        check(window.create.calls == ["new", "smallest"] and window.tabs.SelectedItem is window.tabCreate,
+              "empty selection starts smallest new layout (first={0})".format(first))
+    host.uidoc.Selection.GetElementIds = lambda: [1]
+    for placed in (False, True):
+        edit.belongs = lambda doc, ids: 1 if placed else None
+        window = Window()
+        scope["route"](window, first=True)
+        check(window.loaded == "room" and window.tabs.SelectedItem is window.tabCheck,
+              "selected {0} room shows as-built check".format("placed" if placed else "existing"))
 
 
 def test_button_files():
@@ -666,8 +1268,12 @@ def test_window():
     pv = io.open(os.path.join(lib, "planview.py"), encoding="utf-8").read()
     check("RV.marker(" in pv and "RV.show(" in src and "chkMarks" in xaml and "chkCkMarks" in xaml,
           "review markers on both plans; Check zooms to the item in Revit")
-    check("TaskDialog" not in src and src.count("forms.alert(") == 2,
-          "results in the window: only the two confirmations (Place anyway, rebuild the drains) are dialogs")
+    check("TaskDialog" not in src and src.count("forms.alert(") == 4,
+          "results in the window; dialogs confirm placement and repair actions")
+    old_reconnect = next(el for el in ET.fromstring(xaml).iter()
+                         if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name") == "btnReconnect")
+    check(old_reconnect.attrib.get("IsEnabled") == "False",
+          "unverified pipe-moving rebuild is unavailable")
     check("expPlaced" in xaml and "_show_placed(" in src, "the result of Place / Update shows under Placed last")
 
 
@@ -731,23 +1337,93 @@ def test_supply():
     from adarestroom import supplymath as S
     from adarestroom import catalog as C
     from adarestroom import plumbing as P
-    wc, lav, ur = C.WATER_CLOSETS[1], C.LAVATORIES[0], C.URINALS[0]          # flush valve WC, lav, urinal
+    from adarestroom import pipegraph as G
+    fixtures = [S.Fixture("wc", {"cw": ((10, 2, 20), (10, -4))}, 5, 0, {"cw": 0.5}),
+                S.Fixture("lav", {"cw": ((48, 2, 21), (48, -4)), "hw": ((42, 2, 21), (42, -4))},
+                          2, 1.5, {"cw": 0.5, "hw": 0.5})]
+    original = S.plan(fixtures, -4, 96, 0, 96)
+    shifted = S.plan(fixtures, -4, 96, 0, 96, main_z_offset=-3.0)
+    obstacle = ((-4, -1, 114), (-4, 4, 114))
+    def nearest(plan):
+        return min(G.segment_distance(a, b, obstacle[0], obstacle[1]) for _k, a, b, _d, _role in plan.runs)
+    check(nearest(original) < 1e-6 and nearest(shifted) >= 1.125 and not S.clearance_errors(shifted),
+          "lowering both water mains clears a crossing pipe without creating planned internal clashes")
+    check(original.ends == shifted.ends and
+          all(abs(original.feed[k][2] - shifted.feed[k][2] - 3.0) < 1e-6 for k in original.feed),
+          "main elevation adjustment preserves fixture endpoints and feed-side selection")
+    short = ((0, 0, 0), (1.9, 0, 0))
+    near_parallel = ((0, 0, 0), (10, 0.3, 0))
+    elbow = ((0, 0, 0), (0, 10, 0))
+    at = [(0, 0, 0)]
+    check(not G.joint_clearance_ok(short, near_parallel, at, at, 1.0),
+          "a short connected pipe does not exempt a nearby long parallel run")
+    check(G.joint_clearance_ok(short, elbow, at, at, 1.0),
+          "a short pipe connected at an elbow is allowed")
+    check(not G.joint_clearance_ok(short, ((0, 0, 0), (10, 0, 0)), at, at, 1.0),
+          "connected pipes with overlapping centerlines are rejected")
+    check(S.feed_side("lo", 0.0, (1.0, 0.0), (0.0, 1.0)) == "hi" and
+          S.feed_side("hi", 180.0, (1.0, 0.0), (0.0, 1.0)) == "lo" and
+          S.feed_side("hi", None, (1.0, 0.0), (0.0, 1.0)) == "hi",
+          "water feed uses the waste compass end, falling back to the selected outlet")
+    clearance = S.Plan()
+    clearance.run("cw", (0, 0, 0), (10, 0, 0), 0.5, "sup_main")
+    clearance.run("hw", (0, 0, 3.624), (10, 0, 3.624), 0.5, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "water clearance rejects overlapping 1.5-inch insulation")
+    clearance.runs[1] = ("hw", (0, 0, 3.625), (10, 0, 3.625), 0.5, "sup_main")
+    check(not S.clearance_errors(clearance), "water clearance accepts touching 1.5-inch insulation")
+    clearance.runs[1] = ("hw", (0, 0, 3.75), (10, 0, 3.75), 0.75, "sup_main")
+    check(not S.clearance_errors(clearance), "water clearance accounts for unequal pipe diameters")
+    clearance.runs[1] = ("hw", (0, 0, 3.749), (10, 0, 3.749), 0.75, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "unequal insulated pipe diameters cannot overlap")
+    clearance.runs[1] = ("hw", (5, -5, 0), (5, 5, 0), 0.5, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "water clearance detects crossing services")
+    clearance.runs[1] = ("cw", (10, 0, 0), (10, 5, 0), 0.5, "sup_main")
+    clearance.joint("elbow", "cw", (10, 0, 0), "sup_main", (0, 1))
+    check(not S.clearance_errors(clearance), "water clearance permits a planned elbow")
+    clearance.runs[1] = ("cw", (10, 0, 0), (5, 0, 0), 0.5, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "water clearance rejects overlapping joined runs")
+    clearance.runs[1] = ("cw", (5, -5, 0), (5, 5, 0), 0.5, "sup_main")
+    check(bool(S.clearance_errors(clearance)), "an invalid joint does not exempt crossing pipes")
+    empty = S.Plan()
+    check(bool(S.build_errors(empty, [], [])), "water build rejects an empty plan")
+    empty.run("cw", (0, 0, 0), (1, 0, 0), 0.5, "sup_main")
+    check(bool(S.build_errors(empty, [], [])), "water build rejects a plan that created no elements")
+    check(not S.build_errors(empty, [], [1]), "water build accepts a plan without reported failures")
+    empty.problems.append("unplanned branch")
+    check("unplanned branch" in S.build_errors(empty, ["failed fitting"], [1]) and
+          "failed fitting" in S.build_errors(empty, ["failed fitting"], [1]),
+          "water build rejects both plan problems and connection failures")
+    oversized = S.Fixture("large", {"cw": ((0, 0, 0), (0, 0))}, 61.0, 0.0, {"cw": 0.5})
+    try:
+        S.size_main("cw", [oversized])
+    except ValueError as ex:
+        check("WSFU table" in str(ex), "water build refuses demand beyond the table")
+    else:
+        check(False, "water build refuses demand beyond the table")
+    oversized = S.Fixture("large", {"cw": ((0, 0, 0), (0, 0))}, 1.0, 0.0, {"cw": 4.0})
+    try:
+        S.size_main("cw", [oversized])
+    except ValueError as ex:
+        check("sizing range" in str(ex), "water build refuses a branch larger than the sizing range")
+    else:
+        check(False, "water build refuses a branch larger than the sizing range")
+    wc, lav, ur = C.WATER_CLOSETS[0], C.LAVATORIES[0], C.URINALS[0]
 
     def fx(key, spec, a):
         con = {"cw": ((a + 4, 2.0, 20.0), (a + 4, -4.0))}
         if spec.hw:
             con["hw"] = ((a - 4, 2.0, 20.0), (a - 4, -4.0))
-        return S.Fixture(key, con, spec.wsfu, spec.wsfu_h, {"cw": spec.cw, "hw": spec.hw}, spec.flush_valve)
+        return S.Fixture(key, con, spec.wsfu * 0.5, spec.wsfu_h * 0.5, {"cw": spec.cw, "hw": spec.hw})
     row = [fx("wc1", wc, 12.0), fx("lav1", lav, 48.0), fx("ur1", ur, 84.0), fx("wc2", wc, 120.0), fx("lav2", lav, 156.0)]
     pl = S.plan(row, -4.0, 96.0, 0.0, 170.0)
     mains = [r for r in pl.runs if r[0] == "cw" and r[4] == "sup_main"]
     check(len(mains) == 5, "one piece of CW main per branch")
     check(all(x[3] >= y[3] for x, y in zip(mains, mains[1:])), "CW main never grows downstream")
     first = S.size_main("cw", row)
-    check(mains[0][3] == first[0] and first[0] >= 1.0, "CW main at the feed sized for every fixture, flush valves: "
+    check(mains[0][3] == first[0] and first[0] >= 1.0, "CW main at the feed sized for every fixture: "
           "{0}".format(P.fmt_pipe(first[0])))
     check(mains[-1][3] >= wc.cw or mains[-1][3] >= lav.cw, "last piece of main at least its branch")
-    check(P.velocity(first[1], first[0]) <= P.MAX_VEL_COLD + 1e-6, "CW velocity within 8 fps")
+    check(P.aquapex_velocity(first[1], first[0]) <= P.MAX_VEL_COLD + 1e-6, "CW velocity within 8 fps")
     hw = [r for r in pl.runs if r[0] == "hw" and r[4] == "sup_main"]
     check(len(hw) == 2 and all(r[3] >= 0.5 for r in hw), "HW main to the two lavatories only")
     ends = [e for e in pl.ends]
@@ -954,6 +1630,25 @@ def test_pipegraph():
     """Tie-ins and the clean result, on a hand-made graph: two fixtures, a tee, the main out to the tie-in, your
     pipe going on past it, another room's pipe beside it."""
     from adarestroom import pipegraph as G
+    def end(eid, system="cw", point=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0), radius=0.025):
+        return {"id": eid, "system": system, "point": point, "direction": direction, "radius": radius}
+
+    f = end((1, 0))
+    p = end((2, 0), direction=(-1.0, 0.0, 0.0))
+    check(G.matching_open_ends([f], [p]) == [((1, 0), (2, 0))], "exact pipe ends match")
+    check(not G.matching_open_ends([f], [end((2, 0), point=(0.0, 0.0, 0.001), direction=(-1.0, 0.0, 0.0))]),
+          "offset pipe ends are not moved to connect")
+    for bad in (end((2, 0), system="hw", direction=(-1.0, 0.0, 0.0)),
+                end((2, 0), direction=(-1.0, 0.0, 0.0), radius=0.05),
+                end((2, 0), direction=(0.0, 1.0, 0.0))):
+        check(not G.matching_open_ends([f], [bad]), "different system, size or direction is not connected")
+    check(not G.matching_open_ends([f], [p, end((3, 0), direction=(-1.0, 0.0, 0.0))]),
+          "one fixture matching two pipe ends is ambiguous")
+    check(not G.matching_open_ends([f, end((4, 0))], [p]), "two fixtures matching one pipe end are ambiguous")
+    fnet, pnet = dict(f, network=1), dict(p, network=2)
+    check(not G.matching_open_ends([fnet], [pnet]), "different existing piping systems are not merged")
+    check(G.matching_open_ends([fnet], [dict(pnet, network=1)]) == [((1, 0), (2, 0))],
+          "ends in the same existing system may be matched")
     N, C = G.Node, G.Conn
 
     def g0():
@@ -990,6 +1685,13 @@ def test_pipegraph():
     ns = dict(res, no_system=[101])
     check(not G.is_clean(ns) and "in no system" in G.summary(ns, "DCW"),
           "pipegraph: a fixture connector joined but in no system is not clean")
+    unreached = G.clean(g, inside, tie, (), (1, 2, 99), [10, 11, 12, 20])
+    check(unreached["unreached"] == [99] and not G.is_clean(unreached) and
+          "not reaching" in G.summary(unreached, "SAN"),
+          "pipegraph: a fixture not reaching the tie-in is not clean")
+    disconnected = dict(res, reaches=False, unreached=[])
+    check(not G.is_clean(disconnected) and "does not reach" in G.summary(disconnected, "SAN"),
+          "pipegraph: a disconnected tie-in is not reported clean")
     # dirt: an open tee hub, a loose piece of the row's, a zero-length pipe, two pipes over each other
     g.nodes[20].conns[4] = C((2, 0, 0))
     g.add(N(50, "pipe", "R1", "san", "dwv_main", {1: C((7, 7, 0)), 2: C((7, 8, 0))}, ((7, 7, 0), (7, 8, 0))))
@@ -1033,6 +1735,14 @@ if __name__ == "__main__":
     test_formatting()
     test_geometry()
     test_plumbing()
+    test_power_circuits()
+    test_wye_measurements()
+    test_water_tap_priority()
+    test_project_pipe_dimensions()
+    test_pipe_selection_dialog()
+    test_network_atomicity()
+    test_water_route_trials()
+    test_obstacle_checks()
     test_optimizer()
     test_air_and_strobe()
     test_baby_dryer_and_electrical()
@@ -1048,7 +1758,9 @@ if __name__ == "__main__":
     test_dwv()
     test_fixed_fail()
     test_existing_room()
+    test_fixture_connectors()
     test_standards()
+    test_selection_routing()
     test_button_files()
     test_window()
     test_settings()

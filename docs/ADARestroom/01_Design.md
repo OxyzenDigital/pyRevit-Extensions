@@ -10,6 +10,13 @@ What the ADA Restroom tool (Modeling > Restrooms) builds and checks, and why. Ev
 
 Verify every value against the adopted local code and the manufacturers' cut sheets before issuing drawings.
 
+For the Dallas, Texas project, the city's [construction-code page](https://dallascityhall.com/departments/sustainabledevelopment/buildinginspection/pages/know_code.aspx)
+lists the 2021 IPC with Dallas amendments. The permit date and applicable electrical edition are not yet confirmed:
+the city page's electrical listing is inconsistent with its linked amendments, while
+[TDLR adopted the 2026 NEC](https://www.tdlr.texas.gov/news/rulemaking/2026/09/01/commission-adopts-rules-12/)
+as the state electrical code effective September 1, 2026. Confirm the permit's edition and amendments with the AHJ;
+these references do not establish that the tool checks all applicable provisions.
+
 ## 1. What it makes
 
 A single-user toilet room: one water closet, one lavatory, a urinal in a men's room, grab bars, the accessories
@@ -34,13 +41,25 @@ Everything carries `ODI Unit ID` and `ODI Unit`, so **Select Unit** finds the wh
 
 One window, two tabs, under `docs/UI_STANDARD.md`:
 
+Both ribbon entries currently open the same window with the same selection behavior. With nothing selected, the
+window starts a new smallest-room search using the current fixture and accessory choices.
+
 - **Create** lays out a new restroom or edits a placed one. The settings column is in the order you decide:
   Restroom, Size, Door and corridor, Fixtures, Accessories, Walls and finishes, Plumbing, Power and light, Placement
   in the model, In the model. The **placement steps** row sets door, WC, lavatory and urinal one by one; **Arrange for
   me** sets them all back to Auto and finds the smallest room that passes. Click an item in the plan to move it or
   choose its family.
 - **Check** reads a placed restroom (or any toilet room with fixtures in it) back from the model and checks it.
-  A line of the Checks list, or a marker on the plan, selects the item in Revit and zooms to it.
+  A single-user room without a recognized water closet or lavatory fails the restroom fixture check; unrecognized
+  families may need identification. Recognized fixtures are also checked for open or unclassified piping connectors
+  and missing expected connector types. Connected connectors do not prove that the network, sizing or venting is
+  correct. A line of the Checks list, or a marker on the plan, selects the item in Revit and zooms to it.
+  **Connect matching ends** previews a limited repair for existing single-user rooms: it connects only unique,
+  coincident, same-service, same-size, oppositely oriented fixture and pipe connectors whose assigned systems do not
+  conflict. It does not move or route
+  pipes or repair the remainder of the network. Apply refuses a changed preview and rolls back if a connection
+  fails, geometry moves, or Revit creates a pipe or fitting. The older pipe-rebuild action is disabled until movement
+  and new routing can be checked for clashes.
 
 Both tabs show one Checks list: what is to fix, then what to look at, then what is met.
 
@@ -48,7 +67,12 @@ Both tabs show one Checks list: what is to fix, then what to look at, then what 
 
 - **In a Room**: select or pick the Room, then its corridor wall. The layout is made for the real size between the
   walls, around the door that stands there. No base walls or Room are made; a door only when there is none. The room
-  must be a closed rectangle with its door, if any, in the corridor wall.
+  must be a closed rectangle with its door, if any, in the corridor wall. After picking or changing a room, review the
+  refreshed preview and choose Place again; confirmation is required before placement. Existing items that the
+  placement path cannot safely reuse block placement rather than being duplicated. This is not yet a complete repair
+  workflow; existing systems and unrecognized equipment require separate review. Automatic network creation in an
+  existing room is blocked until new routes can be checked for clashes. A conservative nearby host-model piping
+  check explains when existing pipes may be affected; it is not a clash test and does not inspect linked models.
 - **Along a line**: no Room (Esc), or a row of several: pick a reference plane, wall or line along the corridor
   wall and the side the restroom is on (Esc again: two points). **Reference plane** opens Revit's own tool first.
 - **Against a wall, with offsets**: pick the wall and a point near the end to measure from.
@@ -85,13 +109,21 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
 ## 5. Plumbing
 
 - **Supply**: static pressure, rise and losses give the pressure at the fixtures (`plumbing.py`). The cold and hot
-  water network is connected (`supplymath.py`, `supply.py`): mains 18" and 21" above the ceiling, 6" and 10" out
-  from the wet wall's chase (hot passes 3" over cold), a branch from each down the wall to the fixture. Each piece of
+  water network is connected (`supplymath.py`, `supply.py`): mains 18" and 22 1/2" above the ceiling, 6" and 10" out
+  from the wet wall's chase (hot passes 4 1/2" over cold), a branch from each down the wall to the fixture.
+  When tees would be too close, their positions preserve flow order while giving shared risers and then lavatories,
+  WCs and urinals priority. Each piece of
   main is sized for the WSFU it carries (IPC E103.3, Hunter's curve; flush-valve curve where a flush valve is
   downstream; 8 fps cold, 5 fps hot; 3/4" cold main at least); branches keep the fixture's own size (IPC 604.5).
-  Back-to-back fixtures share a riser. The mains end open at the row's end for the building supply.
+  Back-to-back fixtures share a riser. The mains end open at the row's end for the building supply. The water
+  planner uses the inside and outside diameters of the project's selected routing segments. These are preliminary
+  velocity-based sizes, not a complete pressure-loss design. It refuses demand beyond the implemented WSFU table or
+  the selected type's usable sizes. The general plumbing summary remains a preliminary copper reference.
+  The supply transaction rolls back when planning, missing fixture connectors or connection errors are reported.
 - **DWV network** (on by default): drain main under the row with wyes, risers, vents and cleanouts, connected
   (`dwvmath.py`, `dwv.py`):
+  - a failed planning check, missing sanitary fixtures or reported connection failure rolls back the DWV build;
+    an existing network is retained;
   - slope 1/4" per ft up to 2 1/2", 1/8" per ft from 3" (IPC 704.1);
   - a wye and a 1/8 bend where drains turn horizontal; a sanitary tee only drain to vent (IPC 706.3);
   - trap arm lengths and vent sizes (IPC 906, 909); cleanouts (IPC 708.1); vent run to the VTR as set;
@@ -99,15 +131,36 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
     that would land too close rises, jogs 45 deg along the header / line and rises into its tee, the jog above the
     flood rim (IPC 905.4).
 - The **waste-water compass** says which way the waste leaves the row; past the end of the row the main bends toward
-  it at 22.5°, 45° or 90°.
-- A floor drain, if chosen, goes where nobody walks. Its trap primer (IPC 1002.4) is part of the water network: a
-  tee on the nearest lavatory's cold-water riser, 1/2" down below the floor, across under the drain and into its
-  primer connection, joined all the way (`supply.primer`).
-- **Pipe types**: Revit's own, copied once from the Plumbing template of the running Revit
-  (`Templates/English-Imperial/Plumbing-Default.rte`, opened read-only, closed unsaved): "PVC - DWV" (PVC Sch 40:
-  bend, sanitary tee, reducer, coupling, plug) for the drains and vents, "Standard" (copper) for the water. A type of
-  that name already in the project is used as it is; without the template the project's own types are used, and the
-  tool says so (`pipetypes.py`).
+  it at 22.5°, 45° or 90°. The water mains use the same selected end of the row; their open feed ends do not yet
+  turn to the compass direction.
+- Before committing water pipes, the tool reserves 1 1/2" of insulation around each new water pipe; insulation
+  surfaces may touch. For example, two 1/2" AquaPEX pipes require 3 5/8" center-to-center. This reserves clearance
+  only: the tool does not place Revit insulation. It checks straight pipe centerlines against other new, existing and
+  loaded linked pipes, including their outside diameters and actual existing insulation. On a detected conflict it tries lowering
+  both mains by 3" and then 6", retaining their relative spacing and staying at least 12" above the specified ceiling.
+  Failed trials roll back; a remaining conflict, nearby curved pipe or unloaded link blocks the build.
+  This bounded adjustment cannot route around every obstruction. Intended pipe connections are exempt
+  only near their joint. A conservative bounding-box check also blocks possible conflicts involving new fittings,
+  flex pipe, ductwork, conduit, cable trays, structural framing and structural columns. It can flag clear geometry
+  as a conflict; directly connected elements are exempt from the bounding-box check, so their geometry still needs
+  review. Walls, floors, ceilings, equipment and other obstacle categories are not checked, and DWV is not checked
+  by it. Link traversal requires further validation with real linked models.
+- These checks do not establish clash-free networks, code-compliant venting or a complete system. New-room
+  automatic networks require independent review before use. Selected water and DWV builds are grouped: failure
+  of either rolls back both network builds, including when both are selected through Reconnect. Place and Update group
+  their room layout and selected plumbing, so a failed network build also rolls back the layout. Families loaded before
+  placement and direct reconnections made before a Reconnect rebuild are not part of that layout group.
+- A floor drain, if chosen, goes where nobody walks. Automatic water network construction is blocked when a floor
+  drain is present: the existing direct water line does not model a suitable trap primer device or another approved
+  trap-seal protection method. The method and its installation must be selected and modeled before this can build.
+- **Pipe types**: use **Choose project pipe types** under Plumbing to select the project's cold water, hot water,
+  DWV type and a loaded 45-degree wye family. The choices are saved with the restroom. Reconnect asks for the types
+  again before rebuilding; if a saved selection is no longer loaded, select a replacement. Water sizes and routing
+  parts come from the selected type; the tool does not manufacture replacement fittings or change its routing rules.
+  Confirm that the selected materials and fittings suit the service and the wye suits the DWV type; connector
+  measurements do not certify material compatibility. Gate valves, separate hot and cold manifolds, an optional
+  point-of-use heater and a listed trap primer are not automatically placed or connected. Verify the hydraulic
+  design before use.
 
 ### Tie-ins and Update (`tiein.py`, `pipegraph.py`)
 
@@ -208,6 +261,10 @@ bars and entry door again, and rebuilds the drains and water of the row.
 Light fixture, occupancy sensor (switch or ceiling), GFCI by the lavatory, exhaust fan with a supply grille at
 80 % of the exhaust so the room stays negative (IMC 403.2.1), strobe with its lens at 80"-96" AFF (NFPA 72 18.5.5),
 emergency light over the door. The power devices carry electrical connectors; circuits are left to the engineer.
+Check reports recognized host-room receptacles, lights, exhaust fans, hand dryers and water heaters with missing power circuits,
+unassigned panels, zero modeled loads or ratings, and modeled current above the circuit rating. Equipment
+recognition uses family names and room membership; linked devices and equipment not recognized are not verified.
+These preliminary checks do not establish suitable conductor sizing, GFCI protection, complete loads or code compliance.
 
 ## 9. Limits
 
@@ -215,11 +272,12 @@ emergency light over the door. The power devices carry electrical connectors; ci
   Room, and places its contents again; there is no "keep what you changed" per item as in single-user rooms (what
   you moved in Revit is read into the arrangement first, so it stays where it is).
 - A restroom inside a group can be checked but not updated; ungroup it first.
-- Pipes: the wyes are Revit's `Wye 45 Deg - PVC - Sch 40 - DWV` when it is in the project (loaded from the Autodesk
-  family library) or its .rfa is in `_Resources`; otherwise the ODI wye (`ODI - Wye - DWV`), with a note (Revit's
-  templates carry only the double wye). Whichever is used, its laying lengths are read from its connectors at each
-  size (`dwv.measure_wye`) and the drain plan spaces the wyes by them; it is placed by its own run and branch axes.
-  Placing Revit's wye has not yet been tried in Revit (it is not on this machine). A water
+- Pipes: select a loaded 45-degree wye family for the chosen DWV type. The tool does not generate a substitute and
+  stops if its geometry cannot be measured at a required size. Its connectors determine laying lengths and placement
+  axes. For back-to-back fixtures, the selected pipe type must already have an appropriate cross routing rule.
+  Select a pipe fitting or fitting type and use **Prepare Family** to add the five ODI restroom and unit tracking
+  parameters to the loaded family; this does not change its connectors or routing rules. Save the project to retain
+  the prepared family. A water
   fixture added past the tie-in's place along the main leaves the main's end open at the tie-in (join it by hand).
 
 ## 10. Files and tests

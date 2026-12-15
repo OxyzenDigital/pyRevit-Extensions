@@ -25,11 +25,15 @@ from Autodesk.Revit.DB import (
     FilteredElementCollector,
     Line,
     MEPSystem,
+    Transaction,
+    TransactionStatus,
     XYZ,
 )
 
 from adarestroom import builder as B
 from adarestroom import pipegraph as G
+from adarestroom import roommodel as RM
+from adarestroom import roomscene as RS
 from adarestroom import rules as R
 from adarestroom import track as TR
 from odishared import params as P
@@ -943,3 +947,140 @@ def room_checks(doc, rid):
         names = dict((s, (x["system"], u"named")) for s, x in res.items() if x.get("system"))
         out += checks(res, kept, names)
     return out
+
+
+def fixture_connector_checks(doc, found):
+    """Read the piping connector state of recognized existing fixtures."""
+    from adarestroom import dwv as DWV
+    records = []
+    for f in found:
+        if f.outside or f.key not in FIXTURE_ROLES:
+            continue
+        record = {"key": f.key, "name": f.name, "connectors": None}
+        try:
+            e = doc.GetElement(ElementId(f.elem_id))
+            if e is None:
+                raise ValueError(u"fixture no longer exists")
+            conns = []
+            for c in DWV._connectors(e):
+                if c.Domain != Domain.DomainPiping or c.ConnectorType == ConnectorType.Logical:
+                    continue
+                connected = bool(c.IsConnected)
+                conns.append({"system": conn_sys(c), "connected": connected,
+                              "assigned": c.MEPSystem is not None if connected else None})
+            record["connectors"] = conns
+        except Exception as ex:
+            record["error"] = u"{0}".format(ex)
+        records.append(record)
+    return RM.fixture_connector_checks(records)
+
+
+def _direct_end(owner, connector):
+    if connector.ConnectorType != ConnectorType.End or connector.Domain != Domain.DomainPiping or connector.IsConnected:
+        return None
+    system = conn_sys(connector)
+    if system not in SYSTEMS or str(connector.Shape) != "Round" or connector.Radius <= 0:
+        return None
+    network = connector.MEPSystem
+    return {"id": (B.eid_val(owner.Id), connector.Id), "system": system, "point": _xyz(connector.Origin),
+            "direction": _xyz(connector.CoordinateSystem.BasisZ), "radius": connector.Radius,
+            "network": B.eid_val(network.Id) if network is not None else None}
+
+
+def direct_connection_plan(doc, room, found):
+    """Find exact, unique fixture-to-pipe matches without changing any element."""
+    from Autodesk.Revit.DB.Plumbing import Pipe
+    from adarestroom import dwv as DWV
+    fixtures, pipes, issues = [], [], []
+    for f in found:
+        if f.outside or f.key not in FIXTURE_ROLES:
+            continue
+        e = doc.GetElement(ElementId(f.elem_id))
+        if e is None:
+            issues.append(u"{0}: fixture no longer exists".format(f.name))
+            continue
+        try:
+            for c in DWV._connectors(e):
+                end = _direct_end(e, c)
+                if end is not None:
+                    fixtures.append(end)
+        except Exception as ex:
+            issues.append(u"{0}: {1}".format(f.name, ex))
+    for eid in RS.nearby_piping(doc, room):
+        e = doc.GetElement(ElementId(eid))
+        if not isinstance(e, Pipe):
+            continue
+        try:
+            for c in DWV._connectors(e):
+                end = _direct_end(e, c)
+                if end is not None:
+                    pipes.append(end)
+        except Exception as ex:
+            issues.append(u"Pipe {0}: {1}".format(eid, ex))
+    pairs = G.matching_open_ends(fixtures, pipes)
+    ends = dict((e["id"], e) for e in fixtures + pipes)
+    def signature(e):
+        return (e["id"], e["system"], e["network"], e["point"], e["direction"], e["radius"])
+    return {"pairs": pairs, "issues": issues,
+            "signature": [(signature(ends[f]), signature(ends[p])) for f, p in pairs]}
+
+
+def _connector_by_id(doc, item):
+    from adarestroom import dwv as DWV
+    e = doc.GetElement(ElementId(item[0]))
+    if e is None:
+        raise ValueError(u"Element {0} no longer exists.".format(item[0]))
+    for c in DWV._connectors(e):
+        if c.Id == item[1]:
+            return c
+    raise ValueError(u"Connector {0} on element {1} no longer exists.".format(item[1], item[0]))
+
+
+def apply_direct_connections(doc, room, found, preview):
+    """Connect only the previewed exact matches, atomically; refuse movement or new pipes/fittings."""
+    current = direct_connection_plan(doc, room, found)
+    if current["issues"] or preview["issues"] or current["signature"] != preview["signature"]:
+        raise ValueError(u"The connector preview changed or contains unreadable elements. Review it again.")
+    if not current["pairs"]:
+        raise ValueError(u"There are no unambiguous exact matches to connect.")
+
+    def ids(cat):
+        return set(B.eid_val(i) for i in
+                   FilteredElementCollector(doc).OfCategory(cat).WhereElementIsNotElementType().ToElementIds())
+
+    def position(fid):
+        tr = doc.GetElement(ElementId(fid)).GetTransform()
+        return tuple(_xyz(p) for p in (tr.Origin, tr.BasisX, tr.BasisY, tr.BasisZ))
+
+    def curve(pid):
+        crv = doc.GetElement(ElementId(pid)).Location.Curve
+        return (_xyz(crv.GetEndPoint(0)), _xyz(crv.GetEndPoint(1)))
+
+    cats = (BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_PipeFitting)
+    before = [ids(cat) for cat in cats]
+    fixture_positions = dict((f[0], position(f[0])) for f, _p in current["pairs"])
+    pipe_curves = dict((p[0], curve(p[0])) for _f, p in current["pairs"])
+    tx = Transaction(doc, u"ODI Restroom - connect matching pipe ends")
+    if tx.Start() != TransactionStatus.Started:
+        raise ValueError(u"Could not start the connection transaction.")
+    try:
+        for fixture, pipe in current["pairs"]:
+            c, p = _connector_by_id(doc, fixture), _connector_by_id(doc, pipe)
+            cpt, ppt = _xyz(c.Origin), _xyz(p.Origin)
+            c.ConnectTo(p)
+            doc.Regenerate()
+            if not c.IsConnectedTo(p) or G._dist(cpt, _xyz(c.Origin)) > 1e-6 or \
+                    G._dist(ppt, _xyz(p.Origin)) > 1e-6:
+                raise ValueError(u"Connection could not be made without moving an end.")
+        if [ids(cat) for cat in cats] != before or \
+                any(position(fid) != pos for fid, pos in fixture_positions.items()) or \
+                any(curve(pid) != pts for pid, pts in pipe_curves.items()):
+            raise ValueError(u"Revit changed fixture or pipe geometry, or added a pipe or fitting; "
+                             u"the repair was rolled back.")
+        if tx.Commit() != TransactionStatus.Committed:
+            raise ValueError(u"Revit did not commit the connection transaction.")
+    except Exception:
+        if tx.GetStatus() == TransactionStatus.Started:
+            tx.RollBack()
+        raise
+    return len(current["pairs"])

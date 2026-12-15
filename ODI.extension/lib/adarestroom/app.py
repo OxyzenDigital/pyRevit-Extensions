@@ -44,6 +44,7 @@ from adarestroom import prepare as PF
 from adarestroom import roommodel as RM
 from adarestroom import multiread as MR
 from adarestroom import roomscene as RS
+from adarestroom import rules as R
 from adarestroom import sprites as SP
 from adarestroom import standards as ST
 from odishared.ui import checks as UC
@@ -95,7 +96,8 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"),
                                  handle_esc=False, set_owner=True)
         UT.apply(self)
-        self.bridge(status=self.statusLabel, busy_buttons=[self.btnEditLayout, self.btnSelectWhole, self.btnReconnect])
+        self.bridge(status=self.statusLabel, busy_buttons=[self.btnEditLayout, self.btnSelectWhole,
+                                                          self.btnConnectExact])
         self._closing = False
         self._pending = False
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
@@ -118,6 +120,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.btnEditLayout.Click += self._edit_layout
         self.btnSelectWhole.Click += self._select_whole
         self.btnReconnect.Click += self._reconnect
+        self.btnConnectExact.Click += self._connect_exact
         self.chkInView.Checked += self._in_view_changed
         self.chkInView.Unchecked += self._in_view_changed
         self.tbCorridor.LostFocus += self._corridor_tidy
@@ -136,30 +139,33 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         """Open the tab that fits what is selected in Revit (call in Revit API context).
 
         Part of a placed restroom selected: Create opens it for editing as it stands in the model (walls, door,
-        fixtures as built), and Check reads its room; the window shows Create (`prefer` 'check': Check). A room the
-        tool did not place: Check reads it and Create lays a new restroom out within its walls (its door's wall the
-        corridor). Only with nothing relevant selected does Create start a free new layout (the optimized
-        solutions); then the window stays as you left it (`first`: the tab used last time)."""
+        fixtures as built), and Check reads its room. A room the tool did not place: Check reads it and Create
+        lays a new restroom out within its walls. Show Check when a room is available so the existing layout is
+        visible first. With nothing selected, start a new optimized layout."""
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         ids = list(uidoc.Selection.GetElementIds())
+        if not ids:
+            self.create.start_new()
+            self.create._smallest(None, None)
+            self.tabs.SelectedItem = self.tabCreate
+            return
         room = RS.selected_room(doc, uidoc) if ids else None
         mine = E.belongs(doc, ids) if ids else None
         if mine is not None and self.create.start_edit(mine):
             if room is not None:
                 self.selected = set(B.eid_val(i) for i in ids)
                 self.load(room)
-            self.tabs.SelectedItem = self.tabCheck if (prefer == "check" and room is not None) else self.tabCreate
+            self.tabs.SelectedItem = self.tabCheck if room is not None else self.tabCreate
             return
         if room is not None:                    # a room the tool did not place: both tabs work within its walls
             self.selected = set(B.eid_val(i) for i in ids)
             self.load(room)
-            fitted = self.create.start_in_room(room)
-            self.tabs.SelectedItem = self.tabCreate if (fitted and prefer != "check") else self.tabCheck
+            self.create.start_in_room(room)
+            self.tabs.SelectedItem = self.tabCheck
             return
         if first:
             self.create.start_new()
-        if first:
-            self.tabs.SelectedItem = self.tabCheck if self._last_tab() == "check" else self.tabCreate
+            self.tabs.SelectedItem = self.tabCreate
 
     def _last_tab(self):
         try:
@@ -205,12 +211,27 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             err = traceback.format_exc()
             self._dispatch(lambda: self._set_status(u"Could not read the room:\n" + err))
             return
+        if self.rr.ok and not getattr(self.rr, "multi", False):
+            try:
+                from adarestroom import tiein as TI
+                self.rr.checks = list(self.rr.checks) + TI.fixture_connector_checks(doc, self.rr.found)
+            except Exception:
+                self.rr.checks = list(self.rr.checks) + [R.Check(
+                    False, u"Pipes", u"Fixture connector checks could not run:\n" + traceback.format_exc(), "warn")]
         if self.rr.ok and self.rr.rid:
             try:
                 from adarestroom import tiein as TI
                 self.rr.checks = list(self.rr.checks) + TI.room_checks(doc, self.rr.rid)
             except Exception:
-                pass
+                self.rr.checks = list(self.rr.checks) + [R.Check(
+                    False, u"Pipes", u"Network checks could not run:\n" + traceback.format_exc(), "warn")]
+        if self.rr.ok:
+            try:
+                from adarestroom import powercheck
+                self.rr.checks = list(self.rr.checks) + powercheck.room_checks(doc, room)
+            except Exception:
+                self.rr.checks = list(self.rr.checks) + [R.Check(
+                    False, u"Power", u"Circuit checks could not run:\n" + traceback.format_exc(), "warn")]
         self.room_id = self.rr.room_id
         self.doc_key = self._doc_key(doc)
         self.restroom = E.belongs(doc, [_eid(f.elem_id) for f in self.rr.found if f.source == "tag"])
@@ -384,6 +405,9 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             return []
         keys = set(getattr(check, "keys", None) or ())
         out = [i.elem_id for i in rr.scene.insts if i.key in keys and i.elem_id is not None]
+        element_id = getattr(check, "element_id", None)
+        if element_id is not None and element_id not in out:
+            out.append(element_id)
         if "door" in keys and rr.door_id is not None:
             out.append(rr.door_id)
         out += [f.elem_id for f in rr.unknown if f.name in keys]
@@ -475,18 +499,18 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
                     u"Rebuild {0} of this restroom (and those in the same row) to meet the fixtures? Pipes you joined to "
                     u"them yourself, like the building sewer or supply, have to be joined again.".format(
                         u" and ".join(what)), yes=True, no=True, title="Reconnect pipes"):
-                bad = []
+                if not CT.PS.SelectionWindow(self, self.create.c).ShowDialog():
+                    return txt + u" Network rebuild cancelled."
+                wopt = dict(opt or {}, ceiling_h=(opt or {}).get("ceiling_h", 96.0))
+                chosen = CT._dwv_options(self.create)
+                for key in ("pipe_type", "wye_family", "cw_pipe_type", "hw_pipe_type"):
+                    wopt[key] = chosen[key]
+                DWV.build_networks(doc, HOST_APP.app, [info.gid], wopt, self.create.resources_dir,
+                                   want_dwv=opt is not None, want_water=bool(water))
                 if opt is not None:
-                    res, _how = DWV.build(doc, HOST_APP.app, [info.gid], opt, self.create.resources_dir)
-                    bad += [x for r in res for x in r["failed"]]
                     txt = u"Drains and vents rebuilt."
                 if water:
-                    from adarestroom import supply as SUP
-                    wopt = dict(opt or {}, ceiling_h=(opt or {}).get("ceiling_h", 96.0))
-                    bad += [x for r in SUP.build(doc, [info.gid], wopt) for x in r["failed"]]
                     txt = (txt + u" " if opt is not None else u"") + u"Water network rebuilt."
-                if bad:
-                    txt += u" Not connected: " + u"; ".join(bad)
             else:
                 if drains:
                     txt += u" No drain pipe meets: {0}.".format(u", ".join(drains))
@@ -500,6 +524,53 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             else:
                 self.say(txt, SV.WARN if (u"No drain" in txt or u"Not connected" in txt or u"no pipe" in txt) else SV.OK)
         self.run_in_revit(go, done, u"Reconnecting pipes…")
+
+    def _connect_exact(self, sender, args):
+        room_id, doc_key = self.room_id, self.doc_key
+        if room_id is None:
+            return
+
+        def go():
+            from adarestroom import tiein as TI
+            doc = HOST_APP.doc
+            if doc is None or self._doc_key(doc) != doc_key:
+                raise ValueError(u"The active document changed. Select the room again.")
+            room = doc.GetElement(_eid(room_id))
+            if room is None:
+                raise ValueError(u"The room no longer exists.")
+            rr = RS.read_room(doc, room)
+            if not rr.ok:
+                raise ValueError(rr.message or u"The room could not be read.")
+            plan = TI.direct_connection_plan(doc, room, rr.found)
+            if plan["issues"]:
+                raise ValueError(u"Connectors could not be inspected: " + u"; ".join(plan["issues"][:5]))
+            if not plan["pairs"]:
+                return (u"No unique, same-service, same-size pipe ends already meet the fixtures. "
+                        u"Nothing was changed.", False)
+            lines = [u"Fixture {0}, connector {1} -> pipe {2}, connector {3}".format(f[0], f[1], p[0], p[1])
+                     for f, p in plan["pairs"][:10]]
+            if len(plan["pairs"]) > len(lines):
+                lines.append(u"... and {0} more".format(len(plan["pairs"]) - len(lines)))
+            if not forms.alert(u"Connect {0} matching end(s)?\n\n{1}\n\nOnly uniquely matched, coincident, "
+                               u"same-size ends of the same service are connected only when their assigned "
+                               u"systems do not conflict. Pipes are not routed or moved; "
+                               u"other missing systems still need review.".format(
+                                   len(plan["pairs"]), u"\n".join(lines)),
+                               yes=True, no=True, title="Apply pipe connection repair"):
+                return (u"Connection repair cancelled.", False)
+            fresh = RS.read_room(doc, room)
+            if not fresh.ok:
+                raise ValueError(fresh.message or u"The room could not be read again.")
+            n = TI.apply_direct_connections(doc, room, fresh.found, plan)
+            self.load(room)
+            return (u"{0} matching pipe end(s) connected. Review the remaining systems and checks.".format(n), True)
+
+        def done(result, err):
+            if err:
+                self.say(u"Connection repair: " + err, SV.FAIL)
+            elif result:
+                self.say(result[0], SV.OK if result[1] else SV.WARN)
+        self.run_in_revit(go, done, u"Checking matching pipe ends…")
 
     def _on_closed(self, sender, args):
         self._closing = True
@@ -686,7 +757,8 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.lbCkItems.Items.Clear()
         self.lbUnknown.Items.Clear()
         self.lbChanged.Items.Clear()
-        self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnReconnect.Visibility = Visibility.Collapsed
+        self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnReconnect.Visibility = \
+            self.btnConnectExact.Visibility = Visibility.Collapsed
         self.plan.show(None)
 
     def _line(self, text, color=None, tag=None, bold=False):
@@ -778,6 +850,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.txtCkChecks.Text = SV.headline(rr.checks)
         show = Visibility.Visible if self.restroom is not None else Visibility.Collapsed
         self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnReconnect.Visibility = show
+        self.btnConnectExact.Visibility = Visibility.Collapsed if getattr(rr, "multi", False) else Visibility.Visible
         self.expChanged.Visibility = show
 
         self._filling = True

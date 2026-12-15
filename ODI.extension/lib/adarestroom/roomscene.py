@@ -318,6 +318,23 @@ def candidates(doc, lo, hi, pad=1.0, phase=None):
     return items, doors
 
 
+def nearby_piping(doc, room):
+    """Host-model piping near the room, including space above and below the room."""
+    bb = room.get_BoundingBox(None)
+    if bb is None:
+        raise ValueError(u"The room has no bounding box; existing piping cannot be checked.")
+    outline = Outline(XYZ(bb.Min.X - 1.0, bb.Min.Y - 1.0, bb.Min.Z - 4.0),
+                      XYZ(bb.Max.X + 1.0, bb.Max.Y + 1.0, bb.Max.Z + 4.0))
+    cats = List[BuiltInCategory]()
+    for cat in (BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_FlexPipeCurves,
+                BuiltInCategory.OST_PipeFitting, BuiltInCategory.OST_PipeAccessory):
+        cats.Add(cat)
+    phase = TR.phase_of(room)
+    elements = (FilteredElementCollector(doc).WherePasses(ElementMulticategoryFilter(cats))
+                .WherePasses(BoundingBoxIntersectsFilter(outline)).WhereElementIsNotElementType())
+    return sorted(B.eid_val(e.Id) for e in elements if TR.stands(e, phase))
+
+
 def measure(items, fr, W, D, base=None):
     """The candidates standing in the room as Found, measured in frame fr. base: the RoomFrame they were placed
     in (for what was changed since)."""
@@ -470,7 +487,7 @@ def read_room(doc, room, cfg_kw=None):
     if fr["rect"] < 0.97:
         sc.outline = rr.boundary          # the turning circle must fit the real outline, not the rectangle
     rr.scene, rr.cfg, rr.unknown = sc, cfg, unknown
-    rr.checks = R.check(sc)
+    rr.checks = RM.fixture_presence_checks(sc) + R.check(sc)
     co = rr.corridor
     if co is not None:
         hits = len([r for r in co["rays"] if r[2] is not None])
@@ -527,7 +544,7 @@ def read_space(doc, room, wall):
     sp = dict(room=room.Id, wall=wall.Id, level=room.Level, along=along, deep=deep, wall_t=wall.Width * FT,
               a=XYZ(a[0] / FT, a[1] / FT, z), R=XYZ(r[0], r[1], 0.0), Y=XYZ(y[0], y[1], 0.0), door=None,
               door_id=door_elem.Id if door_elem is not None else None,
-              name=u"{0} {1}".format(room.Number or u"", B.elem_name(room) or u"").strip())
+              name=u"{0} {1}".format(room.Number or u"", B.elem_name(room) or u"").strip(), found=found)
     if door is not None:
         hx = to_view(*L.wall_point(side, door["hinge_a"], 0.0, W, D))[0]
         lx = to_view(*L.wall_point(side, door["latch_a"], 0.0, W, D))[0]

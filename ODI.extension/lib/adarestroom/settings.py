@@ -78,6 +78,12 @@ SPEC = [
     ]),
     ("plumbing", u"Plumbing", False, [
         ("check", "chkPipes", u"Domestic water network: CW and HW mains and a branch to each fixture, sized (sanitary + vent stubs when DWV is off)", True, None),
+        ("panel", "pnlPipeTypes"),
+        ("combo", "cbCwPipeType", u"Cold water pipe", u"Project pipe type and its routing preferences."),
+        ("combo", "cbHwPipeType", u"Hot water pipe", u"Project pipe type and its routing preferences."),
+        ("combo", "cbDwvPipeType", u"DWV pipe type", u"Project pipe type and its routing preferences."),
+        ("combo", "cbDwvWye", u"45-degree DWV wye family",
+         u"Choose a loaded family compatible with the selected DWV pipe; its geometry is checked before placement."),
         ("text", "tbPsi", u"Static pressure (psi)", u"60", u"Pressure at the street main."),
         ("text", "tbElev", u"Rise (ft)", u"4", u"Height of the fixtures above the main."),
         ("text", "tbLoss", u"Losses (psi)", u"8", u"Meter, backflow preventer and fittings."),
@@ -88,7 +94,6 @@ SPEC = [
             ("text", "tbInvert", u"Sewer invert below floor (in)", u"", u"Blank: the tool works it out."),
             ("combo", "cbDwvSlope", u"Slope", u"IPC 704.1: 1/4 in per ft for 2 1/2 in and under, 1/8 in for 3 in and up."),
             ("text", "tbVentRun", u"Vent run to VTR (ft)", u"25", None),
-            ("combo", "cbDwvPipeType", u"DWV pipe type", None),
         ]),
     ]),
     ("light", u"Power and light", False, [

@@ -19,6 +19,7 @@ IN = B.IN
 ROLE = "sup_"
 SPECS = {"wc": C.WATER_CLOSETS, "lav": C.LAVATORIES, "urinal": C.URINALS}
 WANT = {"cw": "DomesticColdWater", "hw": "DomesticHotWater"}
+MAIN_Z_OFFSETS = (0.0, -3.0, -6.0)  # inches; stay at least 12 inches above the specified ceiling
 
 
 def _spec(info, role):
@@ -47,8 +48,8 @@ def water_connectors(inst):
 
 
 def gather(doc, row, rf, p_main):
-    """[supplymath.Fixture], {fixture key: {key: Connector}}, notes, for one row."""
-    fixtures, cons, notes, count = [], {}, [], {}
+    """Return fixtures, their connectors, notes and missing-connector errors for one row."""
+    fixtures, cons, notes, errors, count = [], {}, [], [], {}
     for inf in row:
         t = inf.t or 0.0
         for mid in inf.member_ids:
@@ -60,9 +61,11 @@ def gather(doc, row, rf, p_main):
             if spec is None:
                 continue
             wc = water_connectors(e)
+            missing = [k.upper() for k, size in (("cw", spec.cw), ("hw", spec.hw)) if size and k not in wc]
+            if missing:
+                errors.append(u"{0} is missing required {1} connector(s).".format(
+                    DWV._name(e.Symbol), u" / ".join(missing)))
             if not wc:
-                if spec.cw:
-                    notes.append(u"{0} has no water connector: no branch drawn to it.".format(DWV._name(e.Symbol)))
                 continue
             count[role] = count.get(role, 0) + 1
             key = u"{0}{1}".format(DWV.SHORT.get(role, role).lower(), count[role])
@@ -84,7 +87,7 @@ def gather(doc, row, rf, p_main):
             if con:
                 fixtures.append(S.Fixture(key, con, spec.wsfu, spec.wsfu_h, branch, spec.flush_valve))
                 cons[key] = dict((k, wc[k]) for k in con)
-    return fixtures, cons, notes
+    return fixtures, cons, notes, errors
 
 
 PRIMER = 0.5                    # in: trap primer line (IPC 1002.4)
@@ -215,16 +218,70 @@ def primer(doc, net, rf, fd, lav_cws, notes):
                      u"by hand.".format(DWV._name(fd.Symbol)))
 
 
-def setup(doc, notes):
-    """Inside a transaction. {ptype, cw, hw, sizes} or None."""
+def _routing_part(doc, ptype, group, size):
+    from Autodesk.Revit.DB import RoutingCondition, RoutingConditions, RoutingPreferenceErrorLevel
+    conditions = RoutingConditions(getattr(RoutingPreferenceErrorLevel, "None"))
+    conditions.AppendCondition(RoutingCondition(size * IN))
+    return doc.GetElement(ptype.RoutingPreferenceManager.GetMEPPartId(group, conditions))
+
+
+def _water_type(doc, key, name):
+    from Autodesk.Revit.DB.Plumbing import PipeType
+    found = [pt for pt in FilteredElementCollector(doc).OfClass(PipeType) if DWV._name(pt) == name]
+    if not name or len(found) != 1:
+        raise ValueError(u"{0}: select one loaded project pipe type; the saved type was not found."
+                         .format(key.upper()))
+    return found[0]
+
+
+def _water_sizes(doc, key, ptype):
+    from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
+    from Autodesk.Revit.DB.Plumbing import PipeSegment
+    candidates = set()
+    for segment in DWV._rules(doc, ptype, G.Segments):
+        if isinstance(segment, PipeSegment):
+            candidates.update(round(s.NominalDiameter / IN, 6) for s in segment.GetSizes())
+    sizes = []
+    for nom in sorted(candidates):
+        segment = _routing_part(doc, ptype, G.Segments, nom)
+        if not isinstance(segment, PipeSegment):
+            continue
+        matching = [s for s in segment.GetSizes() if abs(s.NominalDiameter / IN - nom) < 1e-5]
+        if matching:
+            s = matching[0]
+            inside, outside = s.InnerDiameter / IN, s.OuterDiameter / IN
+            if inside <= 0 or outside < inside:
+                raise ValueError(u'{0}: invalid dimensions for {1:g}" in "{2}".'
+                                 .format(key.upper(), nom, DWV._name(ptype)))
+            sizes.append((nom, inside, outside))
+    if not sizes:
+        raise ValueError(u'{0}: "{1}" has no usable routed pipe sizes.'.format(key.upper(), DWV._name(ptype)))
+    return sizes
+
+
+def setup(doc, notes, plan, ptypes, needs_primer=False):
+    """Inside a transaction. Verify selected routing parts and resolve the water system IDs."""
+    from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
     from Autodesk.Revit.DB import MEPSystemClassification as MSC
     from Autodesk.Revit.DB.Plumbing import PipingSystemType
-    ptype, systems = B._pipe_setup(doc)
-    if ptype is None:
-        notes.append(u"Water network skipped: no Pipe Type in the project (load a plumbing template).")
-        return None
+    _ptype, systems = B._pipe_setup(doc)
+    sizes = dict((key, set(r[3] for r in plan.runs if r[0] == key)) for key in S.KEYS)
+    if needs_primer:
+        sizes["cw"].add(PRIMER)
+    for key, values in sizes.items():
+        if not values:
+            continue
+        for size in values:
+            if not any(abs(n - size) < 1e-5 for n, _inside, _outside in plan.sizes[key]):
+                raise ValueError(u'{0}: {1:g}" is unavailable in the selected pipe type.'.format(key.upper(), size))
+            for group, label in ((G.Elbows, u"elbow"), (G.Junctions, u"tee"), (G.Transitions, u"transition")):
+                if _routing_part(doc, ptypes[key], group, size) is None:
+                    raise ValueError(u'{0}: no {1} routing part is configured for {2:g}" in "{3}".'
+                                     .format(key.upper(), label, size, DWV._name(ptypes[key])))
     for key, cls, nm in (("cw", MSC.DomesticColdWater, "Domestic Cold Water"),
                          ("hw", MSC.DomesticHotWater, "Domestic Hot Water")):
+        if key not in ptypes:
+            continue
         if key not in systems:
             try:
                 systems[key] = PipingSystemType.Create(doc, cls, nm).Id
@@ -232,7 +289,7 @@ def setup(doc, notes):
             except Exception as ex:
                 notes.append(u"Piping system type {0} missing and not created: {1}".format(nm, ex))
                 return None
-    return {"ptype": ptype, "cw": systems["cw"], "hw": systems["hw"], "sizes": set()}
+    return {"ptypes": ptypes, "cw": systems.get("cw"), "hw": systems.get("hw"), "sizes": sizes}
 
 
 def remove_network(doc, rids):
@@ -262,25 +319,41 @@ def remove_stubs(doc, rids):
     return len(ids)
 
 
-def build_row(doc, row, opt, ties=None):
+def build_row(doc, row, opt, ties=None, main_z_offset=0.0):
     """Draw one row's network. Inside a transaction. Returns {ids, plan, notes, failed}. ties: {'cw' / 'hw':
     tie-in dict}: the main's feed end is routed there (tiein)."""
     ties = ties or {}
     notes = []
     rf, _fx, kw, gnotes, ref = DWV.gather(doc, row, opt.get("ceiling_h", 96.0))
-    fixtures, cons, fnotes = gather(doc, row, rf, kw["p_main"])
+    fixtures, cons, fnotes, connector_errors = gather(doc, row, rf, kw["p_main"])
     notes += [n for n in gnotes if n.startswith(u"No wall behind")] + fnotes
-    feed = "hi" if opt.get("outlet") == "hi" else "lo"
+    if connector_errors:
+        raise ValueError(u"Water network not built: " + u"; ".join(connector_errors))
+    keys = set(key for fixture in fixtures for key in fixture.con if fixture.branch.get(key))
+    ptypes = dict((key, _water_type(doc, key, opt.get(key + "_pipe_type"))) for key in keys)
+    sizes = dict((key, _water_sizes(doc, key, ptype)) for key, ptype in ptypes.items())
+    feed = S.feed_side(opt.get("outlet"), opt.get("flow"), (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y))
     reach = {}
     for k, t in (ties or {}).items():                    # the main starts out at the tie-in, never past it
         if t:
             reach[k] = rf.apz(XYZ(*t["pt"]))[0]
-    pl = S.plan(fixtures, kw["p_main"], opt.get("ceiling_h", 96.0), kw["a_lo"], kw["a_hi"], feed, reach)
-    ss = setup(doc, notes)
+    pl = S.plan(fixtures, kw["p_main"], opt.get("ceiling_h", 96.0), kw["a_lo"], kw["a_hi"], feed, reach,
+                main_z_offset=main_z_offset, sizes=sizes)
+    if pl.problems:
+        raise ValueError(u"Water network not built: " + u"; ".join(pl.problems))
+    clashes = S.clearance_errors(pl)
+    if clashes:
+        return {"ids": [], "plan": pl, "notes": notes, "failed": clashes, "clashes": clashes}
+    drains = floor_drains(doc, row)
+    if drains:
+        raise ValueError(u"Water network not built: floor drain trap protection requires a suitable primer device "
+                         u"or other approved trap-seal protection; a direct water connection is not a primer.")
+    ss = setup(doc, notes, pl, ptypes, bool(drains))
     if ss is None or not pl.runs:
         if not pl.runs:
             notes.append(u"No fixture has a water connector: no water network.")
-        return {"ids": [], "plan": pl, "notes": notes, "failed": []}
+        failed = [u"Water pipe or system type setup failed: " + u"; ".join(notes)] if ss is None else []
+        return {"ids": [], "plan": pl, "notes": notes, "failed": failed}
     net = DWV.Net(doc, rf, ss, ref.rid, notes)
     ends = dict(((k, f), at) for k, at, f in pl.ends)
     pipes = []
@@ -304,7 +377,7 @@ def build_row(doc, row, opt, ties=None):
         else:
             net.tee(got[0], got[1], got[2], at, tag)
     doc.Regenerate()
-    for fd in floor_drains(doc, row):
+    for fd in drains:
         primer(doc, net, rf, fd, [c["cw"] for k, c in cons.items() if k.startswith("lav") and "cw" in c], notes)
     doc.Regenerate()
     if ties:
@@ -331,20 +404,58 @@ def build_row(doc, row, opt, ties=None):
     left = [f for f, cc in cons.items() for k, c in cc.items() if not c.IsConnected]
     if left:
         net.failed.append(u"not connected to the fixture: " + u", ".join(sorted(set(left))))
-    return {"ids": net.ids, "plan": pl, "notes": notes, "failed": net.failed}
+    clashes = []
+    if not net.failed:
+        from adarestroom import pipeclash as PC
+        clashes = PC.check(doc, net.ids)
+        net.failed += clashes
+    return {"ids": net.ids, "plan": pl, "notes": notes, "failed": net.failed, "clashes": clashes}
+
+
+def build_clear_row(doc, row, opt, ties):
+    """Try bounded main elevations in rollbackable trials; commit only a pipe-clear result."""
+    from Autodesk.Revit.DB import SubTransaction, TransactionStatus
+    attempts = []
+    for offset in MAIN_Z_OFFSETS:
+        trial = SubTransaction(doc)
+        if trial.Start() != TransactionStatus.Started:
+            raise RuntimeError(u"Could not start a water routing trial.")
+        try:
+            result = build_row(doc, row, opt, ties, main_z_offset=offset)
+            clashes = result.get("clashes") or []
+            if clashes:
+                attempts.append(u'{0:g}" adjustment: {1}'.format(offset, u"; ".join(clashes)))
+                if trial.RollBack() != TransactionStatus.RolledBack:
+                    raise RuntimeError(u"Could not roll back a conflicting water routing trial.")
+                continue
+            errors = S.build_errors(result["plan"], result["failed"], result["ids"])
+            if errors:
+                raise ValueError(u"Water network rolled back: " + u"; ".join(errors))
+            if trial.Commit() != TransactionStatus.Committed:
+                raise RuntimeError(u"Could not commit the water routing trial.")
+            if offset:
+                result["notes"].append(u'Water mains lowered {0:g}" to avoid detected clearance conflicts; '
+                                       u"review fittings and other obstacles.".format(-offset))
+            return result
+        except Exception as ex:
+            if trial.GetStatus() == TransactionStatus.Started:
+                if trial.RollBack() != TransactionStatus.RolledBack:
+                    raise RuntimeError(u"Could not roll back a water routing trial after: {0}".format(ex))
+            raise
+    raise ValueError(u"Water network not built: no tested main elevation cleared the reported conflicts. "
+                     u"New element IDs in these trials are temporary. " + u" | ".join(attempts))
 
 
 def build(doc, restroom_ids, opt):
     """Own transaction. Builds (or rebuilds) the water network of every row containing one of the restrooms.
     opt: ceiling_h, outlet ('lo' / 'hi': the feed end; the drains' outlet end by default)."""
     from Autodesk.Revit.DB import Transaction, TransactionStatus
-    from adarestroom import pipetypes as PT
     from adarestroom import tiein as TI
     type_notes = []
-    if opt.get("app") is not None:
-        PT.ensure(doc, opt["app"], type_notes, (PT.WATER,))  # outside the transaction (opens the template)
     infos = DWV._infos(doc)
     rows = DWV.row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
+    if not rows:
+        raise ValueError(u"Water network not built: no restroom row was found.")
     results, pairs = [], []
     t = Transaction(doc, "ODI domestic water network")
     t.Start()
@@ -356,13 +467,17 @@ def build(doc, restroom_ids, opt):
             rids = list(R.rids)
             remove_network(doc, rids)
             remove_stubs(doc, rids)
-            r = build_row(doc, row, opt, dict((k, v) for k, v in ties.items() if v))
+            r = build_clear_row(doc, row, opt, dict((k, v) for k, v in ties.items() if v))
+            errors = S.build_errors(r["plan"], r["failed"], r["ids"])
+            if errors:
+                raise ValueError(u"Water network rolled back: " + u"; ".join(errors))
             fin = TI.finish(doc, R, ("cw", "hw"), pnotes)
             r["notes"] = pnotes + r["notes"]
             r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])
             results.append(r)
             pairs.append((R, r))
-        t.Commit()
+        if t.Commit() != TransactionStatus.Committed:
+            raise RuntimeError(u"Water network transaction did not commit.")
     except Exception:
         if t.GetStatus() == TransactionStatus.Started:
             t.RollBack()

@@ -54,6 +54,7 @@ from adarestroom import settings as SET
 from adarestroom import standards as ST
 from adarestroom import multistall as MS_
 from adarestroom import multitab as MT
+from adarestroom import pipeselection as PS
 from odishared import placing
 from odishared import compass as CP
 from odishared import flow as FL
@@ -336,11 +337,16 @@ class CreateTab(MT.MultiMixin):
         c["cbDwvOutlet"].ItemsSource = C.DWV_OUTLETS
         c["cbDwvSlope"].ItemsSource = C.DWV_SLOPES
         c["cbOccupancy"].ItemsSource = FC.OCCUPANCIES
-        try:
-            ptypes = [C.Option(n, n) for n in DWV.pipe_type_names(doc)]
-        except Exception:
-            ptypes = []
-        c["cbDwvPipeType"].ItemsSource = ptypes or [C.Option("", u"No pipe types in the project")]
+        ptypes = [C.Option("", u"Select a project pipe type")] + [C.Option(n, n) for n in DWV.pipe_type_names(doc)]
+        for key in ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType"):
+            c[key].ItemsSource = ptypes
+        wyes = sorted(set(s.FamilyName for s in FilteredElementCollector(doc).OfClass(FamilySymbol)
+                          .OfCategory(BuiltInCategory.OST_PipeFitting)))
+        c["cbDwvWye"].ItemsSource = [C.Option("", u"Select a loaded wye family")] + [C.Option(n, n) for n in wyes]
+        choose_pipes = Button()
+        choose_pipes.Content = u"Choose project pipe types..."
+        choose_pipes.Click += self._choose_pipe_types
+        c["pnlPipeTypes"].Children.Add(choose_pipes)
 
         self.acc_boxes, self.acc_drop = {}, {}
         for key, label, default in ACC_CHOICES:
@@ -421,6 +427,9 @@ class CreateTab(MT.MultiMixin):
         self._filling = False
 
     # -- settings ----------------------------------------------------------------
+    def _choose_pipe_types(self, sender, args):
+        PS.SelectionWindow(self.app, self.c).ShowDialog()
+
     def load_store(self, st):
         """Put saved settings (last use, or a placed restroom's) into the controls."""
         self._filling = True
@@ -1267,6 +1276,7 @@ class CreateTab(MT.MultiMixin):
         try:
             self._show()
         except Exception:
+            self.layout = None
             self.c["txtHeadline"].Text = u"Display error"
             self.c["txtSub"].Text = traceback.format_exc()
 
@@ -2163,15 +2173,15 @@ class CreateTab(MT.MultiMixin):
                 return self._done(u"Not placed.")
             fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
             try:
-                res = B.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams, self.calc,
-                              settings=self.save_store())
+                res, dwv_lines = _apply_layout_and_networks(
+                    doc, self, lambda: B.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams, self.calc,
+                                               settings=self.save_store()), resources_dir=self.resources_dir)
             except Exception:
-                return self._failed(u"Not placed: building the restroom failed.")
-            dwv_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir)
+                return self._failed(u"Not placed: the restroom or its selected plumbing failed.")
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed {0} restroom(s): ODI Restroom ID {1}".format(count, u", ".join(res["rids"]))], dwv_lines)
             self._done(u"Placed {0}. It is open in the Check tab when you want to review it.".format(
-                res["name"]) + more, SV.OK if lay.passed else SV.WARN)
+                res["name"]) + more, SV.FAIL if _plumbing_failed(dwv_lines) else SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
@@ -2201,26 +2211,51 @@ class CreateTab(MT.MultiMixin):
             sp = self.space
             if picked or self._computing or self.layout is None or not same_space(was, sp):
                 self._plan_now()
+                if self.layout is None:
+                    return self._done(u"Not placed: no layout fits this room.", SV.FAIL)
+                return self._done(u"Room preview refreshed. Review it, then choose Place to continue.")
             lay = self.layout
-            if lay is None or (picked and not lay.passed):
-                return self._done(u"Not placed yet: this room fails {0} check(s). See the fixes, or Place anyway.".format(
-                    len(lay.failures)) if lay is not None else u"Not placed: no layout fits this room.")
+            if lay is None:
+                return self._done(u"Not placed: no layout fits this room.")
+            from adarestroom import roommodel as RM
+            conflicts = RM.existing_item_conflicts(sp["found"], (it.key for it in lay.items),
+                                                   getattr(lay.cfg, "held_wc", None))
+            if conflicts:
+                return self._done(u"Not placed: existing items cannot yet be safely reused ({0}). "
+                                  u"Review the existing room; automatic repair is not available.".format(
+                                      u", ".join(f.name for f in conflicts)), SV.FAIL)
+            if self.chk("chkDwv") or self.chk("chkPipes"):
+                pipes = RS.nearby_piping(doc, room)
+                if pipes:
+                    return self._done(u"Not placed: {0} existing pipe or fitting element(s) are near this room. "
+                                      u"Automatic network creation cannot safely preserve them yet; review the "
+                                      u"existing piping before proceeding.".format(len(pipes)), SV.FAIL)
+                return self._done(u"Not placed: automatic piping in an existing room is unavailable until "
+                                  u"new routes can be checked for clashes. Disable pipe creation to place "
+                                  u"other items, or review the existing system.", SV.FAIL)
             self._save_last()
             if not _confirm_failures(lay, "Place"):
+                return self._done(u"Not placed.")
+            if not forms.alert(u"Apply the displayed layout in {0}?\n\nExisting walls and the room stay. "
+                               u"The existing door and held WC stay; a door is added if missing. "
+                               u"Other displayed items and enabled finishes or systems may be created. "
+                               u"Review all systems and connections after placement.".format(sp["name"]),
+                               yes=True, no=True, title="Apply restroom layout"):
                 return self._done(u"Not placed.")
             opts = _options(self, 1)
             opts.base_walls, opts.rooms, opts.wall_t = False, False, sp["wall_t"]
             a = sp["a"]
             frame = frame_from(a, a + sp["R"], a + sp["Y"], lay, self.hand(), opts.wall_finish.thickness)
             fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
-            res = build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), sp)
-            dwv_lines = _run_dwv(doc, self, res["restrooms"], resources_dir=self.resources_dir)
+            res, dwv_lines = _apply_layout_and_networks(
+                doc, self, lambda: build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), sp),
+                resources_dir=self.resources_dir)
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed in {0}: ODI Restroom ID {1}".format(sp["name"], res["rid"])], dwv_lines)
             self.space = None
             self._dispatch(self._sync_enabled)
             self._done(u"Placed in {0}. It is open in the Check tab when you want to review it.".format(sp["name"]) + more,
-                       SV.OK if lay.passed else SV.WARN)
+                       SV.FAIL if _plumbing_failed(dwv_lines) else SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
@@ -2238,17 +2273,19 @@ class CreateTab(MT.MultiMixin):
             old_rids = DWV.row_rids(doc, info, self.level)
             keep = rv["keep"] if (rv and self.chk("chkKeepMine")) else None
             try:
-                res = E.update(doc, info, lay, opts, fams, self.calc, settings, all_copies=self.chk("chkAllCopies"),
-                               move_walls=self.chk("chkMoveWalls"), level_fallback=self.level,
-                               door_symbol=opts.door_symbol if (info.settings or {}).get("chkBaseWalls") else None,
-                               keep=keep, own=self.reading.mine if self.reading is not None else ())
+                res, dwv_lines = _apply_layout_and_networks(
+                    doc, self, lambda: E.update(
+                        doc, info, lay, opts, fams, self.calc, settings, all_copies=self.chk("chkAllCopies"),
+                        move_walls=self.chk("chkMoveWalls"), level_fallback=self.level,
+                        door_symbol=opts.door_symbol if (info.settings or {}).get("chkBaseWalls") else None,
+                        keep=keep, own=self.reading.mine if self.reading is not None else ()),
+                    old_rids, self.resources_dir)
             except Exception:
-                return self._failed(u"Not updated: updating the restroom failed.")
-            dwv_lines = _run_dwv(doc, self, res["restrooms"], old_rids, resources_dir=self.resources_dir)
+                return self._failed(u"Not updated: the restroom or its selected plumbing failed.")
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Updated: {0}  ({1} restroom(s))".format(res["name"], len(res["restrooms"]))], dwv_lines)
             self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(
-                res["name"]) + more, SV.OK if lay.passed else SV.WARN)
+                res["name"]) + more, SV.FAIL if _plumbing_failed(dwv_lines) else SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
             self.start_edit(res["restrooms"][0])          # keep editing what stands there now
         except Exception:
@@ -2291,6 +2328,7 @@ STORE_KEYS = {
     "cbWallFinish": "wall_finish", "cbFloorFinish": "floor_finish", "cbCeiling": "ceiling", "cbCeilingH": "ceiling_h",
     "cbLight": "light", "cbBaseWall": "base_wall", "cbDoorFamily": "door_family",
     "cbDwvOutlet": "dwv_outlet", "cbDwvSlope": "dwv_slope", "cbDwvPipeType": "dwv_pipe_type",
+    "cbCwPipeType": "cw_pipe_type", "cbHwPipeType": "hw_pipe_type", "cbDwvWye": "dwv_wye_family",
     "cbOccupancy": "occupancy",
 }
 COMBO_KEYS = tuple(STORE_KEYS)
@@ -2413,11 +2451,17 @@ def space_text(sp):
 def same_space(a, b):
     def num(sp):
         d = sp["door"] or {}
-        return [sp["along"], sp["deep"], d.get("hinge", -1.0), d.get("leaf", -1.0)] + [
+        wc = sp["wc"]
+        return [sp["along"], sp["deep"], d.get("hinge", -1.0), d.get("leaf", -1.0)] + (
+            list(wc[1]) if wc else []) + [
             x for o in sp["obstacles"] for x in o[1]]
     x, y = num(a), num(b)
     return len(x) == len(y) and all(abs(p - q) < 0.05 for p, q in zip(x, y)) and \
-        (a["door"] or {}).get("swing") == (b["door"] or {}).get("swing")
+        (a["door"] or {}).get("swing") == (b["door"] or {}).get("swing") and \
+        (a["door"] or {}).get("left") == (b["door"] or {}).get("left") and \
+        a["door_id"] == b["door_id"] and \
+        (a["wc"][2] if a["wc"] else None) == (b["wc"][2] if b["wc"] else None) and \
+        [o[2] for o in a["obstacles"]] == [o[2] for o in b["obstacles"]]
 
 
 def build_in_room(doc, lay, frame, opts, fams, calc, settings, sp):
@@ -2559,10 +2603,14 @@ def _options(win, count=1):
 def _dwv_options(win):
     inv = _f(win.c["tbInvert"].Text, 0.0)
     pt = win.sel("cbDwvPipeType")
+    cw, hw, wye = (win.sel(k) for k in ("cbCwPipeType", "cbHwPipeType", "cbDwvWye"))
     return {
         "outlet": win.sel("cbDwvOutlet").Key, "invert": inv if inv > 0 else None,
         "slope": win.sel("cbDwvSlope").slope, "vent_run_ft": _f(win.c["tbVentRun"].Text, 25.0),
         "pipe_type": pt.Key if pt is not None and pt.Key else None, "ceiling_h": win.sel("cbCeilingH").inches,
+        "cw_pipe_type": cw.Key if cw is not None and cw.Key else None,
+        "hw_pipe_type": hw.Key if hw is not None and hw.Key else None,
+        "wye_family": wye.Key if wye is not None and wye.Key else None,
         "flow": win.flow_world,
     }
 
@@ -2570,26 +2618,55 @@ def _dwv_options(win):
 def _run_dwv(doc, win, restroom_ids, extra_rids=None, resources_dir=None):
     """Build / rebuild the DWV and the domestic water networks of the rows holding these restrooms. Returns summary
     lines."""
+    dwv, water = win.chk("chkDwv"), win.chk("chkPipes")
+    if not dwv and not water:
+        return []
+    try:
+        built = DWV.build_networks(doc, HOST_APP.app, restroom_ids, _dwv_options(win), resources_dir, extra_rids,
+                                   want_dwv=dwv, want_water=water)
+    except Exception:
+        return [u"", u"Plumbing networks failed; review the error and model:",
+                traceback.format_exc()]
     lines = []
-    if win.chk("chkDwv"):
-        try:
-            results, how = DWV.build(doc, HOST_APP.app, restroom_ids, _dwv_options(win), resources_dir,
-                                     extra_rids=extra_rids)
-            lines += [u"", u"DWV network (wye family: {0}):".format(how)]
-            for r in results:
-                lines += DWV.report(r)
-        except Exception:
-            lines += [u"", u"DWV network failed:", traceback.format_exc()]
-    if win.chk("chkPipes"):
+    if dwv:
+        lines += [u"", u"DWV network (wye family: {0}):".format(built["wye"])]
+        for r in built["dwv"]:
+            lines += DWV.report(r)
+    if water:
         from adarestroom import supply as SUP
-        opt = dict(_dwv_options(win), extra_rids=extra_rids, app=HOST_APP.app)
-        try:
-            lines += [u"", u"Domestic water network:"]
-            for r in SUP.build(doc, restroom_ids, opt):
-                lines += SUP.report(r)
-        except Exception:
-            lines += [u"", u"Water network failed:", traceback.format_exc()]
+        lines += [u"", u"Domestic water network:"]
+        for r in built["water"]:
+            lines += SUP.report(r)
     return lines
+
+
+def _plumbing_failed(lines):
+    return any(x.strip().lower().startswith((u"not connected", u"dwv network failed", u"water network failed",
+                                             u"plumbing networks failed")) for x in (lines or []))
+
+
+def _apply_layout_and_networks(doc, win, build_layout, extra_rids=None, resources_dir=None):
+    """Commit a layout and its selected plumbing together, or restore the original model."""
+    from Autodesk.Revit.DB import TransactionGroup, TransactionStatus
+    group = TransactionGroup(doc, "ODI restroom layout and plumbing")
+    if group.Start() != TransactionStatus.Started:
+        raise RuntimeError(u"Could not start the restroom layout transaction group.")
+    try:
+        result = build_layout()
+        lines = _run_dwv(doc, win, result["restrooms"], extra_rids, resources_dir)
+        if _plumbing_failed(lines):
+            raise ValueError(u"Selected plumbing failed; the layout and network changes were rolled back.\n" +
+                             u"\n".join(lines))
+        if group.Assimilate() != TransactionStatus.Committed:
+            raise RuntimeError(u"Restroom layout transaction group did not commit.")
+        return result, lines
+    except Exception as ex:
+        if group.GetStatus() == TransactionStatus.Started:
+            status = group.RollBack()
+            if status != TransactionStatus.RolledBack:
+                raise RuntimeError(u"Restroom build failed ({0}); rollback returned {1}. Review the model."
+                                   .format(ex, status))
+        raise
 
 
 def _summary(win, lay, opts, fam_notes, res, head, extra=None):
@@ -2616,9 +2693,7 @@ def _summary(win, lay, opts, fam_notes, res, head, extra=None):
         lines += [u"", u"Notes:"] + res["notes"]
     lines += extra or []
     win._dispatch(lambda: win._show_placed(lines))
-    bad = [x for x in (extra or []) if x.strip().lower().startswith((u"not connected", u"dwv network failed",
-                                                                     u"water network failed"))]
-    return u"  " + SV.headline(lay.checks) + (u" Pipes: see Placed last." if bad else u"")
+    return u"  " + SV.headline(lay.checks) + (u" Pipes: see Placed last." if _plumbing_failed(extra) else u"")
 
 
 def _confirm_failures(lay, verb):
