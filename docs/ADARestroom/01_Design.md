@@ -32,8 +32,8 @@ In the model, as you choose (Create tab, In the model):
 - the clearances as `ODI - Clearance Zone` (the family the kitchen tools use): WC clear floor space, lavatory clear
   floor space, the 60" turning circle;
 - reference planes, a Room per restroom;
-- the supply rough-in (cold and hot water stubs at each fixture) and the DWV network (section 5);
-- lights, switch, sensors, exhaust fan, supply grille, strobe and emergency light as chosen (section 6).
+- the supply rough-in (CW and HW mains/branches, optional floor drain CW trap primer stub) and the DWV network (section 5);
+- lights, switch, sensors, exhaust fan, supply grille, strobe and emergency light, plus clash-checked HVAC branch ductwork, electrical power circuits, and EMT conduit stubs as chosen (section 8).
 
 Everything carries `ODI Unit ID` and `ODI Unit`, so **Select Unit** finds the whole restroom.
 
@@ -41,14 +41,16 @@ Everything carries `ODI Unit ID` and `ODI Unit`, so **Select Unit** finds the wh
 
 One window, two tabs, under `docs/UI_STANDARD.md`:
 
-Both ribbon entries currently open the same window with the same selection behavior. With nothing selected, the
+The **ADA Restroom** ribbon entry opens this unified window (with **Prepare Family** alongside it in the Restrooms pulldown). With nothing selected, the
 window starts a new smallest-room search using the current fixture and accessory choices.
 
 - **Create** lays out a new restroom or edits a placed one. The settings column is in the order you decide:
-  Restroom, Size, Door and corridor, Fixtures, Accessories, Walls and finishes, Plumbing, Power and light, Placement
-  in the model, In the model. The **placement steps** row sets door, WC, lavatory and urinal one by one; **Arrange for
-  me** sets them all back to Auto and finds the smallest room that passes. Click an item in the plan to move it or
-  choose its family.
+  Restroom, Fixture count, Size, Door and corridor, Fixtures, Accessories, Walls and finishes, Plumbing, Ventilation
+  (HVAC), Electrical & lighting, Placement in the model, In the model. The **placement steps** row sets door, WC,
+  lavatory and urinal one by one; **Arrange for me** sets them all back to Auto and finds the smallest room that
+  passes. Click an item in the plan to move it or choose its family. When placing in an existing Room or editing a
+  placed restroom, **Existing systems audit** displays the per-discipline scan (`DWV`, `Water`, `HVAC`, `Electrical`)
+  and lets you keep the `Auto (Keep if sized)` recommendation or override to `Keep & Tie-In`, `Rebuild`, or `Skip`.
 - **Check** reads a placed restroom (or any toilet room with fixtures in it) back from the model and checks it.
   A single-user room without a recognized water closet or lavatory fails the restroom fixture check; unrecognized
   families may need identification. Recognized fixtures are also checked for open or unclassified piping connectors
@@ -58,8 +60,9 @@ window starts a new smallest-room search using the current fixture and accessory
   coincident, same-service, same-size, oppositely oriented fixture and pipe connectors whose assigned systems do not
   conflict. It does not move or route
   pipes or repair the remainder of the network. Apply refuses a changed preview and rolls back if a connection
-  fails, geometry moves, or Revit creates a pipe or fitting. The older pipe-rebuild action is disabled until movement
-  and new routing can be checked for clashes.
+  fails, geometry moves, or Revit creates a pipe or fitting. **Update systems…** runs the unified clash-checked
+  MEP audit across DWV, domestic water, HVAC ductwork, and electrical circuits/conduit to reconnect, keep & tie in,
+  or rebuild missing/deficient systems, and **Rebuild systems…** explicitly purges and rebuilds selected DWV, water, and HVAC networks.
 
 Both tabs show one Checks list: what is to fix, then what to look at, then what is met.
 
@@ -68,11 +71,12 @@ Both tabs show one Checks list: what is to fix, then what to look at, then what 
 - **In a Room**: select or pick the Room, then its corridor wall. The layout is made for the real size between the
   walls, around the door that stands there. No base walls or Room are made; a door only when there is none. The room
   must be a closed rectangle with its door, if any, in the corridor wall. After picking or changing a room, review the
-  refreshed preview and choose Place again; confirmation is required before placement. Existing items that the
-  placement path cannot safely reuse block placement rather than being duplicated. This is not yet a complete repair
-  workflow; existing systems and unrecognized equipment require separate review. Automatic network creation in an
-  existing room is blocked until new routes can be checked for clashes. A conservative nearby host-model piping
-  check explains when existing pipes may be affected; it is not a clash test and does not inspect linked models.
+  refreshed preview and **Existing systems audit** (`systemaudit.py`), then choose Place again; confirmation is
+  required before placement. Existing items that the placement path cannot safely reuse block placement rather than
+  being duplicated. For existing MEP systems within the expanded room bounding box, `systemaudit.py` defaults to
+  keeping properly sized systems (`Keep & Tie-In`) or connecting unambiguous open ends (`Connect exact`), while
+  proposing `Rebuild` with an explicit reason when pipes/ducts are undersized, circuits are overloaded or lack a panel,
+  or a blocking clash exists. New or rebuilt routes run clash-checked `SubTransaction` elevation trials.
 - **Along a line**: no Room (Esc), or a row of several: pick a reference plane, wall or line along the corridor
   wall and the side the restroom is on (Esc again: two points). **Reference plane** opens Revit's own tool first.
 - **Against a wall, with offsets**: pick the wall and a point near the end to measure from.
@@ -138,28 +142,53 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
   only: the tool does not place Revit insulation. It checks straight pipe centerlines against other new, existing and
   loaded linked pipes, including their outside diameters and actual existing insulation. On a detected conflict it tries lowering
   both mains by 3" and then 6", retaining their relative spacing and staying at least 12" above the specified ceiling.
-  Failed trials roll back; a remaining conflict, nearby curved pipe or unloaded link blocks the build.
-  This bounded adjustment cannot route around every obstruction. Intended pipe connections are exempt
+  If all tested elevations still have conflicts or open connections (partial commit), the tool commits the best-scoring
+  elevation and places 3D red sphere DirectShape issue markers (`ODI Item Key`: `mep_issue`, deduplicated within 3" via
+  `odishared.mepbudget.dedupe_issues`) at the unresolved conflict/open points instead of discarding the entire build;
+  fatal non-clash errors still roll back.
+  `odishared/piperoute.py` provides a pure-Python double-45° dodge solver (`route_segment`, `plenum_zone`,
+  `below_slab_zone`) for plenum water (`supplymath.apply_45_dodges`), tight wall-core water bounds (reporting
+  unresolvable clashes when a dodge cannot stay inside the wall cavity), and below-slab gravity DWV
+  (`dwvmath.dodge_below_slab`, horizontal-only detours with strictly falling slope and 6" min cover).
+  Intended pipe connections are exempt
   only near their joint. A conservative bounding-box check also blocks possible conflicts involving new fittings,
   flex pipe, ductwork, conduit, cable trays, structural framing and structural columns. It can flag clear geometry
   as a conflict; directly connected elements are exempt from the bounding-box check, so their geometry still needs
   review. Walls, floors, ceilings, equipment and other obstacle categories are not checked, and DWV is not checked
   by it. Link traversal requires further validation with real linked models.
+- **6-band 3D elevation budget & clash engine (`odishared.mepbudget`, `odishared.mepclash`, re-exported by `adarestroom`)**:
+  above the specified ceiling height (`ceiling_h`), each MEP discipline occupies a dedicated vertical band with a
+  `0.25"` minimum surface gap (`GAP_IN`) and `1.5"` CW/HW insulation clearance:
+  1. **Band 1A (`0" to 6"` above ceiling)**: ceiling fixture housings (troffer lights, exhaust fan, supply air grille).
+  2. **Band 1B (`6.5" to 9.5"` above ceiling, center `8.0"`, trials `±0.75"`)**: EMT electrical conduit stubs.
+  3. **Band 2 (`10.0" to 17.5"` above ceiling, center `13.5"`, trials `±1.0"`)**: HVAC exhaust and supply ductwork.
+  4. **Band 3A (`18.0" to 22.0"` above ceiling, center `20.0"`, `6"` out in chase, trials `0/-1.5/-2.5"`)**: Cold water (CW) main.
+  5. **Band 3B (`22.5" to 26.5"` above ceiling, center `24.5"`, `10"` out in chase, trials `0/-1.5/-2.5"`)**: Hot water (HW) main.
+  6. **Band 4 (`27.75" to 32.5"` above ceiling, header `29.5"`, trials `+2.0"/+4.0"`)**: Sch 40 vent header routed above water lines.
+- **Rebuild / Update systems… workflow**: from the Check tab (**Update systems…**) or Create tab (**Existing systems audit**),
+  the tool scans existing DWV, domestic water, HVAC, and electrical networks (`systemaudit.py`), keeps and ties into
+  properly sized networks (`Keep & Tie-In`), connects exact matching open ends (`Connect matching ends`), or rebuilds
+  missing/undersized/conflicting systems (`Rebuild`) inside a single grouped `TransactionGroup` with `odishared.mepclash`
+  clearance verification and pipe-type selection prompts when plumbing rebuilds.
 - These checks do not establish clash-free networks, code-compliant venting or a complete system. New-room
-  automatic networks require independent review before use. Selected water and DWV builds are grouped: failure
-  of either rolls back both network builds, including when both are selected through Reconnect. Place and Update group
-  their room layout and selected plumbing, so a failed network build also rolls back the layout. Families loaded before
-  placement and direct reconnections made before a Reconnect rebuild are not part of that layout group.
-- A floor drain, if chosen, goes where nobody walks. Automatic water network construction is blocked when a floor
-  drain is present: the existing direct water line does not model a suitable trap primer device or another approved
-  trap-seal protection method. The method and its installation must be selected and modeled before this can build.
-- **Pipe types**: use **Choose project pipe types** under Plumbing to select the project's cold water, hot water,
-  DWV type and a loaded 45-degree wye family. The choices are saved with the restroom. Reconnect asks for the types
-  again before rebuilding; if a saved selection is no longer loaded, select a replacement. Water sizes and routing
+  automatic networks require independent review before use. The room layout transaction commits first, and selected
+  DWV, domestic water, HVAC, and electrical networks then build independently so a single discipline failure does not
+  roll back the placed room layout or other successful systems; unresolved clashes on partial commits are flagged with
+  `mep_issue` 3D red sphere markers and reported in the summary. Families loaded before placement and direct
+  reconnections made before an Update systems rebuild are not part of that layout group.
+- **Floor drain trap protection (`cbTrapPrimer`)**: choose between a **Trap seal device** (no water line modeled;
+  code-compliant mechanical trap seal) or a **1/2" CW trap primer stub** from the nearest fixture cold-water riser
+  (provide a listed ASSE 1018/1044 trap primer device).
+- **Pipe types**: use **Choose project pipe types** under Plumbing (or the Plumbing rows) to select the project's cold
+  water, hot water, and DWV pipe types (`cbCwPipeType`, `cbHwPipeType`, `cbDwvPipeType`). Elbows, tees, transitions, and
+  45-degree DWV wyes are resolved automatically from each selected pipe type's Routing Preferences (no separate wye
+  prompt), falling back to loaded/resource 45-degree wye families when a DWV type lacks a single-wye junction rule.
+  The choices are saved with the restroom. Update systems asks for the types
+  again before rebuilding when plumbing needs rebuild; if a saved selection is no longer loaded, select a replacement. Water sizes and routing
   parts come from the selected type; the tool does not manufacture replacement fittings or change its routing rules.
   Confirm that the selected materials and fittings suit the service and the wye suits the DWV type; connector
   measurements do not certify material compatibility. Gate valves, separate hot and cold manifolds, an optional
-  point-of-use heater and a listed trap primer are not automatically placed or connected. Verify the hydraulic
+  point-of-use heater and a listed trap primer valve are not automatically placed or connected. Verify the hydraulic
   design before use.
 
 ### Tie-ins and Update (`tiein.py`, `pipegraph.py`)
@@ -256,15 +285,26 @@ lists what changed since it was placed. **Edit layout** opens the same arrangeme
 (`multibuild.update`) keeps the base walls, the Room and the restroom's ID, places the fixtures, partitions, grab
 bars and entry door again, and rebuilds the drains and water of the row.
 
-## 8. Power, light and air
+## 8. Ventilation, power, light and conduit
 
 Light fixture, occupancy sensor (switch or ceiling), GFCI by the lavatory, exhaust fan with a supply grille at
 80 % of the exhaust so the room stays negative (IMC 403.2.1), strobe with its lens at 80"-96" AFF (NFPA 72 18.5.5),
-emergency light over the door. The power devices carry electrical connectors; circuits are left to the engineer.
-Check reports recognized host-room receptacles, lights, exhaust fans, hand dryers and water heaters with missing power circuits,
-unassigned panels, zero modeled loads or ratings, and modeled current above the circuit rating. Equipment
-recognition uses family names and room membership; linked devices and equipment not recognized are not verified.
-These preliminary checks do not establish suitable conductor sizing, GFCI protection, complete loads or code compliance.
+emergency light over the door.
+
+- **HVAC ductwork (`hvacmath.py`, `hvac.py`)**: when enabled (`chkHvacDuct`), sizes round exhaust and supply branch
+  ducts (`<= 700 FPM`), routes orthogonal risers and corridor/tie-in branches in **Band 2** using rollbackable
+  `SubTransaction` elevation trials, checks 3D clearances via `mepclash.py`, connects `DomainHvac` terminal connectors,
+  and names `MechanicalSystem`s cleanly (`EXH` / `SUP`). Select a preferred duct type via `cbDuctType` (round preferred).
+- **Electrical circuits & EMT conduit (`elecmath.py`, `elec.py`)**: when enabled (`chkElecCircuits`, `chkConduit`),
+  groups room devices into NEC-aligned 120V `PowerCircuit`s (Lighting & Exhaust Fan 20A, GFCI Receptacle 20A, Hand
+  Dryer dedicated 20A; fire alarm visual strobes receive a low-voltage FACP/NAC note rather than 120V power), assigns
+  circuits to the selected panelboard (`cbElecPanel`), and models physical EMT conduit stubs (`cbConduitType`) in
+  **Band 1B** using rollbackable `SubTransaction` trials and `mepclash.py` clearance checks.
+- **Power checks (`powercheck.py`)**: Check reports recognized host-room receptacles, lights, exhaust fans, hand dryers
+  and water heaters with missing power circuits, unassigned panels, zero modeled loads or ratings, and modeled current
+  above the circuit rating. Equipment recognition uses family names and room membership; linked devices and equipment not
+  recognized are not verified. These preliminary checks do not establish suitable conductor sizing, GFCI protection,
+  complete loads or code compliance.
 
 ## 9. Limits
 
@@ -272,7 +312,8 @@ These preliminary checks do not establish suitable conductor sizing, GFCI protec
   Room, and places its contents again; there is no "keep what you changed" per item as in single-user rooms (what
   you moved in Revit is read into the arrangement first, so it stays where it is).
 - A restroom inside a group can be checked but not updated; ungroup it first.
-- Pipes: select a loaded 45-degree wye family for the chosen DWV type. The tool does not generate a substitute and
+- Pipes: 45-degree wyes and other fittings are resolved automatically from the chosen pipe type's Routing Preferences
+  (or matched project/resource 45-degree wye families). The tool does not generate a substitute and
   stops if its geometry cannot be measured at a required size. Its connectors determine laying lengths and placement
   axes. For back-to-back fixtures, the selected pipe type must already have an appropriate cross routing rule.
   Select a pipe fitting or fitting type and use **Prepare Family** to add the five ODI restroom and unit tracking
@@ -282,8 +323,13 @@ These preliminary checks do not establish suitable conductor sizing, GFCI protec
 
 ## 10. Files and tests
 
+- `lib/odishared`: `mepbudget.py` (pure Python 6-band elevation budget, 3D segment geometry, and `dedupe_issues`),
+  `piperoute.py` (pure Python 3D double-45° dodge solver for plenum water, wall-core water, and below-slab DWV), and
+  `mepclash.py` (Revit multi-discipline 3D clash engine, `run_elevation_trials`, and `mep_issue` 3D sphere markers).
 - `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
-  `dwvmath.py`, `supplymath.py`, `pipegraph.py` (pure Python); `builder.py`, `dwv.py`, `supply.py`, `tiein.py`,
-  `pipetypes.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`,
+  `dwvmath.py`, `supplymath.py`, `hvacmath.py`, `elecmath.py`, `mepbudget.py` (re-export facade), `pipegraph.py`,
+  `systemaudit.py` (pure Python);
+  `builder.py`, `dwv.py`, `supply.py`, `hvac.py`, `elec.py`, `mepclash.py` (re-export facade), `pipeclash.py`,
+  `tiein.py`, `powercheck.py`, `pipetypes.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`, `multitab.py`,
   `settings.py`, `planview.py` (window); `prepare.py` (Prepare Family).
 - Tests: `python dev_tools/verify_adarestroom.py`, `verify_clearance.py`, `verify_flow.py`.

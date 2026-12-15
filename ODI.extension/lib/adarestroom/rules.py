@@ -21,11 +21,13 @@ class Check(object):
         self.ok = bool(ok)
         self.ref = ref
         self.text = text
-        self.severity = "ok" if ok else severity
+        self.severity = "info" if severity == "info" else ("ok" if ok else severity)
         self.keys = tuple(keys)          # sprites the result is about (for edit: keep / move them)
 
     @property
     def Symbol(self):
+        if self.severity == "info":
+            return u"i"
         return u"✓" if self.ok else (u"!" if self.severity == "warn" else u"✗")
 
     @property

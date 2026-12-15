@@ -486,14 +486,16 @@ class MultiMixin(object):
                     doc, self, lambda: MB.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams,
                                                 settings=self.save_store()), resources_dir=self.resources_dir)
             except Exception:
-                return self._failed(u"Not placed: the restroom or its selected plumbing failed.")
+                return self._failed(u"Not placed: the restroom layout failed.")
             lines = [u"Placed a multi-user restroom: ODI Restroom ID {0}".format(res["rid"]), lay.describe()]
             lines += [u"  " + n for n in res["notes"]]
             lines += pipe_lines
             self._dispatch(lambda: self._show_placed(lines))
-            self._done(u"Placed {0}.".format(res["rid"]) +
-                       (u" Plumbing failed; see Placed last." if _plumbing_failed(pipe_lines) else u""),
-                       SV.FAIL if _plumbing_failed(pipe_lines) else SV.OK if lay.passed else SV.WARN)
+            if _plumbing_failed(pipe_lines):
+                self._done(u"Placed with MEP issues (see 3D markers / Placed last).", SV.WARN)
+                self.app._show_error(u"Completed with MEP issues (3D markers placed)", u"\n".join(pipe_lines))
+            else:
+                self._done(u"Placed {0}.".format(res["rid"]), SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
@@ -516,6 +518,17 @@ class MultiMixin(object):
         self.edit_problems = [u"As it stands in the model: " + u"; ".join(changes)] if changes else []
         self.user_pins = {}
         self.load_store(st)
+        try:
+            from adarestroom import elec as ELEC
+            rooms = ELEC._row_rooms(doc, [info])
+            if rooms:
+                self._audit_room(doc, rooms[0], reset_combos=True)
+            else:
+                self.audit_decisions = None
+                self._dispatch(self._clear_audit)
+        except Exception:
+            self.audit_decisions = None
+            self._dispatch(self._clear_audit)
         self._dispatch(self._setup_edit)
         return True
 
@@ -542,14 +555,17 @@ class MultiMixin(object):
                                                  door_symbol=opts.door_symbol if self.chk("chkBaseWalls") else None),
                     old_rids, self.resources_dir)
             except Exception:
-                return self._failed(u"Not updated: the restroom or its selected plumbing failed.")
+                return self._failed(u"Not updated: the restroom layout failed.")
             lines = [u"Updated the multi-user restroom {0}".format(res["rid"]), lay.describe()]
             lines += [u"  " + n for n in res["notes"]]
             lines += pipe_lines
             self._dispatch(lambda: self._show_placed(lines))
-            self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(res["rid"]) +
-                       (u" Plumbing failed; see Placed last." if _plumbing_failed(pipe_lines) else u""),
-                       SV.FAIL if _plumbing_failed(pipe_lines) else SV.OK if lay.passed else SV.WARN)
+            if _plumbing_failed(pipe_lines):
+                self._done(u"Updated with MEP issues (see 3D markers / Placed last).", SV.WARN)
+                self.app._show_error(u"Completed with MEP issues (3D markers placed)", u"\n".join(pipe_lines))
+            else:
+                self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(res["rid"]),
+                           SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
             self.start_edit(res["restrooms"][0])          # keep editing what stands there now
         except Exception:

@@ -44,8 +44,8 @@ def checks(records):
         if kind not in kinds:
             out.append(R.Check(False, "Power", u"No {0} recognized in the host room; check equipment, naming and "
                                u"linked models.".format(label), "warn"))
-    out.append(R.Check(False, "Power", u"Preliminary modeled-circuit check only: verify equipment loads, GFCI, "
-                       u"wiring, protection and applicable electrical code; circuits are not created.", "warn"))
+    out.append(R.Check(True, "Power", u"Preliminary modeled-circuit check only: verify equipment loads, GFCI, "
+                       u"wiring, protection, and applicable electrical code.", "info"))
     return out
 
 

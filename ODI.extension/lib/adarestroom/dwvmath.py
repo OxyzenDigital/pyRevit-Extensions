@@ -22,6 +22,8 @@ Scheme (IPC 2024; section numbers unchanged from 2021):
 
 import math
 
+from adarestroom import mepbudget as MB
+from odishared import piperoute as PR
 from odishared.dfu import (  # noqa: F401  (IPC 710.1(2), 906.1, 906.2: odishared/dfu.py)
     BRANCH_DFU, VENT_TABLE, half_size, size_for, vent_size_906,
 )
@@ -194,7 +196,7 @@ class Options(object):
         self.arm_slope = float(kw.get("arm_slope", 0.25))
         self.cover = float(kw.get("cover", 6.0))         # top of pipe below finished floor, min
         self.ceiling_h = float(kw.get("ceiling_h", 96.0))
-        self.header_above = float(kw.get("header_above", 12.0))
+        self.header_above = float(kw.get("header_above", MB.VENT_HEADER_ABOVE))
         self.vent_slope = float(kw.get("vent_slope", 0.125))
         self.vent_run_ft = float(kw.get("vent_run_ft", 25.0))   # header end -> VTR / building vent
         self.ext = float(kw.get("ext", 18.0))            # main past the end of the row
@@ -325,6 +327,90 @@ def _space_header(headers, a_r, vh, zh):
     return jogs
 
 
+def _space_floor_risers(fixtures, opt, m, d_up, d_side, L3, sl, ch):
+    """Move colliding over-main floor-drain ("fd") risers along the wet wall so their main wyes clear
+    adjacent wyes (the below-slab drain runs diagonally to the wet-wall riser), keeping WCs and wall
+    risers fixed."""
+    min_gap = wye_l2(m) + wye_l1(m) + 1.5
+    placed_wa = []
+    placed_stacks = []
+
+    side_groups = []
+    for x in sorted([fx for fx in fixtures if fx["side"]], key=lambda fx: abs(fx["stack"][1] - opt.p_main)):
+        s_ = _sign(x["stack"][1] - opt.p_main)
+        for g in side_groups:
+            if abs(g["a"] - x["stack"][0]) < 4.0 and g["s"] == s_:
+                g["members"].append(x)
+                break
+        else:
+            side_groups.append({"a": x["stack"][0], "s": s_, "members": [x]})
+    for g in side_groups:
+        mem = g["members"]
+        mL = min(main_size(sum(x["dfu"] for x in mem), sum(1 for x in mem if x.get("wc")),
+                           max(x["drain"] for x in mem)), m)
+        placed_wa.append(g["a"] - d_side[0] * (L3 + branch_pipe(mL)))
+
+    for x in fixtures:
+        if not x["side"] and x["kind"] != "fd":
+            st = x["stack"]
+            placed_stacks.append((st[0], st[1]))
+            placed_wa.append(st[0] - d_up[0] * (L3 + branch_pipe(x["drain"])))
+
+    movers = [x for x in fixtures if not x["side"] and x["kind"] == "fd"]
+    for x in movers:
+        a0, p0 = x["stack"]
+        nd = x["drain"]
+        lt = L3 + branch_pipe(nd)
+        wa0 = a0 - d_up[0] * lt
+        clear_wa = all(abs(wa0 - pw) >= min_gap - 1e-6 for pw in placed_wa)
+        clear_st = all(math.hypot(a0 - ox, p0 - oy) >= 3.0 - 1e-6 for ox, oy in placed_stacks)
+        if clear_wa and clear_st:
+            placed_wa.append(wa0)
+            placed_stacks.append((a0, p0))
+            continue
+
+        out = x["out"]
+        lim = trap_arm_max(nd)
+        arm_min = min_arm(nd)
+        best_in = None
+        best_any = None
+        k = 1
+        while k * 0.5 <= lim + 1e-9:
+            for sg in (1.0, -1.0):
+                a_cand = a0 + sg * k * 0.5
+                wa_cand = a_cand - d_up[0] * lt
+                if not all(abs(wa_cand - pw) >= min_gap - 1e-6 for pw in placed_wa):
+                    continue
+                if not all(math.hypot(a_cand - ox, opt.p_main - oy) >= 3.0 - 1e-6 for ox, oy in placed_stacks):
+                    continue
+                hl = math.hypot(a_cand - out[0], opt.p_main - out[1])
+                if hl < arm_min - 1e-6 or hl > lim - 1.0:
+                    continue
+                if sl * hl > nd - 0.05:
+                    continue
+                if best_any is None:
+                    best_any = (a_cand, wa_cand)
+                if opt.a_lo + 4.0 - 1e-6 <= a_cand <= opt.a_hi - 4.0 + 1e-6:
+                    best_in = (a_cand, wa_cand)
+                    break
+            if best_in is not None:
+                break
+            k += 1
+
+        chosen = best_in if best_in is not None else best_any
+        if chosen is None:
+            placed_wa.append(wa0)
+            placed_stacks.append((a0, p0))
+            continue
+        a_cand, wa_cand = chosen
+        x["stack"] = (a_cand, opt.p_main)
+        placed_wa.append(wa_cand)
+        placed_stacks.append((a_cand, opt.p_main))
+        ch.append(Check(True, "Layout",
+                        u'{0}: below-slab drain routed diagonally to riser at {1:.1f}" along wet wall to clear adjacent wye'.format(
+                            x["key"], a_cand)))
+
+
 def plan(fixtures, opt):
     _WYE.clear()
     _WYE.update(getattr(opt, "wye", None) or {})
@@ -416,6 +502,7 @@ def _plan(fixtures, opt):
     # requirements "invert >= x", then place.
     reqs = []
     L3 = wye_l3(m)
+    _space_floor_risers(fixtures, opt, m, d_up, d_side, L3, sl, ch)
 
     def off_main(a):
         return m / 2.0 + sr * dist_up(a)
@@ -687,6 +774,13 @@ def build_errors(res):
         if not failures:
             failures.append(u"No drain network was planned.")
     return failures
+
+
+def dodge_below_slab(p0, p1, dia_in, slope_ipf, obstacles, zone):
+    """Route a sloped below-slab DWV segment around obstacles using horizontal 45-degree dodges."""
+    return PR.route_segment(
+        p0, p1, dia_in, obstacles, zone=zone, service="dwv", slope_ipf=slope_ipf
+    )
 
 
 def summary(res):

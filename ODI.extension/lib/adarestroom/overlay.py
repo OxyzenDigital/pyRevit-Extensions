@@ -128,7 +128,7 @@ class Overlay(object):
     def __init__(self, uidoc):
         self.uidoc = uidoc
         self.server = dc3d.Server(uidoc=uidoc, name="ODI Restroom clearances",
-                                  description="ADA clearances of the room in the Restroom Check window")
+                                  description="ADA clearances of the room in the ADA Restroom window")
 
     def show(self, rr, sel=None):
         self.server.meshes = meshes_for(rr, sel)

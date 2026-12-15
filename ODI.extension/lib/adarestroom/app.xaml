@@ -162,6 +162,53 @@
                                                         <Button x:Name="btnNewInstead" Content="Start a new restroom instead" HorizontalAlignment="Left" Margin="0,4,0,0"/>
                                                     </StackPanel>
                                                 </Border>
+                                                <Border x:Name="pnlSystemAudit" Visibility="Collapsed" Background="{DynamicResource KitPanel}"
+                                                        BorderBrush="{DynamicResource KitLine}" BorderThickness="0,0,0,1" Padding="8,6">
+                                                    <StackPanel>
+                                                        <TextBlock Text="Existing systems audit" FontWeight="SemiBold"/>
+                                                        <TextBlock x:Name="txtAuditSummary" Foreground="{DynamicResource KitTextLight}" TextWrapping="Wrap" Margin="0,2,0,4"/>
+                                                        <Grid Margin="0,2,0,0">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="72"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="130"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="DWV" Style="{DynamicResource RowLabel}"/>
+                                                            <TextBlock x:Name="txtAuditDwv" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource KitTextLight}"/>
+                                                            <ComboBox x:Name="cbAuditDwv" Grid.Column="2" DisplayMemberPath="Label"/>
+                                                        </Grid>
+                                                        <Grid Margin="0,3,0,0">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="72"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="130"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Water" Style="{DynamicResource RowLabel}"/>
+                                                            <TextBlock x:Name="txtAuditWater" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource KitTextLight}"/>
+                                                            <ComboBox x:Name="cbAuditWater" Grid.Column="2" DisplayMemberPath="Label"/>
+                                                        </Grid>
+                                                        <Grid Margin="0,3,0,0">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="72"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="130"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="HVAC" Style="{DynamicResource RowLabel}"/>
+                                                            <TextBlock x:Name="txtAuditHvac" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource KitTextLight}"/>
+                                                            <ComboBox x:Name="cbAuditHvac" Grid.Column="2" DisplayMemberPath="Label"/>
+                                                        </Grid>
+                                                        <Grid Margin="0,3,0,0">
+                                                            <Grid.ColumnDefinitions>
+                                                                <ColumnDefinition Width="72"/>
+                                                                <ColumnDefinition Width="*"/>
+                                                                <ColumnDefinition Width="130"/>
+                                                            </Grid.ColumnDefinitions>
+                                                            <TextBlock Text="Electrical" Style="{DynamicResource RowLabel}"/>
+                                                            <TextBlock x:Name="txtAuditElec" Grid.Column="1" TextWrapping="Wrap" VerticalAlignment="Center" Margin="0,0,6,0" Foreground="{DynamicResource KitTextLight}"/>
+                                                            <ComboBox x:Name="cbAuditElec" Grid.Column="2" DisplayMemberPath="Label"/>
+                                                        </Grid>
+                                                    </StackPanel>
+                                                </Border>
 
                                             <!-- the settings: built from adarestroom/settings.py with odishared.ui.form -->
                                             <StackPanel x:Name="pnlForm"/>
@@ -424,9 +471,10 @@
                                         ToolTip="Open this restroom in the Create tab, as it stands now, to change its layout"/>
                                 <Button x:Name="btnSelectWhole" Content="Select whole restroom" Margin="6,0,0,0" Visibility="Collapsed"
                                         ToolTip="Select everything of this restroom in Revit (its items, finishes, door, Room, clearances and what else stands in it) to move or copy it as one"/>
-                                <Button x:Name="btnReconnect" Content="Rebuild pipes" Margin="6,0,0,0" Visibility="Collapsed"
-                                        IsEnabled="False" ToolTipService.ShowOnDisabled="True"
-                                        ToolTip="Unavailable until pipe movement and rebuilding can be validated for clashes. Use Connect matching ends for exact existing connections."/>
+                                <Button x:Name="btnReconnect" Content="Update systems…" Margin="6,0,0,0" Visibility="Collapsed"
+                                        ToolTip="Audit existing DWV, water, HVAC, and electrical systems with 3D clash checking: reconnect, keep &amp; tie in, or rebuild."/>
+                                <Button x:Name="btnRebuildSystems" Content="Rebuild systems…" Margin="6,0,0,0" Visibility="Collapsed"
+                                        ToolTip="Choose project pipe, wye, and duct types, then purge and rebuild the selected restroom networks and all fittings from their Routing Preferences in one clash-checked transaction group."/>
                                 <Button x:Name="btnRefresh" Content="Refresh" Margin="6,0,0,0"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">

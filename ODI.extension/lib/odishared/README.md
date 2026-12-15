@@ -175,3 +175,27 @@ removes the ones whose pipe is gone; `sleeves.summary(result)` says what it did.
 (Modeling > MEP). A sleeve stamped with a unit (`params.stamp_unit`) is left to that unit's tool. A pipe that runs
 inside a wall or slab (more than 3 ft, or 3 times a wall's thickness) gets no sleeve there. Every sleeve carries
 `APP_ID` and its pipe's id (`DirectShape.ApplicationId`, `ApplicationDataId`).
+
+## 3D elevation budget, pipe routing & MEP clash engine (`mepbudget.py`, `piperoute.py`, `mepclash.py`)
+
+Tool-agnostic spatial coordination shared across ODI piping and MEP tools:
+
+- **`mepbudget.py`** (pure Python, zero Revit imports): defines the 6-band elevation and chase clearance budget above
+  `ceiling_h` (`plan_bands`, `bands_overlap`, `chase_spacing_ok`, `GAP_IN`, `WATER_INSULATION`, `BELOW_SLAB_MAX_Z`,
+  `BAND_*`, `*_CENTER`, `*_OFFSETS`, `VENT_HEADER_ABOVE`), 3D segment geometry helpers (`segment_closest`,
+  `segment_distance`, `joint_clearance_ok`, `_collinear_overlap`), and `dedupe_issues` for spatial deduplication of
+  routing conflict points.
+- **`piperoute.py`** (pure Python, zero Revit imports): 3D double-45° obstacle-avoidance solver (`route_segment`,
+  `Zone`, `plenum_zone`, `below_slab_zone`, `Obstacle`, `BoxObstacle`, `RouteResult`, `min_segment_45`,
+  `fitting_takeoff_45`, `fitting_hub_pad`). Supports:
+  - **Plenum water** (`service="water"` inside `plenum_zone`): vertical and horizontal double-45° detours respecting
+    pipe OD, insulation (`WATER_INSULATION`), fitting takeoff, and `0.25"` clearance.
+  - **Wall-core water** (`service="water"` inside tight chase/wall-core `Zone` bounds): enforces wall-core containment
+    and flags unresolvable clashes with `clash_pt` when no dodge fits inside the stud cavity.
+  - **Below-slab gravity DWV** (`service="dwv"` inside `below_slab_zone`): restricts detours to the horizontal plane
+    so every segment maintains strictly falling gravity slope (`slope_ipf`) below slab cover (`-6"` default).
+- **`mepclash.py`** (Revit API, zero tool-specific imports): runs conservative 3D clearance checks (`check`,
+  `check_detailed`) across straight pipes, round/rectangular ducts, conduits, fittings, ceiling housings, and
+  host/loaded-linked structural & MEP obstacles, provides `run_elevation_trials(doc, offsets, build_fn, label)` for
+  bounded `SubTransaction` elevation retries, and places/clears 3D red sphere `mep_issue` DirectShape markers
+  (`place_issue_markers`, `clear_issue_markers`) when conflicts remain on a partial commit.

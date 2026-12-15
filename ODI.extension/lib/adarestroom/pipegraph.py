@@ -18,8 +18,20 @@ Untagged fittings and accessories inside (the reducers Revit adds, caps, unions)
 
 import math
 
+from odishared.mepbudget import (
+    _collinear_overlap,
+    _dist,
+    _dot,
+    _sub,
+    _unit,
+    joint_clearance_ok,
+    segment_closest,
+    segment_distance,
+)
+
 TOL = 0.02                 # feet: points closer than this are the same point (1/4")
 MIN_LEN = 0.125 / 12.0     # feet: a pipe shorter than 1/8" is a zero-length leftover
+BOUNDARY_NOTE = u"valve / manifold tie-in boundary"
 
 
 class Conn(object):
@@ -62,79 +74,6 @@ class Graph(object):
         """Join connector ca of node a and cb of node b (both ways)."""
         self.nodes[a].conns[ca].refs.append((b, cb))
         self.nodes[b].conns[cb].refs.append((a, ca))
-
-
-def _dist(p, q):
-    return math.sqrt(sum((x - y) ** 2 for x, y in zip(p, q)))
-
-
-def _sub(p, q):
-    return tuple(x - y for x, y in zip(p, q))
-
-
-def _dot(p, q):
-    return sum(x * y for x, y in zip(p, q))
-
-
-def segment_closest(a, b, c, d):
-    """Return shortest distance and closest points of two finite 3D segments."""
-    u, v, w = _sub(b, a), _sub(d, c), _sub(a, c)
-    aa, bb, cc = _dot(u, u), _dot(u, v), _dot(v, v)
-    dd, ee = _dot(u, w), _dot(v, w)
-
-    def point_segment(p, x, direction, length2):
-        if length2 < 1e-20:
-            return x
-        t = max(0.0, min(1.0, _dot(_sub(p, x), direction) / length2))
-        return tuple(xi + t * vi for xi, vi in zip(x, direction))
-
-    candidates = [(a, point_segment(a, c, v, cc)), (b, point_segment(b, c, v, cc)),
-                  (point_segment(c, a, u, aa), c), (point_segment(d, a, u, aa), d)]
-    denom = aa * cc - bb * bb
-    if denom > 1e-20 * max(1.0, aa * cc):
-        t, s = (bb * ee - cc * dd) / denom, (aa * ee - bb * dd) / denom
-        if 0.0 <= t <= 1.0 and 0.0 <= s <= 1.0:
-            p = tuple(x + t * y for x, y in zip(a, u))
-            q = tuple(x + s * y for x, y in zip(c, v))
-            candidates.append((p, q))
-    p, q = min(candidates, key=lambda pair: _dist(pair[0], pair[1]))
-    return _dist(p, q), p, q
-
-
-def segment_distance(a, b, c, d):
-    return segment_closest(a, b, c, d)[0]
-
-
-def joint_clearance_ok(mine, other, mine_points, other_points, required):
-    """Allow proximity at a connection, but check each pipe outside its joint zone."""
-    _distance, p, q = segment_closest(mine[0], mine[1], other[0], other[1])
-    margin = 2.0 * required
-    if (_collinear_overlap(mine, other) > 1e-6 or
-            not any(_dist(p, point) <= margin for point in mine_points) or
-            not any(_dist(q, point) <= margin for point in other_points)):
-        return False
-
-    def trim(ends, points):
-        a, b = ends
-        length = _dist(a, b)
-        trim_a = margin if any(_dist(a, p) < 1e-4 for p in points) else 0.0
-        trim_b = margin if any(_dist(b, p) < 1e-4 for p in points) else 0.0
-        if not (trim_a or trim_b):
-            return ends
-        if trim_a + trim_b >= length:
-            return None
-        u = tuple((y - x) / length for x, y in zip(a, b))
-        return (tuple(x + trim_a * v for x, v in zip(a, u)),
-                tuple(x - trim_b * v for x, v in zip(b, u)))
-
-    m, o = trim(mine, mine_points), trim(other, other_points)
-    return ((m is None or segment_distance(m[0], m[1], other[0], other[1]) >= required - 1e-6) and
-            (o is None or segment_distance(mine[0], mine[1], o[0], o[1]) >= required - 1e-6))
-
-
-def _unit(v):
-    n = math.sqrt(_dot(v, v))
-    return tuple(x / n for x in v) if n > 1e-12 else (0.0, 0.0, 0.0)
 
 
 def matching_open_ends(fixtures, pipes, tol=1e-6):
@@ -228,7 +167,10 @@ def region(g, seeds, rids, fixtures=(), tie=None, sys=None):
             kept[nid] = u"another room's"
             continue
         if n.rid is None:
-            if n.kind not in ("pipe", "fitting", "accessory"):
+            if n.kind in ("accessory", "other"):
+                kept[nid] = BOUNDARY_NOTE
+                continue
+            if n.kind not in ("pipe", "fitting"):
                 kept[nid] = u"not a pipe or fitting"
                 continue
             if not _untagged_inside(g, n, rids, fixtures):
@@ -260,7 +202,7 @@ def exits(g, inside, fixtures=(), skip_pts=()):
                 out.append((nid, cid, "open"))
                 continue
             if any(o not in inside and o not in fixtures and g.node(o) is not None and
-                   g.node(o).kind in ("pipe", "fitting", "accessory") for o, _oc in c.refs):
+                   g.node(o).kind in ("pipe", "fitting", "accessory", "other") for o, _oc in c.refs):
                 out.append((nid, cid, "joins"))     # a fixture is never where the network goes on
     return out
 
@@ -349,23 +291,6 @@ def components(g, ids):
                         todo.append(o)
         out.append(grp)
     return out
-
-
-def _collinear_overlap(p, q):
-    """Length (feet) two straight pipes overlap when they lie on one line; 0 otherwise."""
-    a, b = p
-    c, d = q
-    u = _unit(_sub(b, a))
-    v = _unit(_sub(d, c))
-    if abs(abs(_dot(u, v)) - 1.0) > 1e-4:
-        return 0.0
-    w = _sub(c, a)
-    off = _sub(w, tuple(x * _dot(w, u) for x in u))
-    if math.sqrt(_dot(off, off)) > TOL:
-        return 0.0
-    t0, t1 = 0.0, _dot(_sub(b, a), u)
-    s0, s1 = sorted((_dot(_sub(c, a), u), _dot(_sub(d, a), u)))
-    return max(0.0, min(t1, s1) - max(t0, s0))
 
 
 def clean(g, inside, tie=None, skip_pts=(), fixtures=(), ours=()):

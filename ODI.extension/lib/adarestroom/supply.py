@@ -143,19 +143,22 @@ def _primer_end(fd):
     return None, p
 
 
-def primer(doc, net, rf, fd, lav_cws, notes):
-    """Trap primer (IPC 1002.4): a tee on the cold-water riser of the nearest lavatory, 1/2" down below the floor,
+def primer(doc, net, rf, fd, fixture_cws, notes):
+    """Trap primer (IPC 1002.4): a tee on the cold-water riser of the nearest fixture, 1/2" down below the floor,
     across under the floor drain and into its primer connection, joined all the way."""
     from Autodesk.Revit.DB.Plumbing import PlumbingUtils
     con, body = _primer_end(fd)
     goal = con.Origin if con is not None else body
-    if goal is None or not lav_cws:
-        notes.append(u"Floor drain: no lavatory cold water to take the trap primer from - add it by hand.")
+    if goal is None or not fixture_cws:
+        notes.append(u"Floor drain: no cold-water fixture to take the trap primer from - add it by hand.")
         return
-    lav = min(lav_cws, key=lambda c: (c.Origin.X - goal.X) ** 2 + (c.Origin.Y - goal.Y) ** 2)
-    riser = _vertical_riser(doc, lav)
+    riser = None
+    for c in sorted(fixture_cws, key=lambda c: (c.Origin.X - goal.X) ** 2 + (c.Origin.Y - goal.Y) ** 2):
+        riser = _vertical_riser(doc, c)
+        if riser is not None:
+            break
     if riser is None:
-        net.failed.append(u"trap primer: the lavatory's cold-water riser was not found")
+        net.fail_at(goal, u"trap primer: no nearby fixture cold-water riser was found")
         return
     crv = riser.Location.Curve
     lo = crv.GetEndPoint(0) if crv.GetEndPoint(0).Z < crv.GetEndPoint(1).Z else crv.GetEndPoint(1)
@@ -163,7 +166,7 @@ def primer(doc, net, rf, fd, lav_cws, notes):
     try:
         new_id = PlumbingUtils.BreakCurve(doc, riser.Id, tap)
     except Exception as ex:
-        net.failed.append(u"trap primer: riser not cut for the tee ({0})".format(ex))
+        net.fail_at(tap, u"trap primer: riser not cut for the tee ({0})".format(ex))
         return
     doc.Regenerate()
     upper, lower = riser, doc.GetElement(new_id)
@@ -199,20 +202,20 @@ def primer(doc, net, rf, fd, lav_cws, notes):
         p = net.pipe("cw", clean[i - 1], clean[i], PRIMER, PRIMER_ROLE)
         pipes.append(p)
         if p is None:
-            net.failed.append(u"trap primer: a piece was not drawn")
+            net.fail_at(clean[i], u"trap primer: a piece was not drawn")
             return
     doc.Regenerate()
     try:
         doc.Create.NewTeeFitting(DWV._near(upper, tap), DWV._near(lower, tap), DWV._near(pipes[0], tap))
     except Exception as ex:
-        net.failed.append(u"trap primer: tee on the lavatory riser not placed ({0})".format(ex))
+        net.fail_at(tap, u"trap primer: tee on the fixture riser not placed ({0})".format(ex))
     for i in range(1, len(pipes)):
         net.elbow_at(pipes[i - 1], pipes[i], clean[i], PRIMER_ROLE)
     if con is not None:
         try:
             DWV._near(pipes[-1], goal).ConnectTo(con)
         except Exception as ex:
-            net.failed.append(u"trap primer: not joined to the floor drain ({0})".format(ex))
+            net.fail_at(goal, u"trap primer: not joined to the floor drain ({0})".format(ex))
     else:
         notes.append(u"Floor drain {0} has no primer connection: the primer line ends at its body - join it "
                      u"by hand.".format(DWV._name(fd.Symbol)))
@@ -225,13 +228,40 @@ def _routing_part(doc, ptype, group, size):
     return doc.GetElement(ptype.RoutingPreferenceManager.GetMEPPartId(group, conditions))
 
 
-def _water_type(doc, key, name):
+def _water_score(doc, ptype):
+    """Score a loaded PipeType for domestic water suitability and routing completeness."""
+    from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
+    groups = (G.Segments, G.Elbows, G.Junctions, G.Transitions)
+    present = sum(1 for g in groups if DWV._rules(doc, ptype, g))
+    all4 = 1 if present == 4 else 0
+    score = present * 5 + (40 if all4 else 0)
+    up = DWV._name(ptype).upper()
+    if any(k in up for k in ("COPPER", "PEX", "AQUAPEX")):
+        score += 20
+    if any(k in up for k in ("DOMESTIC", "WATER", "COLD", "HOT", "STANDARD")):
+        score += 10
+    if any(k in up for k in ("DWV", "SANITARY", "VENT", "CAST IRON", "STORM", "ROOF")):
+        score -= 30
+    return (all4, score, DWV._name(ptype))
+
+
+def _water_type(doc, key, name, notes=None):
     from Autodesk.Revit.DB.Plumbing import PipeType
-    found = [pt for pt in FilteredElementCollector(doc).OfClass(PipeType) if DWV._name(pt) == name]
-    if not name or len(found) != 1:
-        raise ValueError(u"{0}: select one loaded project pipe type; the saved type was not found."
-                         .format(key.upper()))
-    return found[0]
+    all_types = list(FilteredElementCollector(doc).OfClass(PipeType))
+    found = [pt for pt in all_types if name and DWV._name(pt) == name]
+    if len(found) == 1:
+        return found[0]
+    if not all_types:
+        raise ValueError(u"{0}: no PipeType is loaded in this project.".format(key.upper()))
+    best = max(all_types, key=lambda pt: _water_score(doc, pt))
+    if notes is not None:
+        if name:
+            notes.append(u'{0}: saved pipe type "{1}" is not loaded in this project; using "{2}".'
+                         .format(key.upper(), name, DWV._name(best)))
+        else:
+            notes.append(u'{0}: auto-selected loaded project pipe type "{1}".'
+                         .format(key.upper(), DWV._name(best)))
+    return best
 
 
 def _water_sizes(doc, key, ptype):
@@ -271,13 +301,25 @@ def setup(doc, notes, plan, ptypes, needs_primer=False):
     for key, values in sizes.items():
         if not values:
             continue
-        for size in values:
+        elbs, tees = [], []
+        for size in sorted(values):
             if not any(abs(n - size) < 1e-5 for n, _inside, _outside in plan.sizes[key]):
                 raise ValueError(u'{0}: {1:g}" is unavailable in the selected pipe type.'.format(key.upper(), size))
+            parts = {}
             for group, label in ((G.Elbows, u"elbow"), (G.Junctions, u"tee"), (G.Transitions, u"transition")):
-                if _routing_part(doc, ptypes[key], group, size) is None:
+                part = _routing_part(doc, ptypes[key], group, size)
+                if part is None:
                     raise ValueError(u'{0}: no {1} routing part is configured for {2:g}" in "{3}".'
                                      .format(key.upper(), label, size, DWV._name(ptypes[key])))
+                parts[group] = part
+            elb_lbl = DWV._sym_label(parts[G.Elbows])
+            tee_lbl = DWV._sym_label(parts[G.Junctions])
+            if elb_lbl not in elbs:
+                elbs.append(elb_lbl)
+            if tee_lbl not in tees:
+                tees.append(tee_lbl)
+        notes.append(u'{0} "{1}" routing parts: elbow = {2}, tee = {3}'.format(
+            key.upper(), DWV._name(ptypes[key]), u" / ".join(elbs), u" / ".join(tees)))
     for key, cls, nm in (("cw", MSC.DomesticColdWater, "Domestic Cold Water"),
                          ("hw", MSC.DomesticHotWater, "Domestic Hot Water")):
         if key not in ptypes:
@@ -330,7 +372,7 @@ def build_row(doc, row, opt, ties=None, main_z_offset=0.0):
     if connector_errors:
         raise ValueError(u"Water network not built: " + u"; ".join(connector_errors))
     keys = set(key for fixture in fixtures for key in fixture.con if fixture.branch.get(key))
-    ptypes = dict((key, _water_type(doc, key, opt.get(key + "_pipe_type"))) for key in keys)
+    ptypes = dict((key, _water_type(doc, key, opt.get(key + "_pipe_type"), notes)) for key in keys)
     sizes = dict((key, _water_sizes(doc, key, ptype)) for key, ptype in ptypes.items())
     feed = S.feed_side(opt.get("outlet"), opt.get("flow"), (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y))
     reach = {}
@@ -341,19 +383,24 @@ def build_row(doc, row, opt, ties=None, main_z_offset=0.0):
                 main_z_offset=main_z_offset, sizes=sizes)
     if pl.problems:
         raise ValueError(u"Water network not built: " + u"; ".join(pl.problems))
+    warning_issues = []
+    for w in getattr(pl, "warnings", None) or ():
+        notes.append(w["message"])
+        p_xyz = rf.xyz(w["pt"])
+        warning_issues.append({"pt": (float(p_xyz.X), float(p_xyz.Y), float(p_xyz.Z)), "message": w["message"]})
     clashes = S.clearance_errors(pl)
     if clashes:
-        return {"ids": [], "plan": pl, "notes": notes, "failed": clashes, "clashes": clashes}
+        return {"ids": [], "plan": pl, "notes": notes, "failed": clashes, "clashes": clashes,
+                "issues": [], "warning_issues": warning_issues}
     drains = floor_drains(doc, row)
-    if drains:
-        raise ValueError(u"Water network not built: floor drain trap protection requires a suitable primer device "
-                         u"or other approved trap-seal protection; a direct water connection is not a primer.")
-    ss = setup(doc, notes, pl, ptypes, bool(drains))
+    primer_mode = opt.get("trap_primer") or "trap_seal"
+    ss = setup(doc, notes, pl, ptypes, bool(drains) and primer_mode == "primer_valve")
     if ss is None or not pl.runs:
         if not pl.runs:
             notes.append(u"No fixture has a water connector: no water network.")
         failed = [u"Water pipe or system type setup failed: " + u"; ".join(notes)] if ss is None else []
-        return {"ids": [], "plan": pl, "notes": notes, "failed": failed}
+        return {"ids": [], "plan": pl, "notes": notes, "failed": failed, "clashes": [],
+                "issues": [], "warning_issues": warning_issues}
     net = DWV.Net(doc, rf, ss, ref.rid, notes)
     ends = dict(((k, f), at) for k, at, f in pl.ends)
     pipes = []
@@ -364,22 +411,32 @@ def build_row(doc, row, opt, ties=None, main_z_offset=0.0):
         try:
             pipes.append(net.pipe(key, a, b2, dia, ROLE + key + "_" + role[4:]))
         except Exception as ex:
-            net.failed.append(u"{0} pipe at {1}: {2}".format(key.upper(), DWV._fmt(a), ex))
+            net.fail_at(a, u"{0} pipe at {1}: {2}".format(key.upper(), DWV._fmt(a), ex))
             pipes.append(None)
     doc.Regenerate()
     for kind, key, at, role, idx in pl.joints:
         got = [pipes[i] if i is not None else None for i in idx]
         tag = ROLE + key + "_" + role[4:]
         if None in got:
-            net.failed.append(u"{0} {1} at {2}: a piece is missing".format(key.upper(), kind, DWV._fmt(at)))
+            net.fail_at(at, u"{0} {1} at {2}: a piece is missing".format(key.upper(), kind, DWV._fmt(at)))
         elif kind == "elbow":
             net.elbow(got[0], got[1], at, tag)
+        elif kind == "transition":
+            net.transition(got[0], got[1], at, tag)
         else:
             net.tee(got[0], got[1], got[2], at, tag)
     doc.Regenerate()
-    for fd in drains:
-        primer(doc, net, rf, fd, [c["cw"] for k, c in cons.items() if k.startswith("lav") and "cw" in c], notes)
-    doc.Regenerate()
+    if drains:
+        if primer_mode == "primer_valve":
+            fixture_cws = [c["cw"] for c in cons.values() if "cw" in c]
+            for fd in drains:
+                primer(doc, net, rf, fd, fixture_cws, notes)
+            notes.append(u"Floor drain trap primer stub modeled from the nearest fixture CW riser; "
+                         u"provide a listed ASSE 1018/1044 trap primer device.")
+            doc.Regenerate()
+        else:
+            notes.append(u"Floor drain(s) set for code-compliant trap seal device "
+                         u"(no CW trap primer pipe modeled).")
     if ties:
         from adarestroom import tiein as TI
         for key, at in pl.feed.items():
@@ -404,52 +461,111 @@ def build_row(doc, row, opt, ties=None, main_z_offset=0.0):
     left = [f for f, cc in cons.items() for k, c in cc.items() if not c.IsConnected]
     if left:
         net.failed.append(u"not connected to the fixture: " + u", ".join(sorted(set(left))))
+        for f, cc in cons.items():
+            for _k, c in cc.items():
+                if not c.IsConnected:
+                    net.failed_issues.append({
+                        "pt": (float(c.Origin.X), float(c.Origin.Y), float(c.Origin.Z)),
+                        "message": u"{0}: not connected to the fixture".format(f),
+                    })
     clashes = []
-    if not net.failed:
+    clash_details = []
+    if not net.failed and net.ids:
         from adarestroom import pipeclash as PC
-        clashes = PC.check(doc, net.ids)
+        clash_details = PC.check_detailed(doc, net.ids)
+        clashes = [c["message"] for c in clash_details]
         net.failed += clashes
-    return {"ids": net.ids, "plan": pl, "notes": notes, "failed": net.failed, "clashes": clashes}
+    issues = list(net.failed_issues) + clash_details
+    return {"ids": net.ids, "plan": pl, "notes": notes, "failed": net.failed,
+            "clashes": clashes, "issues": issues, "warning_issues": warning_issues}
 
 
 def build_clear_row(doc, row, opt, ties):
-    """Try bounded main elevations in rollbackable trials; commit only a pipe-clear result."""
+    """Try bounded main elevations in rollbackable trials; fall back to best partial/clashing run with markers."""
     from Autodesk.Revit.DB import SubTransaction, TransactionStatus
+    ref = min(row, key=lambda i: B.eid_val(i.gid)) if row else None
+    rid = ref.rid if ref is not None else None
     attempts = []
-    for offset in MAIN_Z_OFFSETS:
+    best = None
+    for idx, offset in enumerate(MAIN_Z_OFFSETS):
         trial = SubTransaction(doc)
         if trial.Start() != TransactionStatus.Started:
             raise RuntimeError(u"Could not start a water routing trial.")
         try:
             result = build_row(doc, row, opt, ties, main_z_offset=offset)
             clashes = result.get("clashes") or []
-            if clashes:
-                attempts.append(u'{0:g}" adjustment: {1}'.format(offset, u"; ".join(clashes)))
-                if trial.RollBack() != TransactionStatus.RolledBack:
-                    raise RuntimeError(u"Could not roll back a conflicting water routing trial.")
-                continue
             errors = S.build_errors(result["plan"], result["failed"], result["ids"])
-            if errors:
-                raise ValueError(u"Water network rolled back: " + u"; ".join(errors))
-            if trial.Commit() != TransactionStatus.Committed:
-                raise RuntimeError(u"Could not commit the water routing trial.")
-            if offset:
-                result["notes"].append(u'Water mains lowered {0:g}" to avoid detected clearance conflicts; '
-                                       u"review fittings and other obstacles.".format(-offset))
-            return result
+            if not clashes and not errors:
+                if result.get("warning_issues"):
+                    from adarestroom import pipeclash as PC
+                    markers = PC.place_issue_markers(doc, result["warning_issues"], rid=rid)
+                    result["markers"] = markers
+                    result["notes"].append(
+                        u"{0} 3D warning marker(s) placed for oversized velocity / sizing limit.".format(len(markers))
+                    )
+                else:
+                    result.setdefault("markers", [])
+                if trial.Commit() != TransactionStatus.Committed:
+                    raise RuntimeError(u"Could not commit the water routing trial.")
+                if offset:
+                    result["notes"].append(u'Water mains lowered {0:g}" to avoid detected clearance conflicts; '
+                                           u"review fittings and other obstacles.".format(-offset))
+                return result
+            if result.get("ids"):
+                score = (len(clashes) + len(result.get("failed") or []), abs(offset), idx)
+                if best is None or score < best[0]:
+                    best = (score, offset)
+            why = clashes or errors
+            attempts.append(u'{0:g}" adjustment: {1}'.format(offset, u"; ".join(why)))
+            if trial.RollBack() != TransactionStatus.RolledBack:
+                raise RuntimeError(u"Could not roll back a conflicting water routing trial.")
         except Exception as ex:
             if trial.GetStatus() == TransactionStatus.Started:
                 if trial.RollBack() != TransactionStatus.RolledBack:
                     raise RuntimeError(u"Could not roll back a water routing trial after: {0}".format(ex))
             raise
-    raise ValueError(u"Water network not built: no tested main elevation cleared the reported conflicts. "
-                     u"New element IDs in these trials are temporary. " + u" | ".join(attempts))
+    if best is None:
+        raise ValueError(u"Water network not built: no tested main elevation cleared the reported conflicts. "
+                         u"New element IDs in these trials are temporary. " + u" | ".join(attempts))
+
+    _score, best_offset = best
+    from adarestroom import pipeclash as PC
+    trial = SubTransaction(doc)
+    if trial.Start() != TransactionStatus.Started:
+        raise RuntimeError(u"Could not start the fallback water routing trial.")
+    try:
+        result = build_row(doc, row, opt, ties, main_z_offset=best_offset)
+        issues = list(result.get("issues") or []) + list(result.get("warning_issues") or [])
+        markers = PC.place_issue_markers(doc, issues, rid=rid) if issues else []
+        result["markers"] = markers
+        if trial.Commit() != TransactionStatus.Committed:
+            raise RuntimeError(u"Could not commit the fallback water routing trial.")
+        if best_offset:
+            result["notes"].append(
+                u'Water mains lowered {0:g}" (best available elevation); review fittings and obstacles.'
+                .format(-best_offset)
+            )
+        if markers:
+            result["notes"].append(
+                u"{0} 3D red issue sphere(s) mark remaining water routing conflicts.".format(len(markers))
+            )
+        else:
+            result["notes"].append(
+                u"Water network committed with unresolved routing issues; review reported failures."
+            )
+        return result
+    except Exception as ex:
+        if trial.GetStatus() == TransactionStatus.Started:
+            if trial.RollBack() != TransactionStatus.RolledBack:
+                raise RuntimeError(u"Could not roll back fallback water routing trial after: {0}".format(ex))
+        raise
 
 
 def build(doc, restroom_ids, opt):
     """Own transaction. Builds (or rebuilds) the water network of every row containing one of the restrooms.
     opt: ceiling_h, outlet ('lo' / 'hi': the feed end; the drains' outlet end by default)."""
     from Autodesk.Revit.DB import Transaction, TransactionStatus
+    from adarestroom import pipeclash as PC
     from adarestroom import tiein as TI
     type_notes = []
     infos = DWV._infos(doc)
@@ -463,13 +579,15 @@ def build(doc, restroom_ids, opt):
         for row in rows:
             R = TI.Row(doc, row, opt.get("extra_rids") or ())
             pnotes = list(type_notes)
+            if opt.get("clear_markers"):
+                PC.clear_issue_markers(doc, R.rids)
             ties, n_del, kept = TI.purge(doc, R, ("cw", "hw"), pnotes)
             rids = list(R.rids)
             remove_network(doc, rids)
             remove_stubs(doc, rids)
             r = build_clear_row(doc, row, opt, dict((k, v) for k, v in ties.items() if v))
-            errors = S.build_errors(r["plan"], r["failed"], r["ids"])
-            if errors:
+            if not r["ids"]:
+                errors = S.build_errors(r["plan"], r["failed"], r["ids"])
                 raise ValueError(u"Water network rolled back: " + u"; ".join(errors))
             fin = TI.finish(doc, R, ("cw", "hw"), pnotes)
             r["notes"] = pnotes + r["notes"]
@@ -493,6 +611,8 @@ def report(r):
     lines.append(u"  {0} pipes / fittings placed (ODI Item Key sup_*); CW {1:.0f} ft, HW {2:.0f} ft. The mains end open "
                  u"at the row's end for the building supply.".format(
                      len(r["ids"]), S.total_length_ft(pl, "cw"), S.total_length_ft(pl, "hw")))
+    if r.get("markers"):
+        lines.append(u"  {0} 3D issue marker(s) placed (ODI Item Key mep_issue).".format(len(r["markers"])))
     if r.get("purged"):
         lines.append(u"  {0} removed first, up to the tie-ins.".format(r["purged"]))
     if r.get("clean_lines"):

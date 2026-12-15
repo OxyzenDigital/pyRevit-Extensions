@@ -82,11 +82,11 @@ SPEC = [
         ("combo", "cbCwPipeType", u"Cold water pipe", u"Project pipe type and its routing preferences."),
         ("combo", "cbHwPipeType", u"Hot water pipe", u"Project pipe type and its routing preferences."),
         ("combo", "cbDwvPipeType", u"DWV pipe type", u"Project pipe type and its routing preferences."),
-        ("combo", "cbDwvWye", u"45-degree DWV wye family",
-         u"Choose a loaded family compatible with the selected DWV pipe; its geometry is checked before placement."),
         ("text", "tbPsi", u"Static pressure (psi)", u"60", u"Pressure at the street main."),
         ("text", "tbElev", u"Rise (ft)", u"4", u"Height of the fixtures above the main."),
         ("text", "tbLoss", u"Losses (psi)", u"8", u"Meter, backflow preventer and fittings."),
+        ("combo", "cbTrapPrimer", u"Floor drain trap protection",
+         u"Code-compliant trap seal device (no water line) or a 1/2 in CW primer stub from the nearest fixture."),
         ("check", "chkDwv", u"DWV network: drain main, wyes, risers, vents, cleanouts (IPC)", True, None),
         ("group", "gridDwv", [
             ("panel", "pnlFlow"),
@@ -96,8 +96,18 @@ SPEC = [
             ("text", "tbVentRun", u"Vent run to VTR (ft)", u"25", None),
         ]),
     ]),
-    ("light", u"Power and light", False, [
+    ("hvac", u"Ventilation (HVAC)", False, [
+        ("check", "chkHvacDuct", u"Model exhaust & supply ductwork (clash-free plenum routing)", True, None),
+        ("combo", "cbDuctType", u"Duct type", u"Project duct type for exhaust and supply stubs (round preferred)."),
+    ]),
+    ("light", u"Electrical & lighting", False, [
         ("combo", "cbLight", u"Light fixture", None),
+        ("check", "chkElecCircuits", u"Assign power & lighting circuits to panel", True, None),
+        ("combo", "cbElecPanel", u"Electrical panel",
+         u"Panelboard for lighting, fan, GFCI, and hand dryer circuits."),
+        ("check", "chkConduit", u"Model physical EMT conduit stubs", True, None),
+        ("combo", "cbConduitType", u"Conduit type",
+         u"Project conduit type (EMT preferred) routed in Band 1B above ceiling."),
     ]),
     ("place", u"Placement in the model", True, [
         ("radio", u"Place", [("rbPlaceRoom", u"In a Room, or along a line", True,

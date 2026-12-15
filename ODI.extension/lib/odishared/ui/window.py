@@ -42,6 +42,9 @@ class Bridge(object):
     # -- status -----------------------------------------------------------------------------------
     def say(self, text, sev=None):
         """One line in the status bar; sev colours it (odishared.ui.severity)."""
+        if getattr(self, "Dispatcher", None) is not None and not self.Dispatcher.CheckAccess():
+            self.dispatch(self.say, text, sev)
+            return
         st = getattr(self, "_st", None)
         if st is None:
             return
@@ -57,6 +60,9 @@ class Bridge(object):
         return getattr(self, "_busy", False)
 
     def _set_busy(self, on, text=None):
+        if getattr(self, "Dispatcher", None) is not None and not self.Dispatcher.CheckAccess():
+            self.dispatch(self._set_busy, on, text)
+            return
         self._busy = on
         for b in getattr(self, "_busy_btns", ()):
             try:
@@ -69,11 +75,18 @@ class Bridge(object):
     # -- threads ----------------------------------------------------------------------------------
     def dispatch(self, fn, *args):
         """Run fn(*args) on the window's thread (from Revit's context or a worker thread)."""
-        from System import Action
-        try:
-            self.Dispatcher.BeginInvoke(Action(lambda: fn(*args)))
-        except Exception:
+        disp = getattr(self, "Dispatcher", None)
+        if disp is None or disp.CheckAccess():
             fn(*args)
+            return
+        if getattr(disp, "HasShutdownStarted", False) or getattr(disp, "HasShutdownFinished", False):
+            return
+        try:
+            from System import Action
+            from System.Windows.Threading import DispatcherPriority
+            disp.BeginInvoke(DispatcherPriority.Normal, Action(lambda: fn(*args)))
+        except Exception:
+            pass
 
     def run_in_revit(self, fn, done=None, status=None):
         """fn() in Revit's API context; done(result, error_text) back on the window's thread."""

@@ -99,12 +99,14 @@ def _kind(e, fixtures):
     if B.eid_val(e.Id) in fixtures:
         return "fixture"
     try:
-        k = _KIND.get(B.eid_val(e.Category.Id))
+        cat_id = B.eid_val(e.Category.Id) if e.Category is not None else None
     except Exception:
-        k = None
-    if k:
-        return k
-    return "fixture" if isinstance(e, FamilyInstance) else "other"
+        cat_id = None
+    if cat_id in _KIND:
+        return _KIND[cat_id]
+    if isinstance(e, FamilyInstance) and cat_id == int(BuiltInCategory.OST_PlumbingFixtures):
+        return "fixture"
+    return "other"
 
 
 def node_of(e, fixtures):
@@ -849,8 +851,12 @@ def report_lines(res, kept, names=None):
         lines.append(u"  " + G.summary(r, LABEL[s]) + u" - {0} pieces{1}{2}".format(
             r["pieces"], u", tie-in found" if r.get("tie") else u", no tie-in",
             u"; system {0}{1}".format(nm[0], u"" if nm[1] == u"named" else u" (" + nm[1] + u")") if nm else u""))
-    if kept:
-        lines.append(u"  Kept, not ours to remove: " + u", ".join(u"{0} ({1})".format(i, w) for i, w in kept[:8]))
+    boundaries = [(i, w) for i, w in kept if w == G.BOUNDARY_NOTE]
+    other_kept = [(i, w) for i, w in kept if w != G.BOUNDARY_NOTE]
+    if boundaries:
+        lines.append(u"  Tie-in boundary, kept in place: " + u", ".join(u"{0} ({1})".format(i, w) for i, w in boundaries[:8]))
+    if other_kept:
+        lines.append(u"  Kept, not ours to remove: " + u", ".join(u"{0} ({1})".format(i, w) for i, w in other_kept[:8]))
     return lines
 
 
@@ -867,9 +873,10 @@ def checks(res, kept, names=None):
         if nm and nm[1] != u"named":
             txt += u"; " + nm[1]
         out.append(R.Check(ok, u"Pipes", txt, "warn"))
-    if kept:
+    warn_kept = [(i, w) for i, w in kept if w != G.BOUNDARY_NOTE]
+    if warn_kept:
         out.append(R.Check(False, u"Pipes", u"{0} piece(s) of yours joined to the network stay: {1}".format(
-            len(kept), u", ".join(str(i) for i, _w in kept[:6])), "warn"))
+            len(warn_kept), u", ".join(str(i) for i, _w in warn_kept[:6])), "warn"))
     return out
 
 

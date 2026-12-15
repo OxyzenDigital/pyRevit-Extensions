@@ -20,6 +20,7 @@ z from the level. p = 0 is the base-wall face of the wet wall.
 """
 
 import math
+import os
 
 from Autodesk.Revit.DB import (
     BuiltInCategory,
@@ -126,11 +127,20 @@ def setup_system(doc, opt, notes, checks):
     from Autodesk.Revit.DB.Plumbing import PipeSettings, PipingSystemType
 
     name = opt.get("pipe_type")
-    if not name:
-        raise ValueError(u"Select a project DWV pipe type before building.")
-    ptype = pick_pipe_type(doc, name)
+    ptype = pick_pipe_type(doc, name) if name else None
     if ptype is None:
-        raise ValueError(u'DWV pipe type "{0}" is no longer loaded; select a project type.'.format(name))
+        ptype = pick_pipe_type(doc, None)
+        if ptype is None:
+            raise ValueError(u"No PipeType is loaded in this project.")
+        if notes is not None:
+            if name:
+                notes.append(
+                    u'DWV: saved pipe type "{0}" is not loaded in this project; using "{1}".'.format(
+                        name, _name(ptype)
+                    )
+                )
+            else:
+                notes.append(u'DWV: auto-selected loaded pipe type "{0}".'.format(_name(ptype)))
     if opt.get("need_cross") and not _rules(doc, ptype, G.Crosses):
         raise ValueError(u'Pipe type "{0}" has no cross routing rule. Configure a compatible double sanitary '
                          u'tee before building back-to-back fixtures.'.format(_name(ptype)))
@@ -402,8 +412,21 @@ class Net(object):
         self.notes = notes
         self.ids = []
         self.failed = []
+        self.failed_issues = []
         self.log = []
         self.boundaries = []
+
+    def fail_at(self, pt, msg):
+        """Record a failure message and, when pt is given, its 3D model-feet coordinate."""
+        self.failed.append(msg)
+        if pt is None:
+            return
+        if isinstance(pt, XYZ):
+            p_tuple = (float(pt.X), float(pt.Y), float(pt.Z))
+        else:
+            p = self.rf.xyz(pt)
+            p_tuple = (float(p.X), float(p.Y), float(p.Z))
+        self.failed_issues.append({"pt": p_tuple, "message": msg})
 
     def keep(self, e, role, extra=None):
         B.tag(e, self.rid, role)
@@ -465,7 +488,7 @@ class Net(object):
         try:
             return self.keep(self.doc.Create.NewTransitionFitting(_near(p1, pt), _near(p2, pt)), role)
         except Exception as ex:
-            self.failed.append(u"{0} reducer at {1}: {2}".format(role, _fmt(at), ex))
+            self.fail_at(pt, u"{0} reducer at {1}: {2}".format(role, _fmt(at), ex))
             return None
 
     def vent_up(self, T, top, rs, vs):
@@ -497,12 +520,13 @@ class Net(object):
 
     def attach(self, pipe, at, fixture_conn, key):
         """Connect a pipe end to a fixture connector when they meet."""
+        pt = self.rf.xyz(at)
         try:
-            c = _near(pipe, self.rf.xyz(at))
+            c = _near(pipe, pt)
             if not c.IsConnected and c.Origin.DistanceTo(fixture_conn.Origin) < 0.01:
                 c.ConnectTo(fixture_conn)
         except Exception as ex:
-            self.failed.append(u"{0}: trap arm not connected to the fixture ({1})".format(key, ex))
+            self.fail_at(pt, u"{0}: trap arm not connected to the fixture ({1})".format(key, ex))
 
     def _finish(self, p, key, dia, role, extra=None):
         try:
@@ -554,7 +578,7 @@ class Net(object):
             f = self.doc.Create.NewElbowFitting(_near(p1, pt), _near(p2, pt))
             return self.keep(f, role)
         except Exception as ex:
-            self.failed.append(u"{0} bend at {1}: {2}".format(role, _fmt(at), ex))
+            self.fail_at(pt, u"{0} bend at {1}: {2}".format(role, _fmt(at), ex))
             return None
 
     def elbow_at(self, p1, p2, pt, role):
@@ -564,7 +588,19 @@ class Net(object):
         try:
             return self.keep(self.doc.Create.NewElbowFitting(_near(p1, pt), _near(p2, pt)), role)
         except Exception as ex:
-            self.failed.append(u"{0} bend at the tie-in route: {1}".format(role, ex))
+            self.fail_at(pt, u"{0} bend at the tie-in route: {1}".format(role, ex))
+            return None
+
+    def transition(self, p1, p2, at, role):
+        """A transition fitting joining two collinear pipes meeting at at."""
+        pt = self.rf.xyz(at)
+        if p1 is None or p2 is None:
+            return None
+        try:
+            f = self.doc.Create.NewTransitionFitting(_near(p1, pt), _near(p2, pt))
+            return self.keep(f, role)
+        except Exception as ex:
+            self.fail_at(pt, u"{0} transition at {1}: {2}".format(role, _fmt(at), ex))
             return None
 
     def tee(self, run1, run2, branch, at, role):
@@ -581,7 +617,7 @@ class Net(object):
                     lens.append(u"{0:.1f}".format(p.Location.Curve.Length * 12.0))
                 except Exception:
                     lens.append(u"?")
-            self.failed.append(u"{0} tee at {1}: {2} (pipes {3} in)".format(role, _fmt(at), ex, u" / ".join(lens)))
+            self.fail_at(pt, u"{0} tee at {1}: {2} (pipes {3} in)".format(role, _fmt(at), ex, u" / ".join(lens)))
             return None
 
     def cross(self, run1, run2, b1, b2, at, role):
@@ -592,7 +628,7 @@ class Net(object):
             f = self.doc.Create.NewCrossFitting(_near(run1, pt), _near(run2, pt), _near(b1, pt), _near(b2, pt))
             return self.keep(f, role)
         except Exception as ex:
-            self.failed.append(u"{0} cross at {1}: {2}".format(role, _fmt(at), ex))
+            self.fail_at(pt, u"{0} cross at {1}: {2}".format(role, _fmt(at), ex))
             return None
 
     def cap(self, pipe, role):
@@ -718,19 +754,90 @@ def measure_wye(doc, sym, sizes=WYE_SIZES):
     return out
 
 
-def wye_family(doc, app, resources_dir, notes, family_name=None):
-    """Use the selected loaded wye family; never generate a substitute."""
+def _is_single_wye_name(name):
+    low = (name or u"").lower()
+    return "wye" in low and "double" not in low
+
+
+def _load_wye_rfa(doc, path):
+    """Load a wye .rfa into doc (starting a short transaction only if doc is not already modifiable)."""
+    from Autodesk.Revit.DB import Transaction, TransactionStatus
+    if doc.IsModifiable:
+        return bool(doc.LoadFamily(path))
+    t = Transaction(doc, "Load DWV wye family")
+    t.Start()
+    try:
+        ok = bool(doc.LoadFamily(path))
+        if t.Commit() != TransactionStatus.Committed:
+            return False
+        return ok
+    except Exception:
+        if t.GetStatus() == TransactionStatus.Started:
+            t.RollBack()
+        return False
+
+
+def wye_family(doc, app, resources_dir, notes, family_name=None, ptype=None):
+    """Resolve explicit or automatically matched 45-degree DWV wye family."""
     from Autodesk.Revit.DB import FamilySymbol
-    if not family_name:
-        raise ValueError(u"Select a loaded 45-degree wye family for the chosen DWV pipe type.")
-    families = dict((B.eid_val(s.Family.Id), s.Family) for s in
-                    FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeFitting)
-                    if s.FamilyName == family_name)
-    if len(families) == 1:
-        return list(families.values())[0], family_name
-    if len(families) > 1:
-        raise ValueError(u'The wye family name "{0}" is ambiguous in this project.'.format(family_name))
-    raise ValueError(u'The selected wye "{0}" is no longer loaded; select a project family.'.format(family_name))
+    from Autodesk.Revit.DB import RoutingPreferenceRuleGroupType as G
+
+    if family_name:
+        families = dict((B.eid_val(s.Family.Id), s.Family) for s in
+                        FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeFitting)
+                        if s.FamilyName == family_name)
+        if len(families) == 1:
+            return list(families.values())[0], family_name
+        if len(families) > 1:
+            raise ValueError(u'The wye family name "{0}" is ambiguous in this project.'.format(family_name))
+        raise ValueError(u'The selected wye "{0}" is no longer loaded; select a project family.'.format(family_name))
+
+    if ptype is not None:
+        for e in _rules(doc, ptype, G.Junctions):
+            if isinstance(e, FamilySymbol) and e.Family is not None and _is_single_wye_name(e.FamilyName):
+                return e.Family, e.FamilyName
+
+    candidates = {}
+    for s in FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeFitting):
+        if s.Family is not None and _is_single_wye_name(s.FamilyName):
+            candidates[B.eid_val(s.Family.Id)] = (s.Family, s.FamilyName)
+    if candidates:
+        pname = _name(ptype).upper() if ptype is not None else u""
+
+        def _score(item):
+            _fam, fname = item
+            fup = (fname or u"").upper()
+            sc = 0
+            for kw in ("PVC", "ABS", "CAST IRON", "DWV", "SCH 40", "COPPER"):
+                if kw in pname and kw in fup:
+                    sc += 10
+            if fname == OOTB_WYE:
+                sc += 5
+            elif fname == u"ODI - Wye - DWV":
+                sc += 1
+            if "45" in fup:
+                sc += 1
+            return (sc, fname == OOTB_WYE, fname or u"")
+
+        best_fam, best_name = max(candidates.values(), key=_score)
+        return best_fam, best_name
+
+    if resources_dir:
+        for cand_name in (OOTB_WYE, u"ODI - Wye - DWV"):
+            path = os.path.join(resources_dir, cand_name + u".rfa")
+            if os.path.isfile(path) and _load_wye_rfa(doc, path):
+                loaded = [
+                    (s.Family, s.FamilyName)
+                    for s in FilteredElementCollector(doc).OfClass(FamilySymbol).OfCategory(BuiltInCategory.OST_PipeFitting)
+                    if s.Family is not None and s.FamilyName == cand_name
+                ]
+                if loaded:
+                    fam, fname = loaded[0]
+                    if notes is not None:
+                        notes.append(u'Loaded wye family "{0}" from resources.'.format(fname))
+                    return fam, fname
+
+    raise ValueError(u"No 45-degree DWV wye family is loaded in the project.")
 
 
 def _fmt(q):
@@ -744,6 +851,195 @@ def wye_ends(net, inst, W, r, d, m, nd):
     c2 = _near(inst, rf.xyz(D._add(W, D._mul(r, D.wye_l2(m)))))
     c3 = _near(inst, rf.xyz(D._add(W, D._mul(d, D.wye_l3(m)))))
     return c1, c2, c3
+
+
+def _tee_geometry(tee_inst):
+    """Geometry of a placed 3-way tee fitting from its connectors, or None if not a 3-way tee."""
+    conns = list(_connectors(tee_inst))
+    if len(conns) != 3:
+        return None
+    ca = cb = cbr = None
+    for i, j in ((0, 1), (0, 2), (1, 2)):
+        zi = conns[i].CoordinateSystem.BasisZ
+        zj = conns[j].CoordinateSystem.BasisZ
+        if zi.DotProduct(zj) < -0.95:
+            ca, cb = conns[i], conns[j]
+            cbr = conns[3 - i - j]
+            break
+    if ca is None:
+        return None
+    run_vec = cb.Origin.Subtract(ca.Origin)
+    if run_vec.GetLength() < 1e-6:
+        return None
+    run_u = run_vec.Normalize()
+    p_int = ca.Origin.Add(run_u.Multiply(cbr.Origin.Subtract(ca.Origin).DotProduct(run_u)))
+    da = p_int.DistanceTo(ca.Origin)
+    db = p_int.DistanceTo(cb.Origin)
+    va = ca.Origin.Subtract(p_int).Normalize() if da > 1e-6 else ca.CoordinateSystem.BasisZ
+    vb = cb.Origin.Subtract(p_int).Normalize() if db > 1e-6 else cb.CoordinateSystem.BasisZ
+    br_vec = cbr.Origin.Subtract(p_int)
+    br_u = br_vec.Normalize() if br_vec.GetLength() > 1e-6 else cbr.CoordinateSystem.BasisZ
+    return {"ca": ca, "cb": cb, "cbr": cbr, "p_int": p_int, "br_u": br_u,
+            "va": va, "vb": vb, "da": da, "db": db}
+
+
+def _calibrate_tee(drain_tees):
+    """Calibrate sanitary tee sweep direction from placed vertical drain tees [(tee_inst, want_down_vec)]."""
+    hand_cal = None
+    for tee_inst, want_down_vec in drain_tees or ():
+        geo = _tee_geometry(tee_inst)
+        if geo is None or want_down_vec is None:
+            continue
+        dot_a = geo["va"].DotProduct(want_down_vec)
+        dot_b = geo["vb"].DotProduct(want_down_vec)
+        if max(dot_a, dot_b) < 0.5:
+            continue
+        if dot_a >= dot_b:
+            d_sweep, d_inlet, v_sweep = geo["da"], geo["db"], geo["va"]
+        else:
+            d_sweep, d_inlet, v_sweep = geo["db"], geo["da"], geo["vb"]
+        if abs(d_sweep - d_inlet) > 1e-4:
+            return {"mode": "length", "sweep_longer": d_sweep > d_inlet}
+        if hand_cal is None:
+            h = getattr(tee_inst, "HandOrientation", None)
+            f = getattr(tee_inst, "FacingOrientation", None)
+            dh = v_sweep.DotProduct(h) if h is not None else 0.0
+            df = v_sweep.DotProduct(f) if f is not None else 0.0
+            if abs(dh) >= abs(df) and abs(dh) > 0.5:
+                hand_cal = {"mode": "hand", "axis": "hand", "pos": dh > 0.0,
+                            "hand_pos": dh > 0.0, "facing_pos": df > 0.0}
+            elif abs(df) > 0.5:
+                hand_cal = {"mode": "hand", "axis": "facing", "pos": df > 0.0,
+                            "hand_pos": dh > 0.0, "facing_pos": df > 0.0}
+    return hand_cal if hand_cal is not None else {"mode": "length", "sweep_longer": True}
+
+
+def _tee_sweep_dir(tee_inst, geo, cal):
+    """Return the unit run direction toward the sweep outlet of tee_inst, or None if indeterminate."""
+    if geo is None or cal is None:
+        return None
+    mode = cal.get("mode")
+    if mode == "length":
+        if abs(geo["da"] - geo["db"]) > 1e-4:
+            return geo["va"] if (geo["da"] > geo["db"]) == cal["sweep_longer"] else geo["vb"]
+        return None
+    if mode == "hand":
+        axis = cal.get("axis")
+        if axis == "facing":
+            ref_vec = getattr(tee_inst, "FacingOrientation", None)
+            want_pos = cal.get("pos", cal.get("facing_pos"))
+        elif axis == "hand":
+            ref_vec = getattr(tee_inst, "HandOrientation", None)
+            want_pos = cal.get("pos", cal.get("hand_pos"))
+        else:
+            h = getattr(tee_inst, "HandOrientation", None)
+            f = getattr(tee_inst, "FacingOrientation", None)
+            dh = abs(geo["va"].DotProduct(h)) if h is not None else 0.0
+            df = abs(geo["va"].DotProduct(f)) if f is not None else 0.0
+            if dh >= df and dh > 0.5:
+                ref_vec, want_pos = h, cal.get("hand_pos")
+            elif df > 0.5:
+                ref_vec, want_pos = f, cal.get("facing_pos")
+            else:
+                ref_vec, want_pos = None, None
+        if ref_vec is None:
+            return None
+        da_dot = geo["va"].DotProduct(ref_vec)
+        db_dot = geo["vb"].DotProduct(ref_vec)
+        if abs(da_dot) < 0.5 and abs(db_dot) < 0.5:
+            return None
+        if want_pos:
+            return geo["va"] if da_dot >= db_dot else geo["vb"]
+        return geo["va"] if da_dot <= db_dot else geo["vb"]
+    return None
+
+
+def _orient_vent_tee(doc, f, run1, run2, branch, want_dir, cal, notes=None):
+    """Flip a horizontal vent tee 180 deg around an axis orthogonal to the run if its sweep points opposite want_dir."""
+    if f is None or want_dir is None:
+        return
+    if want_dir.GetLength() < 1e-6:
+        return
+    want_u = want_dir.Normalize()
+    geo = _tee_geometry(f)
+    if geo is None:
+        return
+    sweep = _tee_sweep_dir(f, geo, cal)
+    if sweep is None or sweep.DotProduct(want_u) >= -0.5:
+        return
+    conns = (geo["ca"], geo["cb"], geo["cbr"])
+    neighbors = []
+    seen_n = set()
+    for c in conns:
+        for r in list(c.AllRefs):
+            if c.IsConnectedTo(r):
+                owner = getattr(r, "Owner", None)
+                if owner is not None and getattr(owner, "Id", None) != f.Id:
+                    oid = id(owner)
+                    if oid not in seen_n:
+                        seen_n.add(oid)
+                        neighbors.append(owner)
+                c.DisconnectFrom(r)
+    for p in (run1, run2, branch):
+        if p is not None and id(p) not in seen_n:
+            seen_n.add(id(p))
+            neighbors.append(p)
+    run_u = geo["va"]
+    axis_vec = geo["br_u"].Subtract(run_u.Multiply(geo["br_u"].DotProduct(run_u)))
+    axis_u = axis_vec.Normalize() if axis_vec.GetLength() > 1e-6 else geo["br_u"]
+    axis = Line.CreateBound(geo["p_int"], geo["p_int"].Add(axis_u))
+    ElementTransformUtils.RotateElement(doc, f.Id, axis, math.pi)
+    doc.Regenerate()
+    conns = list(_connectors(f))
+    used_neighbors = set()
+    for c in conns:
+        best_pc = None
+        best_owner = None
+        best_d = 0.5
+        for owner in neighbors:
+            if id(owner) in used_neighbors:
+                continue
+            pc = _near(owner, c.Origin)
+            if pc is None or pc.IsConnected:
+                continue
+            d = pc.Origin.DistanceTo(c.Origin)
+            if d < best_d and pc.CoordinateSystem.BasisZ.DotProduct(c.CoordinateSystem.BasisZ) < -0.9:
+                best_pc, best_owner, best_d = pc, owner, d
+        ok = False
+        if best_pc is not None:
+            if best_d <= 1e-4:
+                try:
+                    best_pc.ConnectTo(c)
+                    ok = True
+                except Exception:
+                    ok = False
+            elif getattr(getattr(best_owner, "Location", None), "Curve", None) is not None:
+                join_fn = globals().get("_join")
+                if callable(join_fn):
+                    try:
+                        ok = join_fn(doc, best_owner, best_pc.Origin, c)
+                    except Exception:
+                        ok = False
+            else:
+                try:
+                    ElementTransformUtils.MoveElement(doc, best_owner.Id, c.Origin.Subtract(best_pc.Origin))
+                    doc.Regenerate()
+                    pc2 = _near(best_owner, c.Origin)
+                    if pc2 is not None:
+                        pc2.ConnectTo(c)
+                        ok = True
+                except Exception:
+                    ok = False
+            if not ok:
+                try:
+                    best_pc.ConnectTo(c)
+                    ok = True
+                except Exception:
+                    ok = False
+        if ok:
+            used_neighbors.add(id(best_owner))
+        elif notes is not None:
+            notes.append(u"Vent tee reorientation: could not reconnect fitting connector.")
 
 
 def reconnect(doc, fixtures):
@@ -914,7 +1210,7 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
     if missing:
         raise ValueError(u'DWV network not built: the loaded wye could not be measured at {0} inches.'
                          .format(u", ".join(u"{0:g}".format(size) for size in missing)))
-    out = {"res": res, "ids": [], "notes": notes, "failed": [], "rf": rf, "log": []}
+    out = {"res": res, "ids": [], "notes": notes, "failed": [], "clashes": [], "issues": [], "rf": rf, "log": []}
     need_cross = any(it["shared"] for it in res["fixtures"])
     ss = setup_system(doc, dict(opt, need_cross=need_cross), notes, res["checks"])
     if ss is None:
@@ -1007,6 +1303,7 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
 
     # --- tees at the fixtures: level arm first (the tee takes 90 deg only), then pitched -----------
     tops = {}                                       # id(item) -> pipe leaving the tee upward
+    drain_tees = []                                 # [(tee_inst, want_down_vec)] for sweep calibration
     for it in res["fixtures"]:
         rp, rs = risers.get(id(it), (None, it["nd"]))
         T = it["T"]
@@ -1040,7 +1337,9 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
         if len(live) == 2:
             net.cross(rp, lo, live[0], live[1], T, "dwv_tee")
         elif live:
-            net.tee(rp, lo, live[0], T, "dwv_tee")
+            f = net.tee(rp, lo, live[0], T, "dwv_tee")
+            if f is not None:
+                drain_tees.append((f, XYZ(0.0, 0.0, -1.0)))
         else:
             net.boundaries.append(net.rf.xyz(T))      # riser and vent meet open: no fixture to take
         for arm, ap in zip(it["arms"], levels):
@@ -1057,6 +1356,7 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
         net.split_vent(lo, T)
 
     # --- vent lines of the side walls, header, riser ---------------------------------------------
+    cal = _calibrate_tee(drain_tees)
     for ln in res["lines"]:
         mem = ln["members"]
         vs = ln["vent"]
@@ -1069,7 +1369,10 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
         ln["_into_header"] = segs[0] if segs else None
         for k, it in enumerate(mem):
             if k < len(mem) - 1:
-                net.tee(segs[k], segs[k + 1], tops[id(it)], it["Q"], "dwv_vent")
+                f = net.tee(segs[k], segs[k + 1], tops[id(it)], it["Q"], "dwv_vent")
+                cur_prev = ln["H"] if k == 0 else mem[k - 1]["Q"]
+                _orient_vent_tee(doc, f, segs[k], segs[k + 1], tops[id(it)],
+                                 rf.xyz(cur_prev).Subtract(rf.xyz(it["Q"])).Normalize(), cal, notes)
             else:
                 net.elbow(segs[k], tops[id(it)], it["Q"], "dwv_vent")
     vh = res["vent_header"]
@@ -1084,18 +1387,35 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
         if prev_pipe is None:
             net.elbow(into, seg, H, "dwv_vent")
         else:
-            net.tee(prev_pipe, seg, into, H, "dwv_vent")
+            f = net.tee(seg, prev_pipe, into, H, "dwv_vent")
+            _orient_vent_tee(doc, f, seg, prev_pipe, into,
+                             rf.xyz(nxt).Subtract(rf.xyz(H)).Normalize(), cal, notes)
         prev_pipe = seg
-    vrise = net.pipe("vent", vr, (vr[0], vr[1], vr[2] + 24.0), vh, "dwv_vent_riser",
+    rise_top_z = vr[2] + 24.0
+    if ties.get("vent"):
+        t_apz = rf.apz(XYZ(*ties["vent"]["pt"]))
+        if t_apz[2] > vr[2] + 2.0 and t_apz[2] < rise_top_z:
+            rise_top_z = t_apz[2]
+    vrise = net.pipe("vent", vr, (vr[0], vr[1], rise_top_z), vh, "dwv_vent_riser",
                      u'Vent {0:g}" to the building vent / VTR'.format(vh))
     net.elbow(prev_pipe, vrise, vr, "dwv_vent_riser")
     if ties.get("vent") and vrise is not None:
         from adarestroom import tiein as TI
-        TI.to_tie(net, _near(vrise, rf.xyz((vr[0], vr[1], vr[2] + 24.0))), ties["vent"], "vent", vh,
+        TI.to_tie(net, _near(vrise, rf.xyz((vr[0], vr[1], rise_top_z))), ties["vent"], "vent", vh,
                   "dwv_vent_riser")
 
     net.settle_systems()
-    out.update({"ids": net.ids, "failed": net.failed, "log": net.log, "boundaries": net.boundaries})
+    clashes = []
+    clash_details = []
+    if not net.failed and net.ids:
+        from adarestroom import mepclash as MC
+        clash_details = MC.check_detailed(doc, net.ids)
+        clashes = [c["message"] for c in clash_details]
+        if clashes:
+            net.failed += clashes
+    issues = list(net.failed_issues) + clash_details
+    out.update({"ids": net.ids, "failed": net.failed, "log": net.log,
+                "boundaries": net.boundaries, "clashes": clashes, "issues": issues})
     if net.failed:
         res["checks"].append(D.Check(False, "Model", u"{0} connection(s) not made: {1}".format(
             len(net.failed), u"; ".join(net.failed[:4])), "warn"))
@@ -1133,6 +1453,8 @@ def report(r):
         lines.append(u"  All {0} DWV checks pass.".format(len(res["checks"])))
     lines.append(u"  {0} pipes / fittings placed (ODI Item Key dwv_*){1}.".format(
         len(r["ids"]), u"; {0} removed first, up to the tie-ins".format(r["purged"]) if r.get("purged") else u""))
+    if r.get("markers"):
+        lines.append(u"  {0} 3D issue marker(s) placed (ODI Item Key mep_issue).".format(len(r["markers"])))
     if r.get("clean_lines"):
         lines.append(u"  Clean result:")
         lines += [u"  " + x for x in r["clean_lines"]]
@@ -1155,30 +1477,22 @@ def out_leg(end, ex, slope):
 
 def build_networks(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None,
                    want_dwv=True, want_water=True):
-    """Build the selected networks together, rolling all of them back if either build fails."""
-    from Autodesk.Revit.DB import TransactionGroup, TransactionStatus
-    result = {"dwv": [], "wye": None, "water": []}
+    """Build the selected plumbing networks independently, recording any unhandled error per system."""
+    result = {"dwv": [], "wye": None, "water": [], "errors": []}
     if not want_dwv and not want_water:
         return result
-    group = TransactionGroup(doc, "ODI restroom plumbing networks")
-    if group.Start() != TransactionStatus.Started:
-        raise RuntimeError(u"Could not start the restroom plumbing transaction group.")
-    try:
-        if want_dwv:
+    if want_dwv:
+        try:
             result["dwv"], result["wye"] = build(doc, app, restroom_ids, opt, resources_dir,
                                                   extra_rids=extra_rids)
-        if want_water:
+        except Exception as ex:
+            result["errors"].append(u"DWV: {0}".format(ex))
+    if want_water:
+        try:
             from adarestroom import supply as SUP
             result["water"] = SUP.build(doc, restroom_ids, dict(opt, extra_rids=extra_rids, app=app))
-        if group.Assimilate() != TransactionStatus.Committed:
-            raise RuntimeError(u"Restroom plumbing transaction group did not commit.")
-    except Exception as ex:
-        if group.GetStatus() == TransactionStatus.Started:
-            status = group.RollBack()
-            if status != TransactionStatus.RolledBack:
-                raise RuntimeError(u"Plumbing failed ({0}); transaction group rollback returned {1}. "
-                                   u"Review the model before continuing.".format(ex, status))
-        raise
+        except Exception as ex:
+            result["errors"].append(u"Water: {0}".format(ex))
     return result
 
 
@@ -1186,9 +1500,11 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
     """Own transaction. Builds (or rebuilds) the network of every row containing one of the restrooms (edit.Info.gid).
     opt: outlet ('hi' / 'lo'), invert (in or None), slope, vent_run_ft, pipe_type (name), ceiling_h."""
     from Autodesk.Revit.DB import Transaction, TransactionStatus
+    from adarestroom import mepclash as MC
     from adarestroom import tiein as TI
     type_notes = []
-    fam, how = wye_family(doc, app, resources_dir, type_notes, opt.get("wye_family"))
+    ptype = pick_pipe_type(doc, opt.get("pipe_type"))
+    fam, how = wye_family(doc, app, resources_dir, type_notes, opt.get("wye_family"), ptype=ptype)
     sym = doc.GetElement(list(fam.GetFamilySymbolIds())[0])
     infos = _infos(doc)
     rows = row_infos(doc, infos, [B.eid_val(g) for g in restroom_ids])
@@ -1202,14 +1518,18 @@ def build(doc, app, restroom_ids, opt, resources_dir=None, extra_rids=None):
         for row in rows:
             R = TI.Row(doc, row, extra_rids or ())
             pnotes = list(type_notes)
+            MC.clear_issue_markers(doc, R.rids)
             ties, n_del, kept = TI.purge(doc, R, ("san", "vent"), pnotes)
             remove_network(doc, list(R.rids))                  # anything tagged the purge did not reach
             if geo is None:
                 geo = measure_wye(doc, sym)
             r = build_row(doc, row, sym, dict(opt, wye=geo), ties=dict((k, v) for k, v in ties.items() if v))
-            if r["failed"] or not r["ids"]:
-                errors = r["failed"] or [u"No DWV elements were created."]
-                raise ValueError(u"DWV network rolled back: " + u"; ".join(errors))
+            if not r["ids"]:
+                raise ValueError(u"DWV network failed: no DWV elements were created.")
+            if r.get("issues"):
+                r["markers"] = MC.place_issue_markers(doc, r.get("issues") or [], rid=R.ref.rid)
+            else:
+                r["markers"] = []
             fin = TI.finish(doc, R, ("san", "vent"), pnotes)
             r["notes"] = pnotes + r["notes"]
             r.update(purged=n_del, kept=kept, clean=fin["clean"], clean_lines=fin["lines"], names=fin["names"])

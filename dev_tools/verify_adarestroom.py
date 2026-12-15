@@ -63,8 +63,8 @@ def test_power_circuits():
           "power check does not treat an unmodeled load as adequate")
     check(any("water heater" in c.text and "no power circuit" in c.text for c in results),
           "power check flags an uncircuited water heater")
-    check(any("Preliminary" in c.text and c.severity == "warn" for c in results),
-          "power check does not claim electrical code compliance")
+    check(any("Preliminary" in c.text and c.severity == "info" and c.ok for c in results),
+          "power check emits Preliminary disclaimer as info check")
     check(any("No light recognized" in c.text for c in powercheck.checks([])),
           "power check reports equipment that was not recognized")
 
@@ -141,13 +141,17 @@ def test_pipe_selection_dialog():
                 for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_apply")
     scope = {}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
-    keys = ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType", "cbDwvWye")
+    keys = ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType")
     window = types.SimpleNamespace(KEYS=keys, controls=dict((k, types.SimpleNamespace(SelectedIndex=0)) for k in keys))
     for i, key in enumerate(keys):
         setattr(window, key, types.SimpleNamespace(SelectedIndex=i + 1))
     scope["_apply"](window, None, None)
-    check([window.controls[k].SelectedIndex for k in keys] == [1, 2, 3, 4] and window.DialogResult is True,
-          "pipe selection dialog applies all four choices")
+    check([window.controls[k].SelectedIndex for k in keys] == [1, 2, 3] and window.DialogResult is True,
+          "pipe selection dialog applies all three pipe type choices")
+    xaml_txt = open(os.path.join(LIB_DIR, "adarestroom", "pipeselection.xaml"), encoding="utf-8").read()
+    set_txt = open(os.path.join(LIB_DIR, "adarestroom", "settings.py"), encoding="utf-8").read()
+    check("cbDwvWye" not in xaml_txt and "cbDwvWye" not in set_txt,
+          "cbDwvWye is absent from pipeselection.xaml and settings.py")
 
 
 def test_network_atomicity():
@@ -183,9 +187,9 @@ def test_network_atomicity():
         return (["drain"], "wye")
 
     def water(doc, ids, opt):
-        doc.append("water")
         if opt.get("fail"):
             raise ValueError("water failed")
+        doc.append("water")
         return ["water"]
 
     db = types.SimpleNamespace(TransactionGroup=Group, TransactionStatus=Status)
@@ -206,15 +210,14 @@ def test_network_atomicity():
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
     build = scope["build_networks"]
     doc = ["existing"]
-    try:
-        build(doc, None, [], {"fail": True})
-    except ValueError:
-        pass
-    else:
-        check(False, "network group surfaces a water build failure")
-    check(doc == ["existing"], "water build failure rolls back the preceding DWV build")
+    res_fail = build(doc, None, [], {"fail": True})
+    check(doc == ["existing", "dwv"] and res_fail["dwv"] == ["drain"] and res_fail["water"] == []
+          and any("water failed" in e for e in res_fail["errors"]),
+          "water build failure preserves committed DWV and records Water's error")
+    doc = ["existing"]
     result = build(doc, None, [], {})
-    check(doc == ["existing", "dwv", "water"] and result["dwv"] == ["drain"] and result["water"] == ["water"],
+    check(doc == ["existing", "dwv", "water"] and result["dwv"] == ["drain"] and result["water"] == ["water"]
+          and result["errors"] == [],
           "successful selected plumbing networks commit together")
     doc = []
     build(doc, None, [], {}, want_dwv=False)
@@ -237,13 +240,11 @@ def test_network_atomicity():
     def layout():
         doc.append("new layout")
         return {"restrooms": [7]}
-    try:
-        scope["_apply_layout_and_networks"](doc, None, layout)
-    except ValueError as ex:
-        check(doc == ["existing layout"] and "test failure" in str(ex),
-              "failed plumbing restores the preceding room layout and reports the cause")
-    else:
-        check(False, "layout group rejects failed plumbing")
+    result, lines = scope["_apply_layout_and_networks"](doc, None, layout)
+    check(doc == ["existing layout", "new layout", "plumbing"] and result["restrooms"] == [7]
+          and scope["_plumbing_failed"](lines),
+          "failed plumbing preserves the committed room layout and surfaces MEP failures")
+    doc = ["existing layout"]
     scope["_run_dwv"] = lambda doc, win, ids, extra, resources: (doc.append("plumbing") or ["success"])
     result, lines = scope["_apply_layout_and_networks"](doc, None, layout)
     check(doc == ["existing layout", "new layout", "plumbing"] and result["restrooms"] == [7] and lines == ["success"],
@@ -338,37 +339,44 @@ def test_water_route_trials():
         plan = S.Plan()
         plan.run("cw", (0, 0, 0), (12, 0, 0), 0.5, "sup_main")
         clashes = ["pipe conflict"] if main_z_offset in blocked else []
-        return {"plan": plan, "ids": [1], "notes": [], "failed": clashes, "clashes": clashes}
+        issues = [{"pt": (1.0, 2.0, 3.0), "message": "pipe conflict"}] if main_z_offset in blocked else []
+        return {"plan": plan, "ids": [1], "notes": [], "failed": clashes, "clashes": clashes, "issues": issues}
 
     db = types.SimpleNamespace(SubTransaction=Trial, TransactionStatus=Status)
+    mock_pc = types.SimpleNamespace(
+        place_issue_markers=lambda *a, **k: [99],
+        clear_issue_markers=lambda *a, **k: 0,
+    )
     real_import = builtins.__import__
 
     def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
         if name == "Autodesk.Revit.DB":
             return db
+        if name == "adarestroom" and "pipeclash" in fromlist:
+            return types.SimpleNamespace(pipeclash=mock_pc)
+        if name == "adarestroom.pipeclash":
+            return mock_pc
         return real_import(name, globals, locals, fromlist, level)
 
     path = os.path.join(LIB_DIR, "adarestroom", "supply.py")
     tree = ast.parse(open(path, encoding="utf-8").read())
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_clear_row")
-    scope = {"build_row": build_row, "S": S, "MAIN_Z_OFFSETS": (0.0, -3.0, -6.0),
+    scope = {"build_row": build_row, "S": S, "B": types.SimpleNamespace(eid_val=int),
+             "MAIN_Z_OFFSETS": (0.0, -3.0, -6.0),
              "__builtins__": dict(vars(builtins), __import__=fake_import)}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
     doc = ["existing"]
     result = scope["build_clear_row"](doc, None, {}, {})
-    check(attempted == [0.0, -3.0] and doc == ["existing", -3.0] and result["notes"],
-          "water routing rolls back a conflicting trial and keeps the first clear elevation")
+    check(attempted == [0.0, -3.0] and doc == ["existing", -3.0]
+          and result["notes"] and result.get("markers") == [],
+          "water routing rolls back a conflicting trial and commits the first clear offset without markers")
     attempted[:] = []
     blocked.update((-3.0, -6.0))
     doc = ["existing"]
-    try:
-        scope["build_clear_row"](doc, None, {}, {})
-    except ValueError as ex:
-        check("no tested main elevation" in str(ex) and "element IDs in these trials are temporary" in str(ex)
-              and doc == ["existing"] and len(attempted) == 3,
-              "water routing leaves no trial changes when all elevations conflict")
-    else:
-        check(False, "water routing rejects a conflict at every tested elevation")
+    result = scope["build_clear_row"](doc, None, {}, {})
+    check(attempted == [0.0, -3.0, -6.0, 0.0] and doc == ["existing", 0.0] and result.get("markers") == [99]
+          and any("3D red issue sphere" in n for n in result["notes"]),
+          "water routing commits best partial offset with 3D issue markers when all offsets clash")
 
     def broken_build(doc, row, opt, ties, main_z_offset=0):
         doc.append(main_z_offset)
@@ -1000,8 +1008,15 @@ def test_existing_room():
             self.layout = Box()
             self.layout.cfg, self.layout.items = Box(), []
             self.layout.cfg.held_wc = None
+            self.layout.passed = True
             self._computing = False
             self.saved = False
+            self.resources_dir = "resources"
+            self.calc = {}
+            self.built = []
+            self.done_calls = []
+            self.app = Box()
+            self.app.after_build = lambda res: self.built.append(res)
 
         def _read_space(self, room, wall):
             self.space = self.fresh
@@ -1011,10 +1026,27 @@ def test_existing_room():
             self.planned = True
 
         def _done(self, message, sev=None):
+            self.done_calls.append((message, sev))
+            return message
+
+        def _failed(self, message):
+            self.done_calls.append((message, "fail"))
             return message
 
         def _save_last(self):
             self.saved = True
+
+        def hand(self):
+            return "right"
+
+        def save_store(self):
+            return {}
+
+        def _dispatch(self, fn):
+            fn()
+
+        def _sync_enabled(self):
+            pass
 
         def chk(self, name):
             return name == "chkPipes"
@@ -1038,18 +1070,43 @@ def test_existing_room():
     result = scope["_place_in_room"](window)
     check(not window.saved and "cannot yet be safely reused" in result,
           "an unrecognized plumbing fixture blocks apply before model changes")
-    scene = Box()
-    scene.nearby_piping = lambda unused_doc, unused_room: [17]
-    scope["RS"] = scene
-    window = Window(fresh, fresh)
+    reusable = dict(fresh, found=[wc], a=0.0, R=120.0, Y=100.0, wall_t=5.0, name="Restroom 101")
+    wc_item = Box()
+    wc_item.key = "wc"
+    applied = []
+    alerts = [False]
+    opts_box = Box()
+    opts_box.wall_finish = Box()
+    opts_box.wall_finish.thickness = 0.5
+    severity.OK, severity.WARN = "ok", "warn"
+    scope.update({
+        "_confirm_failures": lambda lay, verb: True,
+        "forms": Box(),
+        "_options": lambda win, n=1: opts_box,
+        "frame_from": lambda *a: "frame",
+        "_ensure": lambda *a: ({}, {}),
+        "_apply_layout_and_networks": lambda doc, win, fn, resources_dir=None: (applied.append(fn()) or applied[-1], []),
+        "build_in_room": lambda *a: {"rid": 42, "name": "Restroom 101", "notes": []},
+        "_summary": lambda *a: "",
+        "_plumbing_failed": lambda lines: False,
+    })
+    scope["forms"].alert = lambda *a, **k: alerts[0]
+
+    window = Window(reusable, reusable)
+    window.layout.items = [wc_item]
+    window.layout.cfg.held_wc = 1
     result = scope["_place_in_room"](window)
-    check(not window.saved and "existing pipe or fitting" in result,
-          "nearby existing piping blocks network creation before model changes")
-    scene.nearby_piping = lambda unused_doc, unused_room: []
-    window = Window(fresh, fresh)
-    result = scope["_place_in_room"](window)
-    check(not window.saved and "until new routes can be checked" in result,
-          "unverified automatic piping is blocked even without existing nearby pipes")
+    check(result == "Not placed." and not applied and window.space == reusable,
+          "reusable existing items pass audit and cancel cleanly when user declines")
+
+    alerts[0] = True
+    window = Window(reusable, reusable)
+    window.layout.items = [wc_item]
+    window.layout.cfg.held_wc = 1
+    scope["_place_in_room"](window)
+    check(len(applied) == 1 and window.saved and window.space is None and len(window.built) == 1
+          and any("Placed in Restroom 101" in msg for msg, _s in window.done_calls),
+          "reusable existing items pass audit and invoke apply_layout_and_networks when confirmed")
 
 
 def test_fixture_connectors():
@@ -1226,7 +1283,7 @@ def test_button_files():
           "control names are unique")
     both = sorted(xaml_names & set(SET.names()))
     check(not both, "no control is both in app.xaml and in the settings list {0}".format(both))
-    for btn in ("ADA Restroom.pushbutton", "Restroom Check.pushbutton"):
+    for btn in ("ADA Restroom.pushbutton",):
         src = open(os.path.join(os.path.dirname(BTN_DIR), btn, "script.py"), encoding="utf-8").read()
         ast.parse(src)
         check("app.launch(" in src, btn + " opens the shared window")
@@ -1268,12 +1325,14 @@ def test_window():
     pv = io.open(os.path.join(lib, "planview.py"), encoding="utf-8").read()
     check("RV.marker(" in pv and "RV.show(" in src and "chkMarks" in xaml and "chkCkMarks" in xaml,
           "review markers on both plans; Check zooms to the item in Revit")
-    check("TaskDialog" not in src and src.count("forms.alert(") == 4,
+    check("TaskDialog" not in src and src.count("forms.alert(") == 5,
           "results in the window; dialogs confirm placement and repair actions")
-    old_reconnect = next(el for el in ET.fromstring(xaml).iter()
+    btn_reconnect = next(el for el in ET.fromstring(xaml).iter()
                          if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name") == "btnReconnect")
-    check(old_reconnect.attrib.get("IsEnabled") == "False",
-          "unverified pipe-moving rebuild is unavailable")
+    check(btn_reconnect.attrib.get("IsEnabled") != "False" and
+          btn_reconnect.attrib.get("Content") == u"Update systems\u2026",
+          "btnReconnect is enabled and labeled Update systems...")
+    check("pnlSystemAudit" in xaml, "app.xaml has pnlSystemAudit")
     check("expPlaced" in xaml and "_show_placed(" in src, "the result of Place / Update shows under Placed last")
 
 
@@ -1343,7 +1402,8 @@ def test_supply():
                           2, 1.5, {"cw": 0.5, "hw": 0.5})]
     original = S.plan(fixtures, -4, 96, 0, 96)
     shifted = S.plan(fixtures, -4, 96, 0, 96, main_z_offset=-3.0)
-    obstacle = ((-4, -1, 114), (-4, 4, 114))
+    cw_z = 96.0 + 12.0 + S.MAIN_ABOVE["cw"]
+    obstacle = ((-4, -1, cw_z), (-4, 4, cw_z))
     def nearest(plan):
         return min(G.segment_distance(a, b, obstacle[0], obstacle[1]) for _k, a, b, _d, _role in plan.runs)
     check(nearest(original) < 1e-6 and nearest(shifted) >= 1.125 and not S.clearance_errors(shifted),
@@ -1730,6 +1790,2067 @@ def test_pipegraph():
     g.link(10, 2, 11, 1)
     ex = [(10, 1, "open"), (11, 2, "open")]
     check(G.pick_tie(g, ex, "cw", {10: 1.0, 11: 1.0}, [1]) == (10, 1), "pipegraph: water tie-in at the feed end")
+    # valve (accessory) and manifold (other) boundaries on a CW main
+    for b_id, b_kind in ((20, "accessory"), (21, "other")):
+        bg = G.Graph()
+        bg.add(N(1, "fixture", conns={1: C((5, 1, 0), "cw")}))
+        bg.add(N(11, "pipe", "R1", "cw", "sup_branch", {1: C((5, 1, 0)), 2: C((5, 0, 9))}, ((5, 1, 0), (5, 0, 9))))
+        bg.add(N(10, "pipe", "R1", "cw", "sup_cw_main", {1: C((5, 0, 9)), 2: C((0, 0, 9), out=(-1, 0, 0))},
+                 ((5, 0, 9), (0, 0, 9))))
+        bg.add(N(b_id, b_kind, None, "cw", None, {1: C((0, 0, 9)), 2: C((-0.5, 0, 9))}))
+        bg.add(N(30, "pipe", None, "cw", None, {1: C((-0.5, 0, 9)), 2: C((-5, 0, 9))}, ((-0.5, 0, 9), (-5, 0, 9))))
+        bg.link(1, 1, 11, 1)
+        bg.link(11, 2, 10, 1)
+        bg.link(10, 2, b_id, 1)
+        bg.link(b_id, 2, 30, 1)
+        b_inside, b_kept = G.region(bg, [1, 10, 11], {"R1"}, (1,), None, "cw")
+        b_ex = G.exits(bg, b_inside, (1,))
+        b_tie = G.pick_tie(bg, b_ex, "cw", {10: 1.0, 11: 0.75}, [1])
+        check(b_id not in b_inside and 30 not in b_inside and dict(b_kept).get(b_id) == G.BOUNDARY_NOTE
+              and (10, 2, "joins") in b_ex and b_tie == (10, 2),
+              "pipegraph: untagged {0} is kept as tie-in boundary and picked as joins exit".format(b_kind))
+
+    from adarestroom import rules as R
+    ti_path = os.path.join(LIB_DIR, "adarestroom", "tiein.py")
+    ti_tree = ast.parse(io.open(ti_path, encoding="utf-8").read())
+    ti_checks_fn = next(n for n in ti_tree.body if isinstance(n, ast.FunctionDef) and n.name == "checks")
+    ti_scope = {"SYSTEMS": ("san", "vent", "cw", "hw"), "LABEL": {"san": u"SAN", "vent": u"V", "cw": u"DCW", "hw": u"DHW"},
+                "G": G, "R": R}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[ti_checks_fn], type_ignores=[])), ti_path, "exec"), ti_scope)
+    clean_cw = G.clean(bg, b_inside, b_tie, (), (1,), [10, 11])
+    only_bnd = ti_scope["checks"]({"cw": clean_cw}, [(20, G.BOUNDARY_NOTE)])
+    with_extra = ti_scope["checks"]({"cw": clean_cw}, [(20, G.BOUNDARY_NOTE), (30, u"yours, joined to the network")])
+    check(not any("piece(s) of yours" in c.text for c in only_bnd)
+          and any("1 piece(s) of yours joined to the network stay: 30" in c.text for c in with_extra),
+          "tiein.checks ignores BOUNDARY_NOTE for yellow kept-piece warnings")
+
+
+def test_mep_budget():
+    """3D MEP vertical bands (mepbudget.py) and chase spacing stay non-overlapping across ceiling heights."""
+    from adarestroom import mepbudget as MB
+    from adarestroom import supplymath as S
+
+    order = ("fixture", "conduit", "duct", "cw", "hw", "vent")
+    for ch in (96.0, 108.0, 120.0):
+        bands = MB.plan_bands(ch)
+        for lo_key, hi_key in zip(order, order[1:]):
+            check(bands[lo_key]["hi"] < bands[hi_key]["lo"]
+                  and not MB.bands_overlap(bands[lo_key]["lo"], bands[lo_key]["hi"],
+                                           bands[hi_key]["lo"], bands[hi_key]["hi"]),
+                  "ceiling {0:g}\": {1} sits strictly below {2} without overlap".format(ch, lo_key, hi_key))
+        check(bands["vent"]["lo"] > bands["hw"]["hi"],
+              "ceiling {0:g}\": vent band sits strictly above insulated HW band".format(ch))
+
+    check(MB.bands_overlap(0.0, 2.0, 2.1, 4.0) and not MB.bands_overlap(0.0, 2.0, 2.25, 4.0),
+          "bands_overlap enforces the quarter-inch clearance gap")
+    check(MB.chase_spacing_ok(0.0, 0.5, 4.25, 0.5, insul1=1.5, insul2=1.5)
+          and not MB.chase_spacing_ok(0.0, 0.5, 4.2, 0.5, insul1=1.5, insul2=1.5),
+          "chase_spacing_ok accounts for radii, insulation, and gap")
+
+    dwv_res = DW.plan(_row_fixtures(), DW.Options(p_main=-2.5, a_lo=0.0, a_hi=163.0, ceiling_h=96.0))
+    sup_fixtures = [
+        S.Fixture("wc1", {"cw": ((18.0, 2.0, 20.0), (18.0, -2.5))}, 2.2, 0.0, {"cw": 0.5}),
+        S.Fixture("lav1", {"cw": ((48.0, 2.0, 21.0), (48.0, -2.5)),
+                           "hw": ((42.0, 2.0, 21.0), (42.0, -2.5))}, 1.5, 1.5, {"cw": 0.5, "hw": 0.5}),
+    ]
+    sup_pl = S.plan(sup_fixtures, -2.5, 96.0, 0.0, 163.0)
+    hw_z = max(r[1][2] for r in sup_pl.runs if r[0] == "hw" and r[4] == "sup_main")
+    check(dwv_res["header_z"] > hw_z,
+          "dwvmath header_z ({0:.1f}\") sits strictly above supplymath HW main ({1:.1f}\") at ceiling_h=96\""
+          .format(dwv_res["header_z"], hw_z))
+
+
+def test_system_audit():
+    """Existing MEP system audit (systemaudit.decide_actions) classifies keep/tie-in, exact connect, rebuild, add, skip."""
+    from adarestroom import systemaudit as SA
+
+    required = {
+        "dwv": {"drain_in": 3.0, "vent_in": 2.0},
+        "water": {"cw_in": 0.75, "hw_in": 0.5},
+        "hvac": {"exhaust_in": 6.0, "supply_in": 6.0, "need_supply": True},
+        "elec": {"need_circuits": True, "need_conduit": True},
+    }
+    good = {
+        "dwv": {"present": True, "drain_in": 3.0, "vent_in": 2.0, "ids": [1]},
+        "water": {"present": True, "cw_in": 1.0, "hw_in": 0.75, "ids": [2]},
+        "hvac": {"present": True, "exhaust_in": 6.0, "supply_in": 6.0, "has_fan": True, "has_grille": True, "ids": [3]},
+        "elec": {"present": True, "circuits": [{"rating": 20.0, "current": 8.0, "panel": "LP-1"}],
+                 "has_panel": True, "has_conduit": True, "ids": [4]},
+    }
+    dec_good = SA.decide_actions(good, required)
+    check(all(dec_good[d].action == SA.ACTION_KEEP_TIEIN and dec_good[d].can_tiein for d in SA.DISCIPLINES),
+          "existing sized systems keep and allow tie-in")
+
+    exact = {
+        "dwv": {"present": True, "drain_in": 3.0, "vent_in": 2.0, "exact_matches": 2, "unconnected": 2},
+        "water": {"present": True, "cw_in": 0.75, "hw_in": 0.5, "exact_matches": 1, "unconnected": 1},
+    }
+    dec_exact = SA.decide_actions(exact, required)
+    check(dec_exact["dwv"].action == SA.ACTION_CONNECT_EXACT and dec_exact["water"].action == SA.ACTION_CONNECT_EXACT,
+          "sized pipes with exact open matches choose ACTION_CONNECT_EXACT")
+
+    bad_cases = [
+        ("dwv", {"dwv": {"present": True, "drain_in": 2.0, "vent_in": 2.0}}, "undersized DWV"),
+        ("water", {"water": {"present": True, "cw_in": 0.5, "hw_in": 0.5}}, "undersized Water"),
+        ("hvac", {"hvac": {"present": True, "exhaust_in": 4.0, "supply_in": 6.0}}, "undersized Exhaust"),
+        ("elec", {"elec": {"present": True, "circuits": [{"rating": 20.0, "current": 24.0, "panel": "LP-1"}]}},
+         "overloaded Electrical circuit"),
+        ("elec", {"elec": {"present": True, "circuits": [{"rating": 20.0, "current": 8.0, "panel": ""}]}},
+         "unassigned Electrical circuit"),
+        ("hvac", {"hvac": {"present": True, "exhaust_in": 6.0, "supply_in": 6.0, "clash": "Duct hits CW main"}},
+         "blocking clash"),
+    ]
+    for disc, ex_map, label in bad_cases:
+        dec = SA.decide_actions(ex_map, required)[disc]
+        check(dec.action == SA.ACTION_PROPOSE_REBUILD and bool(dec.reason),
+              "{0} proposes rebuild with reason".format(label))
+
+    dec_missing = SA.decide_actions({}, required)
+    check(all(dec_missing[d].action == SA.ACTION_ADD_NEW for d in SA.DISCIPLINES),
+          "missing systems choose ACTION_ADD_NEW")
+
+    dec_skip = SA.decide_actions(good, required, enabled=dict((d, False) for d in SA.DISCIPLINES))
+    check(all(dec_skip[d].action == SA.ACTION_SKIP for d in SA.DISCIPLINES),
+          "disabled disciplines choose ACTION_SKIP")
+
+
+def test_hvac_math():
+    """HVAC duct sizing and 3D branch planning (hvacmath.py)."""
+    from adarestroom import hvacmath as H
+    from adarestroom import mepbudget as MB
+
+    check(H.duct_diameter_for_cfm(70) == 6.0 and H.duct_diameter_for_cfm(56) == 6.0
+          and H.duct_diameter_for_cfm(280) == 10.0 and H.duct_diameter_for_cfm(224) == 10.0,
+          "duct_diameter_for_cfm sizes 70/56 CFM to 6\" and 280/224 CFM to 10\"")
+    s1 = H.size_ventilation(1, 0, has_supply=True)
+    check(s1["exhaust_cfm"] == 70 and s1["exhaust_dia"] == 6.0
+          and s1["supply_cfm"] == 56 and s1["supply_dia"] == 6.0,
+          "single-user ventilation sizing: 70 CFM (6\") exhaust, 56 CFM (6\") supply")
+    s4 = H.size_ventilation(4, 0, has_supply=True)
+    check(s4["exhaust_cfm"] == 280 and s4["exhaust_dia"] == 10.0
+          and s4["supply_cfm"] == 224 and s4["supply_dia"] == 10.0,
+          "multi-stall ventilation sizing: 280 CFM (10\") exhaust, 224 CFM (10\") supply")
+
+    terminals = [
+        {"key": "exhaust_fan", "kind": "exhaust", "pt": (48.0, 40.0, 96.0), "cfm": 70, "dia": 6.0},
+        {"key": "supply_grille", "kind": "supply", "pt": (48.0, 60.0, 96.0), "cfm": 56, "dia": 6.0},
+    ]
+    pl = H.plan(terminals, 96.0, -2.5, 0.0, 96.0, 84.0)
+    band = MB.plan_bands(96.0)["duct"]
+    horiz = [r for r in pl.runs if abs(r[1][2] - r[2][2]) < 1e-6]
+    check(bool(horiz) and all(band["lo"] - 1e-6 <= r[1][2] <= band["hi"] + 1e-6 for r in horiz),
+          "HVAC horizontal runs sit inside BAND_DUCT")
+    exits = [r for r in horiz if abs(r[2][1] - (84.0 + H.EXIT_PAST_IN)) < 1e-6]
+    check(len(exits) == 2 and abs(exits[0][2][0] - exits[1][2][0]) >= 6.0 + H.HORIZ_CLEAR_IN - 1e-6,
+          "aligned exhaust and supply terminals stagger cleanly along the corridor exit")
+    check(not pl.problems and not H.clearance_errors(pl),
+          "HVAC plan passes clearance_errors with no problems")
+
+
+def test_elec_math():
+    """Electrical circuit grouping and EMT conduit routing (elecmath.py)."""
+    from adarestroom import elecmath as EM
+    from adarestroom import mepbudget as MB
+
+    base_devs = [
+        {"key": "light1", "kind": "light", "pt": (36.0, 42.0, 96.0)},
+        {"key": "switch", "kind": "switch", "pt": (12.0, 84.0, 48.0)},
+        {"key": "exhaust_fan", "kind": "exhaust_fan", "pt": (60.0, 36.0, 96.0)},
+        {"key": "emergency", "kind": "emergency", "pt": (72.0, 60.0, 96.0)},
+        {"key": "gfci", "kind": "gfci", "pt": (24.0, 12.0, 44.0)},
+        {"key": "strobe", "kind": "strobe", "pt": (48.0, 84.0, 84.0)},
+    ]
+    g0 = EM.group_circuits(base_devs)
+    by_key0 = dict((c["key"], c) for c in g0["circuits"])
+    check(set(by_key0.keys()) == set(["lighting_fan", "gfci"])
+          and by_key0["lighting_fan"]["conduit_in"] == 0.5
+          and set(d["kind"] for d in by_key0["lighting_fan"]["devices"]) == set(["light", "switch", "exhaust_fan", "emergency"])
+          and by_key0["gfci"]["conduit_in"] == 0.75
+          and g0["low_voltage_notes"] == [EM.STROBE_NOTE],
+          "group_circuits groups lighting_fan (0.5\"), gfci (0.75\"), excludes absent dryer, notes strobe")
+
+    with_dryer = base_devs + [{"key": "dryer", "kind": "dryer", "pt": (80.0, 20.0, 44.0)}]
+    g1 = EM.group_circuits(with_dryer)
+    by_key1 = dict((c["key"], c) for c in g1["circuits"])
+    check("dryer" in by_key1 and by_key1["dryer"]["conduit_in"] == 0.75,
+          "group_circuits adds dedicated 0.75\" dryer circuit when dryer is present")
+
+    pl = EM.plan_conduit(with_dryer, 96.0, -2.5, 0.0, 96.0, 84.0)
+    band = MB.plan_bands(96.0)["conduit"]
+    horiz = [r for r in pl.runs if abs(r[1][2] - r[2][2]) < 1e-6]
+    check(bool(horiz) and all(band["lo"] - 1e-6 <= r[1][2] <= band["hi"] + 1e-6 for r in horiz),
+          "EMT conduit horizontal runs stay inside BAND_CONDUIT")
+    check(not pl.problems and not EM.clearance_errors(pl),
+          "conduit plan passes clearance_errors with no problems")
+
+
+def test_floor_drain_trap_seal():
+    """supply.build_row uses trap_seal without modeling a primer pipe unless primer_valve is chosen."""
+    import builtins
+    import types
+    from adarestroom import supplymath as S
+
+    path = os.path.join(LIB_DIR, "adarestroom", "supply.py")
+    tree = ast.parse(open(path, encoding="utf-8").read())
+    node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_row")
+
+    class Pipe(object):
+        pass
+
+    class Conn(object):
+        def __init__(self):
+            self.IsConnected = False
+
+    class Net(object):
+        def __init__(self, doc, rf, ss, rid, notes):
+            self.ids = [1]
+            self.failed = []
+            self.failed_issues = []
+
+        def pipe(self, key, a, b, dia, role):
+            if isinstance(b, Conn):
+                b.IsConnected = True
+            return 10
+
+        def elbow(self, p0, p1, at, tag):
+            pass
+
+        def tee(self, p0, p1, p2, at, tag):
+            pass
+
+        def keep(self, o, tag):
+            pass
+
+    primer_calls = []
+    setup_calls = []
+    wc_cw = Conn()
+    lav_cw = Conn()
+
+    def fake_gather(doc, row, rf, p_main):
+        wc_cw.IsConnected = False
+        lav_cw.IsConnected = False
+        wc_fx = S.Fixture("wc1", {"cw": ((18.0, 2.0, 15.0), (18.0, -4.0))}, 2.2, 0.0, {"cw": 0.75})
+        lav_fx = S.Fixture("lav1", {"cw": ((48.0, 2.0, 21.0), (48.0, -4.0))}, 2.0, 0.0, {"cw": 0.5})
+        return [wc_fx, lav_fx], {"wc1": {"cw": wc_cw}, "lav1": {"cw": lav_cw}}, [], []
+
+    def fake_setup(doc, notes, pl, ptypes, needs_primer=False):
+        setup_calls.append(needs_primer)
+        return {"ptypes": ptypes, "cw": 1, "hw": 2, "sizes": {}}
+
+    real_import = builtins.__import__
+    plumbing_mod = types.SimpleNamespace(Pipe=Pipe)
+    clash_pkg = types.SimpleNamespace(
+        pipeclash=types.SimpleNamespace(check=lambda doc, ids: [], check_detailed=lambda doc, ids: [])
+    )
+
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "Autodesk.Revit.DB.Plumbing":
+            return plumbing_mod
+        if name == "adarestroom" and fromlist and "pipeclash" in fromlist:
+            return clash_pkg
+        return real_import(name, globals, locals, fromlist, level)
+
+    rf = types.SimpleNamespace(A=types.SimpleNamespace(X=1.0, Y=0.0), P=types.SimpleNamespace(X=0.0, Y=1.0))
+    doc = types.SimpleNamespace(Regenerate=lambda: None, GetElement=lambda i: None)
+    dwv = types.SimpleNamespace(
+        gather=lambda doc, row, ch: (rf, [], {"p_main": -4.0, "a_lo": 0.0, "a_hi": 96.0}, [],
+                                     types.SimpleNamespace(rid="R1")),
+        Net=Net,
+        _auto_fittings=lambda doc, ids: [],
+        _fmt=lambda pt: str(pt),
+    )
+    scope = {
+        "DWV": dwv,
+        "S": S,
+        "B": types.SimpleNamespace(parse_tag=lambda e: (None, None)),
+        "ROLE": "sup_",
+        "gather": fake_gather,
+        "_water_type": lambda doc, key, name, notes=None: key,
+        "_water_sizes": lambda doc, key, ptype: P.AQUAPEX,
+        "floor_drains": lambda doc, row: ["fd1"],
+        "setup": fake_setup,
+        "primer": lambda *a: primer_calls.append(a),
+        "__builtins__": dict(vars(builtins), __import__=fake_import),
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
+
+    for opt in ({}, {"trap_primer": "trap_seal"}):
+        primer_calls[:] = []
+        setup_calls[:] = []
+        res = scope["build_row"](doc, None, opt)
+        check(not res["failed"] and not primer_calls and setup_calls == [False]
+              and any("trap seal device" in n for n in res["notes"]),
+              "floor drain with {0} skips primer() and adds trap seal note".format(opt.get("trap_primer", "omitted")))
+
+    primer_calls[:] = []
+    setup_calls[:] = []
+    res = scope["build_row"](doc, None, {"trap_primer": "primer_valve"})
+    check(not res["failed"] and len(primer_calls) == 1 and setup_calls == [True]
+          and set(primer_calls[0][4]) == set([wc_cw, lav_cw])
+          and any("nearest fixture" in n and "ASSE 1018/1044" in n for n in res["notes"]),
+          "floor drain with primer_valve passes all CW fixtures to primer() and notes nearest fixture")
+
+
+def test_vent_tee_rebuild_and_odishared():
+    """Verify vent header tee orientation, reusable odishared MEP engine, and Rebuild systems UI/atomicity."""
+    import types
+
+    ada_dir = os.path.join(LIB_DIR, "adarestroom")
+    shared_dir = os.path.join(LIB_DIR, "odishared")
+
+    # 1. Vent header tee orientation in dwv.py: net.tee(seg, prev_pipe, into, H, "dwv_vent")
+    dwv_src = io.open(os.path.join(ada_dir, "dwv.py"), encoding="utf-8").read()
+    dwv_tree = ast.parse(dwv_src)
+    build_row_node = next(
+        n for n in dwv_tree.body if isinstance(n, ast.FunctionDef) and n.name == "build_row"
+    )
+    vent_header_tees = []
+    for node in ast.walk(build_row_node):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Attribute) and func.attr == "tee" and len(node.args) >= 5:
+            tag_arg = node.args[4]
+            tag_val = tag_arg.value if isinstance(tag_arg, ast.Constant) else getattr(tag_arg, "s", None)
+            arg_names = [a.id if isinstance(a, ast.Name) else None for a in node.args[:4]]
+            if tag_val == "dwv_vent" and "prev_pipe" in arg_names:
+                vent_header_tees.append(arg_names)
+    check(vent_header_tees == [["seg", "prev_pipe", "into", "H"]],
+          "dwv.py horizontal vent header calls net.tee(seg, prev_pipe, into, H, 'dwv_vent')")
+
+    # 2. Reusable odishared MEP engine
+    from odishared import mepbudget as OM
+    from adarestroom import mepbudget as AM
+    check(OM.plan_bands(96.0) == AM.plan_bands(96.0),
+          "odishared.mepbudget.plan_bands(96.0) matches adarestroom.mepbudget.plan_bands(96.0)")
+
+    mb_src = io.open(os.path.join(shared_dir, "mepbudget.py"), encoding="utf-8").read()
+    mb_tree = ast.parse(mb_src)
+    mb_revit_imports = [
+        n for n in ast.walk(mb_tree)
+        if (isinstance(n, ast.Import) and any(a.name.startswith("Autodesk") for a in n.names))
+        or (isinstance(n, ast.ImportFrom) and (n.module or "").startswith("Autodesk"))
+    ]
+    check("Autodesk.Revit" not in mb_src and not mb_revit_imports,
+          "odishared/mepbudget.py has zero Autodesk.Revit imports")
+
+    mc_src = io.open(os.path.join(shared_dir, "mepclash.py"), encoding="utf-8").read()
+    mc_tree = ast.parse(mc_src)
+    mc_ada_imports = [
+        n for n in ast.walk(mc_tree)
+        if (isinstance(n, ast.Import) and any("adarestroom" in a.name for a in n.names))
+        or (isinstance(n, ast.ImportFrom) and "adarestroom" in (n.module or ""))
+    ]
+    check(isinstance(mc_tree, ast.Module) and not mc_ada_imports and "adarestroom" not in mc_src,
+          "odishared/mepclash.py parses cleanly via AST and has zero adarestroom imports")
+
+    # 3. Explicit Rebuild systems... UI & atomicity
+    xaml = io.open(os.path.join(ada_dir, "app.xaml"), encoding="utf-8").read()
+    btn_rebuild = next(
+        (el for el in ET.fromstring(xaml).iter()
+         if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name") == "btnRebuildSystems"),
+        None,
+    )
+    check('x:Name="btnRebuildSystems"' in xaml and btn_rebuild is not None
+          and btn_rebuild.attrib.get("Content") == u"Rebuild systems\u2026",
+          "app.xaml contains x:Name='btnRebuildSystems' labeled Rebuild systems...")
+
+    app_src = io.open(os.path.join(ada_dir, "app.py"), encoding="utf-8").read()
+    create_src = io.open(os.path.join(ada_dir, "createtab.py"), encoding="utf-8").read()
+    app_tree = ast.parse(app_src)
+    window_cls = next(
+        n for n in app_tree.body if isinstance(n, ast.ClassDef) and n.name == "RestroomApp"
+    )
+    rebuild_fn = next(
+        (n for n in window_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_rebuild_systems"),
+        None,
+    )
+    has_sel_rebuild = False
+    has_clear_markers = False
+    has_rollback = False
+    if rebuild_fn is not None:
+        for node in ast.walk(rebuild_fn):
+            if isinstance(node, ast.Call):
+                fname = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
+                if fname == "SelectionWindow" and any(
+                    kw.arg == "rebuild_mode" and getattr(kw.value, "value", None) is True
+                    for kw in node.keywords
+                ):
+                    has_sel_rebuild = True
+                if fname == "clear_issue_markers":
+                    has_clear_markers = True
+                if fname == "RollBack":
+                    has_rollback = True
+    check("def _rebuild_systems(" in app_src and has_sel_rebuild and has_clear_markers and has_rollback,
+          "app.py defines _rebuild_systems using SelectionWindow(..., rebuild_mode=True), clear_issue_markers, and Transaction rollback")
+
+    ps_path = os.path.join(ada_dir, "pipeselection.py")
+    ps_tree = ast.parse(io.open(ps_path, encoding="utf-8").read())
+    apply_node = next(
+        n for cls in ps_tree.body if isinstance(cls, ast.ClassDef)
+        for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_apply"
+    )
+    scope = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[apply_node], type_ignores=[])), ps_path, "exec"), scope)
+
+    keys = ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType", "cbDwvWye")
+    win_compat = types.SimpleNamespace(
+        KEYS=keys,
+        controls=dict((k, types.SimpleNamespace(SelectedIndex=0)) for k in keys),
+    )
+    for i, key in enumerate(keys):
+        setattr(win_compat, key, types.SimpleNamespace(SelectedIndex=i + 1))
+    scope["_apply"](win_compat, None, None)
+
+    win_rebuild = types.SimpleNamespace(
+        KEYS=keys,
+        controls=dict((k, types.SimpleNamespace(SelectedIndex=0)) for k in keys + ("cbDuctType",)),
+        cbDuctType=types.SimpleNamespace(SelectedIndex=2),
+        rebuild_scope={"dwv": True, "water": True, "hvac": True, "elec": False},
+        chkRebuildDwv=types.SimpleNamespace(IsChecked=True),
+        chkRebuildWater=types.SimpleNamespace(IsChecked=False),
+        chkRebuildHvac=types.SimpleNamespace(IsChecked=True),
+        chkRebuildElec=types.SimpleNamespace(IsChecked=True),
+    )
+    for i, key in enumerate(keys):
+        setattr(win_rebuild, key, types.SimpleNamespace(SelectedIndex=i + 1))
+    scope["_apply"](win_rebuild, None, None)
+
+    ps_xaml = io.open(os.path.join(ada_dir, "pipeselection.xaml"), encoding="utf-8").read()
+    check(
+        [win_compat.controls[k].SelectedIndex for k in keys] == [1, 2, 3, 4]
+        and win_compat.DialogResult is True
+        and win_rebuild.controls["cbDuctType"].SelectedIndex == 2
+        and win_rebuild.rebuild_scope == {"dwv": True, "water": False, "hvac": True, "elec": True}
+        and win_rebuild.DialogResult is True
+        and 'x:Name="chkRebuildElec"' in ps_xaml
+        and "ELEC.build(" in app_src,
+        "pipeselection.py _apply handles rebuild_mode scopes (dwv, water, hvac, elec) and preserves KEYS compatibility",
+    )
+
+    check((app_src + create_src).count("forms.alert(") == 5,
+          "forms.alert( count across app.py + createtab.py is 5")
+
+    def _method_calls_show_error(src_text, fn_name):
+        tree = ast.parse(src_text)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == fn_name:
+                return any(
+                    isinstance(sub, ast.Attribute) and sub.attr == "_show_error"
+                    for sub in ast.walk(node)
+                )
+        return False
+
+    check(
+        "def _show_error(" in app_src
+        and _method_calls_show_error(create_src, "_failed")
+        and _method_calls_show_error(app_src, "_rebuild_systems")
+        and _method_calls_show_error(app_src, "_reconnect"),
+        "_show_error defined in app.py and called from _failed, _rebuild_systems, and _reconnect",
+    )
+
+
+def test_vent_tee_orientation():
+    """Verify deterministic vent tee sweep calibration, 180-deg reorientation, and supply routing-part notes."""
+    import builtins
+    import math
+    import types
+
+    class FakeXYZ(object):
+        def __init__(self, x, y, z):
+            self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+        def Add(self, other):
+            return FakeXYZ(self.X + other.X, self.Y + other.Y, self.Z + other.Z)
+
+        def Subtract(self, other):
+            return FakeXYZ(self.X - other.X, self.Y - other.Y, self.Z - other.Z)
+
+        def Multiply(self, s):
+            return FakeXYZ(self.X * s, self.Y * s, self.Z * s)
+
+        def DotProduct(self, other):
+            return self.X * other.X + self.Y * other.Y + self.Z * other.Z
+
+        def CrossProduct(self, other):
+            return FakeXYZ(
+                self.Y * other.Z - self.Z * other.Y,
+                self.Z * other.X - self.X * other.Z,
+                self.X * other.Y - self.Y * other.X,
+            )
+
+        def GetLength(self):
+            return math.sqrt(self.X * self.X + self.Y * self.Y + self.Z * self.Z)
+
+        def Normalize(self):
+            n = self.GetLength()
+            return FakeXYZ(self.X / n, self.Y / n, self.Z / n) if n > 1e-12 else FakeXYZ(0.0, 0.0, 0.0)
+
+        def DistanceTo(self, other):
+            return self.Subtract(other).GetLength()
+
+    class FakeCoordSys(object):
+        def __init__(self, basis_z):
+            self.BasisZ = basis_z
+
+    class FakeConnector(object):
+        def __init__(self, owner, origin, basis_z):
+            self.Owner = owner
+            self.Origin = origin
+            self.CoordinateSystem = FakeCoordSys(basis_z)
+            self.AllRefs = []
+
+        @property
+        def IsConnected(self):
+            return bool(self.AllRefs)
+
+        def IsConnectedTo(self, other):
+            return other in self.AllRefs
+
+        def ConnectTo(self, other):
+            if other not in self.AllRefs:
+                self.AllRefs.append(other)
+            if self not in other.AllRefs:
+                other.AllRefs.append(self)
+
+        def DisconnectFrom(self, other):
+            if other in self.AllRefs:
+                self.AllRefs.remove(other)
+            if self in other.AllRefs:
+                other.AllRefs.remove(self)
+
+    class FakeCM(object):
+        def __init__(self, conns):
+            self.Connectors = conns
+
+    class FakeMEPModel(object):
+        def __init__(self, conns):
+            self.ConnectorManager = FakeCM(conns)
+
+    class FakePipe(object):
+        def __init__(self, eid, p0, p1):
+            self.Id = eid
+            d = p1.Subtract(p0).Normalize()
+            self._conns = [
+                FakeConnector(self, p0, d.Multiply(-1.0)),
+                FakeConnector(self, p1, d),
+            ]
+            self.ConnectorManager = FakeCM(self._conns)
+
+    class FakeTee(object):
+        def __init__(self, eid, specs, hand=None, facing=None):
+            self.Id = eid
+            self._conns = [FakeConnector(self, o, z) for o, z in specs]
+            self.MEPModel = FakeMEPModel(self._conns)
+            self.HandOrientation = hand or FakeXYZ(1.0, 0.0, 0.0)
+            self.FacingOrientation = facing or FakeXYZ(0.0, 1.0, 0.0)
+
+    def _rotate_vec_around(v, u, ang):
+        c, s = math.cos(ang), math.sin(ang)
+        uv = u.DotProduct(v)
+        return v.Multiply(c).Add(u.CrossProduct(v).Multiply(s)).Add(u.Multiply(uv * (1.0 - c)))
+
+    elems = {}
+    rotations = []
+
+    class FakeLine(object):
+        def __init__(self, p0, p1):
+            self.p0, self.p1 = p0, p1
+
+        @staticmethod
+        def CreateBound(p0, p1):
+            return FakeLine(p0, p1)
+
+    class FakeTransformUtils(object):
+        @staticmethod
+        def RotateElement(doc, eid, axis, angle):
+            rotations.append((eid, angle))
+            el = elems[eid]
+            u = axis.p1.Subtract(axis.p0).Normalize()
+            for c in el._conns:
+                c.Origin = axis.p0.Add(_rotate_vec_around(c.Origin.Subtract(axis.p0), u, angle))
+                c.CoordinateSystem.BasisZ = _rotate_vec_around(c.CoordinateSystem.BasisZ, u, angle).Normalize()
+            el.HandOrientation = _rotate_vec_around(el.HandOrientation, u, angle).Normalize()
+            el.FacingOrientation = _rotate_vec_around(el.FacingOrientation, u, angle).Normalize()
+
+    dwv_path = os.path.join(LIB_DIR, "adarestroom", "dwv.py")
+    dwv_tree = ast.parse(io.open(dwv_path, encoding="utf-8").read())
+    wanted = ("_connectors", "_near", "_tee_geometry", "_calibrate_tee", "_tee_sweep_dir", "_orient_vent_tee")
+    nodes = [n for n in dwv_tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+    scope = {
+        "math": math,
+        "Line": FakeLine,
+        "ElementTransformUtils": FakeTransformUtils,
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), dwv_path, "exec"), scope)
+
+    # 1. Drain tee placed with sweep pointing -Z calibrates cal (both length and symmetric hand modes)
+    drain_tee = FakeTee(
+        10,
+        [
+            (FakeXYZ(0.0, 0.0, -0.16), FakeXYZ(0.0, 0.0, -1.0)),
+            (FakeXYZ(0.0, 0.0, 0.12), FakeXYZ(0.0, 0.0, 1.0)),
+            (FakeXYZ(0.15, 0.0, 0.0), FakeXYZ(1.0, 0.0, 0.0)),
+        ],
+    )
+    cal = scope["_calibrate_tee"]([(drain_tee, FakeXYZ(0.0, 0.0, -1.0))])
+    check(cal == {"mode": "length", "sweep_longer": True},
+          "drain tee pointing -Z calibrates length mode sweep_longer=True")
+
+    sym_drain = FakeTee(
+        11,
+        [
+            (FakeXYZ(0.0, 0.0, -0.14), FakeXYZ(0.0, 0.0, -1.0)),
+            (FakeXYZ(0.0, 0.0, 0.14), FakeXYZ(0.0, 0.0, 1.0)),
+            (FakeXYZ(0.15, 0.0, 0.0), FakeXYZ(1.0, 0.0, 0.0)),
+        ],
+        hand=FakeXYZ(0.0, 0.0, -1.0),
+        facing=FakeXYZ(1.0, 0.0, 0.0),
+    )
+    cal_hand = scope["_calibrate_tee"]([(sym_drain, FakeXYZ(0.0, 0.0, -1.0))])
+    check(cal_hand.get("mode") == "hand" and cal_hand.get("hand_pos") is True,
+          "symmetric drain tee pointing -Z calibrates hand mode")
+
+    # 2. Horizontal vent tee facing opposite want_dir (+X) is disconnected, rotated pi, and reconnected
+    doc = types.SimpleNamespace(Regenerate=lambda: None)
+    run1 = FakePipe(101, FakeXYZ(5.0, 5.0, 8.0), FakeXYZ(9.84, 5.0, 8.0))
+    run2 = FakePipe(102, FakeXYZ(10.12, 5.0, 8.0), FakeXYZ(15.0, 5.0, 8.0))
+    branch = FakePipe(103, FakeXYZ(10.0, 5.0, 4.0), FakeXYZ(10.0, 5.0, 7.8))
+    bad_tee = FakeTee(
+        201,
+        [
+            (FakeXYZ(9.84, 5.0, 8.0), FakeXYZ(-1.0, 0.0, 0.0)),
+            (FakeXYZ(10.12, 5.0, 8.0), FakeXYZ(1.0, 0.0, 0.0)),
+            (FakeXYZ(10.0, 5.0, 7.8), FakeXYZ(0.0, 0.0, -1.0)),
+        ],
+    )
+    elems[bad_tee.Id] = bad_tee
+    bad_tee._conns[0].ConnectTo(run1._conns[1])
+    bad_tee._conns[1].ConnectTo(run2._conns[0])
+    bad_tee._conns[2].ConnectTo(branch._conns[1])
+
+    want_dir = FakeXYZ(1.0, 0.0, 0.0)
+    scope["_orient_vent_tee"](doc, bad_tee, run1, run2, branch, want_dir, cal)
+    geo_after = scope["_tee_geometry"](bad_tee)
+    sweep_after = scope["_tee_sweep_dir"](bad_tee, geo_after, cal)
+    check(len(rotations) == 1 and rotations[0][0] == 201 and abs(rotations[0][1] - math.pi) < 1e-9,
+          "mis-oriented horizontal vent tee is rotated pi around branch axis")
+    check(sweep_after is not None and sweep_after.DotProduct(want_dir) > 0.99,
+          "rotated horizontal vent tee sweep now aligns with want_dir")
+    check(bad_tee._conns[0].IsConnectedTo(run2._conns[0])
+          and bad_tee._conns[1].IsConnectedTo(run1._conns[1])
+          and bad_tee._conns[2].IsConnectedTo(branch._conns[1]),
+          "reoriented horizontal vent tee reconnects to (run1, run2, branch)")
+
+    # 3. Horizontal vent tee already aligned with want_dir is NOT rotated
+    rotations[:] = []
+    good_run1 = FakePipe(104, FakeXYZ(5.0, 5.0, 8.0), FakeXYZ(9.88, 5.0, 8.0))
+    good_run2 = FakePipe(105, FakeXYZ(10.16, 5.0, 8.0), FakeXYZ(15.0, 5.0, 8.0))
+    good_branch = FakePipe(106, FakeXYZ(10.0, 5.0, 4.0), FakeXYZ(10.0, 5.0, 7.8))
+    good_tee = FakeTee(
+        202,
+        [
+            (FakeXYZ(10.16, 5.0, 8.0), FakeXYZ(1.0, 0.0, 0.0)),
+            (FakeXYZ(9.88, 5.0, 8.0), FakeXYZ(-1.0, 0.0, 0.0)),
+            (FakeXYZ(10.0, 5.0, 7.8), FakeXYZ(0.0, 0.0, -1.0)),
+        ],
+    )
+    elems[good_tee.Id] = good_tee
+    good_tee._conns[0].ConnectTo(good_run2._conns[0])
+    good_tee._conns[1].ConnectTo(good_run1._conns[1])
+    good_tee._conns[2].ConnectTo(good_branch._conns[1])
+
+    scope["_orient_vent_tee"](doc, good_tee, good_run1, good_run2, good_branch, want_dir, cal)
+    check(rotations == []
+          and good_tee._conns[0].IsConnectedTo(good_run2._conns[0])
+          and good_tee._conns[1].IsConnectedTo(good_run1._conns[1])
+          and good_tee._conns[2].IsConnectedTo(good_branch._conns[1]),
+          "aligned horizontal vent tee is not rotated and stays connected")
+
+    # 4. supply.setup() records resolved elbow and tee labels in notes
+    sup_path = os.path.join(LIB_DIR, "adarestroom", "supply.py")
+    sup_tree = ast.parse(io.open(sup_path, encoding="utf-8").read())
+    setup_node = next(n for n in sup_tree.body if isinstance(n, ast.FunctionDef) and n.name == "setup")
+    grp = types.SimpleNamespace(Elbows="E", Junctions="J", Transitions="T")
+    msc = types.SimpleNamespace(DomesticColdWater="DCW", DomesticHotWater="DHW")
+    real_import = builtins.__import__
+
+    def fake_sup_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "Autodesk.Revit.DB":
+            return types.SimpleNamespace(RoutingPreferenceRuleGroupType=grp, MEPSystemClassification=msc)
+        if name == "Autodesk.Revit.DB.Plumbing":
+            return types.SimpleNamespace(PipingSystemType=object)
+        return real_import(name, globals, locals, fromlist, level)
+
+    def fake_routing_part(_doc, ptype, group, _size):
+        return "{0}:{1}".format(ptype, group)
+
+    sup_scope = {
+        "S": types.SimpleNamespace(KEYS=("cw", "hw")),
+        "PRIMER": 0.5,
+        "B": types.SimpleNamespace(_pipe_setup=lambda _d: (None, {"cw": 1, "hw": 2})),
+        "DWV": types.SimpleNamespace(_name=lambda x: str(x), _sym_label=lambda x: "Fam:" + str(x)),
+        "_routing_part": fake_routing_part,
+        "__builtins__": dict(vars(builtins), __import__=fake_sup_import),
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[setup_node], type_ignores=[])), sup_path, "exec"), sup_scope)
+    notes = []
+    plan = types.SimpleNamespace(
+        runs=[("cw", (0, 0, 0), (1, 0, 0), 0.75, "sup_main"), ("hw", (0, 0, 0), (1, 0, 0), 0.5, "sup_main")],
+        sizes={"cw": [(0.75, 0.7, 0.875)], "hw": [(0.5, 0.48, 0.625)]},
+    )
+    sup_scope["setup"](None, notes, plan, {"cw": "Uponor PEX", "hw": "Copper"})
+    check(any('CW "Uponor PEX" routing parts: elbow = Fam:Uponor PEX:E, tee = Fam:Uponor PEX:J' in n for n in notes)
+          and any('HW "Copper" routing parts: elbow = Fam:Copper:E, tee = Fam:Copper:J' in n for n in notes),
+          "supply.setup records resolved elbow and tee labels once per water key in notes")
+
+
+def test_stepped_water_reductions():
+    from adarestroom import supplymath as S
+    from adarestroom import catalog as C
+    from adarestroom import plumbing as P
+
+    check(S.step_chain(1.0, 0.5, P.AQUAPEX) == [1.0, 0.75, 0.5],
+          "step_chain steps through every intermediate commercial AQUAPEX size")
+    check(S.one_step_down(1.0, 0.5, P.AQUAPEX) == 0.75,
+          "one_step_down reduces 1.0\" by a single commercial step to 0.75\"")
+
+    wc_valve = C.WATER_CLOSETS[1]
+    lav = C.LAVATORIES[0]
+    # 1. AQUAPEX (0.5, 0.75, 1.0): 1" CW main feeding 1/2" lavatory + 1" WC
+    fixtures_pex = [
+        S.Fixture("lav1", {"cw": ((12.0, 2.0, 21.0), (12.0, -4.0)), "hw": ((18.0, 2.0, 21.0), (18.0, -4.0))},
+                  lav.wsfu, lav.wsfu_h, {"cw": lav.cw, "hw": lav.hw}),
+        S.Fixture("wc1", {"cw": ((60.0, 2.0, 20.0), (60.0, -4.0))},
+                  5.0, 0.0, {"cw": wc_valve.cw}, valve=False),
+    ]
+    # 2. Copper sizes: flush-valve WC (1" branch, 10 WSFU -> 1-1/4" main) + 1/2" lavatory
+    copper_sizes = [(nom, inside, inside + 0.125) for nom, inside in P.COPPER_L_ID]
+    fixtures_valve = [
+        S.Fixture("lav1", {"cw": ((12.0, 2.0, 21.0), (12.0, -4.0)), "hw": ((18.0, 2.0, 21.0), (18.0, -4.0))},
+                  lav.wsfu, lav.wsfu_h, {"cw": lav.cw, "hw": lav.hw}),
+        S.Fixture("wc1", {"cw": ((60.0, 2.0, 20.0), (60.0, -4.0))},
+                  wc_valve.wsfu, wc_valve.wsfu_h, {"cw": wc_valve.cw}, valve=wc_valve.flush_valve),
+    ]
+    for label, fx_list, sizes in (("AQUAPEX", fixtures_pex, P.AQUAPEX), ("Copper valve", fixtures_valve, copper_sizes)):
+        pl = S.plan(fx_list, -4.0, 96.0, 0.0, 84.0, sizes={"cw": sizes, "hw": sizes})
+        noms = sorted(set(round(s[0], 6) for s in sizes))
+        main_tees = [j for j in pl.joints if j[0] == "tee" and j[3] == "sup_main"]
+        check(bool(main_tees), "{0}: plan emits at least one tee on sup_main".format(label))
+        for _kind, _key, _at, _role, idx in main_tees:
+            dias = [round(pl.runs[i][3], 6) for i in idx]
+            top_idx = noms.index(max(dias))
+            check(all(top_idx - noms.index(d) <= 1 for d in dias),
+                  "{0}: sup_main tee drops at most one commercial size ({1})".format(label, dias))
+        transitions = [j for j in pl.joints if j[0] == "transition"]
+        check(bool(transitions), "{0}: at least one transition joint is emitted on the vertical drop".format(label))
+        for _kind, _key, _at, _role, idx in transitions:
+            d_in = round(pl.runs[idx[0]][3], 6)
+            d_out = round(pl.runs[idx[1]][3], 6)
+            check(noms.index(d_in) - noms.index(d_out) == 1,
+                  "{0}: transition joint drops one commercial size ({1} -> {2})".format(label, d_in, d_out))
+        check(S.clearance_errors(pl) == [], "{0}: stepped water network plan has no clearance errors".format(label))
+
+
+def test_issue_markers_and_auto_wye():
+    import builtins
+    import io
+    import types
+    from odishared import mepbudget as MB
+
+    # 1. dedupe_issues merges points < 3" (< 0.25 ft) apart and keeps distinct points separate
+    issues = [
+        {"pt": (1.0, 2.0, 3.0), "message": u"Clash A"},
+        {"pt": (1.1, 2.0, 3.0), "message": u"Clash B"},
+        {"pt": (1.1, 2.0, 3.0), "message": u"Clash A"},
+        {"pt": (2.0, 2.0, 3.0), "message": u"Clash C"},
+    ]
+    groups = MB.dedupe_issues(issues)
+    check(len(groups) == 2
+          and groups[0]["messages"] == [u"Clash A", u"Clash B"]
+          and groups[1]["messages"] == [u"Clash C"],
+          "dedupe_issues merges points < 3\" apart and keeps distinct points separate")
+
+    # 2. AST-test dwv.wye_family with family_name=None and a PipeType Junctions rule
+    dwv_path = os.path.join(LIB_DIR, "adarestroom", "dwv.py")
+    tree = ast.parse(io.open(dwv_path, encoding="utf-8").read())
+    nodes = [n for n in tree.body if isinstance(n, ast.FunctionDef)
+             and n.name in ("_is_single_wye_name", "_rules", "wye_family")]
+
+    class FakeFamilySymbol(object):
+        def __init__(self, fam_name, eid):
+            self.FamilyName = fam_name
+            self.Family = types.SimpleNamespace(Id=eid, Name=fam_name)
+
+    class FakeRPM(object):
+        def __init__(self, rules_map):
+            self.rules_map = rules_map
+
+        def GetNumberOfRules(self, group):
+            return len(self.rules_map.get(group, ()))
+
+        def GetRule(self, group, idx):
+            return types.SimpleNamespace(MEPPartId=self.rules_map[group][idx])
+
+    double_sym = FakeFamilySymbol(u"PVC Double Wye - DWV", 10)
+    single_sym = FakeFamilySymbol(u"PVC DWV 45 Wye", 11)
+    fake_doc = types.SimpleNamespace(GetElement=lambda eid: {10: double_sym, 11: single_sym}.get(eid))
+    ptype = types.SimpleNamespace(RoutingPreferenceManager=FakeRPM({"J": [10, 11]}))
+
+    grp = types.SimpleNamespace(Junctions="J")
+    real_import = builtins.__import__
+
+    def fake_dwv_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "Autodesk.Revit.DB":
+            return types.SimpleNamespace(FamilySymbol=FakeFamilySymbol, RoutingPreferenceRuleGroupType=grp)
+        return real_import(name, globals, locals, fromlist, level)
+
+    scope = {
+        "FilteredElementCollector": lambda _d: types.SimpleNamespace(
+            OfClass=lambda _c: types.SimpleNamespace(OfCategory=lambda _cat: [])
+        ),
+        "BuiltInCategory": types.SimpleNamespace(OST_PipeFitting=1),
+        "B": types.SimpleNamespace(eid_val=int),
+        "OOTB_WYE": u"Wye 45 Deg - PVC - Sch 40 - DWV",
+        "_name": lambda _e: u"DWV - PVC",
+        "os": os,
+        "__builtins__": dict(vars(builtins), __import__=fake_dwv_import),
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=nodes, type_ignores=[])), dwv_path, "exec"), scope)
+    fam, fname = scope["wye_family"](fake_doc, None, None, [], family_name=None, ptype=ptype)
+    check(fam is single_sym.Family and fname == u"PVC DWV 45 Wye",
+          "wye_family auto-selects non-double wye from PipeType Routing Preferences")
+
+
+def test_piperoute_45_dodge():
+    from odishared import piperoute as PR
+    from adarestroom import dwvmath as DW
+    from adarestroom import supplymath as S
+    from adarestroom import plumbing as P
+
+    # 1. Water plenum double-45 dodge inside plenum_zone(96.0)
+    z_plenum = PR.plenum_zone(96.0)
+    obs_plenum = PR.Obstacle((36.0, -20.0, 116.0), (36.0, 20.0, 116.0), 3.0)
+    res_plenum = PR.route_segment(
+        (0.0, -4.0, 116.0), (72.0, -4.0, 116.0), 0.75, [obs_plenum],
+        zone=z_plenum, service="water", insul_in=1.5
+    )
+    min_leg = PR.min_segment_45(0.75, "water")
+    segs_ok = all(
+        S.G._dist(res_plenum.points[i], res_plenum.points[i + 1]) >= min_leg - 1e-6
+        for i in range(len(res_plenum.points) - 1)
+    )
+    check(res_plenum.dodged and res_plenum.clear and len(res_plenum.points) == 6
+          and z_plenum.contains_polyline(res_plenum.points, pad=0.75 / 2.0 + 1.5) and segs_ok,
+          "water plenum double-45 dodge stays in plenum_zone with all segments >= min_segment_45")
+
+    # 2. Tight wall-core Zone blocks dodges outside the wall core
+    z_wall = PR.Zone(a_min=0.0, a_max=72.0, p_min=-4.25, p_max=-0.75, z_min=46.5, z_max=49.5)
+    obs_wall = PR.Obstacle((36.0, -10.0, 48.0), (36.0, 10.0, 48.0), 2.5)
+    res_wall = PR.route_segment(
+        (2.0, -2.5, 48.0), (70.0, -2.5, 48.0), 0.5, [obs_wall],
+        zone=z_wall, service="water", insul_in=0.0
+    )
+    check(not res_wall.clear and not res_wall.dodged and res_wall.clash_pt is not None,
+          "tight wall-core Zone blocks dodges outside the core and reports clash_pt")
+
+    # 3. Below-slab 3" DWV main dodge via dwvmath.dodge_below_slab
+    z_slab = PR.below_slab_zone(0.0, 120.0, -20.0, 20.0)
+    obs_slab = PR.Obstacle((60.0, -2.5, -20.0), (60.0, -2.5, 0.0), 3.0)
+    res_dwv = DW.dodge_below_slab(
+        (6.0, -2.5, -12.0), (114.0, -2.5, -14.25), 3.0, 0.25, [obs_slab], z_slab
+    )
+    pts = res_dwv.points
+    strictly_falling = all(pts[i + 1][2] < pts[i][2] - 1e-6 for i in range(len(pts) - 1))
+    below_cover = all(pt[2] < -6.0 for pt in pts)
+    horiz_only = res_dwv.axis in ("+a", "-a", "+p", "-p", "+perp", "-perp")
+    check(res_dwv.dodged and res_dwv.clear and res_dwv.slope_ok
+          and horiz_only and strictly_falling and below_cover,
+          "below-slab 3\" DWV dodge uses horizontal-only detour, strictly falling Z, and stays below -6\"")
+
+    # 4. supplymath.apply_45_dodges on clashing horizontal CW main run -> clearance_errors == []
+    pl = S.Plan(sizes={"cw": P.AQUAPEX, "hw": P.AQUAPEX})
+    r_pre = pl.run("cw", (-12.0, -4.0, 116.0), (0.0, -4.0, 116.0), 0.75, "sup_main")
+    r_drop0 = pl.run("cw", (0.0, -4.0, 116.0), (0.0, -4.0, 21.0), 0.5, "sup_branch")
+    r_main = pl.run("cw", (0.0, -4.0, 116.0), (60.0, -4.0, 116.0), 0.75, "sup_main")
+    r_drop1 = pl.run("cw", (60.0, -4.0, 116.0), (60.0, -4.0, 21.0), 0.5, "sup_branch")
+    pl.joint("tee", "cw", (0.0, -4.0, 116.0), "sup_main", (r_pre, r_main, r_drop0))
+    pl.joint("elbow", "cw", (60.0, -4.0, 116.0), "sup_main", (r_main, r_drop1))
+    obs_cw = PR.Obstacle((30.0, -20.0, 116.0), (30.0, 20.0, 116.0), 2.0)
+    out = S.apply_45_dodges(pl, [obs_cw], z_plenum)
+    check(out["dodged"] == 1 and out["unresolved"] == [] and S.clearance_errors(pl) == [],
+          "supplymath.apply_45_dodges resolves clashing CW main with zero clearance_errors")
+
+
+def test_rebuild_fixes_and_defaults():
+    """Regression checks for DWV wye spacing, water overspeed fallback, HVAC elbow rise, and persisted system defaults."""
+    from adarestroom import supplymath as S
+    from adarestroom import hvacmath as H
+    from adarestroom import mepbudget as MB
+
+    # a) DWV fd1 / wc1 wye spacing (dwvmath.plan)
+    dwv_fx = [
+        _fx("wc1", "floor", (18.0, 12.0, 0.0), (18.0, -2.5), 3.0, 2.0, 4.0, 17.0, wc=True),
+        _fx("fd1", "fd", (18.0, 42.0, 0.0), (18.0, -2.5), 2.0, 1.5, 2.0, 0.0),
+    ]
+    res = DW.plan(dwv_fx, DW.Options(a_lo=0.0, a_hi=84.0, p_main=-2.5, outlet="hi"))
+    fd_it = next(it for it in res["fixtures"] if it["fx"]["key"] == "fd1")
+    m = res["main"]
+    wye_need = DW.wye_l1(m) + DW.wye_l2(m) + 1.0 - 1e-6
+    wye_seq = res["main_wyes"] + [{"wa": res["co_W"][0]}]
+    wyes_clear = all((wye_seq[i + 1]["wa"] - wye_seq[i]["wa"]) >= wye_need for i in range(len(wye_seq) - 1))
+    fd_arm_ok = bool(fd_it["arms"]) and all(arm["len"] <= DW.trap_arm_max(2.0) + 1e-6 for arm in fd_it["arms"])
+    check(res["ok"] is True and not DW.build_errors(res),
+          "dwvmath.plan resolves fd1/wc1 cleanly without build errors")
+    check(abs(fd_it["stack"][0] - 18.0) >= 3.0,
+          "dwvmath.plan relocates fd1 stack away from wc1 at 18.0\"")
+    check(wyes_clear,
+          "dwvmath.plan spaces all main wyes plus co_W by at least wye_l1 + wye_l2 + 1.0\"")
+    check(fd_arm_ok,
+          "dwvmath.plan keeps fd1 trap arm length within trap_arm_max(2.0)")
+
+    # b) Water sizing max-diameter fallback + warning (supplymath)
+    wc = S.Fixture("wc1", {"cw": ((18.0, 2.0, 12.0), (18.0, -2.5))}, 10.0, 0.0, {"cw": 1.0}, valve=True)
+    small_pex = [s for s in P.AQUAPEX if s[0] <= 1.0 + 1e-6]
+    raised_overspeed = False
+    try:
+        S.size_main("cw", [wc], small_pex)
+    except ValueError:
+        raised_overspeed = True
+    check(raised_overspeed,
+          "supplymath.size_main with default allow_overspeed=False still raises ValueError on overspeed")
+
+    pl_sup = S.plan([wc], -2.5, 96.0, 0.0, 84.0, sizes={"cw": small_pex, "hw": small_pex})
+    cw_mains = [r for r in pl_sup.runs if r[0] == "cw" and r[4] == "sup_main"]
+    cw_warns = [w for w in pl_sup.warnings if w.get("key") == "cw"]
+    check(not pl_sup.problems and not S.clearance_errors(pl_sup),
+          "supplymath.plan succeeds with no problems or clearance errors under 1\" max pipe cap")
+    check(bool(cw_mains) and all(abs(r[3] - 1.0) < 1e-6 for r in cw_mains),
+          "supplymath.plan sizes flush-valve CW main at max available 1.0\"")
+    check(
+        len(cw_warns) == 1
+        and cw_warns[0].get("pt") == pl_sup.feed["cw"]
+        and '1"' in cw_warns[0].get("message", "")
+        and "fps" in cw_warns[0].get("message", "")
+        and any("WARNING:" in ln and '1"' in ln and "fps" in ln for ln in pl_sup.lines),
+        "supplymath.plan records CW max-diameter velocity warning at pl.feed['cw'] and in pl.lines"
+    )
+
+    # c) HVAC vertical elbow clearance (hvacmath.plan)
+    hi_terms = [
+        {"key": "ex_hi", "kind": "exhaust", "pt": (24.0, 40.0, 103.0), "cfm": 70.0, "dia": 6.0},
+        {"key": "sup_hi", "kind": "supply", "pt": (60.0, 40.0, 103.0), "cfm": 200.0, "dia": 8.0},
+    ]
+    pl_hi = H.plan(hi_terms, 96.0, -2.5, 0.0, 84.0, 84.0)
+    ex_vert = next((r for r in pl_hi.runs if r[0] == "exhaust" and abs(r[1][0] - r[2][0]) < 1e-6 and abs(r[1][1] - r[2][1]) < 1e-6), None)
+    sup_vert = next((r for r in pl_hi.runs if r[0] == "supply" and abs(r[1][0] - r[2][0]) < 1e-6 and abs(r[1][1] - r[2][1]) < 1e-6), None)
+    check(ex_vert is not None and ex_vert[2][2] >= 103.0 + 1.5 * 6.0 + 2.0 - 1e-6,
+          "hvacmath.plan raises 6\" exhaust vertical riser at z=103\" to >= 114.0\"")
+    check(sup_vert is not None and sup_vert[2][2] >= 103.0 + 1.5 * 8.0 + 2.0 - 1e-6,
+          "hvacmath.plan raises 8\" supply vertical riser at z=103\" to >= 117.0\"")
+    check(not pl_hi.problems and not H.clearance_errors(pl_hi),
+          "hvacmath.plan high ceiling terminal routing has no problems or clearance_errors")
+
+    pl_std = H.plan([{"key": "ex_std", "kind": "exhaust", "pt": (24.0, 40.0, 96.0), "cfm": 70.0, "dia": 6.0}],
+                    96.0, -2.5, 0.0, 84.0, 84.0)
+    duct_band = MB.plan_bands(96.0)["duct"]
+    std_horiz = [r for r in pl_std.runs if abs(r[1][2] - r[2][2]) < 1e-6]
+    check(
+        bool(std_horiz)
+        and abs(duct_band["center"] - 109.5) < 1e-6
+        and abs(std_horiz[0][1][2] - duct_band["center"]) < 1e-6
+        and duct_band["lo"] - 1e-6 <= std_horiz[0][1][2] <= duct_band["hi"] + 1e-6,
+        "hvacmath.plan keeps z=96.0\" dia=6.0\" inside MB.plan_bands(96.0)['duct'] (109.5\")"
+    )
+
+    # d) Persist & reuse default systems (app.py & createtab.py)
+    ada_dir = os.path.join(LIB_DIR, "adarestroom")
+    app_tree = ast.parse(io.open(os.path.join(ada_dir, "app.py"), encoding="utf-8").read())
+    create_tree = ast.parse(io.open(os.path.join(ada_dir, "createtab.py"), encoding="utf-8").read())
+
+    def _find_method(tree, name):
+        for n in ast.walk(tree):
+            if isinstance(n, ast.FunctionDef) and n.name == name:
+                return n
+        return None
+
+    def _calls_name(fn_node, name):
+        if fn_node is None:
+            return False
+        for n in ast.walk(fn_node):
+            if isinstance(n, ast.Call):
+                fn = n.func
+                cname = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+                if cname == name:
+                    return True
+        return False
+
+    rebuild_fn = _find_method(app_tree, "_rebuild_systems")
+    reconnect_fn = _find_method(app_tree, "_reconnect")
+    choose_fn = _find_method(create_tree, "_choose_pipe_types")
+    start_edit_fn = _find_method(create_tree, "start_edit")
+
+    check(_calls_name(rebuild_fn, "_save_last") and _calls_name(reconnect_fn, "_save_last"),
+          "app.py _rebuild_systems and _reconnect both call _save_last()")
+    check(_calls_name(choose_fn, "_save_last"),
+          "createtab.py _choose_pipe_types calls _save_last()")
+
+    sys_keys_node = next(
+        (n.value for n in create_tree.body
+         if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id == "SYSTEM_DEFAULT_KEYS" for t in n.targets)),
+        None,
+    )
+    sys_keys = []
+    if isinstance(sys_keys_node, (ast.Tuple, ast.List)):
+        for elt in sys_keys_node.elts:
+            val = elt.value if isinstance(elt, ast.Constant) else getattr(elt, "s", None)
+            if val is not None:
+                sys_keys.append(val)
+    has_sys_ref = start_edit_fn is not None and any(
+        isinstance(n, ast.Name) and n.id == "SYSTEM_DEFAULT_KEYS" for n in ast.walk(start_edit_fn)
+    )
+    check(
+        {"cw_pipe_type", "hw_pipe_type", "dwv_pipe_type", "duct_type"}.issubset(set(sys_keys)) and has_sys_ref,
+        "createtab.py SYSTEM_DEFAULT_KEYS includes cw/hw/dwv/duct defaults and start_edit references it"
+    )
+
+
+def test_mep_null_box_vent_reconnect_and_hvac_elbow():
+    """Regression checks for mepclash null bounding boxes, dwv vent tee _join + vrise cap, and hvac elbow rule."""
+    import math
+    import types
+
+    def _find_fn(tree, name):
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef) and n.name == name:
+                return n
+        return None
+
+    def _attr_pairs(node):
+        out = set()
+        for n in ast.walk(node):
+            if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name):
+                out.add((n.value.id, n.attr))
+        return out
+
+    def _call_names(node):
+        names = []
+        for n in ast.walk(node):
+            if isinstance(n, ast.Call):
+                fn = n.func
+                cname = fn.attr if isinstance(fn, ast.Attribute) else getattr(fn, "id", None)
+                if cname:
+                    names.append((cname, getattr(n, "lineno", 0)))
+        return names
+
+    def _is_none_const(node):
+        if isinstance(node, ast.Constant):
+            return node.value is None
+        return not hasattr(ast, "Constant") and hasattr(ast, "NameConstant") and isinstance(node, ast.NameConstant) and node.value is None
+
+    def _str_val(node):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            return node.value
+        if not hasattr(ast, "Constant") and hasattr(ast, "Str") and isinstance(node, ast.Str):
+            return node.s
+        return None
+
+    def _is_is_none_check(test, var_name):
+        return (
+            isinstance(test, ast.Compare)
+            and isinstance(test.left, ast.Name)
+            and test.left.id == var_name
+            and len(test.ops) == 1
+            and isinstance(test.ops[0], ast.Is)
+            and len(test.comparators) == 1
+            and _is_none_const(test.comparators[0])
+        )
+
+    def _is_is_not_none_check(test, var_name):
+        return (
+            isinstance(test, ast.Compare)
+            and isinstance(test.left, ast.Name)
+            and test.left.id == var_name
+            and len(test.ops) == 1
+            and isinstance(test.ops[0], ast.IsNot)
+            and len(test.comparators) == 1
+            and _is_none_const(test.comparators[0])
+        )
+
+    # a) odishared/mepclash.py null bounding boxes
+    mc_path = os.path.join(LIB_DIR, "odishared", "mepclash.py")
+    mc_tree = ast.parse(io.open(mc_path, encoding="utf-8").read())
+    mc_nodes = [n for n in mc_tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_eid_val", "_point", "_box")]
+
+    class DummyXYZ(object):
+        def __init__(self, x, y, z):
+            self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+    class DummyTransform(object):
+        def Multiply(self, other):
+            return self
+
+        def OfPoint(self, p):
+            return p
+
+    DummyTransform.Identity = DummyTransform()
+    mc_scope = {"XYZ": DummyXYZ, "Transform": DummyTransform}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=mc_nodes, type_ignores=[])), mc_path, "exec"), mc_scope)
+
+    null_elem = types.SimpleNamespace(get_BoundingBox=lambda _v: None)
+    null_err = None
+    null_res = "sentinel"
+    try:
+        null_res = mc_scope["_box"](null_elem, DummyTransform.Identity)
+    except Exception as ex:
+        null_err = ex
+    check(null_err is None and null_res is None,
+          "mepclash._box returns None for element with null get_BoundingBox(None) without raising")
+
+    valid_bb = types.SimpleNamespace(
+        Min=DummyXYZ(1.0, 2.0, 3.0),
+        Max=DummyXYZ(4.0, 5.0, 6.0),
+        Transform=DummyTransform.Identity,
+    )
+    valid_elem = types.SimpleNamespace(get_BoundingBox=lambda _v: valid_bb)
+    check(mc_scope["_box"](valid_elem, DummyTransform.Identity) == ((1.0, 2.0, 3.0), (4.0, 5.0, 6.0)),
+          "mepclash._box still computes (min, max) tuple for valid BoundingBoxXYZ")
+
+    all_box_calls = [name for name, _ln in _call_names(mc_tree) if name == "_box"]
+    check(len(all_box_calls) == 5,
+          "mepclash.py has 5 _box() call sites (found {0})".format(len(all_box_calls)))
+
+    def _has_box_continue_guard(fn_node, var_name):
+        guarded = 0
+        for parent in ast.walk(fn_node):
+            body = getattr(parent, "body", None)
+            if not isinstance(body, list):
+                continue
+            for idx, stmt in enumerate(body[:-1]):
+                if (isinstance(stmt, ast.Assign)
+                        and len(stmt.targets) == 1
+                        and isinstance(stmt.targets[0], ast.Name)
+                        and stmt.targets[0].id == var_name
+                        and isinstance(stmt.value, ast.Call)
+                        and getattr(stmt.value.func, "id", None) == "_box"):
+                    nxt = body[idx + 1]
+                    if (isinstance(nxt, ast.If)
+                            and _is_is_none_check(nxt.test, var_name)
+                            and len(nxt.body) == 1
+                            and isinstance(nxt.body[0], ast.Continue)):
+                        guarded += 1
+        return guarded
+
+    curve_pairs_fn = _find_fn(mc_tree, "_check_curve_pairs")
+    obstacle_checks_fn = _find_fn(mc_tree, "_obstacle_checks")
+    check_detailed_fn = _find_fn(mc_tree, "check_detailed")
+    det_has_not_none = any(
+        isinstance(n, ast.If) and _is_is_not_none_check(n.test, "box")
+        for n in ast.walk(check_detailed_fn)
+    )
+    det_has_none_cont = any(
+        isinstance(n, ast.If) and _is_is_none_check(n.test, "box")
+        and len(n.body) == 1 and isinstance(n.body[0], ast.Continue)
+        for n in ast.walk(check_detailed_fn)
+    )
+    check(
+        _has_box_continue_guard(curve_pairs_fn, "box") == 1
+        and _has_box_continue_guard(obstacle_checks_fn, "other_box") == 3
+        and det_has_not_none
+        and det_has_none_cont,
+        "all 5 _box() call sites in mepclash.py guard against None"
+    )
+
+    # b) adarestroom/dwv.py _orient_vent_tee + vrise tie-in cap
+    dwv_path = os.path.join(LIB_DIR, "adarestroom", "dwv.py")
+    dwv_tree = ast.parse(io.open(dwv_path, encoding="utf-8").read())
+    orient_fn = _find_fn(dwv_tree, "_orient_vent_tee")
+    rotate_lines = [
+        getattr(n, "lineno", 0)
+        for n in ast.walk(orient_fn)
+        if isinstance(n, ast.Call)
+        and isinstance(n.func, ast.Attribute)
+        and n.func.attr == "RotateElement"
+    ]
+    conn_lines = [ln for name, ln in _call_names(orient_fn) if name == "_connectors"]
+    refs_join_str = any(_str_val(n) == "_join" for n in ast.walk(orient_fn))
+    calls_join_fn = any(name == "join_fn" for name, _ln in _call_names(orient_fn))
+    check(
+        bool(rotate_lines) and any(ln > rotate_lines[0] for ln in conn_lines)
+        and refs_join_str and calls_join_fn,
+        "dwv._orient_vent_tee re-fetches _connectors after RotateElement and wires _join for non-coincident pipes"
+    )
+
+    # Runtime verification with FakeTee asymmetric connectors shifted by 0.04 ft and strict ConnectTo
+    class FakeXYZ(object):
+        def __init__(self, x, y, z):
+            self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+        def Add(self, other):
+            return FakeXYZ(self.X + other.X, self.Y + other.Y, self.Z + other.Z)
+
+        def Subtract(self, other):
+            return FakeXYZ(self.X - other.X, self.Y - other.Y, self.Z - other.Z)
+
+        def Multiply(self, s):
+            return FakeXYZ(self.X * s, self.Y * s, self.Z * s)
+
+        def DotProduct(self, other):
+            return self.X * other.X + self.Y * other.Y + self.Z * other.Z
+
+        def CrossProduct(self, other):
+            return FakeXYZ(
+                self.Y * other.Z - self.Z * other.Y,
+                self.Z * other.X - self.X * other.Z,
+                self.X * other.Y - self.Y * other.X,
+            )
+
+        def GetLength(self):
+            return math.sqrt(self.X * self.X + self.Y * self.Y + self.Z * self.Z)
+
+        def Normalize(self):
+            n = self.GetLength()
+            return FakeXYZ(self.X / n, self.Y / n, self.Z / n) if n > 1e-12 else FakeXYZ(0.0, 0.0, 0.0)
+
+        def DistanceTo(self, other):
+            return self.Subtract(other).GetLength()
+
+    class FakeCoordSys(object):
+        def __init__(self, basis_z):
+            self.BasisZ = basis_z
+
+    class StrictFakeConnector(object):
+        def __init__(self, owner, origin, basis_z):
+            self.Owner = owner
+            self.Origin = origin
+            self.CoordinateSystem = FakeCoordSys(basis_z)
+            self.AllRefs = []
+
+        @property
+        def IsConnected(self):
+            return bool(self.AllRefs)
+
+        def IsConnectedTo(self, other):
+            return other in self.AllRefs
+
+        def ConnectTo(self, other):
+            if self.Origin.DistanceTo(other.Origin) > 1e-4:
+                raise RuntimeError("Connectors are not coincident")
+            if other not in self.AllRefs:
+                self.AllRefs.append(other)
+            if self not in other.AllRefs:
+                other.AllRefs.append(self)
+
+        def DisconnectFrom(self, other):
+            if other in self.AllRefs:
+                self.AllRefs.remove(other)
+            if self in other.AllRefs:
+                other.AllRefs.remove(self)
+
+    class FakeCM(object):
+        def __init__(self, conns):
+            self.Connectors = conns
+
+    class FakeMEPModel(object):
+        def __init__(self, conns):
+            self.ConnectorManager = FakeCM(conns)
+
+    class FakeLine(object):
+        def __init__(self, p0, p1):
+            self.p0, self.p1 = p0, p1
+
+        def GetEndPoint(self, idx):
+            return self.p0 if idx == 0 else self.p1
+
+        @staticmethod
+        def CreateBound(p0, p1):
+            return FakeLine(p0, p1)
+
+    class FakePipe(object):
+        def __init__(self, eid, p0, p1):
+            self.Id = eid
+            d = p1.Subtract(p0).Normalize()
+            self._conns = [
+                StrictFakeConnector(self, p0, d.Multiply(-1.0)),
+                StrictFakeConnector(self, p1, d),
+            ]
+            self.ConnectorManager = FakeCM(self._conns)
+            pipe_ref = self
+
+            class _Loc(object):
+                def __init__(self, crv):
+                    self._curve = crv
+
+                @property
+                def Curve(self):
+                    return self._curve
+
+                @Curve.setter
+                def Curve(self, new_crv):
+                    self._curve = new_crv
+                    pipe_ref._conns[0].Origin = new_crv.GetEndPoint(0)
+                    pipe_ref._conns[1].Origin = new_crv.GetEndPoint(1)
+
+            self.Location = _Loc(FakeLine(p0, p1))
+
+    class FakeTee(object):
+        def __init__(self, eid, specs):
+            self.Id = eid
+            self._conns = [StrictFakeConnector(self, o, z) for o, z in specs]
+            self.MEPModel = FakeMEPModel(self._conns)
+            self.HandOrientation = FakeXYZ(1.0, 0.0, 0.0)
+            self.FacingOrientation = FakeXYZ(0.0, 1.0, 0.0)
+
+    def _rot(v, u, ang):
+        c, s = math.cos(ang), math.sin(ang)
+        uv = u.DotProduct(v)
+        return v.Multiply(c).Add(u.CrossProduct(v).Multiply(s)).Add(u.Multiply(uv * (1.0 - c)))
+
+    elems = {}
+
+    class FakeTransformUtils(object):
+        @staticmethod
+        def RotateElement(_doc, eid, axis, angle):
+            el = elems[eid]
+            u = axis.p1.Subtract(axis.p0).Normalize()
+            for c in el._conns:
+                c.Origin = axis.p0.Add(_rot(c.Origin.Subtract(axis.p0), u, angle))
+                c.CoordinateSystem.BasisZ = _rot(c.CoordinateSystem.BasisZ, u, angle).Normalize()
+            el.HandOrientation = _rot(el.HandOrientation, u, angle).Normalize()
+            el.FacingOrientation = _rot(el.FacingOrientation, u, angle).Normalize()
+
+    wanted = ("_connectors", "_near", "_tee_geometry", "_calibrate_tee", "_tee_sweep_dir", "_orient_vent_tee", "_join")
+    dwv_nodes = [n for n in dwv_tree.body if isinstance(n, ast.FunctionDef) and n.name in wanted]
+    dwv_scope = {
+        "math": math,
+        "IN": 1.0 / 12.0,
+        "Line": FakeLine,
+        "ElementTransformUtils": FakeTransformUtils,
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=dwv_nodes, type_ignores=[])), dwv_path, "exec"), dwv_scope)
+
+    drain_tee = FakeTee(10, [
+        (FakeXYZ(0.0, 0.0, -0.16), FakeXYZ(0.0, 0.0, -1.0)),
+        (FakeXYZ(0.0, 0.0, 0.12), FakeXYZ(0.0, 0.0, 1.0)),
+        (FakeXYZ(0.15, 0.0, 0.0), FakeXYZ(1.0, 0.0, 0.0)),
+    ])
+    cal = dwv_scope["_calibrate_tee"]([(drain_tee, FakeXYZ(0.0, 0.0, -1.0))])
+    doc = types.SimpleNamespace(Regenerate=lambda: None)
+    run1 = FakePipe(101, FakeXYZ(5.0, 5.0, 8.0), FakeXYZ(9.84, 5.0, 8.0))
+    run2 = FakePipe(102, FakeXYZ(10.12, 5.0, 8.0), FakeXYZ(15.0, 5.0, 8.0))
+    branch = FakePipe(103, FakeXYZ(10.0, 5.0, 4.0), FakeXYZ(10.0, 5.0, 7.8))
+    asym_tee = FakeTee(201, [
+        (FakeXYZ(9.84, 5.0, 8.0), FakeXYZ(-1.0, 0.0, 0.0)),
+        (FakeXYZ(10.12, 5.0, 8.0), FakeXYZ(1.0, 0.0, 0.0)),
+        (FakeXYZ(10.0, 5.0, 7.8), FakeXYZ(0.0, 0.0, -1.0)),
+    ])
+    elems[asym_tee.Id] = asym_tee
+    asym_tee._conns[0].ConnectTo(run1._conns[1])
+    asym_tee._conns[1].ConnectTo(run2._conns[0])
+    asym_tee._conns[2].ConnectTo(branch._conns[1])
+
+    vent_notes = []
+    dwv_scope["_orient_vent_tee"](doc, asym_tee, run1, run2, branch, FakeXYZ(1.0, 0.0, 0.0), cal, vent_notes)
+    check(
+        vent_notes == []
+        and asym_tee._conns[0].IsConnectedTo(run2._conns[0])
+        and asym_tee._conns[1].IsConnectedTo(run1._conns[1])
+        and asym_tee._conns[2].IsConnectedTo(branch._conns[1])
+        and run1._conns[1].Origin.DistanceTo(asym_tee._conns[1].Origin) < 1e-6
+        and run2._conns[0].Origin.DistanceTo(asym_tee._conns[0].Origin) < 1e-6,
+        "dwv._orient_vent_tee with _join reconnects 0.04 ft shifted asymmetric tee pipes with no warning note"
+    )
+
+    build_row_dwv = _find_fn(dwv_tree, "build_row")
+    vrise_lines = [
+        getattr(n, "lineno", 0)
+        for n in ast.walk(build_row_dwv)
+        if isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "vrise" for t in n.targets)
+    ]
+    vent_tie_if = next(
+        (n for n in ast.walk(build_row_dwv)
+         if isinstance(n, ast.If)
+         and isinstance(n.test, ast.Call)
+         and isinstance(n.test.func, ast.Attribute)
+         and isinstance(n.test.func.value, ast.Name)
+         and n.test.func.value.id == "ties"
+         and n.test.func.attr == "get"
+         and len(n.test.args) == 1
+         and _str_val(n.test.args[0]) == "vent"
+         and getattr(n, "lineno", 0) < vrise_lines[0]),
+        None,
+    )
+    caps_rise_top = vent_tie_if is not None and any(
+        isinstance(n, ast.Compare)
+        and any(isinstance(op, ast.Lt) for op in n.ops)
+        and any(isinstance(c, ast.Name) and c.id == "rise_top_z" for c in n.comparators)
+        for n in ast.walk(vent_tie_if)
+    ) and any(
+        isinstance(n, ast.Assign)
+        and any(isinstance(t, ast.Name) and t.id == "rise_top_z" for t in n.targets)
+        for n in ast.walk(vent_tie_if)
+    )
+    check(bool(vrise_lines) and caps_rise_top,
+          "dwv.build_row caps rise_top_z from ties.get('vent') (t_apz[2] < rise_top_z) before creating vrise")
+
+    # c) adarestroom/hvac.py _has_elbow_rule & _sorted_duct_types
+    hvac_path = os.path.join(LIB_DIR, "adarestroom", "hvac.py")
+    hvac_tree = ast.parse(io.open(hvac_path, encoding="utf-8").read())
+    has_elbow_fn = _find_fn(hvac_tree, "_has_elbow_rule")
+    sorted_dt_fn = _find_fn(hvac_tree, "_sorted_duct_types")
+    build_row_hvac = _find_fn(hvac_tree, "build_row")
+
+    elbow_attrs = _attr_pairs(has_elbow_fn)
+    check(
+        ("RoutingPreferenceRuleGroupType", "Elbows") in elbow_attrs
+        and ("ElementId", "InvalidElementId") in elbow_attrs,
+        "hvac._has_elbow_rule checks RoutingPreferenceRuleGroupType.Elbows and ElementId.InvalidElementId"
+    )
+    check(
+        any(name == "_has_elbow_rule" for name, _ln in _call_names(sorted_dt_fn)),
+        "hvac._sorted_duct_types calls _has_elbow_rule"
+    )
+
+    elbow_try_handler = None
+    for n in ast.walk(build_row_hvac):
+        if isinstance(n, ast.Try) and any(name == "NewElbowFitting" for name, _ln in _call_names(n)):
+            if n.handlers:
+                elbow_try_handler = n.handlers[0]
+                break
+    handler_calls = set(name for name, _ln in _call_names(elbow_try_handler)) if elbow_try_handler else set()
+    handler_strs = [
+        _str_val(n)
+        for n in (ast.walk(elbow_try_handler) if elbow_try_handler else ())
+        if _str_val(n) is not None
+    ]
+    check(
+        elbow_try_handler is not None
+        and "elem_name" in handler_calls
+        and "_has_elbow_rule" in handler_calls
+        and any("no elbow family in Routing Preferences" in str(s) for s in handler_strs),
+        "hvac.build_row reports active DuctType name and 'no elbow family in Routing Preferences' on NewElbowFitting failure"
+    )
+
+    # Functional ranking check on extracted _has_elbow_rule / _sorted_duct_types / pick_duct_type
+    hvac_nodes = [
+        n for n in hvac_tree.body
+        if isinstance(n, ast.FunctionDef)
+        and n.name in ("_is_round_duct_type", "_has_elbow_rule", "_sorted_duct_types", "pick_duct_type")
+    ]
+    fake_rpm_no_elbow = types.SimpleNamespace(
+        GetNumberOfRules=lambda _g: 1,
+        GetRule=lambda _g, _i: types.SimpleNamespace(MEPPartId=-1),
+    )
+    fake_rpm_with_elbow = types.SimpleNamespace(
+        GetNumberOfRules=lambda _g: 1,
+        GetRule=lambda _g, _i: types.SimpleNamespace(MEPPartId=42),
+    )
+    dt_no_elbow = types.SimpleNamespace(Name=u"Round - No Elbows", Shape="Round", RoutingPreferenceManager=fake_rpm_no_elbow)
+    dt_with_elbow = types.SimpleNamespace(Name=u"Round - With Elbows", Shape="Round", RoutingPreferenceManager=fake_rpm_with_elbow)
+    dt_rect = types.SimpleNamespace(Name=u"Rect - With Elbows", Shape="Rectangular", RoutingPreferenceManager=fake_rpm_with_elbow)
+    hvac_scope = {
+        "ConnectorProfileType": types.SimpleNamespace(Round="Round"),
+        "RoutingPreferenceRuleGroupType": types.SimpleNamespace(Elbows="Elbows"),
+        "ElementId": types.SimpleNamespace(InvalidElementId=-1),
+        "DuctType": object,
+        "FilteredElementCollector": lambda _d: types.SimpleNamespace(
+            OfClass=lambda _c: [dt_no_elbow, dt_rect, dt_with_elbow]
+        ),
+        "B": types.SimpleNamespace(elem_name=lambda e: e.Name),
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=hvac_nodes, type_ignores=[])), hvac_path, "exec"), hvac_scope)
+    picked_dt = hvac_scope["pick_duct_type"](None)
+    check(
+        not hvac_scope["_has_elbow_rule"](None, dt_no_elbow)
+        and hvac_scope["_has_elbow_rule"](None, dt_with_elbow)
+        and picked_dt is dt_with_elbow,
+        "hvac.pick_duct_type prefers round DuctType with an elbow routing rule over one without"
+    )
+
+
+def test_clean_new_build_systemic_fixes():
+    """Regression checks for clean-new-build systemic fixes:
+    (a) mepclash._obstacle_checks new_ids self-clash suppression vs host/link clashes;
+    (b) dwv._orient_vent_tee sloped-run orthogonal rotation, auto-reducer MoveElement, and setup_system fallback;
+    (c) supply._water_type fallback and createtab._default_pipe_index;
+    (d) elecmath ceiling conduit riser height and elec._draw_conduit_trial elbow riser_owner_map exemption.
+    """
+    import builtins
+    import math
+    import types
+
+    def _find_fn(tree, name):
+        for n in tree.body:
+            if isinstance(n, ast.FunctionDef) and n.name == name:
+                return n
+        return None
+
+    # -----------------------------------------------------------------------
+    # (a) odishared/mepclash.py internal new_ids suppression vs host / link
+    # -----------------------------------------------------------------------
+    mc_path = os.path.join(LIB_DIR, "odishared", "mepclash.py")
+    mc_tree = ast.parse(io.open(mc_path, encoding="utf-8").read())
+    obs_fn = _find_fn(mc_tree, "_obstacle_checks")
+    host_new_id_guards = [
+        n for n in ast.walk(obs_fn)
+        if isinstance(n, ast.If)
+        and any(isinstance(x, ast.Name) and x.id == "host" for x in ast.walk(n.test))
+        and any(isinstance(x, ast.Name) and x.id == "new_ids" for x in ast.walk(n.test))
+    ]
+    check(len(host_new_id_guards) >= 3,
+          "mepclash._obstacle_checks guards host new_ids self-clashes across obstacle, curve, and housing loops")
+
+    mc_wanted = ("_eid_val", "_boxes_near", "_box_gap", "_boxes_midpoint", "_issue", "_shares_fitting", "_obstacle_checks")
+    mc_nodes = [n for n in mc_tree.body if isinstance(n, ast.FunctionDef) and n.name in mc_wanted]
+
+    class MockCat(object):
+        def __init__(self, cid, name):
+            self.Id = cid
+            self.Name = name
+
+    class MockElem(object):
+        IsPlaceholder = False
+
+        def __init__(self, eid, cat_id, box, cat_name=u"Pipe Fitting"):
+            self.Id = types.SimpleNamespace(IntegerValue=eid)
+            self.Category = MockCat(cat_id, cat_name)
+            self.box = box
+
+    class MockPipe(MockElem):
+        pass
+
+    class MockDuct(MockElem):
+        pass
+
+    class MockConduit(MockElem):
+        pass
+
+    class MockDoc(object):
+        def __init__(self, elements):
+            self.elements = list(elements)
+
+    class MockCollector(object):
+        def __init__(self, doc):
+            self._elems = list(doc.elements)
+
+        def OfCategory(self, cat):
+            self._elems = [e for e in self._elems if e.Category.Id == cat]
+            return self
+
+        def OfClass(self, cls):
+            self._elems = [e for e in self._elems if isinstance(e, cls)]
+            return self
+
+        def WhereElementIsNotElementType(self):
+            return self
+
+        def __iter__(self):
+            return iter(self._elems)
+
+    bic = types.SimpleNamespace(
+        OST_PipeFitting=10,
+        OST_PipeAccessory=11,
+        OST_DuctCurves=12,
+        OST_Conduit=13,
+        OST_DuctInsulations=14,
+        OST_StructuralFraming=15,
+    )
+    mc_scope = {
+        "BuiltInCategory": bic,
+        "OBSTACLES": (bic.OST_PipeFitting, bic.OST_PipeAccessory, bic.OST_DuctCurves, bic.OST_Conduit, bic.OST_StructuralFraming),
+        "_CURVE_OBSTACLE_CATS": (bic.OST_DuctCurves, bic.OST_Conduit),
+        "_INSULATED_OBSTACLE_CATS": (bic.OST_PipeAccessory,),
+        "HOUSING_CATEGORIES": (),
+        "GAP": 0.25 / 12.0,
+        "Pipe": MockPipe,
+        "Duct": MockDuct,
+        "Conduit": MockConduit,
+        "FilteredElementCollector": MockCollector,
+        "_box": lambda elem, _tr: elem.box,
+        "_insulation": lambda _d, _e: 0.0,
+        "_curve_pad": lambda _d, _e, _nh, _mi: 0.0,
+        "_connected_ids": lambda _e: ({}, {}),
+        "_cat_name": lambda e: e.Category.Name,
+        "_curve_kind": lambda _e: u"pipe",
+        "_is_round_duct": lambda _e: True,
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=mc_nodes, type_ignores=[])), mc_path, "exec"), mc_scope)
+
+    fit_a = MockElem(101, bic.OST_PipeFitting, ((0.0, 0.0, 0.0), (1.0, 1.0, 1.0)), u"Pipe Fittings")
+    fit_b = MockElem(102, bic.OST_PipeFitting, ((0.5, 0.0, 0.0), (1.5, 1.0, 1.0)), u"Pipe Fittings")
+    new_ids = set([101, 102])
+    box_items = [
+        {"elem": fit_a, "id": 101, "label": u"fitting", "box": fit_a.box, "pad": 0.0,
+         "refs": ({}, {}), "direct": {}, "is_round_curve": False},
+        {"elem": fit_b, "id": 102, "label": u"fitting", "box": fit_b.box, "pad": 0.0,
+         "refs": ({}, {}), "direct": {}, "is_round_curve": False},
+    ]
+
+    host_only_doc = MockDoc([fit_a, fit_b])
+    internal_issues = mc_scope["_obstacle_checks"](
+        host_only_doc, box_items, new_ids, set(), [(host_only_doc, None, u"host")], 0.0
+    )
+    check(len(internal_issues) == 0,
+          "mepclash._obstacle_checks suppresses self-clashes between two new_ids fittings in host")
+
+    existing_beam = MockElem(201, bic.OST_StructuralFraming, ((0.2, 0.0, 0.0), (0.8, 1.0, 1.0)), u"Structural Framing")
+    host_with_obs = MockDoc([fit_a, fit_b, existing_beam])
+    host_issues = mc_scope["_obstacle_checks"](
+        host_with_obs, box_items, new_ids, set(), [(host_with_obs, None, u"host")], 0.0
+    )
+    check(bool(host_issues)
+          and any(i["other_id"] == 201 and i["source"] == u"host" for i in host_issues)
+          and not any(i["other_id"] in new_ids for i in host_issues),
+          "mepclash._obstacle_checks still flags existing host obstacle outside new_ids")
+
+    linked_obs = MockElem(101, bic.OST_StructuralFraming, ((0.2, 0.0, 0.0), (0.8, 1.0, 1.0)), u"Structural Framing")
+    link_doc = MockDoc([linked_obs])
+    link_issues = mc_scope["_obstacle_checks"](
+        host_only_doc, box_items, new_ids, set(), [(link_doc, None, u"arch.rvt")], 0.0
+    )
+    check(bool(link_issues)
+          and any(i["other_id"] == 101 and i["source"] == u"arch.rvt" for i in link_issues),
+          "mepclash._obstacle_checks still flags linked-model obstacle even when element ID collides with new_ids")
+
+    # -----------------------------------------------------------------------
+    # (b) adarestroom/dwv.py sloped _orient_vent_tee + auto-reducer + setup_system
+    # -----------------------------------------------------------------------
+    dwv_path = os.path.join(LIB_DIR, "adarestroom", "dwv.py")
+    dwv_tree = ast.parse(io.open(dwv_path, encoding="utf-8").read())
+
+    class FakeXYZ(object):
+        def __init__(self, x, y, z):
+            self.X, self.Y, self.Z = float(x), float(y), float(z)
+
+        def Add(self, other):
+            return FakeXYZ(self.X + other.X, self.Y + other.Y, self.Z + other.Z)
+
+        def Subtract(self, other):
+            return FakeXYZ(self.X - other.X, self.Y - other.Y, self.Z - other.Z)
+
+        def Multiply(self, s):
+            return FakeXYZ(self.X * s, self.Y * s, self.Z * s)
+
+        def DotProduct(self, other):
+            return self.X * other.X + self.Y * other.Y + self.Z * other.Z
+
+        def CrossProduct(self, other):
+            return FakeXYZ(
+                self.Y * other.Z - self.Z * other.Y,
+                self.Z * other.X - self.X * other.Z,
+                self.X * other.Y - self.Y * other.X,
+            )
+
+        def GetLength(self):
+            return math.sqrt(self.X * self.X + self.Y * self.Y + self.Z * self.Z)
+
+        def Normalize(self):
+            n = self.GetLength()
+            return FakeXYZ(self.X / n, self.Y / n, self.Z / n) if n > 1e-12 else FakeXYZ(0.0, 0.0, 0.0)
+
+        def DistanceTo(self, other):
+            return self.Subtract(other).GetLength()
+
+    class FakeCoordSys(object):
+        def __init__(self, basis_z):
+            self.BasisZ = basis_z
+
+    class StrictFakeConnector(object):
+        def __init__(self, owner, origin, basis_z):
+            self.Owner = owner
+            self.Origin = origin
+            self.CoordinateSystem = FakeCoordSys(basis_z)
+            self.AllRefs = []
+
+        @property
+        def IsConnected(self):
+            return bool(self.AllRefs)
+
+        def IsConnectedTo(self, other):
+            return other in self.AllRefs
+
+        def ConnectTo(self, other):
+            if self.Origin.DistanceTo(other.Origin) > 1e-4:
+                raise RuntimeError("Connectors are not coincident")
+            if other not in self.AllRefs:
+                self.AllRefs.append(other)
+            if self not in other.AllRefs:
+                other.AllRefs.append(self)
+
+        def DisconnectFrom(self, other):
+            if other in self.AllRefs:
+                self.AllRefs.remove(other)
+            if self in other.AllRefs:
+                other.AllRefs.remove(self)
+
+    class FakeCM(object):
+        def __init__(self, conns):
+            self.Connectors = conns
+
+    class FakeMEPModel(object):
+        def __init__(self, conns):
+            self.ConnectorManager = FakeCM(conns)
+
+    class FakeLine(object):
+        def __init__(self, p0, p1):
+            self.p0, self.p1 = p0, p1
+
+        def GetEndPoint(self, idx):
+            return self.p0 if idx == 0 else self.p1
+
+        @staticmethod
+        def CreateBound(p0, p1):
+            return FakeLine(p0, p1)
+
+    class FakePipe(object):
+        def __init__(self, eid, p0, p1):
+            self.Id = eid
+            d = p1.Subtract(p0).Normalize()
+            self._conns = [
+                StrictFakeConnector(self, p0, d.Multiply(-1.0)),
+                StrictFakeConnector(self, p1, d),
+            ]
+            self.ConnectorManager = FakeCM(self._conns)
+            pipe_ref = self
+
+            class _Loc(object):
+                def __init__(self, crv):
+                    self._curve = crv
+
+                @property
+                def Curve(self):
+                    return self._curve
+
+                @Curve.setter
+                def Curve(self, new_crv):
+                    self._curve = new_crv
+                    pipe_ref._conns[0].Origin = new_crv.GetEndPoint(0)
+                    pipe_ref._conns[1].Origin = new_crv.GetEndPoint(1)
+
+            self.Location = _Loc(FakeLine(p0, p1))
+
+    class FakeTee(object):
+        def __init__(self, eid, specs):
+            self.Id = eid
+            self._conns = [StrictFakeConnector(self, o, z) for o, z in specs]
+            self.MEPModel = FakeMEPModel(self._conns)
+            self.HandOrientation = FakeXYZ(1.0, 0.0, 0.0)
+            self.FacingOrientation = FakeXYZ(0.0, 1.0, 0.0)
+
+    class FakeReducer(object):
+        """Auto-reducer FamilyInstance without Location.Curve."""
+        def __init__(self, eid, specs):
+            self.Id = eid
+            self._conns = [StrictFakeConnector(self, o, z) for o, z in specs]
+            self.MEPModel = FakeMEPModel(self._conns)
+            self.Location = types.SimpleNamespace()
+
+    def _rot(v, u, ang):
+        c, s = math.cos(ang), math.sin(ang)
+        uv = u.DotProduct(v)
+        return v.Multiply(c).Add(u.CrossProduct(v).Multiply(s)).Add(u.Multiply(uv * (1.0 - c)))
+
+    elems = {}
+    moved_calls = []
+
+    class FakeTransformUtils(object):
+        @staticmethod
+        def RotateElement(_doc, eid, axis, angle):
+            el = elems[eid]
+            u = axis.p1.Subtract(axis.p0).Normalize()
+            for c in el._conns:
+                c.Origin = axis.p0.Add(_rot(c.Origin.Subtract(axis.p0), u, angle))
+                c.CoordinateSystem.BasisZ = _rotate_vec(c.CoordinateSystem.BasisZ, u, angle)
+            el.HandOrientation = _rot(el.HandOrientation, u, angle).Normalize()
+            el.FacingOrientation = _rot(el.FacingOrientation, u, angle).Normalize()
+
+        @staticmethod
+        def MoveElement(_doc, eid, delta):
+            moved_calls.append((eid, delta))
+            el = elems[eid]
+            for c in el._conns:
+                c.Origin = c.Origin.Add(delta)
+
+    def _rotate_vec(v, u, angle):
+        return _rot(v, u, angle).Normalize()
+
+    dwv_wanted = ("_connectors", "_near", "_tee_geometry", "_calibrate_tee", "_tee_sweep_dir", "_orient_vent_tee", "_join")
+    dwv_nodes = [n for n in dwv_tree.body if isinstance(n, ast.FunctionDef) and n.name in dwv_wanted]
+    dwv_scope = {
+        "math": math,
+        "IN": 1.0 / 12.0,
+        "Line": FakeLine,
+        "ElementTransformUtils": FakeTransformUtils,
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=dwv_nodes, type_ignores=[])), dwv_path, "exec"), dwv_scope)
+
+    drain_tee = FakeTee(10, [
+        (FakeXYZ(0.0, 0.0, -0.16), FakeXYZ(0.0, 0.0, -1.0)),
+        (FakeXYZ(0.0, 0.0, 0.12), FakeXYZ(0.0, 0.0, 1.0)),
+        (FakeXYZ(0.15, 0.0, 0.0), FakeXYZ(1.0, 0.0, 0.0)),
+    ])
+    cal = dwv_scope["_calibrate_tee"]([(drain_tee, FakeXYZ(0.0, 0.0, -1.0))])
+    fake_doc = types.SimpleNamespace(Regenerate=lambda: None)
+
+    # Case 1: 1/4"/ft sloped vent header with FakePipes on run and auto-reducer on cbr
+    slope_quarter = 0.25 / 12.0
+    want_va = FakeXYZ(1.0, 0.0, slope_quarter).Normalize()
+    p_int = FakeXYZ(10.0, 5.0, 8.0)
+    br_axis = FakeXYZ(-slope_quarter, 0.0, 1.0).Normalize()
+    cbr_pt = p_int.Subtract(br_axis.Multiply(0.20))
+
+    run1 = FakePipe(301, p_int.Subtract(want_va.Multiply(5.0)), p_int.Subtract(want_va.Multiply(0.16)))
+    run2 = FakePipe(302, p_int.Add(want_va.Multiply(0.12)), p_int.Add(want_va.Multiply(5.0)))
+    reducer_cbr = FakeReducer(303, [
+        (cbr_pt, br_axis),
+        (cbr_pt.Subtract(br_axis.Multiply(0.15)), br_axis.Multiply(-1.0)),
+    ])
+    sloped_tee = FakeTee(401, [
+        (p_int.Subtract(want_va.Multiply(0.16)), want_va.Multiply(-1.0)),
+        (p_int.Add(want_va.Multiply(0.12)), want_va),
+        (cbr_pt, FakeXYZ(0.0, 0.0, -1.0)),
+    ])
+    elems[sloped_tee.Id] = sloped_tee
+    elems[reducer_cbr.Id] = reducer_cbr
+    sloped_tee._conns[0].ConnectTo(run1._conns[1])
+    sloped_tee._conns[1].ConnectTo(run2._conns[0])
+    sloped_tee._conns[2].ConnectTo(reducer_cbr._conns[0])
+
+    notes_slope = []
+    dwv_scope["_orient_vent_tee"](fake_doc, sloped_tee, run1, run2, reducer_cbr, want_va, cal, notes_slope)
+    after_geo = dwv_scope["_tee_geometry"](sloped_tee)
+    check(notes_slope == []
+          and after_geo is not None
+          and abs(after_geo["va"].DotProduct(want_va)) > 0.9999
+          and sloped_tee._conns[0].IsConnectedTo(run2._conns[0])
+          and sloped_tee._conns[1].IsConnectedTo(run1._conns[1])
+          and sloped_tee._conns[2].IsConnectedTo(reducer_cbr._conns[0]),
+          "dwv._orient_vent_tee preserves 1/4\"/ft sloped run alignment (zero slope flip) and reconnects reducer on cbr")
+
+    # Case 2: 1/8"/ft sloped vent header with auto-reducer shifted 0.04 ft along run (exercising MoveElement)
+    moved_calls[:] = []
+    slope_eighth = 0.125 / 12.0
+    want_va_8 = FakeXYZ(1.0, 0.0, slope_eighth).Normalize()
+    p_int_2 = FakeXYZ(20.0, 5.0, 8.0)
+    br_axis_2 = FakeXYZ(-slope_eighth, 0.0, 1.0).Normalize()
+    cbr_pt_2 = p_int_2.Subtract(br_axis_2.Multiply(0.20))
+
+    run1_2 = FakePipe(311, p_int_2.Subtract(want_va_8.Multiply(5.0)), p_int_2.Subtract(want_va_8.Multiply(0.16)))
+    reducer_run = FakeReducer(312, [
+        (p_int_2.Add(want_va_8.Multiply(0.12)), want_va_8.Multiply(-1.0)),
+        (p_int_2.Add(want_va_8.Multiply(0.27)), want_va_8),
+    ])
+    branch_2 = FakePipe(313, cbr_pt_2.Subtract(br_axis_2.Multiply(3.0)), cbr_pt_2)
+    sloped_tee_2 = FakeTee(402, [
+        (p_int_2.Subtract(want_va_8.Multiply(0.16)), want_va_8.Multiply(-1.0)),
+        (p_int_2.Add(want_va_8.Multiply(0.12)), want_va_8),
+        (cbr_pt_2, br_axis_2.Multiply(-1.0)),
+    ])
+    elems[sloped_tee_2.Id] = sloped_tee_2
+    elems[reducer_run.Id] = reducer_run
+    sloped_tee_2._conns[0].ConnectTo(run1_2._conns[1])
+    sloped_tee_2._conns[1].ConnectTo(reducer_run._conns[0])
+    sloped_tee_2._conns[2].ConnectTo(branch_2._conns[1])
+
+    notes_reducer = []
+    dwv_scope["_orient_vent_tee"](fake_doc, sloped_tee_2, run1_2, reducer_run, branch_2, want_va_8, cal, notes_reducer)
+    after_geo_2 = dwv_scope["_tee_geometry"](sloped_tee_2)
+    check(notes_reducer == []
+          and len(moved_calls) == 1
+          and moved_calls[0][0] == reducer_run.Id
+          and abs(moved_calls[0][1].GetLength() - 0.04) < 1e-6
+          and after_geo_2 is not None
+          and abs(after_geo_2["va"].DotProduct(want_va_8)) > 0.9999
+          and sloped_tee_2._conns[0].IsConnectedTo(reducer_run._conns[0])
+          and sloped_tee_2._conns[1].IsConnectedTo(run1_2._conns[1])
+          and sloped_tee_2._conns[2].IsConnectedTo(branch_2._conns[1]),
+          "dwv._orient_vent_tee shifts 0.04 ft auto-reducer via MoveElement on 1/8\"/ft sloped run with notes == []")
+
+    # dwv.setup_system fallback to pick_pipe_type(doc, None) and ValueError only when no PipeType exists
+    setup_sys_fn = _find_fn(dwv_tree, "setup_system")
+    setup_sys_calls = [n.func.id for n in ast.walk(setup_sys_fn)
+                       if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)]
+    check(setup_sys_calls.count("pick_pipe_type") >= 2,
+          "dwv.setup_system AST falls back to pick_pipe_type(doc, None) when saved pipe_type is absent")
+
+    ss_wanted = ("_name", "_rules", "_sym_label", "_dwv_score", "pick_pipe_type", "_rules_ids", "setup_system")
+    ss_nodes = [n for n in dwv_tree.body if isinstance(n, ast.FunctionDef) and n.name in ss_wanted]
+
+    class FakePipeType(object):
+        def __init__(self, name):
+            self.Name = name
+            self.RoutingPreferenceManager = types.SimpleNamespace(
+                GetNumberOfRules=lambda _g: 0,
+                GetRule=lambda _g, _i: None,
+            )
+
+    class FakeSysType(object):
+        def __init__(self, eid, cls):
+            self.Id = eid
+            self.SystemClassification = cls
+
+    class FakePipeSegment(object):
+        pass
+
+    class FakePipeSettings(object):
+        @staticmethod
+        def GetPipeSettings(_doc):
+            return types.SimpleNamespace(GetPipeSlopes=lambda: [0.125 / 12.0 * 100.0, 0.25 / 12.0 * 100.0])
+
+    fake_msc = types.SimpleNamespace(Sanitary="SAN", Vent="VENT")
+    fake_grp = types.SimpleNamespace(Elbows="E", Junctions="J", Transitions="T", Caps="C", Crosses="X", Segments="S")
+    real_import = builtins.__import__
+
+    def fake_dwv_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "Autodesk.Revit.DB":
+            return types.SimpleNamespace(MEPSystemClassification=fake_msc, RoutingPreferenceRuleGroupType=fake_grp)
+        if name == "Autodesk.Revit.DB.Plumbing":
+            return types.SimpleNamespace(
+                PipeType=FakePipeType,
+                PipeSettings=FakePipeSettings,
+                PipingSystemType=FakeSysType,
+                PipeSegment=FakePipeSegment,
+            )
+        return real_import(name, globals, locals, fromlist, level)
+
+    class FakeDwvDoc(object):
+        def __init__(self, pipe_types):
+            self.pipe_types = list(pipe_types)
+            self.sys_types = [FakeSysType(1, "SAN"), FakeSysType(2, "VENT")]
+
+        def GetElement(self, _eid):
+            return None
+
+    class FakeDwvCollector(object):
+        def __init__(self, doc):
+            self._doc = doc
+
+        def OfClass(self, cls):
+            if cls is FakePipeType:
+                return list(self._doc.pipe_types)
+            if cls is FakeSysType:
+                return list(self._doc.sys_types)
+            return []
+
+    ss_scope = {
+        "DWV_TYPE_NAME": "ODI - DWV",
+        "B": types.SimpleNamespace(elem_name=lambda e: e.Name),
+        "D": types.SimpleNamespace(Check=lambda ok, title, msg, sev="warn": (ok, title, msg, sev)),
+        "FilteredElementCollector": FakeDwvCollector,
+        "__builtins__": dict(vars(builtins), __import__=fake_dwv_import),
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=ss_nodes, type_ignores=[])), dwv_path, "exec"), ss_scope)
+
+    pvc_dwv_pt = FakePipeType(u"PVC - DWV")
+    dwv_notes = []
+    dwv_checks = []
+    ss_res = ss_scope["setup_system"](FakeDwvDoc([pvc_dwv_pt]), {"pipe_type": u"Missing Saved Type"}, dwv_notes, dwv_checks)
+    check(ss_res is not None
+          and ss_res["ptype"] is pvc_dwv_pt
+          and any("Missing Saved Type" in n and "PVC - DWV" in n for n in dwv_notes),
+          "dwv.setup_system falls back to loaded PipeType and notes missing saved name")
+
+    empty_err = None
+    try:
+        ss_scope["setup_system"](FakeDwvDoc([]), {"pipe_type": u"Missing Saved Type"}, [], [])
+    except ValueError as ex:
+        empty_err = ex
+    check(empty_err is not None and "No PipeType is loaded" in str(empty_err),
+          "dwv.setup_system raises ValueError only when no PipeType exists in project")
+
+    # -----------------------------------------------------------------------
+    # (c) adarestroom/supply.py _water_type fallback & createtab._default_pipe_index
+    # -----------------------------------------------------------------------
+    sup_path = os.path.join(LIB_DIR, "adarestroom", "supply.py")
+    sup_tree = ast.parse(io.open(sup_path, encoding="utf-8").read())
+    sup_nodes = [n for n in sup_tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_water_score", "_water_type")]
+    sup_grp = types.SimpleNamespace(Segments="S", Elbows="E", Junctions="J", Transitions="T")
+
+    def fake_sup_import(name, globals=None, locals=None, fromlist=(), level=0):
+        if name == "Autodesk.Revit.DB":
+            return types.SimpleNamespace(RoutingPreferenceRuleGroupType=sup_grp)
+        if name == "Autodesk.Revit.DB.Plumbing":
+            return types.SimpleNamespace(PipeType=FakePipeType)
+        return real_import(name, globals, locals, fromlist, level)
+
+    pvc_pt = FakePipeType(u"PVC - DWV")
+    copper_pt = FakePipeType(u"Copper - Domestic")
+    sup_scope = {
+        "DWV": types.SimpleNamespace(_name=lambda pt: pt.Name, _rules=lambda _d, _pt, _g: []),
+        "FilteredElementCollector": FakeDwvCollector,
+        "__builtins__": dict(vars(builtins), __import__=fake_sup_import),
+    }
+    exec(compile(ast.fix_missing_locations(ast.Module(body=sup_nodes, type_ignores=[])), sup_path, "exec"), sup_scope)
+
+    sup_notes = []
+    picked_water = sup_scope["_water_type"](FakeDwvDoc([pvc_pt, copper_pt]), "cw", u"Uponor AquaPEX", sup_notes)
+    check(picked_water is copper_pt
+          and any("Uponor AquaPEX" in n and "Copper - Domestic" in n for n in sup_notes),
+          "supply._water_type falls back to Copper - Domestic over PVC - DWV with note when Uponor AquaPEX is absent")
+
+    ct_path = os.path.join(LIB_DIR, "adarestroom", "createtab.py")
+    ct_tree = ast.parse(io.open(ct_path, encoding="utf-8").read())
+    dpi_node = _find_fn(ct_tree, "_default_pipe_index")
+    ct_scope = {}
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[dpi_node], type_ignores=[])), ct_path, "exec"), ct_scope)
+
+    pipe_opts_copper = [
+        types.SimpleNamespace(Key=None, Label=u"(Auto)"),
+        types.SimpleNamespace(Key=u"PVC - DWV", Label=u"PVC - DWV"),
+        types.SimpleNamespace(Key=u"Copper - Domestic", Label=u"Copper - Domestic"),
+    ]
+    pipe_opts_pex = [
+        types.SimpleNamespace(Key=None, Label=u"(Auto)"),
+        types.SimpleNamespace(Key=u"PVC - DWV", Label=u"PVC - DWV"),
+        types.SimpleNamespace(Key=u"Uponor AquaPEX", Label=u"Uponor AquaPEX"),
+    ]
+    check(ct_scope["_default_pipe_index"](pipe_opts_copper, "water") == 2
+          and ct_scope["_default_pipe_index"](pipe_opts_pex, "water") == 2
+          and ct_scope["_default_pipe_index"](pipe_opts_copper, "dwv") == 1,
+          "createtab._default_pipe_index picks Copper/PEX for water and index 1 for dwv")
+
+    # -----------------------------------------------------------------------
+    # (d) adarestroom/elecmath.py ceiling conduit riser height & elec.py elbow exemption
+    # -----------------------------------------------------------------------
+    from adarestroom import elecmath as EM_CONDUIT
+    from adarestroom import mepbudget as MB_CONDUIT
+
+    ceiling_h = 96.0
+    ceil_devs = [
+        {"key": "light1", "kind": "light", "pt": (24.0, 36.0, ceiling_h), "elem_id": 1001},
+        {"key": "exhaust_fan", "kind": "exhaust_fan", "pt": (48.0, 36.0, ceiling_h), "elem_id": 1002},
+        {"key": "emergency", "kind": "emergency", "pt": (72.0, 48.0, ceiling_h), "elem_id": 1003},
+    ]
+    pl_ceil = EM_CONDUIT.plan_conduit(ceil_devs, ceiling_h, -2.5, 0.0, 96.0, 84.0)
+    band = MB_CONDUIT.plan_bands(ceiling_h)["conduit"]
+    risers = [r for r in pl_ceil.runs if r[4] == "elec_riser"]
+    horiz = [r for r in pl_ceil.runs if abs(r[1][2] - r[2][2]) < 1e-6]
+    check(not pl_ceil.problems
+          and len(risers) == 3
+          and all(abs(r[2][2] - r[1][2]) >= 6.0 - 1e-6 and min(r[1][2], r[2][2]) <= ceiling_h + 2.0 + 1e-6 for r in risers)
+          and bool(horiz)
+          and all(band["lo"] - 1e-6 <= r[1][2] <= band["hi"] + 1e-6 for r in horiz),
+          "elecmath.plan_conduit ceiling risers have >= 6.0\" vertical length (z_start <= ceiling_h + 2.0) and horizontals stay in BAND_CONDUIT")
+
+    elec_path = os.path.join(LIB_DIR, "adarestroom", "elec.py")
+    elec_tree = ast.parse(io.open(elec_path, encoding="utf-8").read())
+    trial_fn = _find_fn(elec_tree, "_draw_conduit_trial")
+    elbow_loops = [
+        n for n in ast.walk(trial_fn)
+        if isinstance(n, ast.For)
+        and any(isinstance(c, ast.Call) and isinstance(c.func, ast.Attribute) and c.func.attr == "NewElbowFitting"
+                for c in ast.walk(n))
+    ]
+    maps_elbow_riser = bool(elbow_loops) and any(
+        isinstance(a, ast.Assign)
+        and any(isinstance(t, ast.Subscript) and isinstance(t.value, ast.Name) and t.value.id == "riser_owner_map"
+                for t in a.targets)
+        for a in ast.walk(elbow_loops[0])
+    )
+    check(maps_elbow_riser,
+          "elec._draw_conduit_trial maps created riser elbows (NewElbowFitting) into riser_owner_map")
+
 
 if __name__ == "__main__":
     test_formatting()
@@ -1770,6 +3891,19 @@ if __name__ == "__main__":
     test_urinal_riser_over_main()
     test_multiedit()
     test_pipegraph()
+    test_mep_budget()
+    test_system_audit()
+    test_hvac_math()
+    test_elec_math()
+    test_floor_drain_trap_seal()
+    test_vent_tee_rebuild_and_odishared()
+    test_vent_tee_orientation()
+    test_stepped_water_reductions()
+    test_issue_markers_and_auto_wye()
+    test_piperoute_45_dodge()
+    test_rebuild_fixes_and_defaults()
+    test_mep_null_box_vent_reconnect_and_hvac_elbow()
+    test_clean_new_build_systemic_fixes()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)
