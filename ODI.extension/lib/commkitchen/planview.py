@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Plan drawing of a kitchen scene on a WPF Canvas: walls, door and its approach, the hood (dashed), every
 item as a coloured sprite with its short name, keep-clear zones, floor sinks, ceiling devices, splash guards.
-Items a failing check is about are outlined red; the selected item shows its work aisle. Back (hood) wall at
-the top, door wall at the bottom. Open sides are dashed, counter sides hatched. In an update preview new items are
+Items a failing check is about are outlined red; the selected item shows its work aisle. As planned, the
+back (hood) wall is at the bottom (v goes up, as Revit's Y does). Open sides are dashed, counter sides hatched. In an update preview new items are
 outlined blue, resized ones too. Wheel: zoom; right / middle drag: pan. It frames the room (Fit); Fit all,
 or a double-click, takes in the interceptor and the sewer too, and a double-click again goes back. The names of the
 items never overlap (labels.py): one without a place is in the item's tooltip. Clicking an item calls on_click(inst), clicking beside one on_click(None). (WPF / IronPython.)"""
@@ -36,7 +36,7 @@ refresh_view = FL.refresh_view
 
 def turn_of(U, V):
     """The plan drawing's (u, v) -> (x, y) for a kitchen standing with these U and V in the model, as the Revit view
-    shows it; None (as planned, hood wall at the top) when U is None."""
+    shows it; None (as planned, hood wall at the bottom) when U is None."""
     if U is None:
         return None
     U = (U.X, U.Y) if hasattr(U, "X") else U

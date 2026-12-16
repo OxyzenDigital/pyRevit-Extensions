@@ -36,6 +36,7 @@ def create(win, h):
     c = win.create
     h.check(c.ready and win.btnPlace.IsEnabled, u"the default kitchen is laid out, checked and can be placed")
     names(c.plan, h, u"Fit")
+    placed_as_drawn(win, h)
     h.click(win.btnFitAll)
     names(c.plan, h, u"Fit all")
     h.shot(u"create-all")
@@ -73,3 +74,88 @@ def check(win, h):
     win.render_checks(checks, RP.calc_text(sc.cfg, sc))
     sc.changes = []
     win.render_after(sc, checks, None)
+
+
+def seen(points, right, up):
+    """Model points as a Revit plan view with these directions shows them: to the right, and down the screen."""
+    return [(p.X * right[0] + p.Y * right[1], -(p.X * up[0] + p.Y * up[1])) for p in points]
+
+
+def side(pts, middle):
+    """Where the middle of pts is from `middle`, on a screen."""
+    x = sum(p[0] for p in pts) / len(pts) - middle[0]
+    y = sum(p[1] for p in pts) / len(pts) - middle[1]
+    return (u"right" if x > 0 else u"left") if abs(x) > abs(y) else (u"bottom" if y > 0 else u"top")
+
+
+def placed_as_drawn(win, h):
+    """The plan against where Place puts it, for every preset: the corners of every item go through the builder's own
+    frame (builder.Frame) for a hood wall drawn either way with the kitchen on either side, and for each wall of a
+    picked room, in a view as north and one turned; on the screen they have to land as the plan draws them."""
+    from Autodesk.Revit.DB import XYZ
+    from commkitchen import builder as B
+    from commkitchen import choices as CH
+    from commkitchen import layout as L
+    from commkitchen import planview as PV
+    from commkitchen import reader as RD
+    from commkitchen import sprites as S
+    from odishared import placing
+    if not hasattr(XYZ, "Negate"):
+        XYZ.Negate = lambda p: XYZ(-p.X, -p.Y, -p.Z)
+    level = Obj(Elevation=0.0)
+    plan, keep = win.create.plan, list(PV.VIEW)
+    held = (plan.sc, plan.checks, plan.selected, plan.M, plan.view_note)
+    win.create._turn_plan()
+    said = plan.view_note
+    try:
+        for name, _tip, kw in CH.PRESETS:
+            sc, _i = L.plan(L.Config(**kw))
+            frames = [(u"as planned", XYZ(0, 0, 0), None, None)]
+            for what, q, s in ((u"line to the right, kitchen above", XYZ(30, 0, 0), XYZ(5, 9, 0)),
+                               (u"line to the left, kitchen above", XYZ(-30, 0, 0), XYZ(-5, 9, 0)),
+                               (u"line to the right, kitchen below", XYZ(30, 0, 0), XYZ(5, -9, 0)),
+                               (u"line up, kitchen on the left", XYZ(0, 30, 0), XYZ(-9, 5, 0)),
+                               (u"line at 30 degrees", XYZ(26, 15, 0), XYZ(0, 9, 0))):
+                frames.append((what,) + tuple(placing.base(XYZ(0, 0, 0), q, s).frame(sc.W * B.IN)))
+            for k in range(4):
+                fr, _w, _d = RD._turn(B.Frame(XYZ(0, 0, 0), XYZ(1, 0, 0), XYZ(0, 1, 0), level), sc.W, sc.D, k)
+                frames.append((u"room, wall {0}".format("ABCD"[k]), fr.origin, fr.U, fr.V))
+            worst, sides = 0.0, []
+            for right, up in (((1.0, 0.0), (0.0, 1.0)), ((0.0, 1.0), (-1.0, 0.0))):
+                for what, o, U, V in frames:
+                    PV.VIEW[:] = [right, up]
+                    if U is None and right != (1.0, 0.0):
+                        continue                         # not placed yet: the view does not matter
+                    plan.turn(PV.turn_of(U, V))
+                    plan.show(sc, [], None)
+                    fr = B.Frame(o, U or XYZ(1, 0, 0), V or XYZ(0, 1, 0), level)
+                    uv = [(u, v) for i in sc.insts for u in (i.body[0], i.body[2]) for v in (i.body[1], i.body[3])]
+                    real = seen([fr.pt(u, v) for u, v in uv], right, up)
+                    drawn = [(p.X, p.Y) for p in [plan.xy(u, v) for u, v in uv]]
+                    f = plan.k / B.IN
+                    for a, b in zip(real, drawn):        # the same but for where the plan is on the screen
+                        worst = max(worst, abs((a[0] - real[0][0]) * f - (b[0] - drawn[0][0])),
+                                    abs((a[1] - real[0][1]) * f - (b[1] - drawn[0][1])))
+                    wall = [(0.0, 0.0), (sc.W, 0.0)]     # the back wall: the hood's
+                    mid = plan.xy(sc.W / 2.0, sc.D / 2.0)
+                    at = side([(p.X, p.Y) for p in [plan.xy(u, v) for u, v in wall]], (mid.X, mid.Y))
+                    built = side(seen([fr.pt(u, v) for u, v in wall], right, up),
+                                 seen([fr.pt(sc.W / 2.0, sc.D / 2.0)], right, up)[0])
+                    if U is None:
+                        h.check(u"hood wall at the {0}:".format(at) in said,
+                                u"{0}: the caption says where the hood wall is drawn, at the {1} (\"{2}\")".format(
+                                    name, at, said.split(u":")[0]))
+                    sides.append((what, at, built))
+            h.check(all(a == b for _w, a, b in sides) and worst < 0.01,
+                    u"{0}: drawn as it is placed, {1} ways, {2:.4f} px apart at most".format(name, len(sides), worst))
+            if name == CH.PRESETS[0][0]:
+                for w, a, b in sides[:10]:
+                    h.check(a == b, u"    {0}: hood wall drawn at the {1}, placed at the {2}".format(w, a, b))
+            if sc.hood is not None:                      # where the builder puts the hood family, and the way it faces
+                u, v, _z, nu, nv = S.base_of(sc.hood, sc.W, sc.D, sc.cfg.ceiling_h)
+                h.check(sc.hood.wall == "back" and abs(v) < 1.0 and (nu, nv) == (0.0, 1.0),
+                        u"{0}: the hood family goes on the hood wall ({1:.1f}\" off it) and faces the room".format(name, v))
+    finally:
+        PV.VIEW[:] = keep
+        plan.turn(held[3], held[4])
+        plan.show(held[0], held[1], held[2])

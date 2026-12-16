@@ -30,6 +30,7 @@ from commkitchen import layout as L
 from commkitchen import planview as PV
 from commkitchen import report as RP
 from commkitchen import rules as R
+from commkitchen import sprites as S
 from odishared import placing
 from odishared.ui import checks as UC
 from odishared.ui import form as FM
@@ -656,8 +657,8 @@ class CreateTab(object):
     def _turn_plan(self):
         fr = self._frame_of(self.room_turn)
         self.plan.turn(PV.turn_of(*fr) if fr else None,
-                       u"As in the Revit view" if fr else u"As planned, hood wall at the top: pick the room or draw the "
-                                                          u"hood wall to see it as in Revit")
+                       u"As in the Revit view" if fr else u"As planned, hood wall at the {0}: pick the room or draw the hood "
+                                                          u"wall to see it as in Revit".format(S.screen_side("back")))
 
     def wall_t(self):
         """Thickness (in) of the walls it will stand in: the pipes shown are the ones built."""

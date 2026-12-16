@@ -488,6 +488,22 @@ def test_labels():
         check(g[0][2] == w and len(g) == 2, "plan names: the middle first, the next shifted, one without a place left out")
 
 
+def test_caption():
+    """The plan's caption names the side the hood is drawn on, for every preset, and for the plan turned."""
+    from commkitchen import sprites as S
+    src = open(os.path.join(LIB_DIR, "commkitchen", "createtab.py"), "rb").read().decode("utf-8")
+    check('hood wall at the {0}' in src and 'S.screen_side("back")' in src, "the caption takes the hood wall's side from the drawing")
+    turns = [((1.0, 0.0), (0.0, 1.0)), ((0.0, -1.0), (1.0, 0.0)), ((-1.0, 0.0), (0.0, -1.0)), ((0.0, 1.0), (-1.0, 0.0))]
+    for name, _d, kw in CH_PRESETS():
+        sc, _i = L.plan(L.Config(**kw))
+        ok = sc.hood is None or sc.hood.wall == "back"
+        for M in turns:                              # the back wall's middle from the room's, through the drawing's own axes
+            (_a, b), (_c, d) = M
+            x, y = -b * sc.D / 2.0, -d * sc.D / 2.0
+            ok = ok and S.screen_side("back", M) == (("right" if x > 0 else "left") if abs(x) > abs(y) else ("top" if y > 0 else "bottom"))
+        check(ok and S.screen_side("back") == "bottom", "plan caption: {0}: hood wall at the {1}".format(name, S.screen_side("back")))
+
+
 def CH_PRESETS():
     from commkitchen import choices as CH
     return CH.PRESETS
@@ -1092,6 +1108,7 @@ if __name__ == "__main__":
     test_column_taps()
     test_step_hints()
     test_labels()
+    test_caption()
     if "--png" in sys.argv:
         render("default", sc, R.run(sc))
         render("fixed_16x14", fx, R.run(fx))

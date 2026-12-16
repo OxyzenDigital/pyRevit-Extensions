@@ -116,6 +116,14 @@ def wall_normal(wall):
     return {"back": (0.0, 1.0), "front": (0.0, -1.0), "left": (1.0, 0.0), "right": (-1.0, 0.0)}[base(wall)]
 
 
+def screen_side(wall, M=((1.0, 0.0), (0.0, 1.0))):
+    """Where a wall is on the plan as drawn through M (planview.turn_of; as planned: u to the right, v up)."""
+    nu, nv = wall_normal(wall)
+    (a, b), (c, d) = M
+    x, y = -(a * nu + b * nv), -(c * nu + d * nv)
+    return (u"right" if x > 0 else u"left") if abs(x) > abs(y) else (u"top" if y > 0 else u"bottom")
+
+
 def wall_dir(wall):
     """Unit vector (du, dv) of increasing `along` on the wall."""
     return (1.0, 0.0) if horiz(wall) else (0.0, 1.0)

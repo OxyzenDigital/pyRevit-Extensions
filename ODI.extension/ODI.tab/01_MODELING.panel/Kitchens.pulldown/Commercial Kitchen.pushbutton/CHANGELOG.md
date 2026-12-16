@@ -94,6 +94,8 @@
   sink, the plan adds one, with a note, as it already did for an automatic layout.
 
 ### Fixed
+- The line over the plan said the hood wall is at the top; before a room is picked it is drawn at the bottom. The drawing
+  was right: the kitchen is placed the way the plan shows it.
 - **The largest cook line as a galley.** "Grill, larger" with both ends open found no room and fell back to
   40'-0" x 35'-0", with cook items out of a hand sink's reach. A deeper room is not always easier (across a wide
   aisle the hand sinks are too far), so when nothing fits the search also tries the shallower rooms. It is now
