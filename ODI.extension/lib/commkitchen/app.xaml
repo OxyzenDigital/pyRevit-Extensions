@@ -110,11 +110,12 @@
                                 </Border>
                                 <Border DockPanel.Dock="Bottom" Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitCatLine}" BorderThickness="0,1,0,0" Padding="6,2">
                                     <WrapPanel>
-                                        <Button x:Name="btnFit" Content="Fit" Style="{DynamicResource Tool}" Focusable="False" ToolTip="Zoom to fit (or double-click the plan)"/>
+                                        <Button x:Name="btnFit" Content="Fit" Style="{DynamicResource Tool}" Focusable="False" ToolTip="Show the room"/>
+                                        <Button x:Name="btnFitAll" Content="Fit all" Style="{DynamicResource Tool}" Focusable="False" ToolTip="Show the grease interceptor and the sewer too (or double-click the plan)"/>
                                         <Button x:Name="btnZoomIn" Content="+" Style="{DynamicResource Tool}" Focusable="False" ToolTip="Zoom in (or mouse wheel)"/>
-                                        <Button x:Name="btnZoomOut" Content="−" Style="{DynamicResource Tool}" Focusable="False" Margin="0,0,12,0" ToolTip="Zoom out (or mouse wheel)"/>
-                                        <CheckBox x:Name="chkMep" Content="Pipes and ducts" IsChecked="True" Margin="0,1,12,1"/>
-                                        <CheckBox x:Name="chkTop" Content="Ceiling and roof" IsChecked="False" Margin="0,1,12,1"
+                                        <Button x:Name="btnZoomOut" Content="−" Style="{DynamicResource Tool}" Focusable="False" Margin="0,0,5,0" ToolTip="Zoom out (or mouse wheel)"/>
+                                        <CheckBox x:Name="chkMep" Content="Pipes and ducts" IsChecked="True" Margin="0,1,5,1"/>
+                                        <CheckBox x:Name="chkTop" Content="Ceiling, roof" IsChecked="False" Margin="0,1,5,1"
                                                   ToolTip="Lights, diffusers, heat detector, exhaust fan and roof units"/>
                                         <CheckBox x:Name="chkMarks" Content="Check markers" IsChecked="True" Margin="0,1,0,1"
                                                   ToolTip="A round marker at every item a check is about: red to fix, amber to look at. Click one to select the item."/>
@@ -243,11 +244,12 @@
                                 </Border>
                                 <Border DockPanel.Dock="Bottom" Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitCatLine}" BorderThickness="0,1,0,0" Padding="6,2">
                                     <WrapPanel>
-                                        <Button x:Name="btnCkFit" Content="Fit" Style="{DynamicResource Tool}" Focusable="False" ToolTip="Zoom to fit (or double-click the plan)"/>
+                                        <Button x:Name="btnCkFit" Content="Fit" Style="{DynamicResource Tool}" Focusable="False" ToolTip="Show the room"/>
+                                        <Button x:Name="btnCkFitAll" Content="Fit all" Style="{DynamicResource Tool}" Focusable="False" ToolTip="Show the grease interceptor and the sewer too (or double-click the plan)"/>
                                         <Button x:Name="btnCkZoomIn" Content="+" Style="{DynamicResource Tool}" Focusable="False" ToolTip="Zoom in (or mouse wheel)"/>
-                                        <Button x:Name="btnCkZoomOut" Content="−" Style="{DynamicResource Tool}" Focusable="False" Margin="0,0,12,0" ToolTip="Zoom out (or mouse wheel)"/>
-                                        <CheckBox x:Name="chkCkMep" Content="Pipes and ducts" IsChecked="True" Margin="0,1,12,1"/>
-                                        <CheckBox x:Name="chkCkTop" Content="Ceiling and roof" IsChecked="False" Margin="0,1,12,1"
+                                        <Button x:Name="btnCkZoomOut" Content="−" Style="{DynamicResource Tool}" Focusable="False" Margin="0,0,5,0" ToolTip="Zoom out (or mouse wheel)"/>
+                                        <CheckBox x:Name="chkCkMep" Content="Pipes and ducts" IsChecked="True" Margin="0,1,5,1"/>
+                                        <CheckBox x:Name="chkCkTop" Content="Ceiling, roof" IsChecked="False" Margin="0,1,5,1"
                                                   ToolTip="Lights, diffusers, heat detector, exhaust fan and roof units"/>
                                         <CheckBox x:Name="chkCkMarks" Content="Check markers" IsChecked="True" Margin="0,1,0,1"
                                                   ToolTip="A round marker at every item a check is about: red to fix, amber to look at. Click one to select the item in Revit and zoom to it."/>

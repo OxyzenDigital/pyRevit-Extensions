@@ -3,8 +3,9 @@
 item as a coloured sprite with its short name, keep-clear zones, floor sinks, ceiling devices, splash guards.
 Items a failing check is about are outlined red; the selected item shows its work aisle. Back (hood) wall at
 the top, door wall at the bottom. Open sides are dashed, counter sides hatched. In an update preview new items are
-outlined blue, resized ones too. Wheel: zoom; right / middle drag: pan; double-click: zoom to fit. Clicking an item
-calls on_click(inst), clicking beside one on_click(None). (WPF / IronPython.)"""
+outlined blue, resized ones too. Wheel: zoom; right / middle drag: pan. It frames the room (Fit); Fit all,
+or a double-click, takes in the interceptor and the sewer too, and a double-click again goes back. The names of the
+items never overlap (labels.py): one without a place is in the item's tooltip. Clicking an item calls on_click(inst), clicking beside one on_click(None). (WPF / IronPython.)"""
 
 import math
 
@@ -21,6 +22,7 @@ from System.Windows.Media import Color as WColor
 from System.Windows.Shapes import Ellipse, Line as WLine, Polygon, Polyline, Rectangle
 
 from commkitchen import catalog as C
+from commkitchen import labels as LB
 from commkitchen import layout as L
 from commkitchen import sprites as S
 from odishared import flow as FL
@@ -97,6 +99,8 @@ class PlanCanvas(object):
         self.show_mep = True
         self.show_top = False                         # ceiling and roof items over the plan
         self.zoom, self.pan, self._drag = 1.0, (0.0, 0.0), None
+        self.whole = False                            # Fit all: the interceptor and the sewer too, not the room alone
+        self._labels, self._taken, self._sizes = [], [], {}
         self.M = ((1.0, 0.0), (0.0, 1.0))             # (u, v) -> (x, y) up the screen: turn_of, as Revit shows it
         self.view_note = None
         canvas.SizeChanged += lambda s, e: self.draw()
@@ -106,12 +110,22 @@ class PlanCanvas(object):
         canvas.MouseUp += self._up
 
     # -- zoom / pan -----------------------------------------------------------
-    def zoom_fit(self):
-        self.zoom, self.pan = 1.0, (0.0, 0.0)
+    def frame_room(self):
+        """Another room, layout or turn: the next drawing frames the room again. A re-plan of the same one keeps the
+        zoom and pan in use."""
+        self.zoom, self.pan, self.whole = 1.0, (0.0, 0.0), False
+
+    def zoom_fit(self, whole=False):
+        """The room; whole: with everything outside it."""
+        self.zoom, self.pan, self.whole = 1.0, (0.0, 0.0), whole
         self.draw()
 
+    def _top(self):
+        """Height kept free above the plan for the note."""
+        return 18.0 if self.view_note else 0.0
+
     def zoom_by(self, f, at=None):
-        cx, cy = self.cv.ActualWidth / 2.0, self.cv.ActualHeight / 2.0
+        cx, cy = self.cv.ActualWidth / 2.0, (self.cv.ActualHeight + self._top()) / 2.0
         mx, my = (at.X, at.Y) if at is not None else (cx, cy)
         z1, z2 = self.zoom, min(max(self.zoom * f, ZOOM_MIN), ZOOM_MAX)
         bx, by = cx + (mx - cx - self.pan[0]) / z1, cy + (my - cy - self.pan[1]) / z1
@@ -192,7 +206,7 @@ class PlanCanvas(object):
             self.cv.Cursor = Cursors.SizeAll
             e.Handled = True
         elif e.ClickCount == 2:
-            self.zoom_fit()
+            self.zoom_fit(not (self.whole and self.zoom == 1.0 and self.pan == (0.0, 0.0)))
         elif self.on_click is not None and self.sc is not None:
             self.on_click(None)
 
@@ -216,7 +230,10 @@ class PlanCanvas(object):
 
     def turn(self, M, note=None):
         """Draw (u, v) through M (turn_of; None: as planned) and say so in a corner."""
-        self.M = M or ((1.0, 0.0), (0.0, 1.0))
+        M = M or ((1.0, 0.0), (0.0, 1.0))
+        if max(abs(a - b) for r, q in zip(M, self.M) for a, b in zip(r, q)) > 1e-6:
+            self.frame_room()
+        self.M = M
         self.view_note = note
 
     def xy(self, u, v):
@@ -250,19 +267,20 @@ class PlanCanvas(object):
     def draw(self):
         cv = self.cv
         cv.Children.Clear()
+        self._labels, self._taken = [], []
         sc = self.sc
         if sc is None or cv.ActualWidth < 60 or cv.ActualHeight < 60:
             return
         t = self.wall_t
-        # fitted to the room and the door swing; the interceptor and the roof units: zoom out
+        # fitted to the room and the door swing; Fit all: with what is outside it
         u0, v0, u1, v1 = -t - 16.0, -t - 16.0, sc.W + t + 16.0, sc.D + t + 16.0
         if sc.door is not None and not sc.door.opening and sc.door.swing != "in":
             d = sc.door
             r = S.wall_rect(d.wall, d.lo, d.hi, -t - d.leaf / d.leaves - 4.0, 0.0, sc.W, sc.D)
             u0, v0, u1, v1 = min(u0, r[0]), min(v0, r[1]), max(u1, r[2]), max(v1, r[3])
-        mp = self._mp(sc) if self.show_mep else None      # drains shown: fit the interceptor and the sewer leg too
+        mp = self._mp(sc) if self.whole and self.show_mep else None
         far = [((i.body[0], i.body[1]), (i.body[2], i.body[3])) for i in sc.insts
-               if mp is not None and i.eq.mount in (C.EXTERIOR, C.BURIED)]
+               if self.whole and (i.eq.mount in (C.EXTERIOR, C.BURIED) or (i.eq.mount == C.ROOF and self.show_top))]
         for n in (mp.nets if mp is not None else ()):
             if n.key in ("grease", "san"):              # the leg to the sewer, wherever it goes
                 far += [(n.pts[i][:2],) for i, kd in n.ends.items() if kd == "open"]
@@ -274,10 +292,10 @@ class PlanCanvas(object):
         ys = [mc * u + md * v for u in (u0, u1) for v in (v0, v1)]
         u0, u1, v0, v1 = min(xs), max(xs), min(ys), max(ys)            # now the plan's x and y as drawn
         span_u, span_v = u1 - u0, v1 - v0
-        z = self.zoom
-        k = min((cv.ActualWidth - 20.0) / span_u, (cv.ActualHeight - 20.0) / span_v) * z
+        z, top = self.zoom, self._top()
+        k = min((cv.ActualWidth - 20.0) / span_u, (cv.ActualHeight - 20.0 - top) / span_v) * z
         ox = cv.ActualWidth / 2.0 + self.pan[0] - (u0 + u1) / 2.0 * k
-        oy = cv.ActualHeight / 2.0 + self.pan[1] + (v0 + v1) / 2.0 * k
+        oy = (cv.ActualHeight + top) / 2.0 + self.pan[1] + (v0 + v1) / 2.0 * k
         self.k, self.ox, self.oy = k, ox, oy          # v goes up, as in a Revit plan: downwards would be a mirror image
 
         bad = set()
@@ -365,6 +383,7 @@ class PlanCanvas(object):
                            (91, 33, 182), size=10)
         if self.show_mep:
             self._mep(sc)
+        self._put_labels()
         if self.marks and self.win is not None:
             self._marks(sc)
         if self._movable():
@@ -479,28 +498,30 @@ class PlanCanvas(object):
         if m == C.HOOD:
             self._rect(b, fill=None, stroke=RED if bad else (NEW if fresh else (51, 65, 85)), w=2.5 if not sel else 3.0,
                                dash=True, tag=it)
-            self._text(u"TYPE I HOOD {0}".format(C.fmt_ft_in(it.w)), (b[0] + 2.0, b[3] - 1.0), (51, 65, 85), 10)
+            size = C.fmt_ft_in(it.w)
+            self._label(it, words=[(u"TYPE I HOOD " + size, 10.0), (u"HOOD " + size, 9.0), (u"HOOD", 9.0)], corner=True)
             return
         if m == C.CEILING and min(it.w, it.d) >= 12.0:  # troffers, diffusers, grilles: the tile they fill
             self._rect(b, fill=light(rgb, 0.6), stroke=stroke, w=w, tag=it)
             if it.key != "light":
                 self._line((b[0], b[1]), (b[2], b[3]), light(rgb, 0.1), 0.6)
                 self._line((b[0], b[3]), (b[2], b[1]), light(rgb, 0.1), 0.6)
-            self._label(it, (b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0, small=True)
+            self._label(it, small=True)
             return
         if m == C.CEILING:
             cu, cv = it.centre()
             self._ellipse(cu, cv, max(it.w, 6.0) / 2.0, rgb, stroke, w, tag=it)
-            self._label(it, cu, cv)
+            self._label(it)
             return
         if m == C.INFLOOR:
             self._rect(b, fill=(51, 65, 85), stroke=stroke, w=w, tag=it)
             self._line((b[0], b[1]), (b[2], b[3]), (226, 232, 240), 0.8)
             self._line((b[0], b[3]), (b[2], b[1]), (226, 232, 240), 0.8)
+            self._taken.append(self._screen(b))             # dark: no name over it
             return
         if m == C.UNDER:
             self._rect(b, fill=None, stroke=stroke, w=w, dash=True, tag=it)
-            self._label(it, (b[0] + b[2]) / 2.0, b[1] + 4.0 if it.wall != "front" else b[3] - 4.0, small=True)
+            self._label(it, small=True)
             return
         fill = light(rgb, 0.55) if m != C.WALLHIGH else light(rgb, 0.2)
         self._rect(b, fill=fill, stroke=stroke, w=w, tag=it)
@@ -509,13 +530,13 @@ class PlanCanvas(object):
             p0 = S.wall_point(it.wall, a, it.y0, self.sc.W, self.sc.D)
             p1 = S.wall_point(it.wall, a, it.y0 + it.d + 1.0, self.sc.W, self.sc.D)
             self._line(p0, p1, INK, 3.0)
-        cu, cv = it.centre()
-        self._label(it, cu, cv, small=(m == C.WALLHIGH or min(it.w, it.d) < 14.0))
+        self._label(it, small=(m == C.WALLHIGH or min(it.w, it.d) < 14.0))
 
     # -- primitives -------------------------------------------------------
     def _tagged(self, shape, tag):
         if tag is not None:
             shape.Tag = tag
+            shape.ToolTip = tag.name
             shape.Cursor = Cursors.Hand
             shape.MouseLeftButtonDown += self._clicked
         self.cv.Children.Add(shape)
@@ -600,23 +621,64 @@ class PlanCanvas(object):
         tb.Foreground = brush(rgb)
         tb.IsHitTestVisible = False
         dx = dy = 0.0
+        tb.Measure(Size(1e4, 1e4))
+        tw, th = tb.DesiredSize.Width, tb.DesiredSize.Height
         if centre:
-            tb.Measure(Size(1e4, 1e4))
-            dx, dy = tb.DesiredSize.Width / 2.0, tb.DesiredSize.Height / 2.0
+            dx, dy = tw / 2.0, th / 2.0
         p = self.xy(at[0], at[1])
+        self._taken.append(LB.box(p.X - dx + tw / 2.0, p.Y - dy + th / 2.0, tw, th))       # no item's name over it
         Canvas.SetLeft(tb, p.X - dx)
         Canvas.SetTop(tb, p.Y - dy)
         self.cv.Children.Add(tb)
 
-    def _label(self, it, cu, cv, small=False):
+    def _screen(self, r):
+        """The box on the screen round a room rectangle."""
+        p = [self.xy(u, v) for u in (r[0], r[2]) for v in (r[1], r[3])]
+        return (min(q.X for q in p), min(q.Y for q in p), max(q.X for q in p), max(q.Y for q in p))
+
+    def _name(self, txt, size):
         tb = TextBlock()
-        tb.Text = it.eq.short
-        tb.FontSize = 9.0 if small else 11.0
-        tb.FontWeight = FontWeights.SemiBold
-        tb.Foreground = brush(INK)
+        tb.Text, tb.FontSize, tb.FontWeight, tb.Foreground = txt, size, FontWeights.SemiBold, brush(INK)
         tb.IsHitTestVisible = False
-        tb.Measure(Size(1e4, 1e4))
-        p = self.xy(cu, cv)
-        Canvas.SetLeft(tb, p.X - tb.DesiredSize.Width / 2.0)
-        Canvas.SetTop(tb, p.Y - tb.DesiredSize.Height / 2.0)
-        self.cv.Children.Add(tb)
+        return tb
+
+    def _label(self, it, small=False, words=None, corner=False):
+        """The item's short name, drawn when every item is (_put_labels)."""
+        out = []
+        for txt, size in words or ([(it.eq.short, 9.0)] if small else [(it.eq.short, 11.0), (it.eq.short, 9.0)]):
+            if (txt, size) not in self._sizes:
+                tb = self._name(txt, size)
+                tb.Measure(Size(1e4, 1e4))
+                self._sizes[(txt, size)] = (tb.DesiredSize.Width, tb.DesiredSize.Height)
+            out.append((txt, size) + self._sizes[(txt, size)])
+        self._labels.append((it, out, corner))
+
+    def _put_labels(self):
+        """The names clear of each other: the equipment's first, then the hood's, then the devices'."""
+        sc, t = self.sc, self.wall_t
+        room = self._screen((-t, -t, sc.W + t, sc.D + t))
+        solid = [(it, self._screen(it.body)) for it, _w, _c in self._labels if it.eq.mount in (C.FLOOR, C.WALL)]
+        lbs = []
+        for it, words, corner in self._labels:
+            m, r = it.eq.mount, self._screen(it.body)
+            cu, cv = it.centre()
+            within = -t <= cu <= sc.W + t and -t <= cv <= sc.D + t and m != C.ROOF
+            if it is self.selected:
+                rank = -1
+            elif m == C.HOOD:
+                rank = 1
+            elif m in (C.CEILING, C.ROOF):
+                rank = 2
+            elif m in (C.WALLHIGH, C.ATTACH, C.UNDER):
+                rank = 3 if min(it.w, it.d) >= 6.0 else 4
+            else:
+                rank = 0
+            n = S.wall_normal(it.wall) if within else None
+            out = self._vec(-n[0], -n[1]) if n is not None else None
+            lbs.append(LB.Label(r, words, rank, out, corner, room if within else None,
+                                [b for i, b in solid if i is not it] if rank >= 3 else ()))
+        for lb, (txt, size, w, h), (x, y) in LB.place(lbs, self._taken):
+            tb = self._name(txt, size)
+            Canvas.SetLeft(tb, x - w / 2.0)
+            Canvas.SetTop(tb, y - h / 2.0)
+            self.cv.Children.Add(tb)

@@ -46,6 +46,11 @@
   value edited in Revit is what the tool sizes from.
 
 ### Changed
+- **The plan frames the room**, in Create and in Check, so the kitchen fills the middle of the window. **Fit all**, or a
+  double-click on the plan, shows the grease interceptor and the sewer too; **Fit** goes back to the room. Your own zoom
+  and pan stay while you change the kitchen; another room, layout or preset is framed again.
+- **Names on the plan no longer overlap.** They shift to a free place in or beside their item. A small device without
+  one (GFCI, SF...) shows its name when you point at it, or when you zoom in.
 - **Three columns, in Create and in Check**, as in Coffee Station and Walk-In Cooler: the settings on the left, the plan
   in the middle, the results on the right, with **Checks** open first. Drag the bars between them to resize.
   - A toolbar over the plan has the arrows, 1" moves, the kind, Take out, Undo and Arrange for me for the selected item.
@@ -64,7 +69,7 @@
   - **Numbers** (was Calculations)
 - **Check markers.** A round marker on the plan, in both tabs, sits on every item a check is about: ✗ to fix,
   ! to look at. Point at it to read the check; click it to select the item. In Check, a marker or a line in the
-  Checks list also selects the item in Revit and zooms the view to it. Turn them off with **Check markers** above
+  Checks list also selects the item in Revit and zooms the view to it. Turn them off with **Check markers** under
   the plan.
 - **Checks** are listed To fix, To look at, Met, under a line that counts them ("2 to fix. 1 to look at.").
 - **Pick room or line…** lays out in the room selected in Revit, or asks for the hood wall's line (it replaces

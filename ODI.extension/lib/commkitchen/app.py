@@ -112,6 +112,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         self.plan = PV.PlanCanvas(self.cvCheck, self._plan_clicked, win=self, on_mark=self._mark_clicked)
         self.btnRefresh.Click += lambda s, e: self.request_refresh()
         self.btnCkFit.Click += lambda s, e: self.plan.zoom_fit()
+        self.btnCkFitAll.Click += lambda s, e: self.plan.zoom_fit(True)
         self.btnCkZoomIn.Click += lambda s, e: self.plan.zoom_by(1.25)
         self.btnCkZoomOut.Click += lambda s, e: self.plan.zoom_by(0.8)
         self.rbNow.Click += lambda s, e: self.draw()
@@ -244,6 +245,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         rid = B.eid_val(room.Id)
         if rid != self.room_id or self._doc_key(doc) != self.doc_key:
             self._load_design(room)
+            self.plan.frame_room()
         try:
             rr = RD.read_room(doc, room, self.ck_cfg)
         except Exception:

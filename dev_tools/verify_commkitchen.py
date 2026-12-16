@@ -457,6 +457,42 @@ def test_step_hints():
             check(False, u"step hints: {0}: {1}".format(name, ex))
 
 
+def test_labels():
+    """The names on the plan never overlap, whatever the scale, and every piece of equipment keeps its name."""
+    from commkitchen import labels as LB
+    from commkitchen import sprites as S
+    for name, _d, kw in CH_PRESETS():
+        sc, _i = L.plan(L.Config(**kw))
+        for k in (1.2, 1.6, 2.1, 4.0):
+            scr = lambda r: (r[0] * k, -r[3] * k, r[2] * k, -r[1] * k)
+            lbs, floor = [], []
+            for it in sc.insts:
+                if it.eq.mount in (C.CEILING, C.ROOF, C.INFLOOR):
+                    continue
+                big = it.eq.mount in (C.FLOOR, C.WALL)
+                w = len(it.eq.short)
+                n = S.wall_normal(it.wall)
+                lb = LB.Label(scr(it.body), ([(it.eq.short, 11, 7.2 * w, 14.6)] if big else []) + [(it.eq.short, 9, 5.9 * w, 12.0)],
+                              0 if big else 3, (-n[0], n[1]))
+                lbs.append(lb)
+                if big:
+                    floor.append(lb)
+            got = LB.place(lbs)
+            at = [LB.box(p[0], p[1], w[2], w[3]) for _l, w, p in got]
+            over = sum(1 for i in range(len(at)) for j in range(i) if LB.hit(at[i], at[j], 0.0))
+            lost = [b.words[0][0] for b in floor if not any(g[0] is b for g in got)]
+            check(not over and (k < 1.6 or not lost), "plan names: {0} at {1} px/in: {2} of {3} shown, {4} overlap {5}".format(
+                name, k, len(got), len(lbs), over, lost))
+    for p, w in ((LB.Label((0, 0, 100, 40), [("A", 9, 30.0, 12.0)]), (50.0, 20.0)),):
+        g = LB.place([p, LB.Label((0, 0, 100, 40), [("B", 9, 30.0, 12.0)], 1), LB.Label((45, 15, 55, 25), [("C", 9, 90.0, 60.0)], 2)])
+        check(g[0][2] == w and len(g) == 2, "plan names: the middle first, the next shifted, one without a place left out")
+
+
+def CH_PRESETS():
+    from commkitchen import choices as CH
+    return CH.PRESETS
+
+
 def test_window():
     """The window follows the ODI UI standard (docs/UI_STANDARD.md): every control the Python uses is in app.xaml; no
     style block and no colours in it (odishared.ui.theme); the kit's form, checks and bridge; the standard's words."""
@@ -1055,6 +1091,7 @@ if __name__ == "__main__":
     test_arranged_hand_sink()
     test_column_taps()
     test_step_hints()
+    test_labels()
     if "--png" in sys.argv:
         render("default", sc, R.run(sc))
         render("fixed_16x14", fx, R.run(fx))

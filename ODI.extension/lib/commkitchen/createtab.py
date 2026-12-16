@@ -111,6 +111,7 @@ class CreateTab(object):
         app.btnUndo.Click += self._undo_clicked
         app.btnAuto.Click += self._auto_clicked
         app.btnFit.Click += lambda s, e: self.plan.zoom_fit()
+        app.btnFitAll.Click += lambda s, e: self.plan.zoom_fit(True)
         app.btnZoomIn.Click += lambda s, e: self.plan.zoom_by(1.25)
         app.btnZoomOut.Click += lambda s, e: self.plan.zoom_by(0.8)
         app.chkMep.Click += self._mep_shown
@@ -462,6 +463,8 @@ class CreateTab(object):
     def set_room(self, info, use=False):
         """A room selected in Revit (UI thread). use: lay out in it now."""
         self.room_info = info
+        if use:
+            self.plan.frame_room()
         was, self._filling = self._filling, True
         try:
             pairs = [(-1, u"A new room")]
@@ -636,6 +639,7 @@ class CreateTab(object):
         self.line_base = b
 
         def go():
+            self.plan.frame_room()
             if self.in_room:
                 FM.pick(self.cbRoom, -1)                # a new room, along this line
             self.recompute()
@@ -886,6 +890,7 @@ class CreateTab(object):
         self.recompute()
 
     def _alt_clicked(self, s, e):
+        self.plan.frame_room()
         self._take(s.Tag[1])
 
     def _show_fixes(self, bad, fixes, done=False):
@@ -923,6 +928,7 @@ class CreateTab(object):
             FM.pick(self.cbRoom, -1)
             self._filling = was
         self.fixed = bool(c.W or c.D)
+        self.plan.frame_room()
         self._take(c)
 
     def _build_presets(self):
@@ -940,6 +946,7 @@ class CreateTab(object):
         if not self.in_room:
             self.fixed = False
         self.cfg = c
+        self.plan.frame_room()
         self.show_cfg()
         self.recompute()
 
