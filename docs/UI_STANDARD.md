@@ -139,7 +139,10 @@ Station, Counter Space, Walk-In Cooler, Commercial Kitchen and ADA Restroom. A r
 placement order) may sit across the top, low enough to leave the height to the preview. Create and Check may share
 one preview and Checks list, or each have their own.
 
-**Testing a window.** Offline checks, then in Revit only compile-and-import, kit controls built in memory, or a new
+**Testing a window.** Offline checks, then `python dev_tools/window_harness.py <package>`: it opens the tool's real
+window outside Revit, on an empty model, and saves Create and Check in light and dark, at 1380 x 860 and 1040 x 600
+(`dev_tools/out/windows/`). It fails on an error while the tool opens or lays out its defaults. A tool adds its own
+clicks in `dev_tools/window_harness/cases/<package>.py`. Then in Revit only compile-and-import, kit controls built in memory, or a new
 blank project closed unsaved. Never build a whole tool window inside an agent run and Close() it: its Closed handler
 unregisters pyRevit handlers for a run that has ended, and that crashed Revit once. The window's first real opening
 is by a person, after the merge.

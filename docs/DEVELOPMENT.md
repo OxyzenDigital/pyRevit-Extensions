@@ -42,6 +42,7 @@ ribbon always runs finished work.
 | `lib/odi_theme.py`, `startup.py` | window theme, extension start-up | - |
 | Buttons on `odishared` | Clearances, Remove Unit, Select Unit, MEP > Pipe Sleeves | as above |
 | `dev_tools/validate_bindings.py` | checks every tool's WPF (XAML) bindings | itself |
+| `dev_tools/window_harness.py` | opens a tool's real window outside Revit, checks it and saves pictures: `python dev_tools/window_harness.py <package>` or `all` (`docs/UI_STANDARD.md`, Testing a window) | itself |
 | `dev_tools/filter.py` | repo housekeeping (untracks `.pyc` files) | - |
 
 **Small scripts** (one `script.py`, no library: Site, Structural, Energy, Create Schedules, Import, Manage,
