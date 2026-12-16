@@ -39,17 +39,22 @@ Everything carries `ODI Unit ID` and `ODI Unit`, so **Select Unit** finds the wh
 
 ## 2. The window
 
-One window, two tabs, under `docs/UI_STANDARD.md`:
+One window, two tabs, under `docs/UI_STANDARD.md`. Both have the same three columns, with splitters between them:
+**Properties** on the left (settings only), the plan in the middle with a toolbar above it and its view bar below, and
+the results on the right: **Checks** (open first, How to pass on top), **Selection**, **Systems**, then
+**Numbers** in Create and **Items** in Check (what stands in the room, what changed, what was not recognized).
 
 The **ADA Restroom** ribbon entry opens this unified window (with **Prepare Family** alongside it in the Restrooms pulldown). With nothing selected, the
 window starts a new smallest-room search using the current fixture and accessory choices.
 
-- **Create** lays out a new restroom or edits a placed one. The settings column is in the order you decide:
+- **Create** lays out a new restroom or edits a placed one. The Properties column is in the order you decide:
   Restroom, Fixture count, Size, Door and corridor, Fixtures, Accessories, Walls and finishes, Plumbing, Ventilation
   (HVAC), Electrical & lighting, Placement in the model, In the model. The **placement steps** row sets door, WC,
   lavatory and urinal one by one; **Arrange for me** sets them all back to Auto and finds the smallest room that
-  passes. Click an item in the plan to move it or choose its family. When placing in an existing Room or editing a
-  placed restroom, **Existing systems audit** displays the per-discipline scan (`DWV`, `Water`, `HVAC`, `Electrical`)
+  passes. Click an item in the plan, then use the toolbar: the arrows move it 6" along
+  its wall (Shift: 1"; the arrow keys too), **Take out** (Delete) leaves it out, **Undo** (Ctrl+Z) goes back one
+  change. Its family, wall and exact offset are under Selection. When placing in an existing Room or editing a
+  placed restroom, **Existing systems audit** (Systems) displays the per-discipline scan (`DWV`, `Water`, `HVAC`, `Electrical`)
   and lets you keep the `Auto (Keep if sized)` recommendation or override to `Keep & Tie-In`, `Rebuild`, or `Skip`.
 - **Check** reads a placed restroom (or any toilet room with fixtures in it) back from the model and checks it.
   A single-user room without a recognized water closet or lavatory fails the restroom fixture check; unrecognized
@@ -64,7 +69,7 @@ window starts a new smallest-room search using the current fixture and accessory
   placed restroom: its pieces, main size and whether it is open or joined at its cut-off. **Update systems** brings them
   up to date; **Pick cut-off…** and **Row's end** choose where one ends (section 5).
 
-Both tabs show one Checks list: what is to fix, then what to look at, then what is met.
+After Place or Update the Systems tab comes forward with the result. Both tabs show one Checks list: what is to fix, then what to look at, then what is met.
 
 ## 3. Placing
 

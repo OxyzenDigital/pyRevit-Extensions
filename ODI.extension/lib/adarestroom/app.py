@@ -130,6 +130,8 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         PV.refresh_view(HOST_APP.doc)          # plans are drawn as this view shows the model
         self.plan = PV.PlanCanvas(self.cvCheck, self._plan_clicked, win=self, on_mark=self._mark_clicked)
         self.chkCkMarks.Click += self._marks_toggled
+        self.chkCkZones.Click += self._marks_toggled
+        self.btnCkShow.Click += lambda s, e: self.focus is not None and self._show_in_revit([self.focus])
         self.btnRefresh.Click += lambda s, e: self.request_refresh()
         self.btnCkFit.Click += lambda s, e: self.plan.zoom_fit()
         self.btnCkZoomIn.Click += lambda s, e: self.plan.zoom_by(1.25)
@@ -443,6 +445,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
 
     def _marks_toggled(self, sender, args):
         self.plan.marks = bool(self.chkCkMarks.IsChecked)
+        self.plan.zones = bool(self.chkCkZones.IsChecked)
         self.plan.draw()
 
     def _show_in_revit(self, ids):
@@ -540,7 +543,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.txtSysResult.Text = u"\n".join(lines)
         self.expSysResult.Visibility = Visibility.Visible
         self.expSysResult.IsExpanded = not lines.ok
-        self.create._show_placed(list(lines))
+        self.create._show_placed(list(lines), False)
 
     def _cut_off(self, key, back=False):
         """Choose where a system ends: pick the open end of a pipe or duct of yours, or go back to the row's end."""
@@ -575,6 +578,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         p.Children.Clear()
         show = Visibility.Visible if self.restroom is not None else Visibility.Collapsed
         self.expSystems.Visibility = self.btnUpdateSystems.Visibility = show
+        self.txtCkNoSys.Visibility = Visibility.Collapsed if self.restroom is not None else Visibility.Visible
         if self.restroom is None:
             return
         dark = UT.is_dark(self)
@@ -707,20 +711,26 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             out.add("door")
         return out
 
+    def _no_selection(self):
+        self.pnlCkSel.Visibility = Visibility.Collapsed
+        self.txtCkNoSel.Visibility = Visibility.Visible
+        self.btnCkShow.IsEnabled = False
+        self.txtCkBar.Text = u"Click an item to select it in Revit"
+
     def show_selected(self):
         rr = self.rr
         self.plan.select(self._plan_ids())
         self.pnlCkSelChecks.Children.Clear()
         self.pnlCkSwap.Visibility = Visibility.Collapsed
         if rr is None or not rr.ok or self.focus is None:
-            self.pnlCkSel.Visibility = Visibility.Collapsed
-            return
+            return self._no_selection()
         key = self.sel_key()
         unk = [f for f in rr.unknown if f.elem_id == self.focus]
         if key is None and not unk:
-            self.pnlCkSel.Visibility = Visibility.Collapsed
-            return
+            return self._no_selection()
         self.pnlCkSel.Visibility = Visibility.Visible
+        self.txtCkNoSel.Visibility = Visibility.Collapsed
+        self.btnCkShow.IsEnabled = True
         more = len(self.selected) - 1
         sc = rr.scene
         if unk:
@@ -756,6 +766,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         UC.fill(self, self.pnlCkSelChecks, mine)
         if not mine and not unk:
             self.pnlCkSelChecks.Children.Add(self._line(u"No rule for this item.", "grey"))
+        self.txtCkBar.Text = u"{0}  ·  {1}".format(self.txtCkName.Text, self.txtCkKind.Text)
         self._fill_swap()
 
     # -- swap the selected element's family / type -------------------------------------------------
@@ -845,7 +856,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             return
         body = (detail or u"").strip()
         if len(body) > 2500:
-            body = body[:2500] + u"\n\n... (truncated; see Placed last on Create tab for full details)"
+            body = body[:2500] + u"\n\n... (truncated; see Create > Systems for full details)"
         forms.alert(body, title=title or u"ADA Restroom Error")
 
     def _set_status(self, text):
@@ -858,6 +869,8 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.lbChanged.Items.Clear()
         self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnConnectExact.Visibility = \
             self.expSystems.Visibility = self.btnUpdateSystems.Visibility = Visibility.Collapsed
+        self.txtCkNoSys.Visibility = Visibility.Visible
+        self._no_selection()
         self.plan.show(None)
 
     def _line(self, text, color=None, tag=None, bold=False):

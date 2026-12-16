@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Changed
+- **Three columns**, like Coffee Station and Walk-In Cooler, in Create and in Check: settings left, the plan in the
+  middle, results right (Checks first, then Selection, Systems, and Numbers or Items). A toolbar over the plan moves the selected item,
+  takes it out, and undoes, now in single-user rooms too. The clearances can be hidden in the plan. The ribbon is lower,
+  and gives way in a multi-user room.
 - **Basic rough-in, one engine.** Drain, cold and hot water, ducts and conduit are planned together and drawn with the
   project's own pipe and duct types and their fittings: standard connection points at each fixture, one main per system,
   no pipe through another. It draws no vents, cleanouts or wyes of its own any more; vents an earlier version drew go out

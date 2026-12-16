@@ -306,6 +306,7 @@ class CreateTab(MT.MultiMixin):
         self.pick = None
         self.sel_key = None                 # item key / "door" / "wall:<canonical wall>" selected in the plan
         self.user_pins = {}                 # key -> {vwall, off, w, d, z0, z1}: items the user placed
+        self.sundo, self._now = [], None    # single-user: earlier arrangements, newest last, and the one shown
         self.ghosts = []                    # sprite insts of the items left out (drawn grey)
         self.audit_decisions = None         # {discipline: AuditDecision} when scanning an existing room
         self._gen = 0
@@ -333,7 +334,7 @@ class CreateTab(MT.MultiMixin):
             "chkHvacDuct", "cbDuctType", "chkElecCircuits", "cbElecPanel", "chkConduit", "cbConduitType",
             "pnlSystemAudit", "txtAuditSummary", "txtAuditDwv", "txtAuditWater", "txtAuditHvac", "txtAuditElec",
             "cbAuditDwv", "cbAuditWater", "cbAuditHvac", "cbAuditElec",
-            "txtHeadline", "txtSub", "cvPlan", "lbWhy", "pnlTarget", "lbTarget", "txtChecks", "expChecks",
+            "txtHeadline", "txtSub", "cvPlan", "lbWhy", "pnlTarget", "lbTarget", "txtChecks",
             "pnlChecks", "lbPlumbing", "lbNotes", "statusLabel", "btnCancel", "btnPlace",
             "editPanel", "txtEditInfo", "chkSizeLock", "chkKeepMine", "chkAllCopies", "chkMoveWalls", "btnNewInstead",
             "pnlSel", "txtSelName", "txtSelKind", "txtSelDims", "txtSelZones", "pnlSelFam", "cbSelFam",
@@ -344,7 +345,8 @@ class CreateTab(MT.MultiMixin):
             "btnWallFree", "lbWallItems", "rbPlaceWall", "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom",
             "txtPickRoom", "gridPlaceWall", "tbOffAlong", "tbOffDepth",
             "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtStepDoor", "txtStepWc",
-            "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest", "btnPlane", "expPlaced", "txtPlaced"))
+            "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest", "btnPlane", "expPlaced", "txtPlaced",
+            "pnlRibbon", "pnlMTools", "txtBarSel"))
         c = self.c
         c["cbWC"].ItemsSource = C.WATER_CLOSETS
         c["cbWcCl"].ItemsSource = WC_CL_OPTS
@@ -421,6 +423,7 @@ class CreateTab(MT.MultiMixin):
 
         self.plan = PV.PlanCanvas(c["cvPlan"], self._plan_clicked, win=app, on_mark=lambda sid, ch: self.select(sid))
         app.chkMarks.Click += self._marks_toggled
+        app.chkZones.Click += self._marks_toggled
         self.flow_world = None        # the way the waste water goes, in the model (flow.py); None: Auto
         self.line_base = None         # a line picked before Place (placing.Base)
         self.compass = CP.Compass(c["pnlFlow"], self._flow_changed)
@@ -488,6 +491,7 @@ class CreateTab(MT.MultiMixin):
             c["rbMulti" if st.get("users") == "multi" else "rbSingle"].IsChecked = True
             self.mstate = copy.deepcopy(st.get("multi_state")) or None
             self.mundo, self.mmoved = [], None
+            self.sundo, self._now = [], None
             sw = st.get("swing", "auto")
             c["rbSwingIn" if sw == "in" else ("rbSwingOut" if sw == "out" else "rbSwingAuto")].IsChecked = True
             c["rbWcLeft" if st.get("hand") == "left" else "rbWcRight"].IsChecked = True
@@ -1058,6 +1062,7 @@ class CreateTab(MT.MultiMixin):
 
     def _marks_toggled(self, sender, args):
         self.plan.marks = bool(self.app.chkMarks.IsChecked)
+        self.plan.zones = bool(self.app.chkZones.IsChecked)
         self.plan.draw()
 
     def _check_picked(self, check):
@@ -1346,6 +1351,7 @@ class CreateTab(MT.MultiMixin):
         if self.is_multi():
             return self.m_recompute()
         self._m_panels(False)
+        self._note_change()
         try:
             inp = self._inputs()
         except Exception:
@@ -1376,6 +1382,54 @@ class CreateTab(MT.MultiMixin):
         th = Thread(ThreadStart(work))
         th.IsBackground = True
         th.Start()
+
+    # -- undo (single-user rooms; a multi-user room keeps its own, multitab.m_undo) --------------------------
+    def _arrangement(self):
+        """What Undo brings back: the steps, the items placed by hand, the layout picked, what is in the room, the
+        size held and the door's offset."""
+        fit = self.chk("chkFitSpace")
+        return {"steps": dict((k, self.step_key(k)) for _n, _o, k in STEP_COMBOS),
+                "pins": copy.deepcopy(self.user_pins), "pick": self.pick,
+                "acc": dict((k, bool(cb.IsChecked)) for k, cb in self.acc_boxes.items()),
+                "size": (self.c["tbAlong"].Text, self.c["tbDeep"].Text) if fit else None,
+                "hinge": self.c["tbHingeOff"].Text}
+
+    def _note_change(self):
+        """A new arrangement is about to be laid out: keep the one before. Another room starts afresh."""
+        now = self._arrangement()
+        where = (None if self.space is None else id(self.space), self.room_type().Key)
+        if self._now is not None and self._now[0] == where:
+            if now != self._now[1]:
+                self.sundo.append(self._now[1])
+                del self.sundo[:-MT.UNDO_MAX]
+        else:
+            self.sundo = []
+        self._now = (where, now)
+
+    def undo(self):
+        """Back one change."""
+        if self.is_multi():
+            return self.m_undo()
+        if not self.sundo or self._now is None:
+            return
+        was = self.sundo.pop()
+        self.set_steps(was["steps"])
+        self.user_pins, self.pick = copy.deepcopy(was["pins"]), was["pick"]
+        self._filling = True
+        try:
+            for k, on in was["acc"].items():
+                self.acc_boxes[k].IsChecked = on
+            self.c["chkFitSpace"].IsChecked = was["size"] is not None
+            if was["size"] is not None:
+                self.c["tbAlong"].Text, self.c["tbDeep"].Text = was["size"]
+            self.c["tbHingeOff"].Text = was["hinge"]
+        finally:
+            self._filling = False
+        self._try_off = ()
+        self._now = (self._now[0], self._arrangement())
+        self._sync_enabled()
+        self.recompute()
+        self.app.say(u"Undone.")
 
     def _take(self, res):
         """Show a computed layout."""
@@ -1556,6 +1610,7 @@ class CreateTab(MT.MultiMixin):
             for i, s in enumerate(rep["lines"]):
                 c["lbTarget"].Items.Add(self._line(s, (green if rep["fits"] else amber) if i == 0 else None, i == 0))
 
+        c["btnMUndo"].IsEnabled = bool(self.sundo)
         self._show_themes()
         self._mark_presets()
         self._show_fixes()
@@ -1567,10 +1622,9 @@ class CreateTab(MT.MultiMixin):
             finally:
                 self._filling = False
 
-        fails, warns = lay.failures, lay.warnings
+        fails = lay.failures
         c["txtChecks"].Text = SV.headline(lay.checks) + (u"  " + fails[0].text if fails else u"")
         c["txtChecks"].Foreground = UT.sev_brush(SV.worst(lay.checks), dark)
-        c["expChecks"].IsExpanded = bool(fails or warns)
         UC.fill(self.w, c["pnlChecks"], lay.checks, on_pick=self._check_picked)
 
         # Door swing note (step 1): why the door swings the way it does
@@ -1688,7 +1742,7 @@ class CreateTab(MT.MultiMixin):
         for x in lay.failures[:3]:
             sp.Children.Add(self._line(SV.mark(SV.FAIL) + u" " + x.text, SV.FAIL))
         if not fixes:
-            sp.Children.Add(self._line(u"No single change makes it pass here: free the size (Dimensions), pick "
+            sp.Children.Add(self._line(u"No single change makes it pass here: free the size (Size), pick "
                                        u"another layout above, or leave something out.", "grey"))
             return
         sp.Children.Add(self._line(u"Tested fixes (click to apply):", None, True))
@@ -1947,6 +2001,10 @@ class CreateTab(MT.MultiMixin):
         c["pnlSel"].Visibility = Visibility.Visible if which == "item" else Visibility.Collapsed
         c["pnlWall"].Visibility = Visibility.Visible if which == "wall" else Visibility.Collapsed
         c["btnRoomSettings"].IsEnabled = which is not None
+        if which != "item":
+            for n in ("btnMLeft", "btnMRight", "btnMRemove"):
+                c[n].IsEnabled = False
+            c["txtBarSel"].Text = u"Click an item or a wall"
         if which is None:
             c["txtSelName"].Text = u"Nothing selected"
             c["txtSelKind"].Text = (u"Click an item or a wall in the plan. Grey dashed items are left out: click one "
@@ -1967,7 +2025,11 @@ class CreateTab(MT.MultiMixin):
             c["chkSelInclude"].IsChecked = bool(box.IsChecked) if box is not None else True
         it = lay.item(key)
         placed = it is not None and it.wall is not None and it.plane == "wall"
-        if key in PINNABLE and placed:
+        can = key in PINNABLE and placed                    # the toolbar over the plan: move along its wall, take out
+        c["btnMLeft"].IsEnabled = c["btnMRight"].IsEnabled = can
+        c["btnMRemove"].IsEnabled = c["chkSelInclude"].IsEnabled and bool(c["chkSelInclude"].IsChecked)
+        c["txtBarSel"].Text = u"Door" if key == "door" else _role_label(key)
+        if can:
             vm = view_walls(lay, self.hand())
             vw = vm["canon"].get(it.wall)
             for i, o in enumerate(c["cbSelWall"].ItemsSource):
@@ -2023,6 +2085,40 @@ class CreateTab(MT.MultiMixin):
         if box is not None:
             box.IsChecked = bool(self.c["chkSelInclude"].IsChecked)      # recomputes (debounced)
 
+    def take_out(self):
+        """The toolbar's Take out (Delete): the selected item leaves the room."""
+        if self.is_multi():
+            self.m_remove()
+        elif self.sel_key is not None and self.c["btnMRemove"].IsEnabled:
+            self.c["chkSelInclude"].IsChecked = False       # _sel_include does the rest
+
+    def step_item(self, sign, small=None):
+        """The toolbar's arrows (and the arrow keys): the selected item along its wall."""
+        if self.is_multi():
+            return self.m_step(sign, small)
+        key, lay = self.sel_key, self.layout
+        it = lay.item(key) if (lay is not None and key) else None
+        if it is None or self._computing or not self.c["btnMLeft"].IsEnabled:
+            return
+        if small is None:
+            small = MT.shift_down()
+        vm = view_walls(lay, self.hand())
+        vw = vm["canon"].get(it.wall)
+        if vw not in vm:
+            return
+        was = view_offset(vm, it.wall, it.along)
+        half, Lw = it.width / 2.0, vm[vw][3]
+        off = min(max(was + sign * (1.0 if small else MT.ME.STEP), half + 1.0), Lw - half - 1.0)
+        if abs(off - was) < 0.05:
+            return self.app.say(u"Not moved: {0} is at the end of its wall.".format(_role_label(key).lower()), SV.WARN)
+        self._pin(key, vw, off, it)
+        self.app.say(u"Moved {0} {1:g}\".".format(_role_label(key).lower(), round(abs(off - was), 1)))
+
+    def _pin(self, key, vwall, off, it):
+        """Hold an item where the user put it, and lay the rest out around it."""
+        self.user_pins[key] = dict(vwall=vwall, off=round(off, 2), w=it.width, d=it.proj, z0=it.z0, z1=it.z1)
+        self.recompute()
+
     def _sel_drop_picked(self, sender, args):
         if self._filling or self.sel_key not in self.acc_drop:
             return
@@ -2061,8 +2157,7 @@ class CreateTab(MT.MultiMixin):
         if (not new_wall and cur is None and it.wall == canon and
                 abs(view_offset(vm, it.wall, it.along) - off) < 0.05):
             return                                     # nothing changed (focus left the box)
-        self.user_pins[key] = dict(vwall=o.Key, off=round(off, 2), w=it.width, d=it.proj, z0=it.z0, z1=it.z1)
-        self.recompute()
+        self._pin(key, o.Key, off, it)
 
     def _sel_reset(self, sender, args):
         if self.user_pins.pop(self.sel_key, None) is not None:
@@ -2140,6 +2235,8 @@ class CreateTab(MT.MultiMixin):
             self.c["tbHingeOff"].Text = self.format_length(res["new_off"][0])
         finally:
             self._filling = False
+        if self._now is not None:               # part of the same change, for Undo
+            self._now[1]["hinge"] = self.c["tbHingeOff"].Text
 
     def _smallest(self, sender, args):
         """One click to the smallest room that passes: steps to Auto (a urinal stays wanted, on any wall),
@@ -2230,18 +2327,21 @@ class CreateTab(MT.MultiMixin):
         self._dispatch(go)
 
     def _failed(self, what):
-        """An error that stops Place / Update: the status bar says so, the details go under Placed last."""
+        """An error that stops Place / Update: the status bar says so, the details go in the Systems tab."""
         tb = traceback.format_exc()
         self._dispatch(lambda: self._show_placed([what, u"", tb]))
-        self._done(what + u" The details are under Placed last.", SV.FAIL)
+        self._done(what + u" The details are in the Systems tab.", SV.FAIL)
         self._dispatch(lambda: self.app._show_error(what, tb))
 
-    def _show_placed(self, lines):
-        """The result of the last Place / Update in the window (Placed last), not in a dialog."""
+    def _show_placed(self, lines, show=True):
+        """The result of the last Place / Update in the window (Systems tab, Placed last), not in a dialog.
+        show: bring that tab forward."""
         c = self.c
         c["txtPlaced"].Text = NL.join(lines)
         c["expPlaced"].Visibility = Visibility.Visible
         c["expPlaced"].IsExpanded = True
+        if show:
+            self.app.tabsCreate.SelectedItem = self.app.tabCrSystems
 
     def _save_last(self):
         try:
@@ -2301,7 +2401,7 @@ class CreateTab(MT.MultiMixin):
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed {0} restroom(s): ODI Restroom ID {1}".format(count, u", ".join(res["rids"]))], dwv_lines)
             if _plumbing_failed(dwv_lines):
-                self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
+                self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Systems.", SV.WARN)
             else:
                 self._done(u"Placed {0}. It is open in the Check tab when you want to review it.".format(
                     res["name"]) + more, SV.OK if lay.passed else SV.WARN)
@@ -2368,7 +2468,7 @@ class CreateTab(MT.MultiMixin):
             self.space = None
             self._dispatch(self._sync_enabled)
             if _plumbing_failed(dwv_lines):
-                self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
+                self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Systems.", SV.WARN)
             else:
                 self._done(u"Placed in {0}. It is open in the Check tab when you want to review it.".format(
                     sp["name"]) + more, SV.OK if lay.passed else SV.WARN)
@@ -2401,7 +2501,7 @@ class CreateTab(MT.MultiMixin):
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Updated: {0}  ({1} restroom(s))".format(res["name"], len(res["restrooms"]))], dwv_lines)
             if _plumbing_failed(dwv_lines):
-                self._done(u"Updated. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
+                self._done(u"Updated. Pipes, ducts or circuits leave something to fix: see Systems.", SV.WARN)
             else:
                 self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(
                     res["name"]) + more, SV.OK if lay.passed else SV.WARN)

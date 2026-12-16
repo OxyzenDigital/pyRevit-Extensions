@@ -117,6 +117,19 @@ def as_in_view(world):
 ZOOM_MIN, ZOOM_MAX = 0.5, 12.0
 
 
+def rows_of(items, width, gap=18.0, per_char=5.6):
+    """Legend items [(text, rgb)] in as many rows as the width takes: [[(x, text, rgb)]]."""
+    rows, x = [[]], 0.0
+    for txt, rgb in items:
+        w = len(txt) * per_char
+        if rows[-1] and x + w > width:
+            rows.append([])
+            x = 0.0
+        rows[-1].append((x, txt, rgb))
+        x += w + gap
+    return rows
+
+
 class PlanCanvas(object):
     """Draws a PlanData on a WPF Canvas. on_click(sel_id) is called when an item / the door is clicked.
     win: the window, for the review markers at the items of failing and doubtful checks; on_mark(sel_id, check):
@@ -130,6 +143,7 @@ class PlanCanvas(object):
         self.on_click = on_click
         self.win, self.on_mark = win, on_mark
         self.marks = True
+        self.zones = True              # draw the clearances (what is selected always shows its own)
         self.data = None
         self.selected = set()          # selection ids
         self.zoom = 1.0
@@ -287,7 +301,15 @@ class PlanCanvas(object):
         bottom = y0 - wt - 6.0
         left, right, top = x0 - wt - 14.0, x1 + wt + 30.0, y1 + wt + 22.0
         pad = 14.0
-        W_, H_ = cv.ActualWidth, cv.ActualHeight - 18.0           # room for the legend line
+        legend = [(u"red = to fix", RED), (u"orange = selected", SEL)]
+        if self.zones:
+            legend.insert(0, (u"- - clearance", (59, 130, 246)))
+        if d.ghosts:
+            legend.append((u"grey dashed = left out", (148, 163, 184)))
+        legend.append((u"wheel: zoom  ·  right-drag: pan" +
+                       (u"  ({0:.0%})".format(self.zoom) if abs(self.zoom - 1.0) > 1e-6 else u""), FAINT_INK))
+        legend = rows_of(legend, cv.ActualWidth - 16.0)
+        W_, H_ = cv.ActualWidth, cv.ActualHeight - 4.0 - 14.0 * len(legend)       # room for the legend
         s = min((W_ - 2 * pad) / max(right - left, 1.0), (H_ - 2 * pad) / max(top - bottom, 1.0))
         ox = (W_ - (right - left) * s) / 2.0 - left * s
         oy = (H_ - (top - bottom) * s) / 2.0 + top * s
@@ -408,6 +430,8 @@ class PlanCanvas(object):
         # -- clearances --------------------------------------------------------------------------------
         def zone(points, rgb, owner, closed=True):
             hot = owner in sel_keys
+            if not self.zones and not hot:
+                return
             if owner in bad_zones:
                 rgb = RED
             fa = 70 if hot else (14 if any_sel else 26)
@@ -571,17 +595,9 @@ class PlanCanvas(object):
                     [P(u, v) for u, v in d.drain.get("out") or ()])
 
         # -- legend ------------------------------------------------------------------------------------
-        y = cv.ActualHeight - 16.0
-        x = 8.0
-        legend = [(u"- - clearance", (59, 130, 246)), (u"red = to fix", RED), (u"orange = selected", SEL)]
-        if d.ghosts:
-            legend.append((u"grey dashed = left out", (148, 163, 184)))
-        legend.append((u"click an item or a wall" if d.walls else u"click an item to select it", FAINT_INK))
-        legend.append((u"wheel: zoom  ·  right-drag: pan  ·  double-click: fit" +
-                       (u"  ({0:.0%})".format(self.zoom) if abs(self.zoom - 1.0) > 1e-6 else u""), FAINT_INK))
-        for txt, rgb in legend:
-            text(txt, Point(x, y + 6), 9.5, rgb)
-            x += len(txt) * 5.6 + 18.0
+        for k, row in enumerate(legend):
+            for x, txt, rgb in row:
+                text(txt, Point(8.0 + x, cv.ActualHeight - 10.0 - 14.0 * (len(legend) - 1 - k)), 9.5, rgb)
         if d.note:
             text(d.note, Point(8.0, 12.0), 9.5, (217, 119, 6))
         if d.view_note:

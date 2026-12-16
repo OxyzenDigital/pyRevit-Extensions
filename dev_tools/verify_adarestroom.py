@@ -1396,8 +1396,98 @@ def test_window():
     for name in ("btnUpdateSystems", "pnlCkSystems", "expSystems", "txtSysResult"):
         check('x:Name="{0}"'.format(name) in xaml, "app.xaml has " + name)
     check("pnlSystemAudit" in xaml, "app.xaml has pnlSystemAudit")
+    # three columns in both tabs: settings left, the plan in the middle, Checks first on the right (UI_STANDARD 1)
+    xn = "{http://schemas.microsoft.com/winfx/2006/xaml}Name"
+    parent = dict((ch, p) for p in ET.fromstring(xaml).iter() for ch in p)
+    named = dict((e.attrib[xn], e) for e in parent if xn in e.attrib)
+
+    def column(name):
+        e = named[name]
+        while not any(k.endswith("Grid.ColumnDefinitions") and len(k2) == 5 for k2, k in
+                      [(list(ch), ch.tag) for ch in parent[e]]):
+            e = parent[e]
+        return int(e.attrib.get("Grid.Column", 0))
+    for col, what in ((0, "pnlRoom pnlForm pnlTarget editPanel tbCorridor chkFollow"),
+                      (2, "cvPlan btnMLeft btnMRemove btnMUndo btnSmallest btnMArrange chkMarks chkZones cvCheck chkCkMarks"),
+                      (4, "pnlFix pnlChecks pnlSel pnlMulti pnlWall pnlSystemAudit expPlaced lbWhy pnlCkChecks pnlCkSel "
+                          "pnlCkSystems btnUpdateSystems lbCkItems lbChanged lbUnknown")):
+        wrong = [n for n in what.split() if column(n) != col]
+        check(not wrong, "column {0} holds {1} {2}".format(col, what, wrong))
+    for tabs in ("tabsCreate", "tabsCheck"):
+        heads = [ch.attrib.get("Header") for ch in named[tabs]]
+        check(heads[:3] == ["Checks", "Selection", "Systems"], "right of the plan: Checks first, then Selection, Systems")
+    check(xaml.index('"pnlFix"') < xaml.index('"pnlChecks"'), "How to pass stands above the Checks")
+    check(xaml.count("<GridSplitter") == 4, "splitters between the columns")
     check("expPlaced" in xaml and "_show_placed(" in src, "the result of Place / Update shows under Placed last")
 
+
+
+def test_toolbar():
+    """The toolbar over the plan, single-user rooms: the arrows hold an item where they put it, Take out leaves it out,
+    and Undo brings back each arrangement in turn (createtab's own methods on stand-in controls)."""
+    import copy
+    import types
+    path = os.path.join(LIB_DIR, "adarestroom", "createtab.py")
+    cls = next(n for n in ast.parse(io.open(path, encoding="utf-8").read()).body
+               if isinstance(n, ast.ClassDef) and n.name == "CreateTab")
+    want = ("_arrangement", "_note_change", "undo", "take_out", "step_item", "_pin")
+    NS = types.SimpleNamespace
+    said = []
+    scope = {"copy": copy, "SV": NS(WARN="warn"), "STEP_COMBOS": (("a", (), "lav"),), "_role_label": lambda k: k.title(),
+             "view_walls": lambda lay, hand: {"canon": {"N": "back"}, "back": ("N", 1, 0, 90.0)},
+             "view_offset": lambda vm, wall, along: along,
+             "MT": NS(UNDO_MAX=50, shift_down=lambda: False, ME=NS(STEP=6.0))}
+    exec(compile(ast.Module(body=[n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in want],
+                            type_ignores=[]), path, "exec"), scope)
+
+    class Tab(object):
+        def __init__(self):
+            self.item = NS(wall="N", along=45.0, width=20.0, proj=18.0, z0=0.0, z1=34.0)
+            self.layout = NS(item=lambda k: self.item)
+            self.c = dict((n, NS(IsEnabled=True, IsChecked=n == "chkSelInclude", Text="x"))
+                          for n in ("btnMLeft", "btnMRemove", "chkSelInclude", "chkFitSpace", "tbAlong", "tbDeep", "tbHingeOff"))
+            self.acc_boxes = {"soap": NS(IsChecked=True)}
+            self.user_pins, self.pick, self.space, self.step = {}, None, None, "auto"
+            self.sundo, self._now, self._filling, self._computing = [], None, False, False
+            self.sel_key = "lav"
+            self.app = NS(say=lambda *a: said.append(a[0]))
+
+        def chk(self, n): return self.c[n].IsChecked
+        def is_multi(self): return False
+        def hand(self): return "right"
+        def step_key(self, k): return self.step
+        def set_steps(self, v): self.step = v["lav"]
+        def room_type(self): return NS(Key="men")
+        def _sync_enabled(self): pass
+
+        def recompute(self):                        # the real one notes the change, then lays out: pins are honoured
+            self._note_change()
+            self.item.along = self.user_pins.get("lav", {"off": 45.0})["off"]
+    for n in want:
+        setattr(Tab, n, scope[n])
+    t = Tab()
+    t.recompute()
+    check(not t.sundo, "toolbar: nothing to undo at first")
+    t.step_item(1)
+    t.step_item(1, True)
+    check(t.item.along == 52.0 and len(t.sundo) == 2, "toolbar: an arrow moves 6 in, with Shift 1 in")
+    for _ in range(9):
+        t.step_item(1)
+    check(t.item.along == 79.0 and said[-1].startswith("Not moved"), "toolbar: an item stops 1 in from the corner")
+    n = len(t.sundo)
+    t.acc_boxes["soap"].IsChecked = False
+    t.recompute()
+    t.undo()
+    check(t.acc_boxes["soap"].IsChecked and len(t.sundo) == n, "toolbar: Undo puts back what was taken out")
+    while t.sundo:
+        t.undo()
+    check(t.item.along == 45.0 and not t.user_pins, "toolbar: Undo goes back to the first arrangement")
+    t.step_item(-1)
+    t.space = {"name": "another room"}
+    t.recompute()
+    check(not t.sundo, "toolbar: another room starts with nothing to undo")
+    t.take_out()
+    check(t.c["chkSelInclude"].IsChecked is False, "toolbar: Take out leaves the item out")
 
 
 def test_settings():
@@ -3856,6 +3946,7 @@ if __name__ == "__main__":
     test_selection_routing()
     test_button_files()
     test_window()
+    test_toolbar()
     test_settings()
     test_supply()
     test_fixture_count()

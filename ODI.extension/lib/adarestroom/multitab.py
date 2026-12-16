@@ -42,6 +42,10 @@ WALL_OPTS = [C.Option("back", u"Back wall (the stalls)"), C.Option("front", u"En
 UNDO_MAX = 50
 
 
+def shift_down():
+    return bool(Keyboard.Modifiers & ModifierKeys.Shift)
+
+
 class MultiMixin(object):
 
     # -- set up ---------------------------------------------------------------------------------------------------
@@ -53,17 +57,17 @@ class MultiMixin(object):
         for n in MULTI_CONTROLS:
             c[n] = self.w.FindName(n)
         c["cbMWall"].ItemsSource = WALL_OPTS
-        c["btnMLeft"].Click += lambda s, e: self.m_step(-1)
-        c["btnMRight"].Click += lambda s, e: self.m_step(1)
+        c["btnMLeft"].Click += lambda s, e: self.step_item(-1)
+        c["btnMRight"].Click += lambda s, e: self.step_item(1)
         c["btnMFlip"].Click += lambda s, e: self.m_flip()
         c["btnMSwing"].Click += lambda s, e: self.m_apply(ME.swing_door(self.mstate), u"Entry door swing changed.",
                                                           "door")
-        c["btnMRemove"].Click += lambda s, e: self.m_remove()
+        c["btnMRemove"].Click += lambda s, e: self.take_out()
         c["cbMWall"].SelectionChanged += self._m_wall_picked
         c["btnMAddLav"].Click += lambda s, e: self.m_add("lav")
         c["btnMAddUrinal"].Click += lambda s, e: self.m_add("urinal")
         c["btnMAddStall"].Click += lambda s, e: self.m_add("stall")
-        c["btnMUndo"].Click += lambda s, e: self.m_undo()
+        c["btnMUndo"].Click += lambda s, e: self.undo()
         c["btnMMakeRoom"].Click += lambda s, e: self.m_make_room()
         c["btnMArrange"].Click += lambda s, e: self.m_arrange()
         self.w.PreviewKeyDown += self._m_key
@@ -139,8 +143,10 @@ class MultiMixin(object):
         self.app.say(text, SV.WARN)
 
     def _m_panels(self, multi):
-        """The single-user parts of the palette give way to Arrange."""
+        """The single-user parts (the ribbon, the Selection tab's rows) give way to Arrange."""
         c = self.c
+        for n, on in (("pnlRibbon", not multi), ("btnSmallest", not multi), ("pnlMTools", multi), ("btnMArrange", multi)):
+            c[n].Visibility = Visibility.Visible if on else Visibility.Collapsed
         c["pnlMulti"].Visibility = Visibility.Visible if multi else Visibility.Collapsed
         if multi:
             c["pnlSel"].Visibility = Visibility.Collapsed
@@ -168,7 +174,6 @@ class MultiMixin(object):
         fails = lay.failures
         c["txtChecks"].Text = SV.headline(lay.checks) + (u"  " + fails[0].text if fails else u"")
         c["txtChecks"].Foreground = UT.sev_brush(SV.worst(lay.checks), dark)
-        c["expChecks"].IsExpanded = bool(fails)
         UC.fill(self.w, c["pnlChecks"], lay.checks, on_pick=lambda ch: self.select((ch.keys or (None,))[0]))
         c["lbWhy"].Items.Clear()
         c["lbWhy"].Items.Add(self._line(u"• Click a stall, urinal, lavatory or the entry door to move it.", "grey"))
@@ -214,6 +219,7 @@ class MultiMixin(object):
         if kind is None:
             c["txtSelName"].Text = u"Nothing selected"
             c["txtSelKind"].Text = u"Click a stall, urinal, lavatory or the entry door in the plan."
+            c["txtBarSel"].Text = u"Click an item to move it"
         else:
             c["txtSelName"].Text = u"Entry door" if kind == "door" else M.nice(key).capitalize()
             wall = ME.wall_of(st, key)
@@ -226,6 +232,7 @@ class MultiMixin(object):
                 d = st["door"]
                 extra = u", swings {0}".format(d["swing"])
             c["txtSelKind"].Text = u"On the {0} wall at {1}{2}".format(wall, C.fmt_ft_in(pos), extra)
+            c["txtBarSel"].Text = u"{0}, {1} along the {2} wall".format(c["txtSelName"].Text, C.fmt_ft_in(pos), wall)
         for n in ("btnMLeft", "btnMRight"):
             c[n].IsEnabled = kind is not None
         c["btnMFlip"].IsEnabled = kind in ("stall", "door")
@@ -315,7 +322,7 @@ class MultiMixin(object):
         if not key or ME.kind_of(key) is None or self.mstate is None:
             return
         if small is None:
-            small = bool(Keyboard.Modifiers & ModifierKeys.Shift)
+            small = shift_down()
         d = sign * (1.0 if small else ME.STEP)
         before = M.realize(self.mstate)
         st = ME.move(self.mstate, key, d)
@@ -424,22 +431,23 @@ class MultiMixin(object):
     def _m_key(self, sender, e):
         """Arrow keys step, Delete takes out, Esc clears, Ctrl+Z undoes: on the Create tab, not while typing."""
         try:
-            if not self.is_multi() or self.layout is None or not self.app.tabCreate.IsSelected:
+            if self.layout is None or not self.app.tabCreate.IsSelected:
                 return
             fe = Keyboard.FocusedElement
-            if fe is not None and fe.GetType().Name in ("TextBox", "ComboBox", "ComboBoxItem"):
+            if fe is not None and fe.GetType().Name in ("TextBox", "ComboBox", "ComboBoxItem", "ListBox",
+                                                               "ListBoxItem", "TabItem"):
                 return
             k = e.Key
             if k == Key.Z and Keyboard.Modifiers & ModifierKeys.Control:
-                self.m_undo()
+                self.undo()
             elif self.sel_key is None:
                 return
             elif k in (Key.Left, Key.Down):
-                self.m_step(-1)
+                self.step_item(-1)
             elif k in (Key.Right, Key.Up):
-                self.m_step(1)
+                self.step_item(1)
             elif k == Key.Delete:
-                self.m_remove()
+                self.take_out()
             elif k == Key.Escape:
                 self.select(None)
             else:
@@ -492,7 +500,7 @@ class MultiMixin(object):
             lines += pipe_lines
             self._dispatch(lambda: self._show_placed(lines))
             if _plumbing_failed(pipe_lines):
-                self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
+                self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Systems.", SV.WARN)
             else:
                 self._done(u"Placed {0}.".format(res["rid"]), SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
@@ -560,7 +568,7 @@ class MultiMixin(object):
             lines += pipe_lines
             self._dispatch(lambda: self._show_placed(lines))
             if _plumbing_failed(pipe_lines):
-                self._done(u"Updated. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
+                self._done(u"Updated. Pipes, ducts or circuits leave something to fix: see Systems.", SV.WARN)
             else:
                 self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(res["rid"]),
                            SV.OK if lay.passed else SV.WARN)
