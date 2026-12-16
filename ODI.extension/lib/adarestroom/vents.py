@@ -177,10 +177,11 @@ def unjoined(doc, row):
 
 
 def checks(doc, row):
-    """rules.Check, one per vent to look at; clicking it selects the vent."""
+    """rules.Check, one per vent (or cleanout) to look at; clicking it selects the piece."""
     out = []
     for i, _c in unjoined(doc, row):
-        ck = RU.Check(False, u"Pipes", u"Vent not joined to the new drain: check it (pipe {0})".format(i), "warn")
+        what = u"Cleanout" if _role(doc.GetElement(ElementId(Int64(i)))) == CLEANOUT else u"Vent"
+        ck = RU.Check(False, u"Pipes", u"{0} not joined to the new drain: check it (pipe {1})".format(what, i), "warn")
         ck.element_id = i
         out.append(ck)
     return out

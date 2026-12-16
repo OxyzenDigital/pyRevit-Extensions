@@ -146,7 +146,7 @@ hot water, exhaust, supply and conduit.
   (within 1/4"); as before, the vent stands on the tee without being joined to it, the boundary between the two
   systems. A vent the new drain does not reach is listed in Check, "Vent not joined to the new drain: check it"; click
   it to select it. A cleanout an earlier version drew in the drain main goes out with that main, and the result says
-  so; any other stays.
+  so; any other stays, and is listed the same way.
 - **The waste-water compass** says at which end of the row the systems leave.
 
 ### Cut-offs and Update
