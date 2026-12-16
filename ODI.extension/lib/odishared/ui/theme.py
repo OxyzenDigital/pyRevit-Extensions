@@ -16,6 +16,7 @@ clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
 from System.IO import File
+from System.Windows import SystemColors
 from System.Windows.Markup import XamlReader
 from System.Windows.Media import Color, SolidColorBrush
 
@@ -105,6 +106,7 @@ def apply(win, dark=None):
         res[k] = brush(v)
     for sev, k in SEV_KEYS.items():
         res[k] = sev_brush(sev, dark)
+    res[SystemColors.ControlBrushKey] = res["KitChrome"]      # the corner between two scroll bars
     if not res.Contains("KitStyles"):                # kept in the resources: a plain Window takes no attributes
         res.MergedDictionaries.Add(_styles())
         res["KitStyles"] = True

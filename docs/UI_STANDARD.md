@@ -35,6 +35,9 @@ It takes the best of what is already built:
 +--------------------------------------------------------------------------------------------------+
 ```
 
+- **Build left, work in the middle, checks right.** In every tool that lays out a space, in Create and in Check:
+  the settings are on the left and only there, the preview is the centre stage with its selection toolbar above it,
+  and the Checks are the first tab on the right. Checks and settings are never stacked in one column.
 - **Modeless, one per tool** (`ui.window.launch`). A second click on the button brings it forward. Opening with a
   placed unit or a room selected goes straight to it.
 - **Size** 1380 x 860, minimum 1040 x 600, centre screen. Columns 340 | * | 380 with 8 px splitters.
@@ -131,9 +134,10 @@ Offline check: `dev_tools/verify_ui.py`. `commkitchen.form` stays until Commerci
 
 ## 8. Adopting it, tool by tool
 
-**Layouts.** A tool with one design to set (Coffee Station, Counter Space) uses the three columns of section 1. A
-tool with a room to lay out and check (Commercial Kitchen, ADA Restroom, Walk-In Cooler) may keep two tabs, Create
-and Check, each with its own preview and Checks list; the look, words, checks, markers and feedback are the same.
+**Layouts.** Every tool that lays out a space uses the three columns of section 1, in Create and in Check: Coffee
+Station, Counter Space, Walk-In Cooler, Commercial Kitchen and ADA Restroom. A ribbon of quick choices (presets,
+placement order) may sit across the top, low enough to leave the height to the preview. Create and Check may share
+one preview and Checks list, or each have their own.
 
 **Testing a window.** Offline checks, then in Revit only compile-and-import, kit controls built in memory, or a new
 blank project closed unsaved. Never build a whole tool window inside an agent run and Close() it: its Closed handler
