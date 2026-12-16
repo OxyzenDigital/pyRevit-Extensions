@@ -444,6 +444,19 @@ def test_column_taps():
     check(bool(M._trap_clashes(m, pts2, shifted, ad)), "a drain through a P-trap is a clash")
 
 
+def test_step_hints():
+    """What the window shows beside each placement step, for every preset: an error here stops the whole Create tab."""
+    from commkitchen import choices as CH
+    from commkitchen import rules as R
+    for name, _d, kw in CH.PRESETS:
+        sc, _i = L.plan(L.Config(**kw))
+        try:
+            h = CH.hints(sc, R.run(sc))
+            check(u"farthest" in h["hand"], u"step hints: {0}: {1}".format(name, h["hand"]))
+        except Exception as ex:
+            check(False, u"step hints: {0}: {1}".format(name, ex))
+
+
 def test_window():
     """The window follows the ODI UI standard (docs/UI_STANDARD.md): every control the Python uses is in app.xaml; no
     style block and no colours in it (odishared.ui.theme); the kit's form, checks and bridge; the standard's words."""
@@ -451,13 +464,16 @@ def test_window():
     xaml = open(os.path.join(lib, "app.xaml"), "rb").read().decode("utf-8")
     names = set(re.findall(r'x:Name="(\w+)"', xaml))
     src = u"".join(open(os.path.join(lib, n), "rb").read().decode("utf-8") for n in ("app.py", "createtab.py"))
-    used = set(re.findall(r"(?:self|app|w|self\.w|self\.app)\.((?:btn|lb|txt|pnl|chk|cb|rb|cv|tab|ex|sp|status)[A-Z]?\w*)\b",
+    used = set(re.findall(r"(?:self|app|w|self\.w|self\.app)\.((?:btn|lb|txt|pnl|chk|cb|rb|cv|tab|ex|sp|col|status)[A-Z]?\w*)\b",
                           src))
-    used = set(u for u in used if re.match(r"(btn|txt|pnl|chk|tab|lb|cb|rb|ex|cv|sp)[A-Z]", u) or u == "statusLabel")
+    used = set(u for u in used if re.match(r"(btn|txt|pnl|chk|tab|lb|cb|rb|ex|cv|sp|col)[A-Z]", u) or u == "statusLabel")
     used -= set(re.findall(r"self\.(\w+)\s*(?:,\s*self\.\w+\s*)*=", src))          # made in code, not in the XAML
     check(not used - names, "every control app.py and createtab.py use is in app.xaml {0}".format(sorted(used - names)))
     check("Window.Resources" not in xaml and "StaticResource" not in xaml, "no style block of its own in app.xaml")
     check(not re.search(r'"#[0-9A-Fa-f]{6}"', xaml), "no colours in app.xaml: Kit* brushes only")
+    for tab, form, plan, res in (("tabCreate", "pnlForm", "cvPlan", "pnlChecks"), ("tabCheck", "pnlCkForm", "cvCheck", "pnlCkChecks")):
+        at = [xaml.index('x:Name="{0}"'.format(n)) for n in (tab, form, plan, res)]
+        check(at == sorted(at), "{0}: settings left, plan in the middle, checks right".format(tab))
     check("UT.apply(self)" in src and "UW.Bridge" in src and "odishared.ui import form" in src,
           "the window takes the kit's theme, bridge and form")
     for old in (u"Update model", u"Arrange automatically", u"\"Remove\"", u"Check room", u"Create new"):
@@ -1038,6 +1054,7 @@ if __name__ == "__main__":
     test_exhaust_units()
     test_arranged_hand_sink()
     test_column_taps()
+    test_step_hints()
     if "--png" in sys.argv:
         render("default", sc, R.run(sc))
         render("fixed_16x14", fx, R.run(fx))

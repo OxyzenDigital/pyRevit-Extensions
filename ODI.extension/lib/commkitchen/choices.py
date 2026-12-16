@@ -196,7 +196,7 @@ class Step(object):
         return False
 
     def pairs(self):
-        return [(c.key, c.label) for c in self.choices] + [(CUSTOM, u"(as set on the right)")]
+        return [(c.key, c.label) for c in self.choices] + [(CUSTOM, u"(as set on the left)")]
 
 
 STEPS = [
@@ -306,7 +306,10 @@ def hints(sc, checks=None):
         out["door"] = u"{0}, {1:g}\" {2}".format(WALL_NAME[d.wall + ""], d.leaf, u"opening" if d.opening else
                                                 u"pair" if d.leaves == 2 else u"door")
     out["bend"] = u"{0:.0f} sf".format(sc.area_sf())
-    far = max([min([L.hand_reach(sc, s, h) for h in hs]) for s in sts]) if hs and sts else None
+    far = None
+    if hs and sts:                                      # walked round the equipment, as the rule measures it
+        wk = L.room_walk(sc.cfg, sc.W, sc.D, sc.solids())
+        far = max([min([wk.dist(s.front_point(sc.W, sc.D), h.front_point(sc.W, sc.D)) for h in hs]) for s in sts])
     out["hand"] = u"{0} placed".format(len(hs)) + (u", {0:.0f} ft farthest".format(far / 12.0) if far else u"")
     ss = sc.of("ss_panel")
     if ss:
