@@ -225,6 +225,16 @@ def test_roughin():
             for p in (20.0, 60.0) for k in range(10)]
     q = R.solve(points(), env, sizes, None, wall)
     check(not clashes(q) and all(w for _p, w in q.missed), "rough-in: what is in the way is gone round or reported, never drawn through")
+    vent = [((a, -3.0, 19.0), (a, -3.0, 121.0), 1.9, "vent", "yours:2") for a in (20.0, 75.0, 110.0)]
+    q = R.solve(points(), env, sizes, None, vent)
+    near = min(gap(x[0], x[1], y[0], y[1]) - (x[2] + y[2]) / 2.0 for x in q.pieces() for y in vent)
+    check(near > 0.0 and len(q.missed) <= 1, "rough-in: new pipes go clear of vents that stand ({0:.2f} in, {1})".format(
+        near, [(p.key, p.sys) for p, _w in q.missed]))
+    wall_pts = [p for p in points() if p.sys == "san" and p.in_wall]
+    pm = wall_pts[0].at[1] + wall_pts[0].out[1] * wall_pts[0].depth
+    q = R.solve(points(), env, sizes, {"san": R.Cut((200.0, pm, -30.0), (1.0, 0.0, 0.0), 4.0, True)})
+    check(all(abs(b.pts[-2][0] - b.pts[-1][0]) + abs(b.pts[-2][1] - b.pts[-1][1]) > 0.1 for b in q.systems["san"].branches),
+          "rough-in: no drain drops straight onto the falling main, where a tee would not fit")
 
 
 def test_systems():
@@ -253,6 +263,10 @@ def test_systems():
     lib = os.path.join(LIB_DIR, "adarestroom")
     ri = io.open(os.path.join(lib, "roughin.py"), encoding="utf-8").read()
     check(not re.search(r"(?<!with )(?<!\w)(Sub)?Transaction(Group)?\(doc", ri), "every transaction of the rough-in is a with-block")
+    check("_vent" not in ri.split("def take_out")[1].split("def _put_back")[0] and
+          "TI.purge(doc, row, pipes, notes, keep)" in ri and "remove_network(doc, list(row.rids), keep)" in ri,
+          "an update takes out no vent")
+    check("Delete(" not in io.open(os.path.join(lib, "vents.py"), encoding="utf-8").read(), "vents.py only reads the model's pipes")
     check("wye" not in ri.lower(), "the rough-in takes its fittings from the pipe type, no fittings of its own")
     ct = io.open(os.path.join(lib, "createtab.py"), encoding="utf-8").read()
     check("DWV.build" not in ct and "HVAC.build" not in ct and "SYS.build(" in ct, "Place and Update go through systems.build")

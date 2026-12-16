@@ -9,8 +9,10 @@
   and gives way in a multi-user room.
 - **Basic rough-in, one engine.** Drain, cold and hot water, ducts and conduit are planned together and drawn with the
   project's own pipe and duct types and their fittings: standard connection points at each fixture, one main per system,
-  no pipe through another. It draws no vents, cleanouts or wyes of its own any more; vents an earlier version drew go out
-  with its drain on the next Update.
+  no pipe through another. It draws no vents, cleanouts or wyes of its own any more.
+- **Vents stay.** Update never deletes or moves a vent that stands, drawn by an earlier version or by you, and new pipes
+  go clear of it. Where the new drain comes right under a vent, the two meet again at a tee; otherwise the vent is listed
+  in Check, "Vent not joined to the new drain: check it". A cleanout in the drain main goes out with that main.
 - **Cut-offs.** Each system ends at a cut-off your own pipe or duct joins. Check > Systems shows them; pick another open
   end for a system, or go back to the row's end.
 - **Update first.** One **Update systems** replaces Update systems…, Rebuild systems… and the pipe type dialog. Only what

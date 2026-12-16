@@ -79,7 +79,7 @@ SPEC = [
     ("plumbing", u"Plumbing", False, [
         ("hint", u"The basic rough-in: each fixture's connection points in the wall or floor, a main per system, and a "
                  u"cut-off at the end of the row for the building's pipe to join. Vents and cleanouts are for the "
-                 u"plumbing design; the tool draws none."),
+                 u"plumbing design: the tool draws none, and leaves the vents that stand as they are."),
         ("check", "chkDwv", u"Drain", True, u"A branch from each fixture to one main, falling to its cut-off."),
         ("check", "chkPipes", u"Cold and hot water", True,
          u"Mains above the ceiling and a drop to each fixture; the floor drain's trap primer off the nearest cold pipe."),

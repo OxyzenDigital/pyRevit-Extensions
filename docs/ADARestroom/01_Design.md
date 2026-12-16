@@ -139,7 +139,14 @@ hot water, exhaust, supply and conduit.
   the pieces are read back from Revit and checked against each other once more. A point with no clear way is not drawn;
   it is listed as a Fix with the reason.
 - **Vents and cleanouts are not drawn** (nor the trap arm rules of IPC 906, 909 and 708 checked): they are for the
-  plumbing design. Vents an earlier version drew go out with its drain on the next Update, and the result says so.
+  plumbing design.
+- **Vents that stand stay** (`vents.py`), whether an earlier version drew them or you did: Update never deletes or
+  moves one, and new pipes keep clear of them (by their size, with no room for insulation). Where a drain is drawn
+  again right under a vent, a tee of the pipe type takes the place of the bend when its top comes out at the vent's end
+  (within 1/4"); as before, the vent stands on the tee without being joined to it, the boundary between the two
+  systems. A vent the new drain does not reach is listed in Check, "Vent not joined to the new drain: check it"; click
+  it to select it. A cleanout an earlier version drew in the drain main goes out with that main, and the result says
+  so; any other stays.
 - **The waste-water compass** says at which end of the row the systems leave.
 
 ### Cut-offs and Update
@@ -281,7 +288,7 @@ emergency light over the door.
 
 - `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
   `roughmath.py` (the rough-in planner), `pipegraph.py`, `elecmath.py`, `systemaudit.py` (pure Python); `builder.py`,
-  `roughread.py`, `roughin.py`, `systems.py`, `elec.py`, `tiein.py`, `powercheck.py`, `pipetypes.py`, `roomscene.py`,
+  `roughread.py`, `roughin.py`, `vents.py`, `systems.py`, `elec.py`, `tiein.py`, `powercheck.py`, `pipetypes.py`, `roomscene.py`,
   `edit.py` (Revit); `app.py`, `createtab.py`, `multitab.py`, `settings.py`, `planview.py` (window); `prepare.py`
   (Prepare Family).
 - The networks drawn before `roughin.py` (`dwvmath.py`, `supplymath.py`, `hvacmath.py`, `piperoute.py`, and the build

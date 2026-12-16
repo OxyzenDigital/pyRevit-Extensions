@@ -1145,8 +1145,8 @@ def _auto_fittings(doc, ids):
         for c in _connectors(o) for r in c.AllRefs)]
 
 
-def remove_network(doc, rids):
-    """Delete the DWV elements tagged with one of rids. Returns the count."""
+def remove_network(doc, rids, keep=()):
+    """Delete the DWV elements tagged with one of rids, but not those in keep (ids). Returns the count."""
     from System.Collections.Generic import List
     rids = set(r for r in rids if r)
     ids = []
@@ -1154,7 +1154,7 @@ def remove_network(doc, rids):
     cats = List[BuiltInCategory]([BuiltInCategory.OST_PipeCurves, BuiltInCategory.OST_PipeFitting])
     for e in FilteredElementCollector(doc).WherePasses(ElementMulticategoryFilter(cats)).WhereElementIsNotElementType():
         rid, role = B.parse_tag(e)
-        if role and role.startswith("dwv_") and rid in rids:
+        if role and role.startswith("dwv_") and rid in rids and B.eid_val(e.Id) not in keep:
             ids.append(e.Id)
     if ids:
         ids += [o.Id for o in _auto_fittings(doc, ids)]         # networks of earlier versions: not tagged

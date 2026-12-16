@@ -78,6 +78,10 @@ def conn_sys(c):
         return None
 
 
+def is_system(e):
+    return isinstance(e, MEPSystem)
+
+
 def _pipe_conns(e):
     from adarestroom import dwv as DWV
     out = []
@@ -225,6 +229,11 @@ class Row(object):
                 out.append(B.eid_val(e.Id))
         return out
 
+    def loose(self):
+        """Ids of the cleanouts an earlier version drew that are in no drain main any more: kept, in no network."""
+        from adarestroom import vents as V
+        return set(i for i, e in V.kept(self.doc, self.rids).items() if B.parse_tag(e)[1] == V.CLEANOUT)
+
     def marker(self):
         try:
             return self.doc.GetElement(self.ref.gid)
@@ -313,11 +322,13 @@ def find_ties(doc, row, systems, notes, cut_ok=True):
     out, regions, kept = {}, {}, {}
     for attempt in (0, 1):
         ours = row.ours(tuple(set(p for s in systems for p in PREFIX[s])))
+        loose = row.loose() if "san" in systems else ()
         g = build_graph(doc, list(row.fixtures) + ours, row.rids, row.fixtures)
         bnd = boundaries(g)
         cut = False
         for s in systems:
-            seeds = list(row.fixtures) + [i for i in ours if g.node(i) is not None and g.node(i).sys == s]
+            seeds = list(row.fixtures) + [i for i in ours if g.node(i) is not None and g.node(i).sys == s and
+                                          i not in loose]
             inside, k = G.region(g, seeds, row.rids, row.fixtures, None, s)
             inside = set(i for i in inside if g.node(i).sys in (s, None))
             tie = None
@@ -354,9 +365,10 @@ def find_ties(doc, row, systems, notes, cut_ok=True):
     return out, g, regions, kept
 
 
-def purge(doc, row, systems, notes):
+def purge(doc, row, systems, notes, keep=()):
     """Inside a transaction. Delete each system's region (up to its tie-in) and the row's loose pieces of these
-    systems. Returns (ties {sys: dict}, deleted count, kept [(id, why)])."""
+    systems. keep: ids that stay whatever they belong to (vents). Returns (ties {sys: dict}, deleted count, kept
+    [(id, why)])."""
     from System.Collections.Generic import List
     ties, g, regions, kept = find_ties(doc, row, systems, notes)
     ours = set(row.ours(tuple(set(p for s in systems for p in PREFIX[s]))))
@@ -368,7 +380,7 @@ def purge(doc, row, systems, notes):
         sy = (n.sys if n is not None else None) or role_sys(B.parse_tag(doc.GetElement(ElementId(i)))[1])
         if sy in systems or (sy is None and ("san" in systems or ("cw" in systems and "hw" in systems))):
             dead.add(i)
-    dead -= row.fixtures
+    dead -= row.fixtures | set(keep)
     ids = [ElementId(i) for i in dead if doc.GetElement(ElementId(i)) is not None]
     if ids:
         doc.Delete(List[ElementId](ids))
@@ -826,11 +838,12 @@ def check(doc, row, systems, names=None):
     ties, g, regions, kept = find_ties(doc, row, systems, [], cut_ok=False)
     ours = set(row.ours(tuple(set(p for s in systems for p in PREFIX[s]))))
     bnd = boundaries(g)
+    loose = row.loose() if "san" in systems else ()
     res = {}
     for s in systems:
         t = ties.get(s)
         tie = (t["node"], t["conn"]) if t else None
-        mine = set(i for i in ours if g.node(i) is not None and g.node(i).sys == s)
+        mine = set(i for i in ours if g.node(i) is not None and g.node(i).sys == s and i not in loose)
         fx = set(f for f in row.fixtures if g.node(f) is not None and
                  any(c.sys == s for c in g.node(f).conns.values()))
         res[s] = G.clean(g, regions.get(s, set()), tie, bnd, fx, mine)
@@ -950,6 +963,7 @@ def name_after(doc, pairs, systems):
 def room_checks(doc, rid):
     """Check-tab results for the pipes of the row holding the restroom `rid` (read only)."""
     from adarestroom import dwv as DWV
+    from adarestroom import vents as V
     infos = DWV._infos(doc)
     seeds = [B.eid_val(i.gid) for i in infos if i.rid == rid]
     out = []
@@ -957,6 +971,13 @@ def room_checks(doc, rid):
         row = Row(doc, r)
         res, kept = check(doc, row, SYSTEMS)
         res = dict((s, x) for s, x in res.items() if x["pieces"])
+        look = V.checks(doc, row)
+        if "vent" in res:                                   # an open foot is a line of its own, with its vent
+            foot = set(c.element_id for c in look)
+            for k in ("open_ends", "fittings"):
+                res["vent"][k] = [x for x in res["vent"][k] if (x[0] if isinstance(x, tuple) else x) not in foot]
+            res["vent"]["overlaps"] = []
+        out += look
         names = dict((s, (x["system"], u"named")) for s, x in res.items() if x.get("system"))
         out += checks(res, kept, names)
     return out

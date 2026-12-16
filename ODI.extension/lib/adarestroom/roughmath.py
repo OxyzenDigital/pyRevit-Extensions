@@ -135,8 +135,10 @@ def seg_dist(p1, q1, p2, q2):
 
 
 def need(s1, od1, s2, od2):
-    """Centre to centre room two pieces need."""
-    return (od1 + od2) / 2.0 + INSULATION.get(s1, 0.0) + INSULATION.get(s2, 0.0) + HUB.get(s1, 0.0) + \
+    """Centre to centre room two pieces need. Beside a vent that stands already no room is asked for insulation: it
+    often shares its stud space with the fixture's water pipes."""
+    ins = 0.0 if "vent" in (s1, s2) else INSULATION.get(s1, 0.0) + INSULATION.get(s2, 0.0)
+    return (od1 + od2) / 2.0 + ins + HUB.get(s1, 0.0) + \
         HUB.get(s2, 0.0) + GAP
 
 
@@ -223,7 +225,9 @@ def ways(pt, pm, zmain, main_dia, slope=0.0, row=None, free=None):
         for shift in (SHIFTS if pt.in_wall else (0.0,)):
             r = tuple(w[i] + along[i] * shift for i in range(3)) if shift else w
             lp = abs(r[1] - pm)
-            direct = lp < 0.5 and not slope
+            if lp < 0.5 and slope:                  # straight down on a falling main: a tee takes 90 deg only
+                continue
+            direct = lp < 0.5
             for jog in ((0.0,) if direct else JOGS):
                 a = r[0] + jog
                 if free is not None and not free(a):

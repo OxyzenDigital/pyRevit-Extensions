@@ -8,7 +8,8 @@
            ours) and joined to what goes on past the cut-offs
   verify   read back from the model: every fixture joined, one network per system, no two pieces touching
 
-The cut-off points are kept on the row's first room (tiein.Row.store). What lies past them is never touched."""
+The cut-off points are kept on the row's first room (tiein.Row.store). What lies past them is never touched, nor are vents
+(vents.py)."""
 
 from System.Collections.Generic import List
 
@@ -42,6 +43,7 @@ from adarestroom import roughread as RR
 from adarestroom import supply as SUP
 from adarestroom import tiein as TI
 from adarestroom import track as TR
+from adarestroom import vents as V
 
 IN = B.IN
 PIPES, DUCTS = RR.PIPES, RR.DUCTS
@@ -120,15 +122,19 @@ def take_out(doc, row, systems, notes):
     stored = row.stored()
     pipes = tuple(s for s in systems if s in PIPES)
     if pipes:
-        if "san" in pipes and _tagged(doc, row.rids, "dwv_vent"):
-            notes.append(u"The vent pipes an earlier version drew went out with its drains: the basic rough-in draws "
-                         u"no vents.")
-        got, k, _kept = TI.purge(doc, row, pipes + (("vent",) if "san" in pipes else ()), notes)
+        keep = V.kept(doc, row.rids)                     # vents stay, whoever drew them
+        if "san" in pipes:
+            V.store(row, V.ends(doc, row.rids, _own(doc, row, "san")))
+            k = V.cleanouts_in_main(doc, row.rids)
+            if k:
+                notes.append(u"{0} cleanout(s) an earlier version drew sat in the drain main and went out with it; the "
+                             u"rough-in draws none.".format(k))
+        got, k, _kept = TI.purge(doc, row, pipes, notes, keep)
         n += k
         if "san" in pipes:
-            n += DWV.remove_network(doc, list(row.rids))
-        old = [e.Id for k in pipes + (("vent",) if "san" in pipes else ()) for e in _tagged(doc, row.rids, k + "_")]
-        if old:                                          # the loose stubs rooms were once placed with (san_wc, vent_lav)
+            n += DWV.remove_network(doc, list(row.rids), keep)
+        old = [e.Id for k in pipes for e in _tagged(doc, row.rids, k + "_")]
+        if old:                                          # the loose stubs rooms were once placed with (san_wc)
             doc.Delete(List[ElementId](old))
             n += len(old)
         if "cw" in pipes:
@@ -178,6 +184,7 @@ class Net(DWV.Net):
 
     def __init__(self, *args):
         DWV.Net.__init__(self, *args)
+        self.vents = []                                  # [[element id, connector id]]: ends of vents that stay
         self.laid = {}                                   # element id -> (end, end) as planned, feet
 
     def pipe(self, key, a, b, dia, role, extra=None):
@@ -229,6 +236,13 @@ class Net(DWV.Net):
         return e
 
 
+def _fresh(doc, cons, at):
+    """The fixtures' connectors read again (at: {key: (element id, connector id)}): a trial taken back leaves the old
+    ones dead."""
+    for k, (i, n) in at.items():
+        cons[k] = next(c for c in DWV._connectors(doc.GetElement(i)) if c.Id == n)
+
+
 def _free(cons, key, sys):
     c = cons.get((key, sys))
     return c if c is not None and not c.IsConnected else None
@@ -271,6 +285,34 @@ def _meet(net, segs, a, branch, at, role):
         net.elbow(before or after, branch, at, role)
 
 
+def _vent_tee(net, s, riser, arm, at, role):
+    """Where a kept vent stands right over a drain's bend: a tee of the pipe type instead of the bend, when its top
+    comes out exactly at the vent's end. The vent itself is not touched. True when done."""
+    c = V.over(net.doc, net.rf, net.vents, at) if s.sys == "san" and riser is not None and arm is not None else None
+    if c is None:
+        return False
+    top, rad, ids, failed, issues = c.Origin, c.Radius, list(net.ids), list(net.failed), list(net.failed_issues)
+    with SubTransaction(net.doc) as trial:
+        trial.Start()
+        good = False
+        try:
+            tmp = DWV.Net.pipe(net, "san", at, (at[0], at[1], at[2] + 24.0), rad * 24.0, role)
+            net.doc.Regenerate()
+            f = net.tee(riser, tmp, arm, at, role)
+            net.drop(tmp)
+            net.doc.Regenerate()
+            good = f is not None and any(not x.IsConnected and x.Origin.DistanceTo(top) < V.TOL and
+                                         abs(x.Radius - rad) < 1e-4 for x in TI._pipe_conns(f))
+        except Exception:
+            good = False
+        if good:
+            trial.Commit()
+        else:
+            trial.RollBack()
+            net.ids, net.failed, net.failed_issues = ids, failed, issues
+    return good
+
+
 def draw_system(net, s, cons, primers=()):
     """Draw one planned System. primers: [(Branch, riser Branch, tee point)], the floor drains' cold water."""
     role = ROLE[s.sys]
@@ -304,7 +346,8 @@ def draw_system(net, s, cons, primers=()):
         for i in range(len(ups) - 1):
             at = b.pts[i + 1]
             if pr is None or R.dist(at, tee) > 0.01:
-                net.elbow(ups[i], ups[i + 1], at, role + "branch")
+                if not _vent_tee(net, s, ups[i + 1], ups[i], at, role + "branch"):
+                    net.elbow(ups[i], ups[i + 1], at, role + "branch")
                 continue
             low = _chain(net, "cw", pr.pts, pr.point.dia, role + "primer", _free(cons, pr.point.key, "cw"))
             net.doc.Regenerate()
@@ -478,6 +521,11 @@ def touching(doc, ids):
                                                        if isinstance(o, FamilyInstance) or
                                                        getattr(o.Location, "Curve", None) is not None])
     seen, out = set(), []
+    tops = [(B.eid_val(i), c) for i in ids if doc.GetElement(i) is not None and _what(doc.GetElement(i)).startswith(
+        R.LABEL["san"].lower()) for c in TI._pipe_conns(doc.GetElement(i)) if not c.IsConnected]
+
+    def stands_on(me, o):                                 # a vent on the top of a drain's tee: where the two meet
+        return any(i == me and c.Origin.DistanceTo(q.Origin) < V.TOL for i, c in tops for q in TI._pipe_conns(o))
     for me in near:
         e = doc.GetElement(ElementId(me))
         bb = e.get_BoundingBox(None)
@@ -491,6 +539,8 @@ def touching(doc, ids):
             if k in near[me] or pair in seen or (k in near and near[me] & near[k]):
                 continue
             seen.add(pair)
+            if stands_on(me, o):
+                continue
             out.append((me, k, u"{0} and {1}{2}".format(_what(e), _what(o), u"" if k in near else
                                                        u" (not the restroom's)")))
     return out
@@ -504,6 +554,7 @@ def checks(r):
 
     def add(ok, txt, sev="warn"):
         out.append(RU.Check(ok, u"Rough-in", txt, sev))
+    out += r.get("vents") or []
     for x in r.get("left") or ():
         add(False, u"Left as it stood: " + x, "fail")
     if r.get("left"):
@@ -572,10 +623,12 @@ def _drop(pl, s, why):
     pl.missed += [(p, why) for p in pts]
 
 
-def _draw(doc, rf, ss, rid, notes, cons, pl, systems, last):
+def _draw(doc, rf, ss, rid, notes, cons, pl, systems, last, vents=()):
     """Draw these systems of a plan, each as a trial of its own. Returns (Net, [what did not fit]). last: there is no
     wider plan to try, so a system that does not fit is left out instead."""
     net, bad = Net(doc, rf, ss, rid, notes), []
+    net.vents = vents
+    at = dict((k, (c.Owner.Id, c.Id)) for k, c in cons.items())
     for s in ALL:
         if s not in systems or s not in pl.systems:
             continue
@@ -592,6 +645,7 @@ def _draw(doc, rf, ss, rid, notes, cons, pl, systems, last):
             else:
                 trial.Commit()
         if why:
+            _fresh(doc, cons, at)
             net.ids, net.failed, net.failed_issues, net.laid = ids, failed, issues, laid
             bad += why
             if last:
@@ -625,8 +679,9 @@ def _same(a, b, tol=0.01):
 
 
 def _own(doc, row, s):
-    start = {"san": ("dwv_", "san_", "vent_"), "cw": ("sup_cw", "cw_"), "hw": ("sup_hw", "hw_"), "el": ("elec_",)}
-    return [e for x in (start.get(s) or (ROLE[s],)) for e in _tagged(doc, row.rids, x)]
+    start = {"san": ("dwv_", "san_"), "cw": ("sup_cw", "cw_"), "hw": ("sup_hw", "hw_"), "el": ("elec_",)}
+    keep = V.kept(doc, row.rids) if s == "san" else {}                     # its vents are not the drain's
+    return [e for x in (start.get(s) or (ROLE[s],)) for e in _tagged(doc, row.rids, x) if B.eid_val(e.Id) not in keep]
 
 
 def _drawn_sig(els):
@@ -684,6 +739,10 @@ def _build_row(doc, infos, opt, extra_rids=()):
     mine = dict((s, _own(doc, row, s)) for s in ALL)
     own = set(B.eid_val(e.Id) for els in mine.values() for e in els)
     own |= set(B.eid_val(o.Id) for o in _auto(doc, [ElementId(i) for i in own]))
+    keep = V.kept(doc, row.rids)
+    meet = V.stored(row)
+    meet += [x for x in V.ends(doc, row.rids, mine["san"]) if x not in meet]
+    over = V.line_up(doc, rf, meet, points)
     stood = {}                                            # fixtures that are joined to something of the row's now
     for q in points:
         c = cons.get((q.key, q.sys))
@@ -696,7 +755,9 @@ def _build_row(doc, infos, opt, extra_rids=()):
 
     def plan():
         cuts = _cuts(doc, rf, dict((s, t) for s, t in ties.items() if s in sizes), own)
-        near = RR.around(doc, rf, env, dict((k, c.end) for k, c in cuts.items()), own)
+        near = V.foot_off(doc, RR.around(doc, rf, env, dict((k, c.end) for k, c in cuts.items()), own),
+                          list(keep) + [x[0] for x in meet], over)
+        near += V.in_the_way(rf, keep)
         for s in ALL:                                     # drawn by the tool, but not asked for now: in the way too
             if s not in asked:
                 near += RR.pieces(rf, mine[s], "yours")
@@ -733,9 +794,11 @@ def _build_row(doc, infos, opt, extra_rids=()):
                 last, spread = k == len(steps) - 1, f
                 with SubTransaction(doc) as trial:
                     trial.Start()
-                    net, bad = _draw(doc, rf, ss, ref.rid, notes, cons, pl, taken, last)
+                    net, bad = _draw(doc, rf, ss, ref.rid, notes, cons, pl, taken, last, meet)
                     if bad and not last:
+                        at = dict((k, (c.Owner.Id, c.Id)) for k, c in cons.items())
                         trial.RollBack()
+                        _fresh(doc, cons, at)
                     else:
                         trial.Commit()
                 if not bad or last:
@@ -819,6 +882,7 @@ def build(doc, restroom_ids, opt, extra_rids=None):
                     remember(doc, r)
             t.Commit()
         for r in results:
+            r["vents"] = V.checks(doc, r["row"])
             r["touching"] = touching(doc, r["ids"])
             r["checks"] = checks(r)
             r["ok"] = all(c.ok for c in r["checks"])
