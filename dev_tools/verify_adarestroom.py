@@ -133,25 +133,129 @@ def test_project_pipe_dimensions():
     check(not S.clearance_errors(plan), "selected segment insulation can touch at its actual spacing")
 
 
-def test_pipe_selection_dialog():
+ROUGH_POINTS = [      # two mirrored men's rooms as read from Revit: key, system, at, way out, size, outside, depth, load
+    ('wc1', 'san', (169.5, 12.5, -0.5), (0.0, 0.0, -1.0), 3.0, 3.5, 0.0, 4),
+    ('wc1', 'cw', (175.5, 0.5, 8.0), (0.0, -1.0, 0.0), 0.5, 0.63, 3.5, 5.0),
+    ('switch 1', 'el', (149.0, 84.5, 0.0), (0.0, 1.0, 0.0), 0.75, 0.92, 1.5, 0.0),
+    ('lav1', 'san', (187.5, 67.5, 17.0), (1.0, 0.0, 0.0), 1.5, 1.91, 3.5, 1),
+    ('lav1', 'cw', (187.5, 63.5, 21.0), (1.0, 0.0, 0.0), 0.5, 0.63, 3.5, 2.0),
+    ('lav1', 'hw', (187.5, 71.5, 21.0), (1.0, 0.0, 0.0), 0.5, 0.63, 3.5, 1.5),
+    ('ur1', 'san', (115.5, 0.5, 17.0), (0.0, -1.0, 0.0), 2.0, 2.38, 3.5, 4),
+    ('ur1', 'cw', (115.5, 0.5, 44.0), (0.0, -1.0, 0.0), 0.75, 0.88, 3.5, 5.0),
+    ('receptacle 1', 'el', (104.0, 0.5, 0.0), (0.0, -1.0, 0.0), 0.75, 0.92, 1.5, 0.0),
+    ('fd1', 'san', (178.5, 37.5, -4.0), (0.0, 0.0, -1.0), 2.0, 2.38, 0.0, 2),
+    ('fd1', 'cw', (176.0, 37.5, -2.75), (-1.0, 0.0, 0.0), 0.5, 0.63, 4.5, 1.0),
+    ('exhaust fan1', 'exh', (151.5, 60.5, 104.0), (0.0, 0.0, 1.0), 6.0, 6.0, 0.0, 70.0),
+    ('wc2', 'san', (18.5, 12.5, -0.5), (0.0, 0.0, -1.0), 3.0, 3.5, 0.0, 4),
+    ('wc2', 'cw', (24.5, 0.5, 8.0), (0.0, -1.0, 0.0), 0.5, 0.63, 3.5, 5.0),
+    ('switch 2', 'el', (39.0, 84.5, 0.0), (0.0, 1.0, 0.0), 0.75, 0.92, 1.5, 0.0),
+    ('lav2', 'san', (0.5, 67.5, 17.0), (-1.0, 0.0, 0.0), 1.5, 1.91, 3.5, 1),
+    ('lav2', 'cw', (0.5, 71.5, 21.0), (-1.0, 0.0, 0.0), 0.5, 0.63, 3.5, 2.0),
+    ('lav2', 'hw', (0.5, 63.5, 21.0), (-1.0, 0.0, 0.0), 0.5, 0.63, 3.5, 1.5),
+    ('ur2', 'san', (72.5, 0.5, 17.0), (0.0, -1.0, 0.0), 2.0, 2.38, 3.5, 4),
+    ('ur2', 'cw', (72.5, 0.5, 44.0), (0.0, -1.0, 0.0), 0.75, 0.88, 3.5, 5.0),
+    ('receptacle 2', 'el', (84.0, 0.5, 0.0), (0.0, -1.0, 0.0), 0.75, 0.92, 1.5, 0.0),
+    ('fd2', 'san', (9.5, 37.5, -4.0), (0.0, 0.0, -1.0), 2.0, 2.38, 0.0, 2),
+    ('fd2', 'cw', (7.0, 37.5, -2.75), (-1.0, 0.0, 0.0), 0.5, 0.63, 10.0, 1.0),
+    ('exhaust fan2', 'exh', (36.5, 60.5, 104.0), (0.0, 0.0, 1.0), 6.0, 6.0, 0.0, 70.0),
+]
+
+
+def test_roughin():
+    """roughmath: every connection point reaches its main, nothing touches, the cut-offs hold while fixtures move, and
+    a system that cannot be drawn says so. The distances are checked with a routine of this file's own."""
+    import math
+    import random
+    from adarestroom import roughmath as R
+    env = {"side": "hi", "invert": None, "depth": 84.5, "slope": 0.25, "p_wall": -3.0, "a_lo": 0.0, "a_hi": 188.0,
+           "ceiling": 96.0}
+    sizes = {"san": (4.0, 4.5), "cw": (1.5, 1.625), "hw": (0.75, 0.875), "exh": (7.0, 7.0), "el": (0.75, 0.922)}
+
+    def points(move=None):
+        out = []
+        for k, s, at, way, dia, od, dep, load in ROUGH_POINTS:
+            at = list(at)
+            if move and k in move:
+                at[0 if abs(way[1]) > 0.7 or abs(way[2]) > 0.7 else 1] += move[k]
+            out.append(R.Point(k, s, tuple(at), way, dia, od, dep, load))
+        return out
+
+    def gap(a, b, c, e, n=24):                  # between two straight pieces, by stepping along one of them
+        def to_seg(p):
+            v = [y - x for x, y in zip(c, e)]
+            L2 = sum(x * x for x in v)
+            t = max(0.0, min(1.0, sum((p[i] - c[i]) * v[i] for i in range(3)) / L2)) if L2 else 0.0
+            return math.sqrt(sum((p[i] - c[i] - v[i] * t) ** 2 for i in range(3)))
+        lo, hi = 0.0, 1.0
+        for _ in range(4):
+            ts = [lo + (hi - lo) * i / n for i in range(n + 1)]
+            ds = [to_seg([a[i] + (b[i] - a[i]) * t for i in range(3)]) for t in ts]
+            k = ds.index(min(ds))
+            lo, hi = ts[max(k - 1, 0)], ts[min(k + 1, n)]
+        return min(ds)
+
+    def clashes(pl):
+        P = pl.pieces()
+        return [(x[4], y[4]) for i, x in enumerate(P) for y in P[i + 1:] if x[4] != y[4] and
+                (x[3] != y[3] or not any(o.endswith("main") or o.startswith("cw:fd") for o in (x[4], y[4]))) and
+                gap(x[0], x[1], y[0], y[1]) < (x[2] + y[2]) / 2.0 - 0.01]
+    pl = R.solve(points(), env, sizes)
+    check(not pl.missed, "rough-in: every point of two mirrored rooms is reached " + str([(p.key, p.sys) for p, _w in pl.missed]))
+    check(not clashes(pl), "rough-in: no pipe, duct or conduit of one system touches another's, nor one branch another " + str(clashes(pl)[:3]))
+    check(len(pl.primers) == 2, "rough-in: each floor drain takes cold water from a riser")
+    san = pl.systems["san"]
+    check(san.main[0][2] > san.main[-1][2] or san.main[-1][2] > san.main[0][2], "rough-in: the drain main falls")
+    check(min(p[2] for p in san.main) == [p for p in san.main if abs(p[0] - san.cut.at[0]) < 0.01][0][2],
+          "rough-in: the drain is lowest at its cut-off")
+    cuts = dict((s, R.Cut(y.cut.at, y.cut.out, y.dia, True)) for s, y in pl.systems.items() if y.cut is not None)
+    check(sorted(cuts) == ["cw", "exh", "hw", "san"], "rough-in: each piped and ducted system has a cut-off")
+    rnd, bad, off, tight = random.Random(3), 0, 0, 0
+    for _ in range(12):
+        move = dict((k, rnd.choice((-6, -3, 3, 6))) for k in ("lav1", "lav2", "ur1", "ur2", "exhaust fan1"))
+        q = R.solve(points(move), env, sizes, cuts)
+        bad += bool(q.missed)
+        tight += bool(clashes(q))
+        for s, c in cuts.items():
+            y = q.systems[s]
+            off += not y.main or tuple(y.cut.at) != c.at or \
+                min(math.sqrt(sum((u - w) ** 2 for u, w in zip(e, c.at))) for e in y.main + y.leg) > 0.01
+    check(bad <= 1 and not tight and not off,
+          "rough-in: 12 updates with fixtures moved keep every cut-off and touch nothing ({0} {1} {2})".format(bad, tight, off))
+    wall = [((-60.0, p, -40.0 + 4.0 * k), (260.0, p, -40.0 + 4.0 * k), 4.0, "yours", "yours:1")
+            for p in (20.0, 60.0) for k in range(10)]
+    q = R.solve(points(), env, sizes, None, wall)
+    check(not clashes(q) and all(w for _p, w in q.missed), "rough-in: what is in the way is gone round or reported, never drawn through")
+
+
+def test_systems():
+    """systems.options / wanted / circuit_options: what the saved settings ask of the rough-in."""
     import types
-    path = os.path.join(LIB_DIR, "adarestroom", "pipeselection.py")
-    tree = ast.parse(open(path, encoding="utf-8").read())
-    node = next(n for cls in tree.body if isinstance(cls, ast.ClassDef)
-                for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_apply")
-    scope = {}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), path, "exec"), scope)
-    keys = ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType")
-    window = types.SimpleNamespace(KEYS=keys, controls=dict((k, types.SimpleNamespace(SelectedIndex=0)) for k in keys))
-    for i, key in enumerate(keys):
-        setattr(window, key, types.SimpleNamespace(SelectedIndex=i + 1))
-    scope["_apply"](window, None, None)
-    check([window.controls[k].SelectedIndex for k in keys] == [1, 2, 3] and window.DialogResult is True,
-          "pipe selection dialog applies all three pipe type choices")
-    xaml_txt = open(os.path.join(LIB_DIR, "adarestroom", "pipeselection.xaml"), encoding="utf-8").read()
-    set_txt = open(os.path.join(LIB_DIR, "adarestroom", "settings.py"), encoding="utf-8").read()
-    check("cbDwvWye" not in xaml_txt and "cbDwvWye" not in set_txt,
-          "cbDwvWye is absent from pipeselection.xaml and settings.py")
+    from adarestroom import catalog as C
+    from adarestroom import systemaudit as SA
+    path = os.path.join(LIB_DIR, "adarestroom", "systems.py")
+    tree = ast.parse(io.open(path, encoding="utf-8").read())
+    keep = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in ("_opt", "options", "wanted", "circuit_options")
+            or isinstance(n, ast.Assign) and n.targets[0].id in ("ASKED", "ORDER")]
+    scope = {"C": C, "SA": SA}
+    exec(compile(ast.Module(body=keep, type_ignores=[]), path, "exec"), scope)
+    st = {"chkDwv": True, "chkPipes": True, "chkHvacDuct": True, "chkConduit": False, "chkElecCircuits": True,
+          "tbInvert": "48", "dwv_outlet": "lo", "dwv_pipe_type": "PVC", "ceiling_h": C.CEILING_HEIGHTS[0].Key, "elec_panel": "12"}
+    o = scope["options"](st)
+    check(o["invert"] == 48.0 and o["outlet"] == "lo" and o["pipe_type"] == "PVC" and
+          o["ceiling_h"] == C.CEILING_HEIGHTS[0].inches and o["cw_pipe_type"] is None, "settings become rough-in options")
+    check(scope["options"]({})["ceiling_h"] == 96.0 and scope["options"]({"tbInvert": "x"})["invert"] is None,
+          "missing or unreadable settings fall back to defaults")
+    check(scope["wanted"](st) == ("san", "cw", "hw", "exh", "sup"), "the ticked boxes are the systems drawn")
+    check(scope["wanted"](st, {"dwv": SA.ACTION_KEEP_TIEIN, "water": SA.ACTION_PROPOSE_REBUILD}) ==
+          ("cw", "hw", "exh", "sup"), "what the audit keeps is not drawn again")
+    check(scope["circuit_options"](st) == {"action": SA.ACTION_KEEP_TIEIN, "panel_id": 12} and
+          scope["circuit_options"]({}) is None, "an update keeps the circuits that fit")
+    lib = os.path.join(LIB_DIR, "adarestroom")
+    ri = io.open(os.path.join(lib, "roughin.py"), encoding="utf-8").read()
+    check(not re.search(r"(?<!with )(?<!\w)(Sub)?Transaction(Group)?\(doc", ri), "every transaction of the rough-in is a with-block")
+    check("wye" not in ri.lower(), "the rough-in takes its fittings from the pipe type, no fittings of its own")
+    ct = io.open(os.path.join(lib, "createtab.py"), encoding="utf-8").read()
+    check("DWV.build" not in ct and "HVAC.build" not in ct and "SYS.build(" in ct, "Place and Update go through systems.build")
 
 
 def test_network_atomicity():
@@ -227,13 +331,14 @@ def test_network_atomicity():
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_plumbing_failed")
     scope = {}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), tabpath, "exec"), scope)
-    check(scope["_plumbing_failed"](["", "Plumbing networks failed; review the error and model:"]) and
-          not scope["_plumbing_failed"](["Domestic water network:"]),
+    class Lines(list):
+        ok = False
+    check(scope["_plumbing_failed"](Lines(["Pipes, ducts and conduit:"])) and
+          not scope["_plumbing_failed"](["Pipes, ducts and conduit:"]),
           "plumbing rollback is reported as a failure rather than a successful placement")
 
     node = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_apply_layout_and_networks")
-    scope.update({"_run_dwv": lambda doc, win, ids, extra, resources:
-                  (doc.append("plumbing") or ["Plumbing networks failed; test failure"])})
+    scope.update({"_run_systems": lambda doc, win, ids, extra: (doc.append("plumbing") or Lines(["test failure"]))})
     scope["__builtins__"] = dict(vars(builtins), __import__=fake_import)
     exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), tabpath, "exec"), scope)
     doc = ["existing layout"]
@@ -245,7 +350,7 @@ def test_network_atomicity():
           and scope["_plumbing_failed"](lines),
           "failed plumbing preserves the committed room layout and surfaces MEP failures")
     doc = ["existing layout"]
-    scope["_run_dwv"] = lambda doc, win, ids, extra, resources: (doc.append("plumbing") or ["success"])
+    scope["_run_systems"] = lambda doc, win, ids, extra: (doc.append("plumbing") or ["success"])
     result, lines = scope["_apply_layout_and_networks"](doc, None, layout)
     check(doc == ["existing layout", "new layout", "plumbing"] and result["restrooms"] == [7] and lines == ["success"],
           "successful layout and plumbing commit together")
@@ -260,45 +365,6 @@ def test_network_atomicity():
               "layout errors also roll back and retain their cause")
     else:
         check(False, "layout group rejects failed placement")
-
-    apppath = os.path.join(LIB_DIR, "adarestroom", "app.py")
-    tree = ast.parse(open(apppath, encoding="utf-8").read())
-    node = next(n for cls in tree.body if isinstance(cls, ast.ClassDef)
-                for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_reconnect")
-    calls = []
-    info = types.SimpleNamespace(gid=7, settings={"cw_pipe_type": "Cold", "hw_pipe_type": "Hot"})
-    class Transaction(object):
-        def __init__(self, doc, name):
-            pass
-        def Start(self):
-            pass
-        def RollBack(self):
-            pass
-    dwv = types.SimpleNamespace(fixtures_of=lambda doc, item: [],
-                                reconnect=lambda doc, fixtures: (0, [("wc", "Sanitary"), ("lav", "DomesticColdWater")]),
-                                options_of=lambda doc, item, infos: {"ceiling_h": 100},
-                                build_networks=lambda *a, **k: calls.append((a, k)))
-    scope = {"DWV": dwv, "Transaction": Transaction,
-             "E": types.SimpleNamespace(all_infos=lambda *a: [], find=lambda *a: info),
-             "B": types.SimpleNamespace(parse_tag=lambda e: (None, e)),
-             "HOST_APP": types.SimpleNamespace(doc=object(), app=object()),
-             "CT": types.SimpleNamespace(
-                 PS=types.SimpleNamespace(SelectionWindow=lambda *a: types.SimpleNamespace(ShowDialog=lambda: True)),
-                 _dwv_options=lambda win: {"pipe_type": "Drain", "wye_family": "Wye",
-                                           "cw_pipe_type": "Cold", "hw_pipe_type": "Hot"}),
-             "forms": types.SimpleNamespace(alert=lambda *a, **k: True),
-             "role_name": lambda role: role}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[node], type_ignores=[])), apppath, "exec"), scope)
-    class Window(object):
-        restroom = 7
-        create = types.SimpleNamespace(level=None, resources_dir="resources", c={})
-        def run_in_revit(self, go, done, message):
-            go()
-    scope["_reconnect"](Window(), None, None)
-    check(len(calls) == 1 and calls[0][1] == {"want_dwv": True, "want_water": True},
-          "reconnect rebuilds selected DWV and water networks in the same transaction group")
-    check(calls[0][0][3]["cw_pipe_type"] == "Cold" and calls[0][0][3]["hw_pipe_type"] == "Hot",
-          "reconnect uses the selected water pipe types")
 
 
 def test_water_route_trials():
@@ -1276,7 +1342,7 @@ def test_button_files():
               "cbSelWall", "tbSelOff", "chkSelInclude", "rbPlaceWall", "tbOffAlong", "tbOffDepth",
               "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtRoomHead", "btnSmallest", "tbHingeOff", "txtHingeNote",
               "chkSizeLock", "chkKeepMine", "cvPlan", "btnPlace", "tbCorridorW", "tabs", "tabCheck", "tabCreate",
-              "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom", "btnPlane", "pnlChecks", "pnlCkChecks", "txtPickRoom", "btnSelectWhole", "btnReconnect", "lbChanged", "expChanged", "cvCheck", "cbCkSwap", "cbSelFam"):
+              "rbPlaceRoom", "pnlPlaceRoom", "btnPickRoom", "btnPlane", "pnlChecks", "pnlCkChecks", "txtPickRoom", "btnSelectWhole", "btnUpdateSystems", "lbChanged", "expChanged", "cvCheck", "cbCkSwap", "cbSelFam"):
         check(n in names, "xaml has " + n)
     check(len(xaml_names) == len([1 for el in ET.parse(xaml).iter()
                                   if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name")]),
@@ -1325,13 +1391,10 @@ def test_window():
     pv = io.open(os.path.join(lib, "planview.py"), encoding="utf-8").read()
     check("RV.marker(" in pv and "RV.show(" in src and "chkMarks" in xaml and "chkCkMarks" in xaml,
           "review markers on both plans; Check zooms to the item in Revit")
-    check("TaskDialog" not in src and src.count("forms.alert(") == 5,
+    check("TaskDialog" not in src and src.count("forms.alert(") == 4,
           "results in the window; dialogs confirm placement and repair actions")
-    btn_reconnect = next(el for el in ET.fromstring(xaml).iter()
-                         if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name") == "btnReconnect")
-    check(btn_reconnect.attrib.get("IsEnabled") != "False" and
-          btn_reconnect.attrib.get("Content") == u"Update systems\u2026",
-          "btnReconnect is enabled and labeled Update systems...")
+    for name in ("btnUpdateSystems", "pnlCkSystems", "expSystems", "txtSysResult"):
+        check('x:Name="{0}"'.format(name) in xaml, "app.xaml has " + name)
     check("pnlSystemAudit" in xaml, "app.xaml has pnlSystemAudit")
     check("expPlaced" in xaml and "_show_placed(" in src, "the result of Place / Update shows under Placed last")
 
@@ -2144,92 +2207,10 @@ def test_vent_tee_rebuild_and_odishared():
     check(isinstance(mc_tree, ast.Module) and not mc_ada_imports and "adarestroom" not in mc_src,
           "odishared/mepclash.py parses cleanly via AST and has zero adarestroom imports")
 
-    # 3. Explicit Rebuild systems... UI & atomicity
-    xaml = io.open(os.path.join(ada_dir, "app.xaml"), encoding="utf-8").read()
-    btn_rebuild = next(
-        (el for el in ET.fromstring(xaml).iter()
-         if el.attrib.get("{http://schemas.microsoft.com/winfx/2006/xaml}Name") == "btnRebuildSystems"),
-        None,
-    )
-    check('x:Name="btnRebuildSystems"' in xaml and btn_rebuild is not None
-          and btn_rebuild.attrib.get("Content") == u"Rebuild systems\u2026",
-          "app.xaml contains x:Name='btnRebuildSystems' labeled Rebuild systems...")
-
     app_src = io.open(os.path.join(ada_dir, "app.py"), encoding="utf-8").read()
     create_src = io.open(os.path.join(ada_dir, "createtab.py"), encoding="utf-8").read()
-    app_tree = ast.parse(app_src)
-    window_cls = next(
-        n for n in app_tree.body if isinstance(n, ast.ClassDef) and n.name == "RestroomApp"
-    )
-    rebuild_fn = next(
-        (n for n in window_cls.body if isinstance(n, ast.FunctionDef) and n.name == "_rebuild_systems"),
-        None,
-    )
-    has_sel_rebuild = False
-    has_clear_markers = False
-    has_rollback = False
-    if rebuild_fn is not None:
-        for node in ast.walk(rebuild_fn):
-            if isinstance(node, ast.Call):
-                fname = node.func.attr if isinstance(node.func, ast.Attribute) else getattr(node.func, "id", None)
-                if fname == "SelectionWindow" and any(
-                    kw.arg == "rebuild_mode" and getattr(kw.value, "value", None) is True
-                    for kw in node.keywords
-                ):
-                    has_sel_rebuild = True
-                if fname == "clear_issue_markers":
-                    has_clear_markers = True
-                if fname == "RollBack":
-                    has_rollback = True
-    check("def _rebuild_systems(" in app_src and has_sel_rebuild and has_clear_markers and has_rollback,
-          "app.py defines _rebuild_systems using SelectionWindow(..., rebuild_mode=True), clear_issue_markers, and Transaction rollback")
-
-    ps_path = os.path.join(ada_dir, "pipeselection.py")
-    ps_tree = ast.parse(io.open(ps_path, encoding="utf-8").read())
-    apply_node = next(
-        n for cls in ps_tree.body if isinstance(cls, ast.ClassDef)
-        for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_apply"
-    )
-    scope = {}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[apply_node], type_ignores=[])), ps_path, "exec"), scope)
-
-    keys = ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType", "cbDwvWye")
-    win_compat = types.SimpleNamespace(
-        KEYS=keys,
-        controls=dict((k, types.SimpleNamespace(SelectedIndex=0)) for k in keys),
-    )
-    for i, key in enumerate(keys):
-        setattr(win_compat, key, types.SimpleNamespace(SelectedIndex=i + 1))
-    scope["_apply"](win_compat, None, None)
-
-    win_rebuild = types.SimpleNamespace(
-        KEYS=keys,
-        controls=dict((k, types.SimpleNamespace(SelectedIndex=0)) for k in keys + ("cbDuctType",)),
-        cbDuctType=types.SimpleNamespace(SelectedIndex=2),
-        rebuild_scope={"dwv": True, "water": True, "hvac": True, "elec": False},
-        chkRebuildDwv=types.SimpleNamespace(IsChecked=True),
-        chkRebuildWater=types.SimpleNamespace(IsChecked=False),
-        chkRebuildHvac=types.SimpleNamespace(IsChecked=True),
-        chkRebuildElec=types.SimpleNamespace(IsChecked=True),
-    )
-    for i, key in enumerate(keys):
-        setattr(win_rebuild, key, types.SimpleNamespace(SelectedIndex=i + 1))
-    scope["_apply"](win_rebuild, None, None)
-
-    ps_xaml = io.open(os.path.join(ada_dir, "pipeselection.xaml"), encoding="utf-8").read()
-    check(
-        [win_compat.controls[k].SelectedIndex for k in keys] == [1, 2, 3, 4]
-        and win_compat.DialogResult is True
-        and win_rebuild.controls["cbDuctType"].SelectedIndex == 2
-        and win_rebuild.rebuild_scope == {"dwv": True, "water": False, "hvac": True, "elec": True}
-        and win_rebuild.DialogResult is True
-        and 'x:Name="chkRebuildElec"' in ps_xaml
-        and "ELEC.build(" in app_src,
-        "pipeselection.py _apply handles rebuild_mode scopes (dwv, water, hvac, elec) and preserves KEYS compatibility",
-    )
-
-    check((app_src + create_src).count("forms.alert(") == 5,
-          "forms.alert( count across app.py + createtab.py is 5")
+    check((app_src + create_src).count("forms.alert(") == 4,
+          "forms.alert( count across app.py + createtab.py is 4")
 
     def _method_calls_show_error(src_text, fn_name):
         tree = ast.parse(src_text)
@@ -2243,10 +2224,8 @@ def test_vent_tee_rebuild_and_odishared():
 
     check(
         "def _show_error(" in app_src
-        and _method_calls_show_error(create_src, "_failed")
-        and _method_calls_show_error(app_src, "_rebuild_systems")
-        and _method_calls_show_error(app_src, "_reconnect"),
-        "_show_error defined in app.py and called from _failed, _rebuild_systems, and _reconnect",
+        and _method_calls_show_error(create_src, "_failed"),
+        "_show_error defined in app.py and called from _failed",
     )
 
 
@@ -2785,15 +2764,7 @@ def test_rebuild_fixes_and_defaults():
                     return True
         return False
 
-    rebuild_fn = _find_method(app_tree, "_rebuild_systems")
-    reconnect_fn = _find_method(app_tree, "_reconnect")
-    choose_fn = _find_method(create_tree, "_choose_pipe_types")
     start_edit_fn = _find_method(create_tree, "start_edit")
-
-    check(_calls_name(rebuild_fn, "_save_last") and _calls_name(reconnect_fn, "_save_last"),
-          "app.py _rebuild_systems and _reconnect both call _save_last()")
-    check(_calls_name(choose_fn, "_save_last"),
-          "createtab.py _choose_pipe_types calls _save_last()")
 
     sys_keys_node = next(
         (n.value for n in create_tree.body
@@ -3860,7 +3831,8 @@ if __name__ == "__main__":
     test_wye_measurements()
     test_water_tap_priority()
     test_project_pipe_dimensions()
-    test_pipe_selection_dialog()
+    test_roughin()
+    test_systems()
     test_network_atomicity()
     test_water_route_trials()
     test_obstacle_checks()

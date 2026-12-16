@@ -54,7 +54,7 @@ from adarestroom import settings as SET
 from adarestroom import standards as ST
 from adarestroom import multistall as MS_
 from adarestroom import multitab as MT
-from adarestroom import pipeselection as PS
+from adarestroom import systems as SYS
 from adarestroom import hvac as HVAC
 from adarestroom import elec as ELEC
 from adarestroom import systemaudit as SA
@@ -328,8 +328,8 @@ class CreateTab(MT.MultiMixin):
             "cbWallFinish", "cbFloorFinish", "cbCeiling", "cbCeilingH", "cbLight",
             "chkBaseWalls", "cbBaseWall", "cbDoorFamily", "tbPartition", "chkClearances", "chkRefPlanes", "chkRoom",
             "chkShowFams", "txtFamHint", "famPanel",
-            "chkPipes", "tbPsi", "tbElev", "tbLoss", "cbTrapPrimer", "chkDwv", "gridDwv", "pnlFlow", "cbDwvOutlet", "tbInvert", "cbDwvSlope",
-            "tbVentRun", "cbDwvPipeType",
+            "chkPipes", "tbPsi", "tbElev", "tbLoss", "chkDwv", "gridDwv", "pnlFlow", "cbDwvOutlet", "tbInvert", "cbDwvSlope",
+            "cbDwvPipeType",
             "chkHvacDuct", "cbDuctType", "chkElecCircuits", "cbElecPanel", "chkConduit", "cbConduitType",
             "pnlSystemAudit", "txtAuditSummary", "txtAuditDwv", "txtAuditWater", "txtAuditHvac", "txtAuditElec",
             "cbAuditDwv", "cbAuditWater", "cbAuditHvac", "cbAuditElec",
@@ -365,10 +365,6 @@ class CreateTab(MT.MultiMixin):
         c["cbDoorFamily"].ItemsSource = doors or [C.Option("none", u"No door families loaded", symbol=None)]
         c["cbDwvOutlet"].ItemsSource = C.DWV_OUTLETS
         c["cbDwvSlope"].ItemsSource = C.DWV_SLOPES
-        c["cbTrapPrimer"].ItemsSource = [
-            C.Option("trap_seal", u"Trap seal device (no water line)"),
-            C.Option("primer_valve", u"1/2\" CW trap primer stub (nearest fixture)"),
-        ]
         c["cbDuctType"].ItemsSource = [C.Option("", u"Auto (round duct type)")] + [
             C.Option(n, n) for n in HVAC.duct_type_names(doc)
         ]
@@ -391,10 +387,6 @@ class CreateTab(MT.MultiMixin):
         ptypes = [C.Option("", u"Select a project pipe type")] + [C.Option(n, n) for n in DWV.pipe_type_names(doc)]
         for key in ("cbCwPipeType", "cbHwPipeType", "cbDwvPipeType"):
             c[key].ItemsSource = ptypes
-        choose_pipes = Button()
-        choose_pipes.Content = u"Choose project pipe types..."
-        choose_pipes.Click += self._choose_pipe_types
-        c["pnlPipeTypes"].Children.Add(choose_pipes)
 
         self.acc_boxes, self.acc_drop = {}, {}
         for key, label, default in ACC_CHOICES:
@@ -475,10 +467,6 @@ class CreateTab(MT.MultiMixin):
         self._filling = False
 
     # -- settings ----------------------------------------------------------------
-    def _choose_pipe_types(self, sender, args):
-        if PS.SelectionWindow(self.app, self.c).ShowDialog():
-            self._save_last()
-
     def load_store(self, st):
         """Put saved settings (last use, or a placed restroom's) into the controls."""
         self._filling = True
@@ -915,7 +903,6 @@ class CreateTab(MT.MultiMixin):
         c["cbBaseWall"].IsEnabled = self.chk("chkBaseWalls") and self.edit is None
         c["btnSmallest"].IsEnabled = self.edit is None
         c["cbDoorFamily"].IsEnabled = self.chk("chkBaseWalls") or self.edit is not None
-        c["cbTrapPrimer"].IsEnabled = self.chk("chkFloorDrain")
         c["gridDwv"].IsEnabled = self.chk("chkDwv")
         c["cbDwvOutlet"].IsEnabled = self.flow_world is None
         c["cbDuctType"].IsEnabled = self.chk("chkHvacDuct")
@@ -1153,7 +1140,7 @@ class CreateTab(MT.MultiMixin):
     def drain_plan(self, sc, g, behind):
         """(drain for PlanData, a line for the compass) of the waste water as it will be built."""
         if not self.chk("chkDwv"):
-            return None, u"DWV is off: no drain is built."
+            return None, u"The drain is off: none is drawn."
         side, turn, txt = self.sel("cbDwvOutlet").Key, 0.0, None
         if self.flow_world is not None and g is not None:
             o = g(0.0, 0.0)
@@ -2308,14 +2295,13 @@ class CreateTab(MT.MultiMixin):
             try:
                 res, dwv_lines = _apply_layout_and_networks(
                     doc, self, lambda: B.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams, self.calc,
-                                               settings=self.save_store()), resources_dir=self.resources_dir)
+                                               settings=self.save_store()))
             except Exception:
                 return self._failed(u"Not placed: the restroom layout failed.")
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed {0} restroom(s): ODI Restroom ID {1}".format(count, u", ".join(res["rids"]))], dwv_lines)
             if _plumbing_failed(dwv_lines):
-                self._done(u"Placed with MEP issues (see 3D markers / Placed last).", SV.WARN)
-                self.app._show_error(u"Completed with MEP issues (3D markers placed)", u"\n".join(dwv_lines))
+                self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
             else:
                 self._done(u"Placed {0}. It is open in the Check tab when you want to review it.".format(
                     res["name"]) + more, SV.OK if lay.passed else SV.WARN)
@@ -2376,15 +2362,13 @@ class CreateTab(MT.MultiMixin):
             frame = frame_from(a, a + sp["R"], a + sp["Y"], lay, self.hand(), opts.wall_finish.thickness)
             fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
             res, dwv_lines = _apply_layout_and_networks(
-                doc, self, lambda: build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), sp),
-                resources_dir=self.resources_dir)
+                doc, self, lambda: build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), sp))
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed in {0}: ODI Restroom ID {1}".format(sp["name"], res["rid"])], dwv_lines)
             self.space = None
             self._dispatch(self._sync_enabled)
             if _plumbing_failed(dwv_lines):
-                self._done(u"Placed with MEP issues (see 3D markers / Placed last).", SV.WARN)
-                self.app._show_error(u"Completed with MEP issues (3D markers placed)", u"\n".join(dwv_lines))
+                self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
             else:
                 self._done(u"Placed in {0}. It is open in the Check tab when you want to review it.".format(
                     sp["name"]) + more, SV.OK if lay.passed else SV.WARN)
@@ -2411,14 +2395,13 @@ class CreateTab(MT.MultiMixin):
                         move_walls=self.chk("chkMoveWalls"), level_fallback=self.level,
                         door_symbol=opts.door_symbol if (info.settings or {}).get("chkBaseWalls") else None,
                         keep=keep, own=self.reading.mine if self.reading is not None else ()),
-                    old_rids, self.resources_dir)
+                    old_rids)
             except Exception:
                 return self._failed(u"Not updated: the restroom layout failed.")
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Updated: {0}  ({1} restroom(s))".format(res["name"], len(res["restrooms"]))], dwv_lines)
             if _plumbing_failed(dwv_lines):
-                self._done(u"Updated with MEP issues (see 3D markers / Placed last).", SV.WARN)
-                self.app._show_error(u"Completed with MEP issues (3D markers placed)", u"\n".join(dwv_lines))
+                self._done(u"Updated. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
             else:
                 self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(
                     res["name"]) + more, SV.OK if lay.passed else SV.WARN)
@@ -2465,12 +2448,12 @@ STORE_KEYS = {
     "cbLight": "light", "cbBaseWall": "base_wall", "cbDoorFamily": "door_family",
     "cbDwvOutlet": "dwv_outlet", "cbDwvSlope": "dwv_slope", "cbDwvPipeType": "dwv_pipe_type",
     "cbCwPipeType": "cw_pipe_type", "cbHwPipeType": "hw_pipe_type",
-    "cbTrapPrimer": "trap_primer", "cbDuctType": "duct_type", "cbElecPanel": "elec_panel",
+    "cbDuctType": "duct_type", "cbElecPanel": "elec_panel",
     "cbConduitType": "conduit_type", "cbOccupancy": "occupancy",
 }
 COMBO_KEYS = tuple(STORE_KEYS)
 SYSTEM_DEFAULT_KEYS = ("cw_pipe_type", "hw_pipe_type", "dwv_pipe_type", "duct_type", "elec_panel", "conduit_type")
-TEXT_KEYS = ("tbCorridorW", "tbHingeOff", "tbCount", "tbPartition", "tbPsi", "tbElev", "tbLoss", "tbInvert", "tbVentRun",
+TEXT_KEYS = ("tbCorridorW", "tbHingeOff", "tbCount", "tbPartition", "tbPsi", "tbElev", "tbLoss", "tbInvert",
              "tbTarget", "tbAlong", "tbDeep", "tbOffAlong", "tbOffDepth", "tbOccLoad")
 EDIT_LOCKED = ("tbCount", "chkMirror", "chkBaseWalls", "cbBaseWall", "chkRoom", "rbWcLeft", "rbWcRight",
                "cbStepDoor", "cbStepWc")
@@ -2740,40 +2723,6 @@ def _options(win, count=1):
         substitutes=win.substitutes(), dwv=win.chk("chkDwv"))
 
 
-def _dwv_options(win):
-    inv = _f(win.c["tbInvert"].Text, 0.0)
-    pt = win.sel("cbDwvPipeType")
-    cw, hw, tp = (win.sel(k) for k in ("cbCwPipeType", "cbHwPipeType", "cbTrapPrimer"))
-    return {
-        "outlet": win.sel("cbDwvOutlet").Key, "invert": inv if inv > 0 else None,
-        "slope": win.sel("cbDwvSlope").slope, "vent_run_ft": _f(win.c["tbVentRun"].Text, 25.0),
-        "pipe_type": pt.Key if pt is not None and pt.Key else None, "ceiling_h": win.sel("cbCeilingH").inches,
-        "cw_pipe_type": cw.Key if cw is not None and cw.Key else None,
-        "hw_pipe_type": hw.Key if hw is not None and hw.Key else None,
-        "wye_family": None,
-        "trap_primer": tp.Key if tp is not None and tp.Key else "trap_seal",
-        "flow": win.flow_world,
-    }
-
-
-def _mep_options(win):
-    """Options dict for HVAC ductwork and Electrical circuit/conduit builders."""
-    dt = win.sel("cbDuctType")
-    ep = win.sel("cbElecPanel")
-    ct = win.sel("cbConduitType")
-    ch = win.sel("cbCeilingH")
-    return {
-        "ceiling_h": ch.inches if ch is not None else 96.0,
-        "exit_side": "front",
-        "want_hvac": win.chk("chkHvacDuct"),
-        "duct_type": dt.Key if dt is not None and dt.Key else None,
-        "want_circuits": win.chk("chkElecCircuits"),
-        "panel_id": int(ep.Key) if (ep is not None and ep.Key) else None,
-        "want_conduit": win.chk("chkConduit"),
-        "conduit_type": ct.Key if ct is not None and ct.Key else None,
-    }
-
-
 def _audit_actions(win):
     """Return {discipline: effective_action} combining UI toggles, audit decisions, and cbAudit* overrides."""
     decisions = getattr(win, "audit_decisions", None) or {}
@@ -2806,122 +2755,56 @@ def _audit_actions(win):
     return actions
 
 
-def _run_dwv(doc, win, restroom_ids, extra_rids=None, resources_dir=None):
-    """Build / rebuild the DWV, domestic water, HVAC ductwork, and electrical networks of the rows holding these
-    restrooms, honoring any existing-system audit decisions. Returns summary lines."""
-    actions = _audit_actions(win)
-    decisions = getattr(win, "audit_decisions", None) or {}
+def _run_systems(doc, win, restroom_ids, extra_rids=None):
+    """Bring the pipes, ducts, conduit and circuits of the rows holding these restrooms up to date (systems.build). In a
+    room that was there already the audit says what is kept. Returns systems.Lines."""
+    st = win.save_store()
     space = getattr(win, "space", None)
-    in_existing_room = space is not None and getattr(win, "edit", None) is None
-
-    dwv_act, water_act = actions["dwv"], actions["water"]
-    if in_existing_room:
-        want_dwv = dwv_act in (SA.ACTION_ADD_NEW, SA.ACTION_PROPOSE_REBUILD)
-        want_water = water_act in (SA.ACTION_ADD_NEW, SA.ACTION_PROPOSE_REBUILD)
-        want_connect_exact = (dwv_act == SA.ACTION_CONNECT_EXACT) or (water_act == SA.ACTION_CONNECT_EXACT)
-    else:
-        want_dwv = dwv_act != SA.ACTION_SKIP
-        want_water = water_act != SA.ACTION_SKIP
-        want_connect_exact = False
-
-    lines = []
-    earlier_ran = False
-    if want_connect_exact and in_existing_room:
-        room_id = space.get("room")
-        room_el = doc.GetElement(room_id) if room_id is not None else None
-        if room_el is not None:
-            try:
-                from adarestroom import tiein as TI
-                rr = RS.read_room(doc, room_el)
-                if rr.ok:
-                    plan = TI.direct_connection_plan(doc, room_el, rr.found)
-                    if plan["issues"]:
-                        lines += [u"", u"Plumbing networks failed; exact connection check had issues: " +
-                                  u"; ".join(plan["issues"][:5])]
-                    elif plan["pairs"]:
-                        n_conn = TI.apply_direct_connections(doc, room_el, rr.found, plan)
-                        earlier_ran = True
-                        lines += [u"", u"Exact pipe connections: {0} matching end(s) connected.".format(n_conn)]
-                    else:
-                        lines += [u"", u"Exact pipe connections: no open matching ends left to connect."]
-            except Exception:
-                lines += [u"", u"Plumbing networks failed; exact connection failed:", traceback.format_exc()]
-
-    if in_existing_room:
-        if dwv_act == SA.ACTION_KEEP_TIEIN:
-            dec = decisions.get("dwv")
-            lines += [u"", u"DWV network: kept existing ({0}).".format(
-                dec.existing_summary if dec is not None else u"sized")]
-        if water_act == SA.ACTION_KEEP_TIEIN:
-            dec = decisions.get("water")
-            lines += [u"", u"Domestic water network: kept existing ({0}).".format(
-                dec.existing_summary if dec is not None else u"sized")]
-
-    if want_dwv or want_water:
-        dwv_opt = _dwv_options(win)
-        if not want_dwv and want_water:
-            dwv_opt["clear_markers"] = True
-        try:
-            built = DWV.build_networks(doc, HOST_APP.app, restroom_ids, dwv_opt, resources_dir, extra_rids,
-                                       want_dwv=want_dwv, want_water=want_water)
-            earlier_ran = True
-            if want_dwv:
-                lines += [u"", u"DWV network (wye family: {0}):".format(built.get("wye"))]
-                for r in built.get("dwv") or []:
-                    lines += DWV.report(r)
-            if want_water:
-                from adarestroom import supply as SUP
-                lines += [u"", u"Domestic water network:"]
-                for r in built.get("water") or []:
-                    lines += SUP.report(r)
-            for err_line in (built.get("errors") or []):
-                lines.append(err_line)
-        except Exception:
-            lines += [u"", u"Plumbing networks failed; review the error and model:",
-                      traceback.format_exc()]
-
-    mep_opt = _mep_options(win)
-    if mep_opt["want_hvac"] and actions["hvac"] != SA.ACTION_SKIP:
-        try:
-            hvac_opt = dict(mep_opt, action=actions["hvac"], extra_rids=extra_rids)
-            if not earlier_ran:
-                hvac_opt["clear_markers"] = True
-            hvac_res = HVAC.build(doc, restroom_ids, hvac_opt)
-            earlier_ran = True
-            lines += [u"", u"HVAC ductwork:"]
-            for r in hvac_res:
-                lines += HVAC.report(r)
-        except Exception:
-            lines += [u"", u"HVAC ductwork failed; review the error and model:",
-                      traceback.format_exc()]
-
-    if (mep_opt["want_circuits"] or mep_opt["want_conduit"]) and actions["elec"] != SA.ACTION_SKIP:
-        try:
-            elec_opt = dict(mep_opt, action=actions["elec"])
-            if not earlier_ran:
-                elec_opt["clear_markers"] = True
-            elec_res = ELEC.build(doc, restroom_ids, elec_opt)
-            earlier_ran = True
-            lines += [u"", u"Electrical & lighting:"]
-            for r in elec_res:
-                lines += ELEC.report(r)
-        except Exception:
-            lines += [u"", u"Electrical network failed; review the error and model:",
-                      traceback.format_exc()]
-
+    in_room = space is not None and getattr(win, "edit", None) is None
+    actions = _audit_actions(win)
+    lines = SYS.Lines()
+    if in_room:
+        for disc, name in (("dwv", u"Drain"), ("water", u"Water")):
+            dec = (getattr(win, "audit_decisions", None) or {}).get(disc)
+            if actions[disc] == SA.ACTION_KEEP_TIEIN:
+                lines.append(u"{0}: what stands is kept ({1}).".format(name, dec.existing_summary if dec is not None
+                                                                     else u"sized"))
+        if SA.ACTION_CONNECT_EXACT in (actions["dwv"], actions["water"]):
+            _connect_matching(doc, space.get("room"), lines)
+    else:                                   # the tool's own: an update, whatever the audit says of it
+        actions = dict((k, SA.ACTION_SKIP if v == SA.ACTION_SKIP else None) for k, v in actions.items())
+    done = SYS.build(doc, restroom_ids, SYS.options(st), SYS.wanted(st, actions),
+                     SYS.circuit_options(st, actions["elec"]), extra_rids)
+    lines.ok = lines.ok and done.ok
+    lines.extend(done)
     return lines
 
 
+def _connect_matching(doc, room_id, lines):
+    """Join the fixtures to the pipe ends that already meet them in a room the tool did not build."""
+    from adarestroom import tiein as TI
+    room = doc.GetElement(room_id) if room_id is not None else None
+    try:
+        rr = RS.read_room(doc, room) if room is not None else None
+        if rr is None or not rr.ok:
+            return
+        plan = TI.direct_connection_plan(doc, room, rr.found)
+        if plan["issues"]:
+            raise ValueError(u"; ".join(plan["issues"][:5]))
+        n = TI.apply_direct_connections(doc, room, rr.found, plan) if plan["pairs"] else 0
+        lines.append(u"{0} matching pipe end(s) connected.".format(n))
+    except Exception as ex:
+        lines.ok = False
+        lines.append(u"Fix: the matching pipe ends were not connected ({0})".format(ex))
+
+
 def _plumbing_failed(lines):
-    prefixes = (
-        u"not connected", u"dwv network failed", u"water network failed", u"plumbing networks failed",
-        u"hvac ductwork failed", u"electrical network failed", u"conduit failed", u"failed:", u"clash",
-    )
-    return any(x.strip().lower().startswith(prefixes) for x in (lines or []))
+    """True when a result (systems.Lines) leaves something to fix."""
+    return not getattr(lines, "ok", True)
 
 
-def _apply_layout_and_networks(doc, win, build_layout, extra_rids=None, resources_dir=None):
-    """Commit the restroom layout, then run selected MEP networks independently without rolling back the layout."""
+def _apply_layout_and_networks(doc, win, build_layout, extra_rids=None):
+    """Commit the restroom layout, then its pipes, ducts, conduit and circuits: those failing leaves the layout."""
     from Autodesk.Revit.DB import TransactionGroup, TransactionStatus
     group = TransactionGroup(doc, "ODI restroom layout and plumbing")
     if group.Start() != TransactionStatus.Started:
@@ -2937,7 +2820,7 @@ def _apply_layout_and_networks(doc, win, build_layout, extra_rids=None, resource
                 raise RuntimeError(u"Restroom build failed ({0}); rollback returned {1}. Review the model."
                                    .format(ex, status))
         raise
-    lines = _run_dwv(doc, win, result["restrooms"], extra_rids, resources_dir)
+    lines = _run_systems(doc, win, result["restrooms"], extra_rids)
     return result, lines
 
 
@@ -2965,7 +2848,7 @@ def _summary(win, lay, opts, fam_notes, res, head, extra=None):
         lines += [u"", u"Notes:"] + res["notes"]
     lines += extra or []
     win._dispatch(lambda: win._show_placed(lines))
-    return u"  " + SV.headline(lay.checks) + (u" MEP systems: see Placed last." if _plumbing_failed(extra) else u"")
+    return u"  " + SV.headline(lay.checks)
 
 
 def _confirm_failures(lay, verb):

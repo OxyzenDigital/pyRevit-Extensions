@@ -246,6 +246,8 @@ class Row(object):
             if t is not None:
                 have[k] = {"pt": [round(x, 6) for x in t["pt"]], "out": [round(x, 6) for x in t["out"]],
                            "dia": t.get("dia")}
+                if t.get("end"):                       # where your pipe ends once the fitting there is in
+                    have[k]["end"] = [round(x, 6) for x in t["end"]]
         rec["tieins"] = have
         TR.set_record(m, rec)
 
@@ -320,8 +322,8 @@ def find_ties(doc, row, systems, notes, cut_ok=True):
             inside = set(i for i in inside if g.node(i).sys in (s, None))
             tie = None
             st = stored.get(s)
-            if st:
-                tie = G.find_tie(g, inside, tuple(st["pt"]))
+            if st and st.get("pt"):
+                tie = G.find_tie(g, inside, tuple(st.get("end") or st["pt"]))
                 if tie is None and attempt == 0 and cut_ok:
                     p = G.pipe_through(g, inside, tuple(st["pt"]))
                     if p is not None and _break_at(doc, p, tuple(st["pt"]), tuple(st["out"])) is not None:
@@ -361,7 +363,11 @@ def purge(doc, row, systems, notes):
     dead = set()
     for s in systems:
         dead |= regions.get(s, set())
-    dead |= ours                                       # loose pieces of the row's: in no region, still ours
+    for i in ours:                                     # loose pieces of the row's: in no region, still ours
+        n = g.node(i)
+        sy = (n.sys if n is not None else None) or role_sys(B.parse_tag(doc.GetElement(ElementId(i)))[1])
+        if sy in systems or (sy is None and ("san" in systems or ("cw" in systems and "hw" in systems))):
+            dead.add(i)
     dead -= row.fixtures
     ids = [ElementId(i) for i in dead if doc.GetElement(ElementId(i)) is not None]
     if ids:

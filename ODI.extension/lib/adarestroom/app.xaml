@@ -471,10 +471,6 @@
                                         ToolTip="Open this restroom in the Create tab, as it stands now, to change its layout"/>
                                 <Button x:Name="btnSelectWhole" Content="Select whole restroom" Margin="6,0,0,0" Visibility="Collapsed"
                                         ToolTip="Select everything of this restroom in Revit (its items, finishes, door, Room, clearances and what else stands in it) to move or copy it as one"/>
-                                <Button x:Name="btnReconnect" Content="Update systems…" Margin="6,0,0,0" Visibility="Collapsed"
-                                        ToolTip="Audit existing DWV, water, HVAC, and electrical systems with 3D clash checking: reconnect, keep &amp; tie in, or rebuild."/>
-                                <Button x:Name="btnRebuildSystems" Content="Rebuild systems…" Margin="6,0,0,0" Visibility="Collapsed"
-                                        ToolTip="Choose project pipe, wye, and duct types, then purge and rebuild the selected restroom networks and all fittings from their Routing Preferences in one clash-checked transaction group."/>
                                 <Button x:Name="btnRefresh" Content="Refresh" Margin="6,0,0,0"/>
                             </StackPanel>
                             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,4,0,0">
@@ -548,6 +544,18 @@
                                                     <TextBlock x:Name="txtCkChecks" FontWeight="SemiBold" Text="Checks" TextWrapping="Wrap"/>
                                                 </Border>
                                                 <ScrollViewer MaxHeight="320" VerticalScrollBarVisibility="Auto"><StackPanel x:Name="pnlCkChecks" Margin="6,4"/></ScrollViewer>
+                                            </StackPanel>
+                                        </Expander>
+                                        <Expander x:Name="expSystems" Header="Systems" Style="{DynamicResource Cat}" Visibility="Collapsed">
+                                            <StackPanel>
+                                                <StackPanel x:Name="pnlCkSystems"/>
+                                                <Border Style="{DynamicResource Row}">
+                                                    <Button x:Name="btnUpdateSystems" Content="Update systems" Style="{DynamicResource Primary}" HorizontalAlignment="Left"
+                                                            ToolTip="Brings pipes, ducts, conduit and circuits up to date with the room: only what changed is drawn again, up to each cut-off. Your own pipes and ducts stay. One undo step."/>
+                                                </Border>
+                                                <Expander x:Name="expSysResult" Header="Last update" Style="{DynamicResource Cat}" Visibility="Collapsed">
+                                                    <Border Style="{DynamicResource Row}"><TextBlock x:Name="txtSysResult" TextWrapping="Wrap"/></Border>
+                                                </Expander>
                                             </StackPanel>
                                         </Expander>
                                         <Expander Header="In this room" Style="{DynamicResource Cat}">

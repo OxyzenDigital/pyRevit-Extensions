@@ -484,7 +484,7 @@ class MultiMixin(object):
             try:
                 res, pipe_lines = _apply_layout_and_networks(
                     doc, self, lambda: MB.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams,
-                                                settings=self.save_store()), resources_dir=self.resources_dir)
+                                                settings=self.save_store()))
             except Exception:
                 return self._failed(u"Not placed: the restroom layout failed.")
             lines = [u"Placed a multi-user restroom: ODI Restroom ID {0}".format(res["rid"]), lay.describe()]
@@ -492,8 +492,7 @@ class MultiMixin(object):
             lines += pipe_lines
             self._dispatch(lambda: self._show_placed(lines))
             if _plumbing_failed(pipe_lines):
-                self._done(u"Placed with MEP issues (see 3D markers / Placed last).", SV.WARN)
-                self.app._show_error(u"Completed with MEP issues (3D markers placed)", u"\n".join(pipe_lines))
+                self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
             else:
                 self._done(u"Placed {0}.".format(res["rid"]), SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
@@ -553,7 +552,7 @@ class MultiMixin(object):
                 res, pipe_lines = _apply_layout_and_networks(
                     doc, self, lambda: MB.update(doc, info, lay, opts, fams, settings=self.save_store(),
                                                  door_symbol=opts.door_symbol if self.chk("chkBaseWalls") else None),
-                    old_rids, self.resources_dir)
+                    old_rids)
             except Exception:
                 return self._failed(u"Not updated: the restroom layout failed.")
             lines = [u"Updated the multi-user restroom {0}".format(res["rid"]), lay.describe()]
@@ -561,8 +560,7 @@ class MultiMixin(object):
             lines += pipe_lines
             self._dispatch(lambda: self._show_placed(lines))
             if _plumbing_failed(pipe_lines):
-                self._done(u"Updated with MEP issues (see 3D markers / Placed last).", SV.WARN)
-                self.app._show_error(u"Completed with MEP issues (3D markers placed)", u"\n".join(pipe_lines))
+                self._done(u"Updated. Pipes, ducts or circuits leave something to fix: see Placed last.", SV.WARN)
             else:
                 self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(res["rid"]),
                            SV.OK if lay.passed else SV.WARN)

@@ -2,7 +2,7 @@
 
 What the ADA Restroom tool (Modeling > Restrooms) builds and checks, and why. Every value below is in
 `lib/adarestroom/catalog.py`, with the code section beside it; the checks are in `rules.py`, `layout.py` and
-`dwvmath.py`. Each rule is marked:
+`plumbing.py`. Each rule is marked:
 
 - **Code**: the 2010 ADA Standards (ADA), the International Plumbing, Building or Mechanical Code (IPC, IBC, IMC) or
   NFPA 72. Check the edition and the amendments your jurisdiction adopted.
@@ -32,8 +32,8 @@ In the model, as you choose (Create tab, In the model):
 - the clearances as `ODI - Clearance Zone` (the family the kitchen tools use): WC clear floor space, lavatory clear
   floor space, the 60" turning circle;
 - reference planes, a Room per restroom;
-- the supply rough-in (CW and HW mains/branches, optional floor drain CW trap primer stub) and the DWV network (section 5);
-- lights, switch, sensors, exhaust fan, supply grille, strobe and emergency light, plus clash-checked HVAC branch ductwork, electrical power circuits, and EMT conduit stubs as chosen (section 8).
+- the basic rough-in of drain, cold and hot water, each up to a cut-off the building's pipe joins (section 5);
+- lights, switch, sensors, exhaust fan, supply grille, strobe and emergency light, and the ducts, power circuits and conduit stub-ups as chosen (section 8).
 
 Everything carries `ODI Unit ID` and `ODI Unit`, so **Select Unit** finds the whole restroom.
 
@@ -60,9 +60,9 @@ window starts a new smallest-room search using the current fixture and accessory
   coincident, same-service, same-size, oppositely oriented fixture and pipe connectors whose assigned systems do not
   conflict. It does not move or route
   pipes or repair the remainder of the network. Apply refuses a changed preview and rolls back if a connection
-  fails, geometry moves, or Revit creates a pipe or fitting. **Update systems…** runs the unified clash-checked
-  MEP audit across DWV, domestic water, HVAC ductwork, and electrical circuits/conduit to reconnect, keep & tie in,
-  or rebuild missing/deficient systems, and **Rebuild systems…** explicitly purges and rebuilds selected DWV, water, and HVAC networks.
+  fails, geometry moves, or Revit creates a pipe or fitting. **Systems** lists each system of a
+  placed restroom: its pieces, main size and whether it is open or joined at its cut-off. **Update systems** brings them
+  up to date; **Pick cut-off…** and **Row's end** choose where one ends (section 5).
 
 Both tabs show one Checks list: what is to fix, then what to look at, then what is met.
 
@@ -76,7 +76,7 @@ Both tabs show one Checks list: what is to fix, then what to look at, then what 
   being duplicated. For existing MEP systems within the expanded room bounding box, `systemaudit.py` defaults to
   keeping properly sized systems (`Keep & Tie-In`) or connecting unambiguous open ends (`Connect exact`), while
   proposing `Rebuild` with an explicit reason when pipes/ducts are undersized, circuits are overloaded or lack a panel,
-  or a blocking clash exists. New or rebuilt routes run clash-checked `SubTransaction` elevation trials.
+  or a blocking clash exists. What is built new follows section 5.
 - **Along a line**: no Room (Esc), or a row of several: pick a reference plane, wall or line along the corridor
   wall and the side the restroom is on (Esc again: two points). **Reference plane** opens Revit's own tool first.
 - **Against a wall, with offsets**: pick the wall and a point near the end to measure from.
@@ -112,100 +112,56 @@ Place shows the failing checks and asks "Place anyway?" before it builds a layou
 
 ## 5. Plumbing
 
-- **Supply**: static pressure, rise and losses give the pressure at the fixtures (`plumbing.py`). The cold and hot
-  water network is connected (`supplymath.py`, `supply.py`): mains 18" and 22 1/2" above the ceiling, 6" and 10" out
-  from the wet wall's chase (hot passes 4 1/2" over cold), a branch from each down the wall to the fixture.
-  When tees would be too close, their positions preserve flow order while giving shared risers and then lavatories,
-  WCs and urinals priority. Each piece of
-  main is sized for the WSFU it carries (IPC E103.3, Hunter's curve; flush-valve curve where a flush valve is
-  downstream; 8 fps cold, 5 fps hot; 3/4" cold main at least); branches keep the fixture's own size (IPC 604.5).
-  Back-to-back fixtures share a riser. The mains end open at the row's end for the building supply. The water
-  planner uses the inside and outside diameters of the project's selected routing segments. These are preliminary
-  velocity-based sizes, not a complete pressure-loss design. It refuses demand beyond the implemented WSFU table or
-  the selected type's usable sizes. The general plumbing summary remains a preliminary copper reference.
-  The supply transaction rolls back when planning, missing fixture connectors or connection errors are reported.
-- **DWV network** (on by default): drain main under the row with wyes, risers, vents and cleanouts, connected
-  (`dwvmath.py`, `dwv.py`):
-  - a failed planning check, missing sanitary fixtures or reported connection failure rolls back the DWV build;
-    an existing network is retained;
-  - slope 1/4" per ft up to 2 1/2", 1/8" per ft from 3" (IPC 704.1);
-  - a wye and a 1/8 bend where drains turn horizontal; a sanitary tee only drain to vent (IPC 706.3);
-  - trap arm lengths and vent sizes (IPC 906, 909); cleanouts (IPC 708.1); vent run to the VTR as set;
-  - vent junctions on the header and on each side-wall vent line at least a fitting apart (`vent_gap`): a vent
-    that would land too close rises, jogs 45 deg along the header / line and rises into its tee, the jog above the
-    flood rim (IPC 905.4).
-- The **waste-water compass** says which way the waste leaves the row; past the end of the row the main bends toward
-  it at 22.5°, 45° or 90°. The water mains use the same selected end of the row; their open feed ends do not yet
-  turn to the compass direction.
-- Before committing water pipes, the tool reserves 1 1/2" of insulation around each new water pipe; insulation
-  surfaces may touch. For example, two 1/2" AquaPEX pipes require 3 5/8" center-to-center. This reserves clearance
-  only: the tool does not place Revit insulation. It checks straight pipe centerlines against other new, existing and
-  loaded linked pipes, including their outside diameters and actual existing insulation. On a detected conflict it tries lowering
-  both mains by 3" and then 6", retaining their relative spacing and staying at least 12" above the specified ceiling.
-  If all tested elevations still have conflicts or open connections (partial commit), the tool commits the best-scoring
-  elevation and places 3D red sphere DirectShape issue markers (`ODI Item Key`: `mep_issue`, deduplicated within 3" via
-  `odishared.mepbudget.dedupe_issues`) at the unresolved conflict/open points instead of discarding the entire build;
-  fatal non-clash errors still roll back.
-  `odishared/piperoute.py` provides a pure-Python double-45° dodge solver (`route_segment`, `plenum_zone`,
-  `below_slab_zone`) for plenum water (`supplymath.apply_45_dodges`), tight wall-core water bounds (reporting
-  unresolvable clashes when a dodge cannot stay inside the wall cavity), and below-slab gravity DWV
-  (`dwvmath.dodge_below_slab`, horizontal-only detours with strictly falling slope and 6" min cover).
-  Intended pipe connections are exempt
-  only near their joint. A conservative bounding-box check also blocks possible conflicts involving new fittings,
-  flex pipe, ductwork, conduit, cable trays, structural framing and structural columns. It can flag clear geometry
-  as a conflict; directly connected elements are exempt from the bounding-box check, so their geometry still needs
-  review. Walls, floors, ceilings, equipment and other obstacle categories are not checked, and DWV is not checked
-  by it. Link traversal requires further validation with real linked models.
-- **6-band 3D elevation budget & clash engine (`odishared.mepbudget`, `odishared.mepclash`, re-exported by `adarestroom`)**:
-  above the specified ceiling height (`ceiling_h`), each MEP discipline occupies a dedicated vertical band with a
-  `0.25"` minimum surface gap (`GAP_IN`) and `1.5"` CW/HW insulation clearance:
-  1. **Band 1A (`0" to 6"` above ceiling)**: ceiling fixture housings (troffer lights, exhaust fan, supply air grille).
-  2. **Band 1B (`6.5" to 9.5"` above ceiling, center `8.0"`, trials `±0.75"`)**: EMT electrical conduit stubs.
-  3. **Band 2 (`10.0" to 17.5"` above ceiling, center `13.5"`, trials `±1.0"`)**: HVAC exhaust and supply ductwork.
-  4. **Band 3A (`18.0" to 22.0"` above ceiling, center `20.0"`, `6"` out in chase, trials `0/-1.5/-2.5"`)**: Cold water (CW) main.
-  5. **Band 3B (`22.5" to 26.5"` above ceiling, center `24.5"`, `10"` out in chase, trials `0/-1.5/-2.5"`)**: Hot water (HW) main.
-  6. **Band 4 (`27.75" to 32.5"` above ceiling, header `29.5"`, trials `+2.0"/+4.0"`)**: Sch 40 vent header routed above water lines.
-- **Rebuild / Update systems… workflow**: from the Check tab (**Update systems…**) or Create tab (**Existing systems audit**),
-  the tool scans existing DWV, domestic water, HVAC, and electrical networks (`systemaudit.py`), keeps and ties into
-  properly sized networks (`Keep & Tie-In`), connects exact matching open ends (`Connect matching ends`), or rebuilds
-  missing/undersized/conflicting systems (`Rebuild`) inside a single grouped `TransactionGroup` with `odishared.mepclash`
-  clearance verification and pipe-type selection prompts when plumbing rebuilds.
-- These checks do not establish clash-free networks, code-compliant venting or a complete system. New-room
-  automatic networks require independent review before use. The room layout transaction commits first, and selected
-  DWV, domestic water, HVAC, and electrical networks then build independently so a single discipline failure does not
-  roll back the placed room layout or other successful systems; unresolved clashes on partial commits are flagged with
-  `mep_issue` 3D red sphere markers and reported in the summary. Families loaded before placement and direct
-  reconnections made before an Update systems rebuild are not part of that layout group.
-- **Floor drain trap protection (`cbTrapPrimer`)**: choose between a **Trap seal device** (no water line modeled;
-  code-compliant mechanical trap seal) or a **1/2" CW trap primer stub** from the nearest fixture cold-water riser
-  (provide a listed ASSE 1018/1044 trap primer device).
-- **Pipe types**: use **Choose project pipe types** under Plumbing (or the Plumbing rows) to select the project's cold
-  water, hot water, and DWV pipe types (`cbCwPipeType`, `cbHwPipeType`, `cbDwvPipeType`). Elbows, tees, transitions, and
-  45-degree DWV wyes are resolved automatically from each selected pipe type's Routing Preferences (no separate wye
-  prompt), falling back to loaded/resource 45-degree wye families when a DWV type lacks a single-wye junction rule.
-  The choices are saved with the restroom. Update systems asks for the types
-  again before rebuilding when plumbing needs rebuild; if a saved selection is no longer loaded, select a replacement. Water sizes and routing
-  parts come from the selected type; the tool does not manufacture replacement fittings or change its routing rules.
-  Confirm that the selected materials and fittings suit the service and the wye suits the DWV type; connector
-  measurements do not certify material compatibility. Gate valves, separate hot and cold manifolds, an optional
-  point-of-use heater and a listed trap primer valve are not automatically placed or connected. Verify the hydraulic
-  design before use.
+- **Supply pressure**: static pressure, rise and losses give the pressure at the fixtures (`plumbing.py`). Preliminary.
 
-### Tie-ins and Update (`tiein.py`, `pipegraph.py`)
+### The basic rough-in (`roughmath.py`, `roughread.py`, `roughin.py`, `systems.py`)
 
-- A **tie-in** is where one of the row's networks leaves the room as a single line: the drain's outlet end (building
-  sewer), the vent riser's top, each water main's feed end. After every build the four are stored on the row's first
-  room (its U marker, carried over when the room is rebuilt). A room placed before they were stored gets them found
-  from the pipes: from the fixtures out through the connectors to where the network leaves (a joint to a pipe that
-  is not the room's before an open end; the drain's lowest end, the vent's highest, the water main's largest, the one
-  farthest from the fixtures).
-- **Update**, per system: the region is everything joined to the row's fixtures and the pieces tagged with the
-  row's IDs, up to the tie-in and never past it, never into another room's pieces; an untagged pipe that leads
-  elsewhere stays (it is listed in Check), and Revit's own reducers and couplings between the room's pieces go with
-  them. A pipe you lengthened past the tie-in is cut there and the outer part becomes yours. The region and the row's
-  loose pieces are deleted, the network is built anew and its end routed to the tie-in along the room's axes (the
-  drain falling at its slope, its main set low enough to reach it) and joined to what goes on there. When a tie-in
-  cannot be reached (higher than the drain can fall, behind the new end) it is left open and said.
+Place, Update and **Update systems** all go through `systems.build`: one planner and one drawer for drain, cold water,
+hot water, exhaust, supply and conduit.
+
+- **Connection points.** A fixture is drawn to from its own connectors, 3 1/2" into the wall or straight down: lavatory
+  drain, hot and cold; WC drain (floor or wall) and cold; urinal drain and cold; floor drain, with its trap primer's
+  cold water off the nearest cold riser. A family without pipe connectors gets the standard points of `STANDARD` in
+  `roughread.py` (ODI).
+- **One main per system**, along the row, with a straight branch to each point. Cold and hot run above the ceiling,
+  the drain below the floor, falling 1/4" per ft to 2 1/2" and 1/8" from 3" (IPC 704.1). Mains are sized from the
+  fixture units on them (IPC Tables 709 and E103.3, preliminary).
+- **Fittings** are the pipe or duct type's own, from its routing preferences. The tool makes and loads none; a
+  reducer or bend Revit adds itself is kept track of and goes with its pipe.
+- **Clash free within.** The planner keeps every piece clear of every other, hot and cold with 1 1/2" between for
+  insulation, and clear of pipes, ducts and conduit that stand near the row (yours, in this model). Each system is
+  drawn as a trial: where the type's fittings are longer than planned it is planned again wider apart. After drawing,
+  the pieces are read back from Revit and checked against each other once more. A point with no clear way is not drawn;
+  it is listed as a Fix with the reason.
+- **Vents and cleanouts are not drawn** (nor the trap arm rules of IPC 906, 909 and 708 checked): they are for the
+  plumbing design. Vents an earlier version drew go out with its drain on the next Update, and the result says so.
+- **The waste-water compass** says at which end of the row the systems leave.
+
+### Cut-offs and Update
+
+- A **cut-off** is where a system stops and the building's begins: 12" or so past the end of the row, or where you pick
+  one. It is kept on the row's first room. The other systems stay clear of the 36" past it.
+- Draw your own pipe or duct on from it, and it stays yours: Update never deletes or moves it, and joins to it again.
+  Same size and straight on is joined end to end; otherwise with the type's own bend or reducer. What that fitting
+  takes off your pipe's end is given back before the next change.
+- **Pick cut-off…** takes the open end of a pipe or duct of yours (same service, round); the next update runs to it.
+  **Row's end** goes back.
+- **Update draws again only what changed**: a system is planned as it would be now and compared with what was drawn and
+  with what stands. The same, and every fixture joined: it is not touched. So an update after moving a lavatory leaves
+  the ducts and conduit, and one with nothing to do changes nothing.
+- **Never worse**: when the new way would connect fewer fixtures than are connected now, the row is left as it stood
+  and the check says which and why.
+- One undo step. Each network gets one Revit system, named as below.
+
+### Reading the networks (`tiein.py`, `pipegraph.py`)
+
+- A room placed before cut-offs were stored gets them found from the pipes: from the fixtures out through the connectors
+  to where the network leaves (a joint to a pipe that is not the room's before an open end; the drain's lowest end, the
+  water main's largest, the one farthest from the fixtures).
+- The region an update takes out, per system, is everything joined to the row's fixtures and the pieces tagged with the
+  row's IDs, up to the cut-off and never past it, never into another room's pieces; an untagged pipe that leads
+  elsewhere stays (it is listed in Check). A pipe you lengthened past the cut-off is cut there and the outer part
+  becomes yours.
 - **Clean result**, after every build and in the Check tab, per system: open ends (other than the tie-in and the
   drain / vent boundary at each sanitary tee), fittings with an open connector, pipes shorter than 1/8", pipes
   lying over each other, ends at one point not joined, separate networks (one when clean), the row's pieces in no
@@ -291,15 +247,13 @@ Light fixture, occupancy sensor (switch or ceiling), GFCI by the lavatory, exhau
 80 % of the exhaust so the room stays negative (IMC 403.2.1), strobe with its lens at 80"-96" AFF (NFPA 72 18.5.5),
 emergency light over the door.
 
-- **HVAC ductwork (`hvacmath.py`, `hvac.py`)**: when enabled (`chkHvacDuct`), sizes round exhaust and supply branch
-  ducts (`<= 700 FPM`), routes orthogonal risers and corridor/tie-in branches in **Band 2** using rollbackable
-  `SubTransaction` elevation trials, checks 3D clearances via `mepclash.py`, connects `DomainHvac` terminal connectors,
-  and names `MechanicalSystem`s cleanly (`EXH` / `SUP`). Select a preferred duct type via `cbDuctType` (round preferred).
-- **Electrical circuits & EMT conduit (`elecmath.py`, `elec.py`)**: when enabled (`chkElecCircuits`, `chkConduit`),
-  groups room devices into NEC-aligned 120V `PowerCircuit`s (Lighting & Exhaust Fan 20A, GFCI Receptacle 20A, Hand
-  Dryer dedicated 20A; fire alarm visual strobes receive a low-voltage FACP/NAC note rather than 120V power), assigns
-  circuits to the selected panelboard (`cbElecPanel`), and models physical EMT conduit stubs (`cbConduitType`) in
-  **Band 1B** using rollbackable `SubTransaction` trials and `mepclash.py` clearance checks.
+- **Ducts**: a collar on each fan or grille, a round main above the ceiling at up to 700 fpm, and a cut-off, planned and
+  updated with the pipes (section 5). The preferred duct type is under Ventilation (round, with a bend in its routing
+  preferences).
+- **Circuits (`elecmath.py`, `elec.py`)**: groups the devices into 120 V circuits (lighting and exhaust fan 20 A, GFCI
+  receptacle 20 A, hand dryer its own 20 A; a strobe gets a note, not a circuit) on the chosen panel. An update keeps
+  the circuits that fit and adds the devices that have none.
+- **Conduit stub-ups**: from each power device up the wall to 6" above the ceiling, for the electrician to go on from.
 - **Power checks (`powercheck.py`)**: Check reports recognized host-room receptacles, lights, exhaust fans, hand dryers
   and water heaters with missing power circuits, unassigned panels, zero modeled loads or ratings, and modeled current
   above the circuit rating. Equipment recognition uses family names and room membership; linked devices and equipment not
@@ -312,24 +266,19 @@ emergency light over the door.
   Room, and places its contents again; there is no "keep what you changed" per item as in single-user rooms (what
   you moved in Revit is read into the arrangement first, so it stays where it is).
 - A restroom inside a group can be checked but not updated; ungroup it first.
-- Pipes: 45-degree wyes and other fittings are resolved automatically from the chosen pipe type's Routing Preferences
-  (or matched project/resource 45-degree wye families). The tool does not generate a substitute and
-  stops if its geometry cannot be measured at a required size. Its connectors determine laying lengths and placement
-  axes. For back-to-back fixtures, the selected pipe type must already have an appropriate cross routing rule.
-  Select a pipe fitting or fitting type and use **Prepare Family** to add the five ODI restroom and unit tracking
-  parameters to the loaded family; this does not change its connectors or routing rules. Save the project to retain
-  the prepared family. A water
-  fixture added past the tie-in's place along the main leaves the main's end open at the tie-in (join it by hand).
+- The rough-in is a start for the plumbing, mechanical and electrical design, not the design: no vents, cleanouts,
+  valves, traps or heater, preliminary sizes, and clashes checked only among pipes, ducts and conduit of this model
+  (not walls, structure, ceilings' fixtures or linked models).
+- Select a pipe fitting or fitting type and use **Prepare Family** to add the five ODI restroom and unit tracking
+  parameters to the loaded family; this does not change its connectors or routing rules.
 
 ## 10. Files and tests
 
-- `lib/odishared`: `mepbudget.py` (pure Python 6-band elevation budget, 3D segment geometry, and `dedupe_issues`),
-  `piperoute.py` (pure Python 3D double-45° dodge solver for plenum water, wall-core water, and below-slab DWV), and
-  `mepclash.py` (Revit multi-discipline 3D clash engine, `run_elevation_trials`, and `mep_issue` 3D sphere markers).
 - `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
-  `dwvmath.py`, `supplymath.py`, `hvacmath.py`, `elecmath.py`, `mepbudget.py` (re-export facade), `pipegraph.py`,
-  `systemaudit.py` (pure Python);
-  `builder.py`, `dwv.py`, `supply.py`, `hvac.py`, `elec.py`, `mepclash.py` (re-export facade), `pipeclash.py`,
-  `tiein.py`, `powercheck.py`, `pipetypes.py`, `roomscene.py`, `edit.py` (Revit); `app.py`, `createtab.py`, `multitab.py`,
-  `settings.py`, `planview.py` (window); `prepare.py` (Prepare Family).
+  `roughmath.py` (the rough-in planner), `pipegraph.py`, `elecmath.py`, `systemaudit.py` (pure Python); `builder.py`,
+  `roughread.py`, `roughin.py`, `systems.py`, `elec.py`, `tiein.py`, `powercheck.py`, `pipetypes.py`, `roomscene.py`,
+  `edit.py` (Revit); `app.py`, `createtab.py`, `multitab.py`, `settings.py`, `planview.py` (window); `prepare.py`
+  (Prepare Family).
+- The networks drawn before `roughin.py` (`dwvmath.py`, `supplymath.py`, `hvacmath.py`, `piperoute.py`, and the build
+  parts of `dwv.py`, `supply.py`, `hvac.py`, `elec.py`) are no longer called by the window. Some of their readers still are.
 - Tests: `python dev_tools/verify_adarestroom.py`, `verify_clearance.py`, `verify_flow.py`.

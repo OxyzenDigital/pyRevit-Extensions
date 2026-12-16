@@ -1103,18 +1103,12 @@ def build_room(doc, lay, fr, opts, fams, calc, rid, notes):
             except Exception as ex:
                 notes.append(u"Reference plane '{0}' skipped: {1}".format(name, ex))
 
-    # Rough-in pipes
-    if opts.pipes:
-        try:
-            ids.extend(build_rough_in(doc, lay, fr, opts, calc, placed, rid, notes))
-        except Exception as ex:
-            notes.append(u"Rough-in pipes skipped: {0}".format(ex))
     write_records(doc, ids, fr)
     return ids
 
 
 # ---------------------------------------------------------------------------
-# Plumbing rough-in
+# Pipe type and systems (the rough-in itself is roughin.py)
 # ---------------------------------------------------------------------------
 def _pipe_setup(doc):
     from Autodesk.Revit.DB.Plumbing import PipeType, PipingSystemType
@@ -1136,137 +1130,6 @@ def _pipe_setup(doc):
             if cls == val and key not in systems:
                 systems[key] = st.Id
     return ptype, systems
-
-
-def _pipe(doc, systems, ptype, level, key, a, b, dia_in, rid, role):
-    from Autodesk.Revit.DB.Plumbing import Pipe
-    if key not in systems or a.DistanceTo(b) < 0.05:
-        return None
-    p = Pipe.Create(doc, systems[key], ptype.Id, level.Id, a, b)
-    dp = p.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM)
-    if dp and not dp.IsReadOnly and dia_in:
-        dp.Set(dia_in * IN)
-    tag(p, rid, role)
-    return p
-
-
-def _supply_connector(inst, sk, out):
-    """The cold / hot water connector of a fixture that faces the wall (out: unit vector out of the wall), or None."""
-    try:
-        cons = list(inst.MEPModel.ConnectorManager.Connectors)
-    except Exception:
-        return None
-    want = {"cw": "DomesticColdWater", "hw": "DomesticHotWater"}[sk]
-    for c in cons:
-        try:
-            if str(c.PipeSystemType) == want and c.CoordinateSystem.BasisZ.DotProduct(out) < -0.9:
-                return c
-        except Exception:
-            pass
-    return None
-
-
-def build_rough_in(doc, lay, fr, opts, calc, placed, rid, notes):
-    ptype, systems = _pipe_setup(doc)
-    if ptype is None or not systems:
-        notes.append(u"Rough-in pipes skipped: no Pipe Type / Piping System Types in the project "
-                     u"(load a plumbing template or Systems).")
-        return []
-    missing = [k for k in ("san", "vent", "cw", "hw") if k not in systems]
-    if missing:
-        notes.append(u"Piping systems missing: {0}".format(", ".join(missing)))
-    t = fr.t
-    cav = opts.base_t(DEFAULT_CHASE_IN)
-    above = opts.ceiling_h + 12.0
-    rows = dict((r["tag"], r) for r in calc["rows"])
-    out = []
-    W, D = lay.W, lay.D
-    lvl = fr.level
-
-    def mk(key, a, b, dia, role):
-        if opts.dwv and key in ("san", "vent"):
-            return            # the DWV network (dwv.py) drains and vents the fixtures
-        if key in ("cw", "hw"):
-            return            # the domestic water network (supply.py) feeds the fixtures and the trap primer
-        p = _pipe(doc, systems, ptype, lvl, key, a, b, dia, rid, role)
-        if p is not None:
-            out.append(p.Id)
-        return p
-
-    per_wall_vents = {}
-    for key, tagname, out_z, sup_z in (("wc", "WC", None, None), ("lav", "LAV", 17.0, 21.0), ("urinal", "UR", 17.0, 44.0)):
-        it = lay.item(key)
-        if it is None or tagname not in rows:
-            continue
-        r = rows[tagname]
-        w = it.wall
-        cu, cv = L.wall_point(w, it.along, -(cav / 2.0), W, D)
-        fu, fv = L.wall_point(w, it.along, 0.0, W, D)
-        if key == "wc" and not lay.cfg.wc.wall_hung:
-            su, sv = L.wall_point(w, it.along, lay.cfg.wc.rough_in, W, D)
-            mk("san", fr.pt(su, sv, 0.0), fr.pt(su, sv, -18.0), r["drain"], "san_wc")
-            mk("san", fr.pt(su, sv, -18.0), fr.pt(cu, cv, -18.0), r["drain"], "san_wc")
-            sup_z = 8.0
-            vent_from = -18.0
-            out_z = 0.0
-        else:
-            if key == "wc":
-                out_z, sup_z = 9.0, 40.0
-            mk("san", fr.pt(fu, fv, out_z), fr.pt(cu, cv, out_z), r["drain"], "san_" + key)
-            mk("san", fr.pt(cu, cv, out_z), fr.pt(cu, cv, -18.0), r["drain"], "san_" + key)
-            vent_from = out_z
-        mk("vent", fr.pt(cu, cv, vent_from), fr.pt(cu, cv, above), r["vent"], "vent_" + key)
-        per_wall_vents.setdefault(w, []).append((it.along, r["vent"]))
-        # supplies: CW right of CL, HW left (facing the fixture)
-        for sk, off, dia in (("cw", 4.0, r["cw"]), ("hw", -4.0, r["hw"])):
-            if not dia:
-                continue
-            nv3 = fr.vec(*L.wall_normal(w))
-            con = _supply_connector(placed.get(key), sk, nv3)
-            if con is not None:                 # straight out of the wall onto the fixture
-                o = con.Origin
-                deep = o.Subtract(fr.pt(fu, fv)).DotProduct(nv3) + cav / 2.0 * IN
-                r0 = o.Subtract(nv3.Multiply(deep))
-                mk(sk, XYZ(r0.X, r0.Y, lvl.Elevation + (above + (6.0 if sk == "cw" else 9.0)) * IN), r0, dia, sk + "_" + key)
-                p = mk(sk, r0, o, dia, sk + "_" + key)
-                if p is not None:
-                    doc.Regenerate()
-                    end = min(p.ConnectorManager.Connectors, key=lambda x: x.Origin.DistanceTo(o))
-                    try:
-                        end.ConnectTo(con)
-                    except Exception as ex:
-                        notes.append(u"{0}: {1} pipe not connected to the fixture ({2})".format(key, sk.upper(), ex))
-                continue
-            a = it.along + (off if sk == "cw" or key == "lav" else 0.0)
-            pu, pv = L.wall_point(w, a, -(cav / 2.0), W, D)
-            qu, qv = L.wall_point(w, a, 0.0, W, D)
-            mk(sk, fr.pt(pu, pv, above + (6.0 if sk == "cw" else 9.0)), fr.pt(pu, pv, sup_z), dia, sk + "_" + key)
-            mk(sk, fr.pt(pu, pv, sup_z), fr.pt(qu, qv, sup_z), dia, sk + "_" + key)
-
-    # Floor drain: 2" trap + waste below the floor to the wet wall, and a 1/2" trap primer line
-    # from the lavatory cold-water riser (IPC 1002.4). Vent: individual vent within the trap-arm
-    # distance (IPC 906.1) - shown as a stub at the wall.
-    fd = lay.item("floor_drain")
-    if fd is not None and "FD" in rows:
-        r = rows["FD"]
-        wet = "back"
-        du, dv = fd.u, fd.v
-        cu, cv = L.wall_point(wet, du, -(cav / 2.0), W, D)
-        mk("san", fr.pt(du, dv, -0.25), fr.pt(du, dv, -12.0), r["drain"], "san_fd")
-        mk("san", fr.pt(du, dv, -12.0), fr.pt(cu, cv, -12.0), r["drain"], "san_fd")
-        mk("vent", fr.pt(cu, cv, -12.0), fr.pt(cu, cv, above), r["vent"], "vent_fd")
-        # the trap primer is drawn with the water network, teed off the lavatory's riser (supply.primer)
-
-    # vent headers above the ceiling, one per wet wall
-    for w, lst in per_wall_vents.items():
-        if len(lst) < 2:
-            continue
-        lst.sort()
-        a0, a1 = lst[0][0], lst[-1][0]
-        pu, pv = L.wall_point(w, a0, -(cav / 2.0), W, D)
-        qu, qv = L.wall_point(w, a1, -(cav / 2.0), W, D)
-        mk("vent", fr.pt(pu, pv, above), fr.pt(qu, qv, above), calc["vent_branch"], "vent_header")
-    return out
 
 
 # ---------------------------------------------------------------------------

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Changed
+- **Basic rough-in, one engine.** Drain, cold and hot water, ducts and conduit are planned together and drawn with the
+  project's own pipe and duct types and their fittings: standard connection points at each fixture, one main per system,
+  no pipe through another. It draws no vents, cleanouts or wyes of its own any more; vents an earlier version drew go out
+  with its drain on the next Update.
+- **Cut-offs.** Each system ends at a cut-off your own pipe or duct joins. Check > Systems shows them; pick another open
+  end for a system, or go back to the row's end.
+- **Update first.** One **Update systems** replaces Update systems…, Rebuild systems… and the pipe type dialog. Only what
+  changed is drawn again, your pipes keep their place and length, and an update that would connect fewer fixtures than
+  now leaves the row as it stands and says why.
+- **Floor drain** takes its trap primer's cold water from the nearest cold pipe, always.
+- Rooms are placed without the loose pipe stubs of before.
+
 ### Added
 - **Clean plumbing on Update.** Each network's tie-in (the drain's outlet end, the vent riser's top, each water
   main's feed end) is stored with the room; older rooms get theirs found from the pipes. Update removes only what

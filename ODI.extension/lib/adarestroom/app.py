@@ -20,11 +20,14 @@ clr.AddReference("WindowsBase")
 
 import System
 from System.Collections.Generic import List
-from System.Windows import FontWeights, TextWrapping, Visibility
-from System.Windows.Controls import TextBlock
+from System.Windows import FontWeights, TextWrapping, Thickness, Visibility
+from System.Windows.Controls import Button, StackPanel, TextBlock, WrapPanel
+from System.Windows.Documents import Run
 
 from Autodesk.Revit.DB import ElementId, FamilyInstance, FamilySymbol, FilteredElementCollector, Transaction, \
     TransactionStatus
+from Autodesk.Revit.Exceptions import OperationCanceledException
+from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 
 from pyrevit import forms, script, HOST_APP
 from pyrevit.revit import events
@@ -36,7 +39,6 @@ except Exception:
 from adarestroom import builder as B
 from adarestroom import catalog as C
 from adarestroom import createtab as CT
-from adarestroom import dwv as DWV
 from adarestroom import edit as E
 from adarestroom import overlay as OV
 from adarestroom import planview as PV
@@ -47,6 +49,7 @@ from adarestroom import roomscene as RS
 from adarestroom import rules as R
 from adarestroom import sprites as SP
 from adarestroom import standards as ST
+from adarestroom import systems as SYS
 from odishared.ui import checks as UC
 from odishared.ui import review as RV
 from odishared.ui import severity as SV
@@ -91,19 +94,32 @@ class _Opt(object):
         self.Key, self.Label, self.symbol = key, label, symbol
 
 
+class _CutFilter(ISelectionFilter):
+    """Pipes for a pipe system, ducts for a duct."""
+
+    def __init__(self, key):
+        self.key = key
+
+    def AllowElement(self, e):
+        return SYS.can_pick(e, self.key)
+
+    def AllowReference(self, ref, pt):
+        return True
+
+
 class RestroomApp(forms.WPFWindow, UW.Bridge):
     def __init__(self, resources_dir):
         forms.WPFWindow.__init__(self, os.path.join(os.path.dirname(__file__), "app.xaml"),
                                  handle_esc=False, set_owner=True)
         UT.apply(self)
         self.bridge(status=self.statusLabel, busy_buttons=[self.btnEditLayout, self.btnSelectWhole,
-                                                          self.btnReconnect, self.btnRebuildSystems,
-                                                          self.btnConnectExact])
+                                                          self.btnUpdateSystems, self.btnConnectExact])
         self._closing = False
         self._pending = False
         self._exec_id = getattr(EXEC_PARAMS, "exec_id", None) if EXEC_PARAMS is not None else None
         self.rr = None
         self.room_id = None
+        self.states, self.states_why = [], None       # systems.State of its row: what is drawn and where each is cut off
         self.restroom = None          # an element of the restroom the tool placed in the checked room (its id)
         self.doc_key = self._doc_key(HOST_APP.doc)
         self.selected = set()         # element ids (int) selected in Revit / clicked here
@@ -120,8 +136,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.btnCkZoomOut.Click += lambda s, e: self.plan.zoom_by(1.0 / 1.25)
         self.btnEditLayout.Click += self._edit_layout
         self.btnSelectWhole.Click += self._select_whole
-        self.btnReconnect.Click += self._reconnect
-        self.btnRebuildSystems.Click += self._rebuild_systems
+        self.btnUpdateSystems.Click += self._update_systems
         self.btnConnectExact.Click += self._connect_exact
         self.chkInView.Checked += self._in_view_changed
         self.chkInView.Unchecked += self._in_view_changed
@@ -237,6 +252,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.room_id = self.rr.room_id
         self.doc_key = self._doc_key(doc)
         self.restroom = E.belongs(doc, [_eid(f.elem_id) for f in self.rr.found if f.source == "tag"])
+        self._read_systems(doc)
         self._show_in_view()
         self._dispatch(self.render)
 
@@ -473,348 +489,130 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             return u"{0} elements selected. ".format(len(ids)) + u" ".join(notes)
         self.run_in_revit(go, lambda txt, err: self.say(err or txt or u"", SV.FAIL if err else None))
 
-    def _reconnect(self, sender, args):
-        """Join the fixtures to the pipes that meet them; audit and update DWV, water, HVAC, and electrical."""
+    # -- pipes, ducts and conduit ----------------------------------------------------------------
+    def _read_systems(self, doc):
+        """What stands of each system of the restroom's row (Revit API context)."""
+        self.states, self.states_why = [], None
+        if self.restroom is None:
+            return
+        try:
+            info = E.find(doc, self.restroom, E.all_infos(doc, self.create.level))
+            if info is not None:
+                self.states = SYS.states(doc, info.gid)
+        except Exception as ex:
+            self.states_why = u"The systems could not be read: {0}".format(ex)
+
+    def _update_systems(self, sender, args):
+        """Bring the pipes, ducts, conduit and circuits of the restroom's row up to date: what changed is drawn again,
+        each system up to its cut-off; what still fits is not touched."""
         mine = self.restroom
         if mine is None:
             return
-        has_ui = hasattr(self.create, "chk")
-        if has_ui:
-            mep_opt = CT._mep_options(self.create)
-            chosen_dwv = CT._dwv_options(self.create)
-            room_id = getattr(self, "room_id", None)
-            calc = getattr(self.create, "calc", None)
-        else:
-            mep_opt, chosen_dwv, room_id, calc = None, None, None, None
-        dwv_state = [chosen_dwv]
+        drawn = [s.key for s in self.states if s.count]
 
         def go():
             doc = HOST_APP.doc
-            infos = E.all_infos(doc, self.create.level)
-            info = E.find(doc, mine, infos)
-            if info is None:
-                return u"The restroom's frame can't be read back: nothing to reconnect."
-            t = Transaction(doc, u"ODI Restroom - reconnect pipes")
-            t.Start()
-            n, left = DWV.reconnect(doc, DWV.fixtures_of(doc, info))
-            t.Commit() if n else t.RollBack()
-            txt = u"{0} pipe connection(s) made.".format(n)
-            drains = sorted(set(role_name(B.parse_tag(e)[1]) for e, k in left if k == "Sanitary"))
-            water = [1 for e, k in left if k != "Sanitary" and B.parse_tag(e)[1] != "floor_drain"]     # its primer line ends below it
-            opt = DWV.options_of(doc, info, infos) if drains else None
-            what = ([u"the drains and vents (no drain pipe lines up with: {0})".format(u", ".join(drains))]
-                    if opt is not None else []) + \
-                   ([u"the cold and hot water ({0} water connection(s) have no pipe in line)".format(len(water))]
-                    if water else [])
-
-            room = doc.GetElement(_eid(room_id)) if (has_ui and room_id is not None) else None
-            need_hvac = False
-            need_elec = False
-            hvac_action = "add_new"
-            elec_action = "add_new"
-            if has_ui:
-                from adarestroom import hvac as HVAC
-                from adarestroom import elec as ELEC
-                from adarestroom import systemaudit as SA
-                audit = None
-                if room is not None:
-                    try:
-                        audit = SA.scan_room_systems(
-                            doc, room, calc,
-                            {"ceiling_h": mep_opt["ceiling_h"], "need_conduit": mep_opt["want_conduit"]},
-                        )
-                    except Exception:
-                        audit = None
-                h_dec = audit.get("hvac") if audit else None
-                e_dec = audit.get("elec") if audit else None
-                if mep_opt.get("want_hvac") and (h_dec is None or h_dec.action in (SA.ACTION_ADD_NEW, SA.ACTION_PROPOSE_REBUILD)):
-                    need_hvac = True
-                    hvac_action = h_dec.action if h_dec is not None else SA.ACTION_ADD_NEW
-                if (mep_opt.get("want_circuits") or mep_opt.get("want_conduit")) and (
-                        e_dec is None or e_dec.action in (SA.ACTION_ADD_NEW, SA.ACTION_PROPOSE_REBUILD)):
-                    need_elec = True
-                    elec_action = e_dec.action if e_dec is not None else SA.ACTION_ADD_NEW
-
-            changed = bool(n)
-            rebuild_dwv_water = False
-            if what and forms.alert(
-                    u"Rebuild {0} of this restroom (and those in the same row) to meet the fixtures? Pipes you joined to "
-                    u"them yourself, like the building sewer or supply, have to be joined again.".format(
-                        u" and ".join(what)), yes=True, no=True, title="Reconnect pipes"):
-                if has_ui and not self.Dispatcher.CheckAccess():
-                    from System import Func
-                    from System.Windows.Threading import DispatcherPriority
-
-                    def _pick_dwv():
-                        ok = bool(CT.PS.SelectionWindow(self, self.create.c).ShowDialog())
-                        if ok:
-                            self.create._save_last()
-                            dwv_state[0] = CT._dwv_options(self.create)
-                        return ok
-
-                    dlg_ok = self.Dispatcher.Invoke(DispatcherPriority.Normal, Func[object](_pick_dwv))
-                else:
-                    dlg_ok = CT.PS.SelectionWindow(self, self.create.c).ShowDialog()
-                    if dlg_ok and has_ui:
-                        self.create._save_last()
-                        dwv_state[0] = CT._dwv_options(self.create)
-                if not dlg_ok:
-                    return txt + u" Network rebuild cancelled."
-                rebuild_dwv_water = True
-            elif what:
-                if drains:
-                    txt += u" No drain pipe meets: {0}.".format(u", ".join(drains))
-                if water:
-                    txt += u" {0} water connection(s) have no pipe in line.".format(len(water))
-
-            def _run_dwv_water():
-                wopt = dict(opt or {}, ceiling_h=(opt or {}).get("ceiling_h", 96.0))
-                chosen = dwv_state[0] if has_ui else CT._dwv_options(self.create)
-                for key in ("pipe_type", "wye_family", "cw_pipe_type", "hw_pipe_type"):
-                    wopt[key] = chosen[key]
-                if "trap_primer" in chosen:
-                    wopt["trap_primer"] = chosen["trap_primer"]
-                return DWV.build_networks(doc, HOST_APP.app, [info.gid], wopt, self.create.resources_dir,
-                                          want_dwv=opt is not None, want_water=bool(water))
-
-            mep_issues = []
-            if rebuild_dwv_water and not has_ui:
-                _run_dwv_water()
-                changed = True
-                if opt is not None:
-                    txt = u"Drains and vents rebuilt."
-                if water:
-                    txt = (txt + u" " if opt is not None else u"") + u"Water network rebuilt."
-            elif has_ui and (rebuild_dwv_water or need_hvac or need_elec):
-                from odishared import mepclash as MC
-                rows = DWV.row_infos(doc, infos, [B.eid_val(info.gid)])
-                rids = set(i.rid for row in rows for i in row if i.rid)
-                if not rids and getattr(info, "rid", None):
-                    rids = set([info.rid])
-                if rids:
-                    t_clr = Transaction(doc, u"ODI clear MEP issue markers")
-                    if t_clr.Start() == TransactionStatus.Started:
-                        try:
-                            MC.clear_issue_markers(doc, rids)
-                            if t_clr.Commit() != TransactionStatus.Committed and t_clr.GetStatus() == TransactionStatus.Started:
-                                t_clr.RollBack()
-                        except Exception:
-                            if t_clr.GetStatus() == TransactionStatus.Started:
-                                t_clr.RollBack()
-
-                mep_notes = []
-                if rebuild_dwv_water:
-                    try:
-                        built_dwv = _run_dwv_water()
-                        changed = True
-                        if opt is not None:
-                            txt = u"Drains and vents rebuilt."
-                        if water:
-                            txt = (txt + u" " if opt is not None else u"") + u"Water network rebuilt."
-                        if isinstance(built_dwv, dict):
-                            for err_line in (built_dwv.get("errors") or ()):
-                                mep_issues.append(err_line)
-                            for r in (built_dwv.get("dwv") or ()):
-                                for f in (r.get("failed") or ()):
-                                    mep_issues.append(u"DWV: {0}".format(f))
-                            for r in (built_dwv.get("water") or ()):
-                                for f in (r.get("failed") or ()):
-                                    mep_issues.append(u"Water: {0}".format(f))
-                    except Exception as ex:
-                        mep_issues.append(u"DWV/Water failed: {0}".format(ex))
-
-                if need_hvac:
-                    try:
-                        h_res = HVAC.build(doc, [info.gid], dict(mep_opt, action=hvac_action))
-                        changed = True
-                        h_fail = [f for r in (h_res or ()) for f in (r.get("failed") or ())]
-                        if h_fail:
-                            mep_issues.extend(u"HVAC: {0}".format(f) for f in h_fail)
-                        else:
-                            mep_notes.append(u"HVAC updated")
-                    except Exception as ex:
-                        mep_issues.append(u"HVAC failed: {0}".format(ex))
-
-                if need_elec:
-                    try:
-                        e_res = ELEC.build(doc, [info.gid], dict(mep_opt, action=elec_action))
-                        changed = True
-                        e_fail = [f for r in (e_res or ()) for f in (r.get("failed") or ())]
-                        if e_fail:
-                            mep_issues.extend(u"Electrical: {0}".format(f) for f in e_fail)
-                        else:
-                            mep_notes.append(u"Electrical updated")
-                    except Exception as ex:
-                        mep_issues.append(u"Electrical failed: {0}".format(ex))
-
-                if mep_notes:
-                    txt += u" " + u"; ".join(mep_notes) + u"."
-            elif has_ui and not what and not need_hvac and not need_elec:
-                txt += u" Audited HVAC & Electrical systems already meet requirements."
-
-            if has_ui and changed and room is not None:
-                self.load(room)
-            if has_ui and mep_issues:
-                return (txt + u" Updated with MEP issues (see 3D markers).", mep_issues)
-            return txt
-
-        def done(res, err):
-            if err:
-                self.say(u"Update systems: " + err, SV.FAIL)
-                self._show_error(u"Update systems failed", err)
-            elif isinstance(res, tuple):
-                txt, issues = res
-                self.say(txt, SV.WARN)
-                self._show_error(u"Update completed with MEP issues (3D markers placed)", u"\n".join(issues))
-            else:
-                txt = res
-                self.say(txt, SV.WARN if (u"No drain" in txt or u"Not connected" in txt or u"no pipe" in txt or
-                                          u"failed" in txt.lower()) else SV.OK)
-        self.run_in_revit(go, done, u"Updating restroom systems…")
-
-    def _rebuild_systems(self, sender, args):
-        """Choose pipe/duct types and explicitly purge & rebuild the selected restroom networks independently."""
-        mine = self.restroom
-        if mine is None:
-            return
-        dlg = CT.PS.SelectionWindow(self, self.create.c, rebuild_mode=True)
-        if not dlg.ShowDialog():
-            return
-        self.create._save_last()
-        scope = dict(dlg.rebuild_scope)
-        chosen_dwv = CT._dwv_options(self.create)
-        mep_opt = CT._mep_options(self.create)
-        room_id = getattr(self, "room_id", None)
-        level = self.create.level
-        resources_dir = self.create.resources_dir
-
-        def go():
-            from odishared import mepclash as MC
-            doc = HOST_APP.doc
-            infos = E.all_infos(doc, level)
-            info = E.find(doc, mine, infos)
+            info = E.find(doc, mine, E.all_infos(doc, self.create.level))
             if info is None:
                 raise ValueError(u"The restroom's frame could not be read back.")
-            if not any(scope.values()):
-                return (u"No systems selected to rebuild.", [])
-            wopt = dict(DWV.options_of(doc, info, infos) or {})
-            for k, v in chosen_dwv.items():
-                if v is not None:
-                    wopt[k] = v
-            if not wopt.get("ceiling_h"):
-                wopt["ceiling_h"] = mep_opt["ceiling_h"]
-
-            rows = DWV.row_infos(doc, infos, [B.eid_val(info.gid)])
-            rids = set(i.rid for row in rows for i in row if i.rid)
-            if not rids and getattr(info, "rid", None):
-                rids = set([info.rid])
-            if rids:
-                t_clr = Transaction(doc, u"ODI clear MEP issue markers")
-                if t_clr.Start() == TransactionStatus.Started:
-                    try:
-                        MC.clear_issue_markers(doc, rids)
-                        if t_clr.Commit() != TransactionStatus.Committed and t_clr.GetStatus() == TransactionStatus.Started:
-                            t_clr.RollBack()
-                    except Exception:
-                        if t_clr.GetStatus() == TransactionStatus.Started:
-                            t_clr.RollBack()
-
-            report_lines = []
-            issues = []
-            rebuilt = []
-
-            if scope.get("dwv"):
-                try:
-                    dwv_res, wye_name = DWV.build(doc, HOST_APP.app, [info.gid], wopt, resources_dir)
-                    rebuilt.append(u"DWV ({0}, wye: {1})".format(
-                        wopt.get("pipe_type") or u"Auto", wye_name or u"Auto"))
-                    report_lines += [u"", u"DWV network (wye family: {0}):".format(wye_name)]
-                    for r in dwv_res or []:
-                        report_lines += DWV.report(r)
-                        for f in (r.get("failed") or ()):
-                            issues.append(u"DWV: {0}".format(f))
-                except Exception as ex:
-                    msg = u"DWV network failed: {0}".format(ex)
-                    issues.append(msg)
-                    report_lines += [u"", msg]
-
-            if scope.get("water"):
-                from adarestroom import supply as SUP
-                try:
-                    water_res = SUP.build(doc, [info.gid], dict(wopt, app=HOST_APP.app))
-                    rebuilt.append(u"Water (CW: {0}, HW: {1})".format(
-                        wopt.get("cw_pipe_type") or u"Auto", wopt.get("hw_pipe_type") or u"Auto"))
-                    report_lines += [u"", u"Domestic water network:"]
-                    for r in water_res or []:
-                        report_lines += SUP.report(r)
-                        for f in (r.get("failed") or ()):
-                            issues.append(u"Water: {0}".format(f))
-                except Exception as ex:
-                    msg = u"Water network failed: {0}".format(ex)
-                    issues.append(msg)
-                    report_lines += [u"", msg]
-
-            if scope.get("hvac"):
-                from adarestroom import hvac as HVAC
-                try:
-                    h_res = HVAC.build(doc, [info.gid], dict(mep_opt, action="rebuild"))
-                    rebuilt.append(u"HVAC ({0})".format(mep_opt.get("duct_type") or u"Auto"))
-                    report_lines += [u"", u"HVAC ductwork:"]
-                    for r in h_res or []:
-                        report_lines += HVAC.report(r)
-                    h_fail = [f for r in (h_res or ()) for f in (r.get("failed") or ())]
-                    if h_fail:
-                        issues.extend(u"HVAC: {0}".format(f) for f in h_fail)
-                except Exception as ex:
-                    msg = u"HVAC ductwork failed: {0}".format(ex)
-                    issues.append(msg)
-                    report_lines += [u"", msg]
-
-            if scope.get("elec"):
-                from adarestroom import elec as ELEC
-                try:
-                    e_res = ELEC.build(doc, [info.gid], dict(mep_opt, action="rebuild"))
-                    rebuilt.append(u"Electrical ({0})".format(mep_opt.get("conduit_type") or u"Auto"))
-                    report_lines += [u"", u"Electrical & lighting:"]
-                    for r in e_res or []:
-                        report_lines += ELEC.report(r)
-                    e_fail = [f for r in (e_res or ()) for f in (r.get("failed") or ())]
-                    if e_fail:
-                        issues.extend(u"Electrical: {0}".format(f) for f in e_fail)
-                except Exception as ex:
-                    msg = u"Electrical network failed: {0}".format(ex)
-                    issues.append(msg)
-                    report_lines += [u"", msg]
-
-            if room_id is not None:
-                room = doc.GetElement(_eid(room_id))
+            edit = self.create.edit                  # open in Create: its settings as they are now; else as it was placed
+            here = edit is not None and edit.rid == info.rid
+            st = self.create.save_store() if here else dict(info.settings or {})
+            want = set(SYS.wanted(st)) | set(drawn)
+            lines = SYS.build(doc, [info.gid], SYS.options(st), tuple(s for s in SYS.ORDER if s in want),
+                              SYS.circuit_options(st))
+            if self.room_id is not None:
+                room = doc.GetElement(_eid(self.room_id))
                 if room is not None and room.IsValidObject:
                     self.load(room)
+            return lines
 
-            if report_lines and not report_lines[0]:
-                report_lines = report_lines[1:]
-            if report_lines:
-                self.create._dispatch(lambda lines=list(report_lines): self.create._show_placed(lines))
-
-            if issues:
-                prefix = u"Rebuilt with MEP issues (see 3D markers / Placed last)"
-                txt = (prefix + u": " + u"; ".join(rebuilt) + u".") if rebuilt else (prefix + u".")
-                return (txt, issues)
-            return (u"Rebuilt: " + u"; ".join(rebuilt) + u".", [])
-
-        def done(res, err):
+        def done(lines, err):
             if err:
-                self.say(u"Rebuild systems: " + err, SV.FAIL)
-                self._show_error(u"Rebuild systems failed", err)
-            else:
-                txt, issues = res
-                if issues:
-                    self.say(txt, SV.WARN)
-                    self._show_error(u"Rebuild completed with MEP issues (3D markers placed)", u"\n".join(issues))
-                else:
-                    self.say(txt, SV.OK)
+                self.say(u"Not updated: " + err, SV.FAIL)
+                return
+            self._show_system_lines(lines)
+            self.say(u"Systems updated." if lines.ok else u"Systems updated; something is left to fix (see Systems).",
+                     SV.OK if lines.ok else SV.WARN)
+        self.run_in_revit(go, done, u"Updating the systems…")
 
-        self.run_in_revit(go, done, u"Rebuilding restroom systems…")
+    def _show_system_lines(self, lines):
+        self.txtSysResult.Text = u"\n".join(lines)
+        self.expSysResult.Visibility = Visibility.Visible
+        self.expSysResult.IsExpanded = not lines.ok
+        self.create._show_placed(list(lines))
+
+    def _cut_off(self, key, back=False):
+        """Choose where a system ends: pick the open end of a pipe or duct of yours, or go back to the row's end."""
+        mine = self.restroom
+        if mine is None:
+            return
+
+        def go():
+            doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
+            info = E.find(doc, mine, E.all_infos(doc, self.create.level))
+            if info is None:
+                raise ValueError(u"The restroom's frame could not be read back.")
+            e = pt = None
+            if not back:
+                what = u"duct" if key in SYS.RI.DUCTS else u"pipe"
+                try:
+                    ref = uidoc.Selection.PickObject(ObjectType.Element, _CutFilter(key),
+                                                     u"Pick your {0} near the open end the restroom should run to (Esc: "
+                                                     u"leave it)".format(what))
+                except OperationCanceledException:
+                    return u"The cut-off is as it was."
+                e, pt = doc.GetElement(ref.ElementId), ref.GlobalPoint
+            SYS.picked(doc, info.gid, key, e, pt)
+            self._read_systems(doc)
+            self._dispatch(self._show_systems)
+            return u"Cut-off set: Update systems runs to it."
+        self.run_in_revit(go, lambda txt, err: self.say(err or txt or u"", SV.FAIL if err else None))
+
+    def _show_systems(self):
+        """The Systems panel: a row per system with what stands, and where it is cut off."""
+        p = self.pnlCkSystems
+        p.Children.Clear()
+        show = Visibility.Visible if self.restroom is not None else Visibility.Collapsed
+        self.expSystems.Visibility = self.btnUpdateSystems.Visibility = show
+        if self.restroom is None:
+            return
+        dark = UT.is_dark(self)
+
+        def button(text, tip, fn):
+            b = Button()
+            b.Content, b.ToolTip = text, tip
+            b.Style = self.FindResource("Tool")
+            b.Margin = Thickness(0, 0, 4, 0)
+            b.Click += fn
+            return b
+        if self.states_why:
+            t = TextBlock()
+            t.Text, t.TextWrapping = self.states_why, TextWrapping.Wrap
+            p.Children.Add(t)
+        for s in self.states:
+            row, head, acts = StackPanel(), TextBlock(), WrapPanel()
+            row.Margin = Thickness(8, 5, 6, 5)
+            name = Run(s.name)
+            name.FontWeight = FontWeights.SemiBold
+            txt = Run(u"  " + s.text)
+            txt.Foreground = UT.sev_brush(s.sev, dark) if s.sev else self.FindResource("KitTextLight")
+            head.Inlines.Add(name)
+            head.Inlines.Add(txt)
+            head.TextWrapping = TextWrapping.Wrap
+            row.Children.Add(head)
+            if s.count:
+                acts.Children.Add(button(u"Show", u"Select its pieces in Revit and zoom to them",
+                                         lambda o, e, ids=s.ids: self._show_in_revit(ids)))
+                if s.key in SYS.CUT:
+                    acts.Children.Add(button(u"Pick cut-off…", u"Pick a pipe or duct of yours with an open end: the next "
+                                             u"update runs this system to it",
+                                             lambda o, e, k=s.key: self._cut_off(k)))
+                    acts.Children.Add(button(u"Row's end", u"Back to a cut-off at the end of the row",
+                                             lambda o, e, k=s.key: self._cut_off(k, True)))
+            acts.Margin = Thickness(0, 3, 0, 0)
+            row.Children.Add(acts)
+            p.Children.Add(row)
 
     def _connect_exact(self, sender, args):
         room_id, doc_key = self.room_id, self.doc_key
@@ -1058,8 +856,8 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.lbCkItems.Items.Clear()
         self.lbUnknown.Items.Clear()
         self.lbChanged.Items.Clear()
-        self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnReconnect.Visibility = \
-            self.btnRebuildSystems.Visibility = self.btnConnectExact.Visibility = Visibility.Collapsed
+        self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnConnectExact.Visibility = \
+            self.expSystems.Visibility = self.btnUpdateSystems.Visibility = Visibility.Collapsed
         self.plan.show(None)
 
     def _line(self, text, color=None, tag=None, bold=False):
@@ -1150,9 +948,10 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         self.txtStatus.Foreground = UT.sev_brush(SV.worst(rr.checks), UT.is_dark(self))
         self.txtCkChecks.Text = SV.headline(rr.checks)
         show = Visibility.Visible if self.restroom is not None else Visibility.Collapsed
-        self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = self.btnReconnect.Visibility = \
-            self.btnRebuildSystems.Visibility = show
-        self.btnConnectExact.Visibility = Visibility.Collapsed if getattr(rr, "multi", False) else Visibility.Visible
+        self.btnEditLayout.Visibility = self.btnSelectWhole.Visibility = show
+        self._show_systems()
+        self.btnConnectExact.Visibility = Visibility.Collapsed if getattr(rr, "multi", False) or \
+            self.restroom is not None else Visibility.Visible
         self.expChanged.Visibility = show
 
         self._filling = True
