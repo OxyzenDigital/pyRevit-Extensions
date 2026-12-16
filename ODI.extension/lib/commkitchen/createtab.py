@@ -12,7 +12,8 @@ import clr
 clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
-from System.Windows import FontWeights, HorizontalAlignment, TextWrapping, Thickness, Visibility
+from System.Windows import FontWeights, HorizontalAlignment, TextTrimming, TextWrapping, Thickness, VerticalAlignment, \
+    Visibility
 from System.Windows.Controls import Button, CheckBox, ComboBox, Dock, DockPanel, StackPanel, TextBlock
 from System.Windows.Threading import DispatcherTimer
 
@@ -164,7 +165,6 @@ class CreateTab(object):
         self.steps = {}
         for n, st in enumerate(CH.STEPS):
             sp = StackPanel()
-            sp.Width = 158
             sp.Margin = Thickness(0, 0, 6, 3)
             t = TextBlock()
             t.Text = u"{0}  {1}".format(n + 1, st.title)
@@ -176,9 +176,14 @@ class CreateTab(object):
             cb.SelectionChanged += self._step_changed
             h = TextBlock()
             h.Style = self.w.FindResource("Hint")
-            h.TextWrapping = TextWrapping.NoWrap
+            h.TextWrapping, h.TextTrimming = TextWrapping.NoWrap, TextTrimming.CharacterEllipsis
+            h.Margin = Thickness(8, 0, 0, 0)
+            h.VerticalAlignment = VerticalAlignment.Center
             h.Text = u" "
-            for x in (t, cb, h):
+            head = DockPanel()                          # the step, and beside it what the layout made of it
+            head.Children.Add(t)
+            head.Children.Add(h)
+            for x in (head, cb):
                 sp.Children.Add(x)
             self.w.pnlSteps.Children.Add(sp)
             self.steps[st.key] = (st, cb, h)
@@ -372,8 +377,6 @@ class CreateTab(object):
             return
         r = AR.fits(self.engine_cfg(), self.sc, self._at, not self.in_room)     # the room keeps its size when arranged
         self._say_move(r.text, r.ok, r.grow)
-        if not r.ok:
-            self.w.tabSel.IsSelected = True
 
     def _add_one(self, k, d=1):
         if k in C.HOT_KEYS:
@@ -756,7 +759,8 @@ class CreateTab(object):
     # -- results ----------------------------------------------------------------------------------------
     def _failed(self, err):
         self.w.txtHeadline.Text = u"Could not lay out the kitchen"
-        self.w.txtChecks.Text = err
+        self.w.txtChecks.Text = err.strip().splitlines()[-1]     # the whole of it in the tooltip: the plan keeps its room
+        self.w.txtChecks.ToolTip = err
         self.app.say(u"Change a setting and it tries again.", SV.FAIL)
 
     def _size_text(self, sc):
@@ -778,6 +782,7 @@ class CreateTab(object):
         self.sc, self.info, self.checks = sc, info, []
         self.w.txtHeadline.Text = self._size_text(sc) + (u"  ·  arranged by you" if AR.active(sc.cfg) else u"")
         self.w.txtChecks.Text = u"Routing pipes and ducts, checking…"
+        self.w.txtChecks.ToolTip = None
         self.w.txtChecks.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
         self.plan.show_mep = False
         self._plan_gen = self._gen
@@ -812,7 +817,7 @@ class CreateTab(object):
                  (("W", u"Length"), ("D", u"Depth")) if why.get(k)]
         if AR.active(self.cfg):
             self.form.say("room", u"\n".join([u"Arranged by you: the room stays this size. Type another one to change it, or "
-                                             u"click Arrange for me under the plan."] + list(sc.notes)))
+                                             u"click Arrange for me above the plan."] + list(sc.notes)))
         else:
             self.form.say("room", u"\n".join(notes + list(sc.notes)) or u"The smallest room that passes."
                           if not (self.fixed or self.in_room) else u"\n".join(sc.notes) or u"Fits.")
@@ -949,12 +954,10 @@ class CreateTab(object):
         self._select(inst)
         self.plan.select(inst)
         self.show_selected()
-        if inst is not None:
-            self.w.tabSel.IsSelected = True
 
     def _delete_key(self):
-        """Delete on the plan: Take out, where the selection panel offers it."""
-        if self.w.pnlSelBtn.Visibility == Visibility.Visible and self.w.btnSelLess.IsEnabled:
+        """Delete on the plan: Take out, where the toolbar offers it."""
+        if self.w.btnSelLess.IsEnabled:
             self._sel_count(-1)
         else:
             self.app.say(u"The rules place this item, so it cannot be taken out here.", SV.WARN)
@@ -976,13 +979,17 @@ class CreateTab(object):
     def show_selected(self):
         w, it = self.w, self.selected
         self.app.describe(it, self.sc, self.checks, w.txtSelName, w.txtSelKind, w.pnlSelChecks, self._check_clicked)
+        w.txtBarName.Text = (it.label or it.eq.Label) if it is not None else u"Click an item in the plan to move or change it"
         was, self._filling = self._filling, True
         try:
             on_line = it is not None and it.key in C.LINE_KEYS
             hot = it is not None and it.key in C.HOT_KEYS
             w.pnlSelWall.Visibility = Visibility.Visible if on_line else Visibility.Collapsed
-            w.pnlSelBtn.Visibility = w.pnlSelKind.Visibility = Visibility.Visible if on_line or hot else Visibility.Collapsed
-            if on_line or hot:
+            w.btnSelMore.Visibility = Visibility.Visible if on_line or hot else Visibility.Collapsed
+            w.btnSelLess.IsEnabled = w.cbSelKind.IsEnabled = on_line or hot
+            if not (on_line or hot):
+                w.cbSelKind.Items.Clear()
+            else:
                 FM.fill(w.cbSelKind, [(k, short(C.EQUIP[k].Label)) for k in (C.HOT_KEYS if hot else C.LINE_KEYS)], it.key)
             if on_line:
                 kinds = ("counter", "wall", "part") if it.key in L.COUNTER_KEYS else ("wall", "part")
@@ -1015,7 +1022,8 @@ class CreateTab(object):
         w = self.w
         on = it is not None and AR.movable(it.key)
         w.pnlMove.Visibility = Visibility.Visible if on else Visibility.Collapsed
-        w.pnlArr.Visibility = Visibility.Visible if AR.active(self.cfg) or self._undo else Visibility.Collapsed
+        for b in (w.btnMoveLo, w.btnMoveHi, w.btnInchLo, w.btnInchHi):
+            b.IsEnabled = on
         w.btnUndo.IsEnabled = bool(self._undo)
         w.btnAuto.IsEnabled = AR.active(self.cfg)
         if not on:
@@ -1023,7 +1031,7 @@ class CreateTab(object):
             return
         lo, hi = AR.words(it.wall)
         a, b = (u"\u25C0", u"\u25B6") if lo == u"left" else (u"\u25BC", u"\u25B2")
-        w.btnMoveLo.Content, w.btnMoveHi.Content = u"{0} Move {1}".format(a, lo), u"Move {0} {1}".format(hi, b)
+        w.btnMoveLo.Content, w.btnMoveHi.Content = a, b
         w.btnInchLo.Content, w.btnInchHi.Content = u"{0} 1\"".format(a), u"1\" {0}".format(b)
         if self._plan_gen != self._gen and not AR.active(self.cfg):
             return
@@ -1038,11 +1046,14 @@ class CreateTab(object):
     def _say_move(self, text, ok=True, grow=None):
         w = self.w
         w.txtMove.Text = text
+        w.txtMove.ToolTip = text or None
         w.txtMove.Visibility = Visibility.Visible if text else Visibility.Collapsed
         w.txtMove.Foreground = UT.sev_brush(SV.OK if ok else SV.FAIL, UT.is_dark(self.app))
         self._grow = grow
         w.btnGrow.Visibility = Visibility.Visible if grow else Visibility.Collapsed
         w.btnGrow.Content = grow[0] if grow else u""
+        if text and not ok:
+            self.app.say(text, SV.FAIL)                 # the whole reason: the toolbar has one line
 
     KEPT = ("arrange", "hot", "line", "W", "D", "shape", "hood_pos", "hood_on", "sides", "door_wall", "door_pos",
             "door_leaves", "wing_back", "wing_side")
@@ -1064,7 +1075,6 @@ class CreateTab(object):
         if r.ok:
             self._moved(r.cfg, r.sel)
         self._say_move(r.text, r.ok, r.grow)
-        self.w.tabSel.IsSelected = True
         self.show_selected()
 
     def _moved(self, cfg, sel):

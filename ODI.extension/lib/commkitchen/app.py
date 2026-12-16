@@ -25,8 +25,9 @@ clr.AddReference("WindowsBase")
 import System
 from System.Collections.Generic import List
 from System.Threading import Thread, ThreadStart
-from System.Windows import FontWeights, TextWrapping, Visibility
+from System.Windows import FontWeights, GridLength, TextWrapping, UIElement, Visibility
 from System.Windows.Controls import ListBoxItem, TextBlock
+from System.Windows.Input import MouseWheelEventArgs
 
 from Autodesk.Revit.DB import ElementId, FamilyInstance, MEPCurve, Wall
 
@@ -126,11 +127,39 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         self.chkCkHard.Click += self._hard_changed
         for lb in (self.lbCkItems, self.lbUnknown, self.lbMissing):
             lb.SelectionChanged += self._list_picked
+        for lb in (self.lbCkItems, self.lbUnknown, self.lbMissing, self.lbChanges):
+            lb.PreviewMouseWheel += self._wheel_up
         self.tabs.SelectionChanged += self._tab_changed
         self.Closed += self._on_closed
 
         self.create = CT.CreateTab(self, HOST_APP.doc, resources_dir)
         self._build_form()
+        self._small = self._low = None
+        self.SizeChanged += self._fit
+        self._fit()
+
+    def _fit(self, s=None, e=None):
+        """A small window: narrower side columns and the ribbon folded, so the plan keeps its room. Only when the window
+        goes from one to the other: what was dragged or opened by hand stays until then."""
+        w, h = self.ActualWidth or self.Width, self.ActualHeight or self.Height
+        small, low = w < 1240.0, h < 720.0
+        if small != self._small:
+            self._small = small
+            a, b = (250.0, 280.0) if small else (340.0, 380.0)
+            for c in (self.colForm, self.colCkForm):
+                c.Width = GridLength(a)
+            for c in (self.colRight, self.colCkRight):
+                c.Width = GridLength(b)
+        if low != self._low:
+            self._low = low
+            self.exRibbon.IsExpanded = not low
+
+    def _wheel_up(self, s, e):
+        """A list inside a scrolling tab: the wheel scrolls the tab."""
+        a = MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+        a.RoutedEvent = UIElement.MouseWheelEvent
+        e.Handled = True
+        s.Parent.RaiseEvent(a)
 
     def _build_form(self):
         f = self.ckform = FM.Form(self, self.pnlCkForm, self._design_changed)
@@ -140,7 +169,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
 
         def opt():
             return self.ck_opts
-        f.cat("design", u"Design settings of this kitchen", False)
+        f.cat("design", u"Design settings of this kitchen")
         f.combo(opt, "panel", u"Panel", self.create.panel_pairs(), u"New circuits go on this panel")
         f.combo(cfg, "service", u"Service", CT.SERVICES)
         f.combo(cfg, "gas_route", u"Gas main", CT.GAS_ROUTES)
@@ -154,7 +183,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         f.combo(cfg, "sewer_wall", u"On Auto, the sewer leaves through", CT.SEWERS)
         f.check(cfg, "ss_finish", u"Stainless wall at the hood")
         f.check(cfg, "tile_floor", u"Quarry tile floor")
-        f.cat("upd", u"Update draws", False)
+        f.cat("upd", u"Update draws")
         f.check(opt, "duct", u"Pipes, gas and ducts again around the equipment")
         f.check(opt, "circuits", u"Power circuits")
         f.check(opt, "clearances", u"Clearance zones")
@@ -396,7 +425,6 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         tb = TextBlock()
         tb.Text = text
         tb.TextWrapping = TextWrapping.Wrap
-        tb.MaxWidth = 330
         if grey:
             tb.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
         elif sev in SV.ORDER:
@@ -469,7 +497,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         for lb in (self.lbCkItems, self.lbUnknown, self.lbMissing, self.lbChanges, self.lbCkCircuits):
             lb.Items.Clear()
         self.pnlCkChecks.Children.Clear()
-        self.pnlCkSel.Visibility = Visibility.Collapsed
+        self._describe_ck(None, None)
         self.btnUpdate.IsEnabled = False
         self.plan.sc = None
         self.plan.draw()
@@ -596,15 +624,18 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
     def show_selected(self):
         sc = self.shown()
         it = self._inst(sc) or (self.sel_inst if sc is not None and self.sel_inst in sc.insts else None)
-        self.pnlCkSel.Visibility = Visibility.Visible if it is not None else Visibility.Collapsed
-        if it is not None:
-            self.describe(it, sc, self.after_checks if sc is self.after else self.ck_checks, self.txtCkName,
-                          self.txtCkKind, self.pnlCkSelChecks, self._ck_check_picked)
-            plug = it.key in CH.PLUGGABLE
-            self.chkCkHard.Visibility = Visibility.Visible if plug else Visibility.Collapsed
-            self.chkCkHard.IsChecked = plug and it.key in (self.ck_cfg.hardwired or [])
-            self.chkCkHard.Tag = it.key
+        self._describe_ck(it, sc)
         self.plan.select(it)
+
+    def _describe_ck(self, it, sc):
+        """The Selection tab and the line over the plan."""
+        self.describe(it, sc, self.after_checks if sc is not None and sc is self.after else self.ck_checks, self.txtCkName,
+                      self.txtCkKind, self.pnlCkSelChecks, self._ck_check_picked)
+        self.txtCkBarName.Text = self.txtCkName.Text if it is not None else u"Click an item to select it in Revit"
+        plug = it is not None and it.key in CH.PLUGGABLE
+        self.chkCkHard.Visibility = Visibility.Visible if plug else Visibility.Collapsed
+        self.chkCkHard.IsChecked = plug and it.key in (self.ck_cfg.hardwired or [])
+        self.chkCkHard.Tag = it.key if it is not None else None
 
     # -- picking ------------------------------------------------------------------------------------------
     def _plan_clicked(self, inst):

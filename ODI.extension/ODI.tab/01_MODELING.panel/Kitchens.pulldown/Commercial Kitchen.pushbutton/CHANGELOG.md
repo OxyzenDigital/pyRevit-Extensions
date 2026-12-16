@@ -46,6 +46,16 @@
   value edited in Revit is what the tool sizes from.
 
 ### Changed
+- **Three columns, in Create and in Check**, as in Coffee Station and Walk-In Cooler: the settings on the left, the plan
+  in the middle, the results on the right, with **Checks** open first. Drag the bars between them to resize.
+  - A toolbar over the plan has the arrows, 1" moves, the kind, Take out, Undo and Arrange for me for the selected item.
+    The arrow keys keep working after a click on it. A refused move says why there and in the status bar.
+  - Wall, Keep together with, Wired direct and Add another are in the **Selection** tab. A click on the plan no longer
+    changes the tab you have open.
+  - The placement order, layouts and presets take less height, and fold away with a click on their title. In a small
+    window they start folded and the side columns are narrower.
+  - Check lists the missing equipment, what Update will change and the checks under **Checks**; what is in the room and
+    what was not recognized are under **Items**.
 - **The window has the ODI look** shared by every ODI tool (Coffee Station's too), in light and dark themes. The
   tabs are now **Create** and **Check**, and both use the same words:
   - **Update** (was Update model)
@@ -97,6 +107,8 @@
   diameter).
 - **P-traps in the pipe clash check.** A drain could run under a floor sink's trap with no clearance; the routes now
   keep clear of the trap's body.
+- **"Could not lay out the kitchen"** on every kitchen with a hand sink: the walking distance shown beside step 4 failed
+  and stopped the Create tab.
 - **Kitchen Check** read a duct takeoff as a clash with the duct it sits on. A takeoff now counts as a joint.
 
 ### Known
