@@ -392,14 +392,15 @@
                 <ControlTemplate TargetType="TabItem">
                     <Border x:Name="bd" Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitLine}"
                             BorderThickness="1,1,1,0" Padding="12,4" Margin="0,0,2,0">
-                        <ContentPresenter ContentSource="Header" VerticalAlignment="Center"
+                        <ContentPresenter x:Name="hdr" ContentSource="Header" VerticalAlignment="Center"
                                           TextBlock.Foreground="{TemplateBinding Foreground}"/>
                     </Border>
                     <ControlTemplate.Triggers>
                         <Trigger Property="IsSelected" Value="True">
                             <Setter TargetName="bd" Property="Background" Value="{DynamicResource KitPanel}"/>
                             <Setter TargetName="bd" Property="BorderBrush" Value="{DynamicResource KitPrimary}"/>
-                            <Setter Property="FontWeight" Value="SemiBold"/>
+                            <!-- on the header only: set on the TabItem, everything inside the tab would inherit it -->
+                            <Setter TargetName="hdr" Property="TextBlock.FontWeight" Value="SemiBold"/>
                         </Trigger>
                         <Trigger Property="IsMouseOver" Value="True">
                             <Setter TargetName="bd" Property="Background" Value="{DynamicResource KitButton}"/>
