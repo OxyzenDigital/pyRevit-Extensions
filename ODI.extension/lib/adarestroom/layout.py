@@ -432,9 +432,10 @@ class Layout(object):
         """True when an item found no place and may not simply be left out."""
         return any(k not in self.cfg.acc_drop for k in self.failed_place)
 
-    def place_acc(self, key, walls_targets, z_override=None):
+    def place_acc(self, key, walls_targets, z_override=None, last=()):
         """Put an accessory on the first wall with a free slot near its target that `fits` takes.
-        walls_targets: [(wall, target, amin, amax)]."""
+        walls_targets: [(wall, target, amin, amax)]. last: more of them, away from what it serves: better there than
+        left out, or than a room that fails because of it."""
         spec = C.ACC[key]
         it = place_pinned(self, key, spec)
         if it is not None:
@@ -443,13 +444,18 @@ class Layout(object):
         spr = SP.sprite(key, self.cfg)
         z0 = spec.z0 if z_override is None else z_override[0]
         z1 = spec.z1 if z_override is None else z_override[1]
-        for wt in walls_targets:
+        if self.cfg.pins:                       # something is being moved: the rest stays by what it serves
+            last = ()
+        for n, wt in enumerate(list(walls_targets) + list(last)):
+            if n == len(walls_targets):
+                near = None
             wall, target = wt[0], wt[1]
             amin = wt[2] if len(wt) > 2 else None
             amax = wt[3] if len(wt) > 3 else None
             a = self.allocate(wall, target, spec.width, z0, z1, amin, amax,
                               accept=lambda c, w=wall: at_home(near, w, c) and self.fits(spr, w, c) and
-                              _clear_of_baby(self, key, w, c, spec.width))
+                              _clear_of_baby(self, key, w, c, spec.width) and
+                              clear_of_floor(self, spr, w, c, spec.width, spec.proj, z0, z1))
             if a is not None:
                 return self.add_wall_item(spec, wall, a, z0, z1)
         self.failed_place.append(key)
@@ -635,6 +641,24 @@ def _clear_of_baby(lay, key, wall, along, width):
     return b is None or b.wall != wall or abs(along - b.along) >= (width + b.width) / 2.0 + C.BABY_DRYER_GAP - 0.01
 
 
+def clear_of_floor(lay, spr, wall, along, w, d, z0, z1):
+    """An accessory keeps off the clear floor spaces and the door's maneuvering clearance unless it may overhang them
+    (27" up, 4" deep at most, or over the head), and off the grab bars (1-1/2" below, 12" above): the rules'
+    ZoneObstruction and GrabBars, asked before it is placed."""
+    for k in ("grab_side", "grab_rear"):
+        g = lay.item(k)
+        if g is not None and g.wall == wall and abs(g.along - along) < (g.width + w) / 2.0 and not (
+                z1 <= g.z0 - C.GRAB_BELOW_CLEAR + 0.01 or z0 >= g.z1 + C.GRAB_ABOVE_CLEAR - 0.01):
+            return False
+    if z0 >= C.HEADROOM - 0.01 or (z0 >= C.KNEE_MIN - 0.01 and d <= C.PROTRUSION_MAX + 0.01):
+        return True
+    b = SP.Inst(spr, wall, along, lay.W, lay.D, w=w, d=d).body
+    if lay.door is not None and R.overlaps(b, lay.door["man"]):
+        return False
+    return not any(z.kind == SP.FLOOR_SPACE and o.key != "baby" and R.overlaps(b, o.zones[z.name])
+                   for o in lay.blockers for z in o.spr.zones)
+
+
 def stands(lay, key, spr, wall, along, w, d, z0, z1, skip=None, near=None):
     """Can `key` stand there: free wall, its own clearances and the others', near what it serves."""
     if not at_home(near, wall, along):
@@ -648,6 +672,8 @@ def stands(lay, key, spr, wall, along, w, d, z0, z1, skip=None, near=None):
         dry = lay.item("dryer")
         side += C.BABY_DRYER_GAP if dry is not None and dry.wall == wall else C.BABY_SIDE_GAP
         z0, z1 = 0.0, C.BABY_ZONE_TOP
+    elif not clear_of_floor(lay, spr, wall, along, w, d if d is not None else spr.d, z0, z1):
+        return False
     return lay._free(wall, along - side, along + side, z0, z1, skip) and lay.fits(spr, wall, along, w, d) and \
         _clear_of_baby(lay, key, wall, along, w)
 
@@ -864,17 +890,16 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
     tp = C.ACC["tp"]
     tp_along = wc.depth + (C.TP_FRONT_MIN + C.TP_FRONT_MAX) / 2.0
     if place_pinned(lay, "tp", tp) is None:
-        lay.add_wall_item(tp, "left", tp_along, key="tp")
+        z0 = tp.z0
+        if R.overlaps(SP.Inst(SP.sprite("tp", cfg), "left", tp_along, W, D).body, d["man"]) and not cfg.grab_vert:
+            z0 = gtop + C.GRAB_ABOVE_CLEAR          # in the door's clearance it goes over the bar (outlet 48" max)
+        lay.add_wall_item(tp, "left", tp_along, z0, z0 + tp.z1 - tp.z0, key="tp")
     if cfg.pins:
         _hold_pins(lay)
         if cfg.urinal is not None and not cfg.pins.get("urinal", {"soft": 1}).get("soft"):
             place_pinned(lay, "urinal", cfg.urinal, fixture=True)           # the one just placed: the rest goes round it
         if "baby" in cfg.acc and not cfg.pins.get("baby", {"soft": 1}).get("soft"):
             place_pinned(lay, "baby", C.ACC["baby"])
-    if "napkin" in cfg.acc:
-        lay.place_acc("napkin", [("left", tp_along + tp.width / 2.0 + 1.0 + C.ACC["napkin"].width / 2.0)])
-    if "seat_cover" in cfg.acc:
-        lay.place_acc("seat_cover", [("back", cfg.wc_cl)], z_override=(gtop + C.GRAB_ABOVE_CLEAR, gtop + C.GRAB_ABOVE_CLEAR + 11.0))
 
     # Light switch: first claim on the wall beside the door latch (found in the dark, by the door), its
     # near edge a set distance from the latch edge of the opening, never farther than 18".
@@ -884,7 +909,10 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
         ld = d["latch_dir"]
         near = d["latch_a"] + ld * (C.SWITCH_LATCH_OFFSET + sw.width / 2.0)
         far = d["latch_a"] + ld * (C.SWITCH_LATCH_MAX + sw.width / 2.0)
-        lay.place_acc("switch", [(d["wall"], near, min(near, far), max(near, far))])
+        end = 1 if ld > 0 else 0                            # no room there: on the next wall, by the latch's corner
+        nw, ne = _CORNERS[(d["wall"], end)]
+        lay.place_acc("switch", [(d["wall"], near, min(near, far), max(near, far))],
+                      last=[(nw, 6.0 if ne == 0 else wall_length(nw, W, D) - 6.0), (d["wall"], near)])
 
     # Lavatory (scan placement on its wall; its clear floor comes with the sprite)
     lav_it = place_pinned(lay, "lav", lav, fixture=True)
@@ -918,6 +946,17 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
                                       fixture=True)
             ur_it.params = {"Rim Height": ur.rim}
 
+    if "napkin" in cfg.acc:
+        np = C.ACC["napkin"]
+        beside = ("left", tp_along + tp.width / 2.0 + 1.0 + np.width / 2.0)
+        # along the side wall, else behind the WC on its open side (under the rear bar), else on the next wall
+        others = [("back", cfg.wc_cl + wc.width / 2.0 + 2.0 + np.width / 2.0), ("right", np.width), ("front", W / 2.0)]
+        if lay.place_acc("napkin", [beside], last=others) is None and not cfg.pins:
+            lay.failed_place.remove("napkin")
+            lay.place_acc("napkin", [beside], z_override=(C.KNEE_MIN, C.KNEE_MIN + np.z1 - np.z0), last=others)
+    if "seat_cover" in cfg.acc:
+        lay.place_acc("seat_cover", [("back", cfg.wc_cl)], z_override=(gtop + C.GRAB_ABOVE_CLEAR, gtop + C.GRAB_ABOVE_CLEAR + 11.0))
+
     # The turning circle stands clear of the fixtures (and the baby station, checked again in feasible)
     if trial and not _turns(lay):
         return None
@@ -928,11 +967,16 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
         lay.add_wall_item(m, lav_wall, lav_along, key="mirror", over_lav=True)
     edge = lav_along + lav.width / 2.0
     other_wall = CLOCKWISE[lav_wall]
+    # no room on the lavatory's wall: round the corner next to it
+    corner = [(_CORNERS[(lav_wall, e)], g) for g, e in sorted(
+        ((lav_along, 0), (wall_length(lav_wall, W, D) - lav_along, 1)))]
+    round_it = [(w, 8.0 if e == 0 else wall_length(w, W, D) - 8.0) for (w, e), _g in corner]
     if "soap" in cfg.acc:
         s = C.ACC["soap"]
         mw = C.ACC["mirror"].width if "mirror" in cfg.acc else 0.0
         tgt = lav_along + max(mw / 2.0, lav.width / 2.0 - 6.0) + s.width / 2.0 + 1.0
-        lay.place_acc("soap", [(lav_wall, tgt), (lav_wall, lav_along - (mw / 2.0 + s.width / 2.0 + 1.0))])
+        lay.place_acc("soap", [(lav_wall, tgt), (lav_wall, lav_along - (mw / 2.0 + s.width / 2.0 + 1.0))],
+                      last=round_it)
     for k in ("towel", "dryer"):
         if k in cfg.acc:
             sp = C.ACC[k]
@@ -942,7 +986,7 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
                               ("front", W / 2.0), ("right", D / 2.0), ("left", D - 12.0)])
     if "gfci" in cfg.acc:
         lay.place_acc("gfci", [(lav_wall, edge + 3.0, None, edge + 30.0), (lav_wall, lav_along - lav.width / 2.0 - 3.0),
-                               (other_wall, 18.0)])
+                               (other_wall, 18.0)], last=round_it)
     if trial and lay.gave_up():
         return None
     if "baby" in cfg.acc:
@@ -1652,6 +1696,97 @@ def room_layouts(cfg, space, allow):
     return _room_layouts(cfg, space, allow, None)
 
 
+def room_passes(cfg, space, allow):
+    """An arrangement (layout template) that passes in the room, or None. Stops at the first one."""
+    if space.get("wc"):
+        for t in _room_frames(cfg, space, allow, space["wc"]):
+            if feasible(*t):
+                return t[3]
+        space = dict(space, obstacles=tuple(space.get("obstacles") or ()) + (tuple(space["wc"][:3]),), wc=None)
+    for t in _room_frames(cfg, space, allow, None):
+        if feasible(*t):
+            return t[3]
+    return None
+
+
+MOVE_SIDES = ("back", "right", "left", "front")     # walls that may move, seen from the corridor ("front": its own
+                                            # wall, the door going with it: only when limits say how far)
+MOVE_MAX = 48                               # inches one wall is moved at most
+MOVE_STEP = 4
+
+
+def moved_space(space, moves):
+    """The room with walls moved out: {side: inches}. Its door and what stands in it stay where they are."""
+    dx, dy = float(moves.get("left", 0.0)), float(moves.get("front", 0.0))
+    out = dict(space, along=space["along"] + dx + moves.get("right", 0.0), deep=space["deep"] + dy + moves.get("back", 0.0))
+
+    def shift(o):
+        b = o[1]
+        return (o[0], (b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy, b[4], b[5])) + tuple(o[2:])
+    if dx or dy:
+        out["obstacles"] = tuple(shift(o) for o in space.get("obstacles") or ())
+        if space.get("wc"):
+            out["wc"] = shift(space["wc"])
+        if space.get("door") is not None:
+            d = dict(space["door"], hinge=space["door"]["hinge"] + dx)
+            if d.get("off") is not None and d["left"]:
+                d["off"] += dx
+            out["door"] = d
+    if dx or moves.get("right"):
+        d = out.get("door")
+        if d is not None and d.get("off") is not None and not d["left"]:
+            out["door"] = dict(d, off=out["along"] - d["hinge"])
+    return out
+
+
+def least_moves(cfg, space, allow, limits=None):
+    """The least wall moves that make the room pass: [{side: inches}], least first. One wall, each side that does it;
+    two only when no single one does. limits: {side: inches it can go, 0: not at all}. An inch less fails."""
+    limits = limits or {}
+
+    def top(side):
+        x = limits.get(side, 0 if side == "front" else None)
+        return MOVE_MAX if x is None else int(min(MOVE_MAX, math.floor(x + 1e-6)))
+
+    def ok(moves):
+        sp = moved_space(space, moves)
+        c = cfg
+        if moves.get("front") and cfg.corridor_w:
+            c = _relaxed(cfg, corridor_w=cfg.corridor_w - moves["front"])
+        if sp.get("door") is not None and sp["door"].get("off") is not None:
+            c = copy.copy(c)
+            c.hinge_off = float(sp["door"]["off"])
+        return room_passes(c, sp, allow) is not None
+
+    def down(moves, side):
+        """As little of `side` as passes, the other held."""
+        while moves[side] > 1 and ok(dict(moves, **{side: moves[side] - 1})):
+            moves = dict(moves, **{side: moves[side] - 1})
+        return moves
+    out, least = [], MOVE_MAX
+    for side in MOVE_SIDES:
+        steps = list(range(MOVE_STEP, top(side) + 1, MOVE_STEP))
+        if top(side) and (not steps or steps[-1] != top(side)):
+            steps.append(top(side))
+        for i in steps:
+            if ok({side: i}):
+                out.append(down({side: i}, side))
+                break
+    if not out:
+        pairs = []
+        for a, b in (("right", "back"), ("left", "back"), ("left", "right")):
+            for i in range(MOVE_STEP, top(a) + 1, MOVE_STEP):
+                for j in range(MOVE_STEP, top(b) + 1, MOVE_STEP):
+                    pairs.append((i + j, abs(i - j), a, i, b, j))
+        pairs.sort()
+        for n, _s, a, i, b, j in pairs:
+            if ok({a: i, b: j}):
+                out.append(down(down({a: i, b: j}, a), b))
+                break
+    out.sort(key=lambda m: (len(m), sum(m.values())))
+    return out
+
+
 def _room_layouts(cfg, space, allow, held):
     """Every arrangement in an existing room, best first. space: dict(along, deep, door, obstacles) seen from the
     corridor, between the finish faces: door dict(hinge (x), left (hinge side), leaf, swing) of the door that is
@@ -1660,50 +1795,63 @@ def _room_layouts(cfg, space, allow, held):
     What stands in the room breaks the symmetry, so both mirror images are tried; each layout's cfg has its hand
     and the obstacles in the layout's own frame."""
     out = []
-    for tpl in templates(cfg):
-        l, pos, sw, u = tpl
-        hands = allow.get((l, pos, u)) if allow else ("right", "left")
-        wall = parse_door(pos)[0]
-        W, D = (space["along"], space["deep"]) if wall in ("front", "back") else (space["deep"], space["along"])
-        probe = Layout(cfg, W, D, l, pos, sw)
-        probe.door = _door_geometry(probe)
-        base, Wx, Dy, side = _view_base(probe)
-        for flip in (False, True):
-            f = _mirrored(base, Wx, flip)
-            vm = _view_walls(f, W, D, Wx, Dy)
-            if not any(view_map(cfg, pos, h)[0] == vm for h in hands or ()):
-                continue                                    # not what the placement steps ask for
-            d = space.get("door")
-            if d is not None:
-                hx, lx = [f(*wall_point(wall, probe.door[k], 0.0, W, D))[0] for k in ("hinge_a", "latch_a")]
-                if (hx < lx) != d["left"] or abs(hx - d["hinge"]) > 0.5:
-                    continue
-            c = copy.copy(cfg)
-            c.hand = "right" if flip != side else "left"
-            c.sewer_hands = None                            # this mirror image, as it is
-            (ox, oy), (ax, ay), (bx, by) = f(0.0, 0.0), f(1.0, 0.0), f(0.0, 1.0)
-            obs = []
-            for name, (x0, y0, x1, y1, z0, z1), eid in space.get("obstacles") or ():
-                us = [(x - ox) * (ax - ox) + (y - oy) * (ay - oy) for x, y in ((x0, y0), (x1, y1))]
-                vs = [(x - ox) * (bx - ox) + (y - oy) * (by - oy) for x, y in ((x0, y0), (x1, y1))]
-                obs.append((name, (min(us), min(vs), max(us), max(vs), z0, z1), eid))
-            c.obstacles = tuple(obs)
-            c.held_wc = None
-            if held is not None:
-                (x0, y0, x1, y1, _z0, _z1), eid = held[1], held[2]
-                us = [(x - ox) * (ax - ox) + (y - oy) * (ay - oy) for x, y in ((x0, y0), (x1, y1))]
-                vs = [(x - ox) * (bx - ox) + (y - oy) * (by - oy) for x, y in ((x0, y0), (x1, y1))]
-                uc = (min(us) + max(us)) / 2.0
-                if min(vs) > HOLD_BACK or uc > W / 2.0:
-                    continue                                # this frame does not have it on its wet wall
-                du, dv = max(us) - min(us), max(vs) - min(vs)
-                if du > dv * 1.1:
-                    continue                                # a WC is deeper than wide: its back is on another wall
-                c.wc_cl, c.held_wc = uc, eid
-            lay = evaluate(c, W, D, tpl)
-            out.append(((len(lay.failures),) + rank(c, lay)[1:] + (c.hand != cfg.hand,), lay))
+    for c, W, D, tpl in _room_frames(cfg, space, allow, held):
+        lay = evaluate(c, W, D, tpl)
+        out.append(((len(lay.failures),) + rank(c, lay)[1:] + (c.hand != cfg.hand,), lay))
     out.sort(key=lambda x: x[0])
     return [lay for _k, lay in out]
+
+
+def _room_frames(cfg, space, allow, held):
+    """(cfg, W, D, template) of every arrangement to try in the room: each mirror image, its door where it is."""
+    for tpl in templates(cfg):                  # (no more than this in here: IronPython cannot compile a longer generator)
+        for flip in (False, True):
+            at = _room_frame(cfg, space, allow, held, tpl, flip)
+            if at is not None:
+                yield at
+
+
+def _room_frame(cfg, space, allow, held, tpl, flip):
+    """One of _room_frames, or None: not what the steps ask for, or the door or the WC is not there in it."""
+    l, pos, sw, u = tpl
+    hands = allow.get((l, pos, u)) if allow else ("right", "left")
+    wall = parse_door(pos)[0]
+    W, D = (space["along"], space["deep"]) if wall in ("front", "back") else (space["deep"], space["along"])
+    probe = Layout(cfg, W, D, l, pos, sw)
+    probe.door = _door_geometry(probe)
+    base, Wx, Dy, side = _view_base(probe)
+    f = _mirrored(base, Wx, flip)
+    vm = _view_walls(f, W, D, Wx, Dy)
+    if not any(view_map(cfg, pos, h)[0] == vm for h in hands or ()):
+        return None                                    # not what the placement steps ask for
+    d = space.get("door")
+    if d is not None:
+        hx, lx = [f(*wall_point(wall, probe.door[k], 0.0, W, D))[0] for k in ("hinge_a", "latch_a")]
+        if (hx < lx) != d["left"] or abs(hx - d["hinge"]) > 0.5:
+            return None
+    c = copy.copy(cfg)
+    c.hand = "right" if flip != side else "left"
+    c.sewer_hands = None                            # this mirror image, as it is
+    (ox, oy), (ax, ay), (bx, by) = f(0.0, 0.0), f(1.0, 0.0), f(0.0, 1.0)
+    obs = []
+    for name, (x0, y0, x1, y1, z0, z1), eid in space.get("obstacles") or ():
+        us = [(x - ox) * (ax - ox) + (y - oy) * (ay - oy) for x, y in ((x0, y0), (x1, y1))]
+        vs = [(x - ox) * (bx - ox) + (y - oy) * (by - oy) for x, y in ((x0, y0), (x1, y1))]
+        obs.append((name, (min(us), min(vs), max(us), max(vs), z0, z1), eid))
+    c.obstacles = tuple(obs)
+    c.held_wc = None
+    if held is not None:
+        (x0, y0, x1, y1, _z0, _z1), eid = held[1], held[2]
+        us = [(x - ox) * (ax - ox) + (y - oy) * (ay - oy) for x, y in ((x0, y0), (x1, y1))]
+        vs = [(x - ox) * (bx - ox) + (y - oy) * (by - oy) for x, y in ((x0, y0), (x1, y1))]
+        uc = (min(us) + max(us)) / 2.0
+        if min(vs) > HOLD_BACK or uc > W / 2.0:
+            return None                                # this frame does not have it on its wet wall
+        du, dv = max(us) - min(us), max(vs) - min(vs)
+        if du > dv * 1.1:
+            return None                                # a WC is deeper than wide: its back is on another wall
+        c.wc_cl, c.held_wc = uc, eid
+    return c, W, D, tpl
 
 
 # ---------------------------------------------------------------------------

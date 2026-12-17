@@ -61,6 +61,8 @@ from adarestroom import hvac as HVAC
 from adarestroom import elec as ELEC
 from adarestroom import systemaudit as SA
 from odishared import placing
+from odishared import roomoutline as RO
+from odishared import roomwalls as RW
 from odishared import compass as CP
 from odishared import flow as FL
 from odishared.ui import checks as UC
@@ -423,6 +425,7 @@ class CreateTab(MT.MultiMixin):
         self.specs = F.SPECS
         self._sym_cache = {}
         self.fam_sel = {}
+        self.wall_moves = {}          # walls of self.space the layout is planned with moved out: {side: inches}
         self.space = None             # an existing room to place in (roomscene.read_space)
         self._space_why = None        # why the room picked cannot be used
         self.blocked = None           # (headline, why) of the selected room when it cannot be used: no other layout instead
@@ -549,6 +552,7 @@ class CreateTab(MT.MultiMixin):
     def start_new(self):
         """Create mode: a new restroom with the last-used settings."""
         self.edit, self.reading, self.review, self.edit_in_row = None, None, None, False
+        self.wall_moves = {}
         self.space, self.line_base, self.blocked = None, None, None
         self.at_room = self.app.room_id         # asked for a new one: the room in Check is not taken until selected again
         try:
@@ -995,6 +999,8 @@ class CreateTab(MT.MultiMixin):
         if self.space is not None and self.space["door"] is not None:
             d = self.clear_space()["door"]
             kw.update(door_leaf=d["leaf"], swing=d["swing"], door_at=d["off"])
+        if self.space is not None and kw["corridor_w"] and self.wall_moves.get("front"):
+            kw["corridor_w"] -= self.wall_moves["front"]
         if self.edit is not None:
             dp = self.edit_door_pos()
             kw["door_pos"] = dp
@@ -1010,8 +1016,9 @@ class CreateTab(MT.MultiMixin):
 
     # -- an existing room -------------------------------------------------------------------------------
     def clear_space(self):
-        """self.space between the finish faces (the finish walls stand inside the room's walls)."""
-        sp, t = self.space, self.sel("cbWallFinish").thickness
+        """self.space between the finish faces (the finish walls stand inside the room's walls), with the walls where the
+        plan has them."""
+        sp, t = L.moved_space(self.space, self.wall_moves), self.sel("cbWallFinish").thickness
         along, deep = sp["along"] - 2.0 * t, sp["deep"] - 2.0 * t
         d = sp["door"]
         if d is not None:
@@ -1022,6 +1029,25 @@ class CreateTab(MT.MultiMixin):
             return (n, (b[0] - t, b[1] - t, b[2] - t, b[3] - t, b[4], b[5]), i) + tuple(o[3:])
         return dict(along=along, deep=deep, door=d, obstacles=tuple(shift(o) for o in sp["obstacles"]),
                     wc=shift(sp["wc"]) if sp.get("wc") else None)
+
+    def wall_limits(self):
+        """How much farther each wall of the room can go: {side: inches}, 0 when it cannot (not read: not known)."""
+        out = {}
+        for side, s in ((self.space or {}).get("sides") or {}).items():
+            if s is None or s.fixed is not None:
+                out[side] = 0.0
+            elif s.limit is not None:
+                out[side] = max(0.0, math.floor(s.limit * 12.0 + 1e-6) - self.wall_moves.get(side, 0.0))
+            else:
+                out[side] = None
+        return out
+
+    def wall_name(self, side):
+        s = ((self.space or {}).get("sides") or {}).get(side)
+        return u"the " + (s.label if s is not None else VWALL_NAME["door" if side == "front" else side].split(u" (")[0]).lower()
+
+    def moves_text(self, moves):
+        return u" and ".join(u"{0} {1}".format(self.wall_name(k), C.fmt_ft_in(moves[k])) for k in L.MOVE_SIDES if moves.get(k))
 
     def _place_mode(self, sender, args):
         if not self._filling and not self.chk("rbPlaceRoom") and (self.space or self.line_base or self.blocked) is not None:
@@ -1354,7 +1380,17 @@ class CreateTab(MT.MultiMixin):
         except ValueError as ex:
             self._space_why = u"{0}".format(ex)             # said in the status bar by the caller
             return False
+        try:                                    # which of its walls can go out, and how far
+            sides = RW.read(HOST_APP.doc, room)
+            sp["sides"] = {}
+            for side, v, s in (("right", sp["R"], 1), ("left", sp["R"], -1), ("back", sp["Y"], 1), ("front", sp["Y"], -1)):
+                on = RO.facing(sides, v.X * s, v.Y * s)
+                sp["sides"][side] = on[0] if len(on) == 1 else None
+        except Exception:                       # not read: no wall is offered, the rest works
+            sp["sides"] = dict((k, None) for k in L.MOVE_SIDES)
         same_room = self.space is not None and self.space["room"] == sp["room"]
+        if not same_room or not same_space(self.space, sp):     # the walls the plan moved may have been moved in Revit
+            self.wall_moves = {}
         if not same_room:
             self.pick, self.user_pins, self.wc_at = None, {}, None
         self.space, self.blocked, self.at_room = sp, None, B.eid_val(room.Id)
@@ -1443,7 +1479,7 @@ class CreateTab(MT.MultiMixin):
         cfg.sewer_hands = allow or None
         return {
             "cfg": cfg, "mode": mode, "pick": self.pick, "allow": allow, "no_match": no_match,
-            "try_off": self._try_off, "space": self.clear_space() if self.space is not None else None,
+            "limits": self.wall_limits(), "try_off": self._try_off, "space": self.clear_space() if self.space is not None else None,
             "W": self.edit.W if self.edit is not None else None, "D": self.edit.D if self.edit is not None else None,
             "along": self.length_in("tbAlong"), "deep": self.length_in("tbDeep"),
             "target": _f(self.c["tbTarget"].Text, 0.0) if self.chk("chkTarget") else None,
@@ -1588,6 +1624,7 @@ class CreateTab(MT.MultiMixin):
         fit = self.chk("chkFitSpace")
         return {"steps": dict((k, self.step_key(k)) for _n, _o, k in STEP_COMBOS),
                 "pins": copy.deepcopy(self.user_pins), "pick": self.pick, "wc_at": self.wc_at,
+                "walls": dict(self.wall_moves),
                 "acc": dict((k, bool(cb.IsChecked)) for k, cb in self.acc_boxes.items()),
                 "size": (self.c["tbAlong"].Text, self.c["tbDeep"].Text) if fit else None,
                 "hinge": self.c["tbHingeOff"].Text, "flow": self.flow_world}
@@ -1613,7 +1650,7 @@ class CreateTab(MT.MultiMixin):
         was = self.sundo.pop()
         self.set_steps(was["steps"])
         self.user_pins, self.pick, self.wc_at = copy.deepcopy(was["pins"]), was["pick"], was["wc_at"]
-        self._walk = None
+        self._walk, self.wall_moves = None, dict(was["walls"])
         self.set_hand(was["hand"])
         self.flow_world, self._sewer_held = was["flow"], None
         self.compass.set(None if self.flow_world is None else FL.to_view(self.flow_world, *PV.VIEW))
@@ -1810,6 +1847,8 @@ class CreateTab(MT.MultiMixin):
             u"Edit: " if self.edit is not None else (
                 u"Room {0}: ".format(self.space["name"]) if self.space is not None and self.space.get("name") else u""),
             C.fmt_ft_in(along), C.fmt_ft_in(deep), lay.area_sf)
+        if self.space is not None and self.wall_moves:
+            c["txtHeadline"].Text += u"  ·  " + self.moves_text(self.wall_moves) + u" out"
         t = self.sel("cbWallFinish").thickness
         c["txtSub"].Text = u"{0}.  Clear inside the finishes; with {1:g}\" finish walls the base-wall box is {2} x {3}.".format(
             lay.short()[:1].upper() + lay.short()[1:], t, C.fmt_ft_in(along + 2 * t), C.fmt_ft_in(deep + 2 * t))
@@ -1968,15 +2007,24 @@ class CreateTab(MT.MultiMixin):
                                                                           u"s" if n == 1 else u"")
         for x in lay.failures[:3]:
             sp.Children.Add(self._line(SV.mark(SV.FAIL) + u" " + x.text, SV.FAIL))
+        if self.space is not None:
+            for side in L.MOVE_SIDES:               # why a wall is not offered
+                s = (self.space.get("sides") or {}).get(side)
+                if s is not None and not any(f["action"] == "walls" and side in f["payload"][0] for f in fixes) and (
+                        s.fixed or (s.why and s.limit is not None and s.limit * 12.0 < L.MOVE_MAX)):
+                    sp.Children.Add(self._line(u"{0}: {1}.".format(s.label, s.fixed or s.why), "grey"))
         if not fixes:
             sp.Children.Add(self._line(
-                u"No single change makes it pass within these walls: make the room larger or move its door in Revit (the "
-                u"layout follows), or leave something out." if self.space is not None else
+                u"Nothing tried makes it pass here: not another arrangement, not walls moved up to {0} each, not leaving one "
+                u"thing out.".format(C.fmt_ft_in(L.MOVE_MAX)) if self.space is not None else
                 u"No single change makes it pass here: free the size (Size), pick another layout above, or leave "
                 u"something out.", "grey"))
             return
         sp.Children.Add(self._line(u"Tested fixes (click to apply):", None, True))
         for f in fixes:
+            if f["action"] == "walls":              # named as the model has them
+                f["label"] = u"Move {0} out{1}".format(self.moves_text(f["payload"][0]), u"" if not f["payload"][1] else
+                                                       u", steps back to Auto")
             b = Button()
             b.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Stretch
             b.Margin = Thickness(0, 2, 0, 0)
@@ -2017,13 +2065,27 @@ class CreateTab(MT.MultiMixin):
             self.user_pins.pop(val, None)
         elif act == "drop":
             box = self.acc_boxes.get(val)
-            if box is not None:
+            if val == "urinal":
+                self.set_steps({"urinal": "none"})
+            elif box is not None:
                 self._filling = True
                 box.IsChecked = False
                 self._filling = False
+            if self.space is not None:
+                self.pick = None
         elif act == "tpl":
             self.pick = tuple(val)
             self._let_go()
+        elif act in ("again", "free", "walls"):     # laid out afresh; what was placed by hand gives way
+            self.pick, self.user_pins = None, dict((k, dict(p, soft=True)) for k, p in self.user_pins.items()
+                                                   if act == "walls" and k not in ("lav", "urinal") and not p.get("auto"))
+            moves = {} if act != "walls" else val[0]
+            if act == "free" or (act == "walls" and val[1]):
+                self.wc_at = None
+                self.set_steps({"door": "auto", "wc": "auto", "lav": "auto",
+                                "urinal": "none" if self.step_key("urinal") in (None, "none") else "auto"})
+            for k, i in moves.items():
+                self.wall_moves[k] = self.wall_moves.get(k, 0) + i
         else:
             return
         self.app.say(u"Applied: " + f["label"])
@@ -2114,10 +2176,22 @@ class CreateTab(MT.MultiMixin):
         drain, how = self.drain_plan(lay, sc, g, f, ft + base_t / 2.0)
         self.compass.note(how)
         return PV.PlanData(sc, f, wall_t=ft + base_t, corridor=corridor, checks=lay.checks, ceiling=ceiling,
-                           note=note, ghosts=self.ghosts, walls=True,
+                           note=note, ghosts=self.ghosts, walls=True, moved=self._moved_walls(lay),
                            unknown=[(i.body, None) for i in sc.insts if i.other], drain=drain,
                            view_note=u"As in the Revit view" if g is not None else
                            u"Seen from the corridor: pick the room or the line to see it as in Revit")
+
+    def _moved_walls(self, lay):
+        """[(one end, other end, text)] of the walls the plan has moved out: where they stand now, (u, v)."""
+        out = []
+        if self.space is None or not self.wall_moves:
+            return out
+        vm = view_walls(lay, self.hand())
+        for side, i in self.wall_moves.items():
+            w, _s, _g, Lw = vm["door" if side == "front" else side]
+            out.append((L.wall_point(w, 0.0, i, lay.W, lay.D), L.wall_point(w, Lw, i, lay.W, lay.D),
+                        u"stands here: out " + C.fmt_ft_in(i)))
+        return out
 
     def _draw(self):
         data = self.plan_data()
@@ -2702,7 +2776,7 @@ class CreateTab(MT.MultiMixin):
         self.set_steps({"door": "auto", "wc": "auto", "lav": "auto",
                         "urinal": "none" if urinal in (None, "none") else "auto"})
         self.pick = None
-        self.user_pins, self.wc_at = {}, None
+        self.user_pins, self.wc_at, self.wall_moves = {}, None, {}
         self._filling = True
         try:
             self.c["chkFitSpace"].IsChecked = False
@@ -2889,6 +2963,21 @@ class CreateTab(MT.MultiMixin):
         except Exception:
             self._failed(u"Not placed: something went wrong.")
 
+    def _walls_question(self):
+        """The part of Place's question about the walls: which go out, how far, and what that does."""
+        if not self.wall_moves:
+            return u"Existing walls and the room stay. "
+        t = u"First {0} {1} moved out".format(self.moves_text(self.wall_moves),
+                                              u"is" if len(self.wall_moves) == 1 else u"are")
+        more = []
+        for side in L.MOVE_SIDES:
+            s = (self.space.get("sides") or {}).get(side)
+            e = s.effects() if (s is not None and self.wall_moves.get(side)) else u""
+            if e:
+                more.append(u"- {0}: {1}".format(s.label, e))
+        return t + (u":\n{0}\n".format(u"\n".join(more)) if more else u". ") + \
+            u"The other walls stay. One Undo in Revit puts everything back.\n\n"
+
     def _place_in_room(self):
         """Place in an existing room: pick it (or read it again), lay it out, build (Revit API context). No room: along
         a line."""
@@ -2930,19 +3019,29 @@ class CreateTab(MT.MultiMixin):
             self._save_last()
             if not _confirm_failures(lay, "Place"):
                 return self._done(u"Not placed.")
-            if not forms.alert(u"Apply the displayed layout in {0}?\n\nExisting walls and the room stay. "
+            if not forms.alert(u"Apply the displayed layout in {0}?\n\n".format(sp["name"]) + self._walls_question() +
                                u"The existing door and held WC stay; a door is added if missing. "
                                u"Other displayed items and enabled finishes or systems may be created. "
-                               u"Review all systems and connections after placement.".format(sp["name"]),
+                               u"Review all systems and connections after placement.",
                                yes=True, no=True, title="Apply restroom layout"):
                 return self._done(u"Not placed.")
             opts = _options(self, 1)
             opts.base_walls, opts.rooms, opts.wall_t = False, False, sp["wall_t"]
-            a = sp["a"]
-            frame = frame_from(a, a + sp["R"], a + sp["Y"], lay, self.hand(), opts.wall_finish.thickness)
             fams, fam_notes = _ensure(doc, lay, opts, self.resources_dir)
-            res, dwv_lines = _apply_layout_and_networks(
-                doc, self, lambda: build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), sp))
+
+            def build():
+                """The walls first, then the room as it is then: one undo, and nothing stays when one fails."""
+                at = move_walls(doc, room, wall, sp, self.wall_moves) if self.wall_moves else sp
+                a = at["a"]
+                frame = frame_from(a, a + at["R"], a + at["Y"], lay, self.hand(), opts.wall_finish.thickness)
+                return build_in_room(doc, lay, frame, opts, fams, self.calc, self.save_store(), at)
+            try:
+                res, dwv_lines = _apply_layout_and_networks(doc, self, build)
+            except ValueError as ex:                # a wall did not move: said in its own words, nothing changed
+                if not self.wall_moves:
+                    raise
+                return self._done(u"Not placed: {0}".format(ex), SV.FAIL)
+            self.wall_moves = {}
             more = _summary(self, lay, opts, fam_notes, res, [
                 u"Placed in {0}: ODI Restroom ID {1}".format(sp["name"], res["rid"])], dwv_lines)
             self.space = None
@@ -3177,6 +3276,15 @@ def same_space(a, b):
         [o[2] for o in a["obstacles"]] == [o[2] for o in b["obstacles"]]
 
 
+def move_walls(doc, room, wall, sp, moves):
+    """The room's walls moved out (inside the transaction group), and the room read again. ValueError: says why not."""
+    RW.move(doc, room, [(sp["sides"][k], i / 12.0) for k, i in moves.items()])
+    at, want = RS.read_space(doc, room, wall), L.moved_space(sp, moves)
+    if abs(at["along"] - want["along"]) > 0.1 or abs(at["deep"] - want["deep"]) > 0.1:
+        raise ValueError(u"The room did not come out as planned. Move the walls by hand; the layout follows.")
+    return at
+
+
 def build_in_room(doc, lay, frame, opts, fams, calc, settings, sp):
     """Build in an existing room (roomscene.read_space): its walls, door and Room stay and get the restroom's ID; a
     door is added when there is none."""
@@ -3396,6 +3504,9 @@ def _plumbing_failed(lines):
 def _apply_layout_and_networks(doc, win, build_layout, extra_rids=None):
     """Commit the restroom layout, then its pipes, ducts, conduit and circuits: those failing leaves the layout."""
     from Autodesk.Revit.DB import TransactionGroup, TransactionStatus
+    whole = TransactionGroup(doc, "ODI restroom")       # one Undo for the walls, the layout and its systems
+    if whole.Start() != TransactionStatus.Started:
+        raise RuntimeError(u"Could not start the restroom's transaction group.")
     group = TransactionGroup(doc, "ODI restroom layout and plumbing")
     if group.Start() != TransactionStatus.Started:
         raise RuntimeError(u"Could not start the restroom layout transaction group.")
@@ -3409,8 +3520,13 @@ def _apply_layout_and_networks(doc, win, build_layout, extra_rids=None):
             if status != TransactionStatus.RolledBack:
                 raise RuntimeError(u"Restroom build failed ({0}); rollback returned {1}. Review the model."
                                    .format(ex, status))
+        if whole.GetStatus() == TransactionStatus.Started:
+            whole.RollBack()
         raise
-    lines = _run_systems(doc, win, result["restrooms"], extra_rids)
+    try:
+        lines = _run_systems(doc, win, result["restrooms"], extra_rids)
+    finally:
+        whole.Assimilate()                              # the layout stays also when a system failed
     return result, lines
 
 
@@ -3581,6 +3697,8 @@ def find_fixes(lay, inp):
 
     # 1. size: the smallest room where everything you chose passes (when the size is held, or pins clash)
     in_room = inp["mode"] == "room"
+    if in_room:
+        return room_fixes(lay, inp)
     sized = L._template_best(cfg, tpl) if not in_room else None
     if sized is not None and (held or abs(sized.W - W) > 0.01 or abs(sized.D - D) > 0.01):
         a, d = L.user_dims(sized)
@@ -3619,6 +3737,43 @@ def find_fixes(lay, inp):
             seen.add(f["label"])
             uniq.append(f)
     return uniq[:6]
+
+
+def room_fixes(lay, inp):
+    """What makes a selected room pass, the least change first, each tried: another arrangement within its walls, then
+    the wall that moves least (two when no single one does it), then one thing left out. As find_fixes."""
+    cfg, space, allow, limits = inp["cfg"], inp["space"], inp["allow"], inp.get("limits")
+    ok = u"passes every check"
+    out = []
+
+    def add(label, action, payload, why):
+        out.append(dict(label=label, detail=why + u"  ·  " + ok, action=action, payload=payload, left=0))
+    free = L._relaxed(cfg, only=None, sewer_hands=None)
+    steps = bool(cfg.only)
+    if L.room_passes(cfg, space, allow):
+        add(u"Arrange the rest again", "again", None, u"the items you placed or the layout you picked let go")
+    elif steps and L.room_passes(free, space, None):
+        add(u"Another arrangement within these walls", "free", None, u"the placement steps and the WC's corner back to Auto")
+    if out:
+        return out
+    walls = L.least_moves(cfg, space, allow, limits)
+    n = 2 if walls and len(walls[0]) == 1 else 1
+    for m in walls[:n]:
+        add(u"Move walls", "walls", (m, False), u"one wall, as little as it takes" if len(m) == 1 else
+            u"no single wall does it")
+    if steps:                                       # the corner you asked for may cost more than another one
+        best = L.least_moves(free, space, None, limits)[:1]
+        if best and (not walls or (len(best[0]), sum(best[0].values())) < (len(walls[0]), sum(walls[0].values()))):
+            add(u"Move walls", "walls", (best[0], True), u"less, with the WC where it fits best")
+    for key in sorted(cfg.acc):
+        if key in C.ACC and key not in ("switch", "sign") and \
+                L.room_passes(L._relaxed(cfg, acc=set(cfg.acc) - {key}), space, allow):
+            add(u"Leave out the {0}".format(_role_label(key).lower()), "drop", key, u"within these walls")
+    if cfg.urinal is not None:
+        c2 = L._relaxed(cfg, urinal=None, only=frozenset((l, d, None) for l, d, _u in cfg.only) if cfg.only else None)
+        if L.room_passes(c2, space, dict(((l, d, None), h) for (l, d, _u), h in (allow or {}).items()) or None):
+            add(u"Leave out the urinal", "drop", "urinal", u"within these walls")
+    return out[:7]
 
 
 def space_layouts(cfg, along, depth):

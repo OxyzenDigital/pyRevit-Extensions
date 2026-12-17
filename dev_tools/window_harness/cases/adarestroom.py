@@ -222,7 +222,7 @@ def follows_the_room(win, h):
     c, rooms = win.create, {}
     for r in (Room(100, 88.0, 76.0), Room(101, 110.0, 110.0), Room(102, 90.0, 90.0, u"The room is not a rectangle.")):
         rooms[r.Id] = r
-    kept = (RS.corridor_walls, RS.read_space, win.load, win._doc_key, CT.HOST_APP)
+    kept = (RS.corridor_walls, RS.read_space, win.load, win._doc_key, CT.HOST_APP)      # (its walls: not read here)
 
     class Doc(object):
         def GetElement(self, i):
@@ -365,6 +365,25 @@ def create(win, h):
     wait(c, h)
     h.check(c.layout is not None and not c.layout.passed, u"a room too small is laid out, failing")
     wc_corners(c, h, u"Too small a room", 3)
+    h.check(c.plan.data is not None and c.plan.cv.Children.Count > 10, u"the plan is drawn: {0} {1} {2} {3}".format(
+        c.plan.data is not None, c.plan.cv.Children.Count, c.plan.cv.ActualWidth, c.plan.cv.ActualHeight))
+    h.shot(u"create-too-small")
+    offers = [b for b in c.c["spFixes"].Children if hasattr(b, "Tag") and b.Tag is not None]
+    walls = [b for b in offers if b.Tag["action"] == "walls"]
+    h.check(len(walls) > 0 and all(b.Tag["left"] == 0 for b in offers),
+            u"it offers a wall to move, and only what passes: {0}".format([b.Tag["label"] for b in offers]))
+    if walls:
+        before = seen(c)
+        h.click(walls[0])
+        wait(c, h)
+        h.check(c.layout.passed and sum(c.wall_moves.values()) > 0 and c.plan.data.moved,
+                u"taken: the room passes, and the plan shows where the wall stands now")
+        h.check(u" out" in c.c["txtHeadline"].Text and u"moved out" in c._walls_question(),
+                u"the headline and Place's question name the wall: " + c._walls_question())
+        h.shot(u"create-wall-moved")
+        c.undo()
+        wait(c, h)
+        h.check(seen(c) == before and not c.wall_moves, u"Undo puts the wall back in the plan")
     c.space = was
     c._sync_enabled()
     c.recompute()

@@ -116,6 +116,18 @@ After Place or Update the Systems tab comes forward with the result. Both tabs s
 
 Place shows the failing checks and asks "Place anyway?" before it builds a layout that fails.
 
+### A room that fails: the least change
+
+Each offer is laid out and checked before it is shown (`createtab.room_fixes`), in this order: another arrangement within
+the walls; one wall moved out, as little as it takes (`layout.least_moves`, up to 48"), or two when no single one does it;
+one thing left out. The walls come from `odishared.roomwalls`: a side with a reason to stay (exterior, curtain, fixed) is not
+offered and the window says why. A taken move shows in the plan at once, with a dashed line where the wall stands now; nothing
+changes in the model. Place names the walls, how far, and what moves with them; on yes the walls move, the room is read
+again and the restroom is built, all in one transaction group: one Undo, and the walls go back when the build fails.
+
+An accessory never costs the WC a corner: with no place by what it serves it goes to the next wall (`place_acc(last=)`).
+While items are moved by hand the others stay by what they serve instead.
+
 ## 4. The checks
 
 | Topic | Rule | Source |

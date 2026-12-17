@@ -10,10 +10,17 @@
 
 - **The WC moves from corner to corner.** With the WC selected, the arrows take it to each corner that works, on either
   wall, and lay the room out again round it. What cannot move says why instead of doing nothing.
+- **A room that is too small offers the least change that makes it pass.** Another arrangement first, then the one wall that
+  has to move least (two when one is not enough), then something to leave out; each was tried and passes every check. The
+  plan shows where the wall stands now. Place asks before it moves a wall, says what goes with it, and one Undo puts
+  everything back. Exterior walls and walls that cannot move are never offered; the window says why.
 
 ### Changed
 - The layout no longer puts the soap dispenser or the receptacle away from the lavatory in a room you pick: an
   arrangement that has no place for them there ranks after one that has.
+
+- Accessories give way to the WC: the napkin disposal, soap, receptacle and switch go to another place when the usual
+  one would cost the WC a corner.
 
 ### Fixed
 - **Create stays with the room you select.** A room selected while the window was open reached only Check, and Create

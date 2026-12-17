@@ -1136,6 +1136,11 @@ def test_existing_room():
             self.app.after_build(res)
             self.editing = edit
 
+        wall_moves = {}
+
+        def _walls_question(self):
+            return u"The walls stay. "
+
         def _plan_now(self):
             self.planned = True
 
@@ -1552,6 +1557,7 @@ def test_toolbar():
             self.acc_boxes = {"soap": NS(IsChecked=True)}
             self.user_pins, self.pick, self.space, self.step = {}, None, None, "auto"
             self.sundo, self._now, self._filling, self._computing = [], None, False, False
+            self.wall_moves = {}
             self.wc_at = self._walk = self._move_note = self._grow = None
             self.sel_key = "lav"
             self.app = NS(say=lambda *a: said.append(a[0]))
@@ -1727,6 +1733,73 @@ def test_wc_corners():
         cl = lay.item("wc").along
         there.append((vm["back"], vm["left"]) == spot and lay.passed and 16.0 <= cl <= 18.0)
     check(all(there), "WC: a passing room for each of them, 16-18 in off the side wall {0}".format(there))
+
+
+def in_room(along, deep, side, acc=("mirror", "soap", "towel", "hook", "switch", "gfci", "sign"), **kw):
+    """(cfg, space) of a room with its door 14 in off the left or right corner, in the middle, or without one."""
+    d = None
+    if side is not None:
+        h = {"left": 14.0, "right": along - 14.0, "mid": (along - 36.0) / 2.0}[side]
+        d = dict(hinge=h, left=side != "right", leaf=36.0, swing="in", off=h if side != "right" else along - h)
+        kw.update(door_leaf=36.0, swing="in", door_at=d["off"])
+    return L.Config(acc=acc, **kw), dict(along=float(along), deep=float(deep), obstacles=(), door=d, wc=None)
+
+
+def test_wall_moves():
+    """A room that fails: the least wall move that makes it pass, an inch less fails, and nothing beyond a limit."""
+    def passes(cfg, sp, moves):
+        s2 = L.moved_space(sp, moves)
+        c = L._relaxed(cfg, hinge_off=s2["door"]["off"]) if s2["door"] else cfg
+        return L.room_layouts(c, s2, None)[0].passed
+    n, odd = 0, []
+    for who in ({}, dict(room_type="men", urinal=C.URINALS[0])):
+        for along, deep in ((88, 76), (64, 64), (72, 96), (110, 64)):
+            for side in ("left", "right", "mid", None):
+                cfg, sp = in_room(along, deep, side, **who)
+                if L.room_passes(cfg, sp, None):
+                    continue
+                got = L.least_moves(cfg, sp, None)
+                n += 1
+                if not got:
+                    odd.append((along, deep, side, "no offer"))
+                for m in got:
+                    if not passes(cfg, sp, m):
+                        odd.append((along, deep, side, m, "fails"))
+                    for k in m:
+                        if passes(cfg, sp, dict(m, **{k: m[k] - 1})):
+                            odd.append((along, deep, side, m, "an inch less of " + k + " passes"))
+    check(n > 20 and not odd, "wall moves: {0} failing rooms get the least move that passes {1}".format(n, odd[:3]))
+    cfg, sp = in_room(88, 76, "left")
+    got = L.least_moves(cfg, sp, None, {"back": 5.0, "right": 0.0, "left": None})
+    check([list(m) for m in got] == [["left"]], "wall moves: a wall that cannot go, or not far enough, is not offered {0}".format(got))
+    check(L.least_moves(cfg, sp, None, {"back": 0.0, "right": 0.0, "left": 0.0}) == [], "wall moves: all fixed, no offer")
+    got = L.least_moves(cfg, sp, None, {"back": 0.0, "right": 0.0, "left": 0.0, "front": 40.0})
+    check([list(m) for m in got] == [["front"]], "wall moves: the corridor wall can go when it may, its door with it")
+    sp = dict(sp, obstacles=((u"Column", (70.0, 60.0, 80.0, 76.0, 0.0, 96.0), 1),), wc=(u"WC", (8.0, 48.0, 28.0, 76.0, 0.0, 30.0), 2))
+    s2 = L.moved_space(sp, {"left": 10, "front": 6, "back": 3, "right": 2})
+    check((s2["along"], s2["deep"]) == (100.0, 85.0) and s2["obstacles"][0][1][:4] == (80.0, 66.0, 90.0, 82.0) and
+          s2["wc"][1][:2] == (18.0, 54.0) and s2["door"]["hinge"] == 24.0 and s2["door"]["off"] == 24.0,
+          "wall moves: what stands in the room and its door stay where they are")
+
+
+def test_accessories_give_way():
+    """No corner is refused to the WC because of an accessory: it goes elsewhere; only a fixture, a clearance or the door
+    rules a corner out."""
+    from adarestroom import arrange as AR
+    n, odd = 0, []
+    for acc in (("mirror", "soap", "towel", "hook", "switch", "gfci", "sign", "napkin"),
+                ("hook", "strobe", "dryer", "mirror", "towel", "napkin", "sign", "soap", "switch", "gfci", "seat_cover")):
+        for along, deep in ((76, 100), (76, 124), (88, 88), (88, 112), (100, 100), (124, 88)):
+            for side in ("left", "mid", None):
+                cfg, sp = in_room(along, deep, side, acc=acc)
+                for spot in AR.WC_SPOTS:
+                    al = L.step_templates(cfg, {"wc_at": spot})
+                    c1 = L._relaxed(cfg, only=frozenset(al))
+                    if L.room_passes(L._relaxed(c1, acc={"mirror"}), sp, al):
+                        n += 1
+                        if not L.room_passes(c1, sp, al):
+                            odd.append((len(acc), along, deep, side, spot))
+    check(n > 60 and not odd, "accessories give way to the WC in {0} corners {1}".format(n, odd[:4]))
 
 
 def test_settings():
@@ -4190,6 +4263,8 @@ if __name__ == "__main__":
     test_toolbar()
     test_arrange()
     test_wc_corners()
+    test_wall_moves()
+    test_accessories_give_way()
     test_settings()
     test_supply()
     test_fixture_count()

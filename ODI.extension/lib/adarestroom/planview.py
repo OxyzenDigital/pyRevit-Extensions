@@ -77,10 +77,11 @@ class PlanData(object):
     ghosts     sprite insts of items left out, drawn grey and dashed where they would go (clickable)
     walls      True: the four walls are clickable (selection id "wall:<front|back|left|right>")
     drain      None or {"runs": [[(u, v), ...]] in the direction of flow, "out": [(u, v), ...] the leg to the sewer}
+    moved      [((u, v), (u, v), text)] where walls stand now that the plan has moved out
     view_note  a line saying how the plan is turned (as in the Revit view, or seen from the corridor)"""
 
     def __init__(self, scene, f, boundary=None, wall_t=4.0, corridor=None, checks=(), ceiling=(), ids=None,
-                 note=None, unknown=(), ghosts=(), walls=False, drain=None, view_note=None):
+                 note=None, unknown=(), ghosts=(), walls=False, drain=None, view_note=None, moved=()):
         self.scene, self.f = scene, f
         W, D = scene.W, scene.D
         self.boundary = list(boundary) if boundary else [(0.0, 0.0), (W, 0.0), (W, D), (0.0, D)]
@@ -95,6 +96,7 @@ class PlanData(object):
         self.walls = bool(walls)
         self.drain = drain
         self.view_note = view_note
+        self.moved = list(moved or ())
 
     def sel_id(self, inst):
         return self.ids.get(id(inst), inst.key)
@@ -555,6 +557,12 @@ class PlanCanvas(object):
             shape([P(hu, hv), arc[0]], None, RED if bad else (SEL if hot else INK), 3.2 if hot else 2.4,
                   tag="door", closed=False)
             shape(arc, None, FAINT_INK, 1.0, [3.0, 3.0], closed=False)
+
+        # -- walls the plan has moved out: where they stand now ------------------------------------------
+        for a, b, t in d.moved:
+            pa, pb = P(*a), P(*b)
+            line(pa, pb, RED, 1.8, [4.0, 3.0])
+            text(t, Point((pa.X + pb.X) / 2.0, (pa.Y + pb.Y) / 2.0), 9.5, RED, bold=True, center=True, bg=True)
 
         # -- dimensions ------------------------------------------------------------------------------
         dim_rgb = (75, 85, 99)
