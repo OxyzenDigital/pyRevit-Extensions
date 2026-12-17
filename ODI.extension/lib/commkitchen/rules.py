@@ -313,6 +313,8 @@ def r_fit(sc):
     sol = sc.solids()
     for a in range(len(sol)):
         for b in range(a + 1, len(sol)):
+            if sol[a].source == sol[b].source == "block":
+                continue                               # a column in the jog it makes
             if L.overlaps(sol[a].body, sol[b].body, 0.5):
                 clash.append((sol[a], sol[b]))
     for a, b in clash:
@@ -349,9 +351,9 @@ def r_aisles(sc):
             if w < need - 0.5:
                 out.append(Check(False, "aisle", u"The {0} wing is {1} deep: its 36\" aisle reaches {2} past the open edge into "
                                  u"the store".format(n, ft(w), ft(need - w)), "warn", group=u"Layout"))
-    d = sc.door
-    if d is not None:
-        zs = d.zones(sc.W, sc.D, C.AISLE_MIN)
+    ds = sc.doors()
+    if ds:
+        zs = [z for d in ds for z in d.zones(sc.W, sc.D, C.AISLE_MIN)]
         bad = [i for i in sc.solids() if any(L.overlaps(i.body, z) for _n, z in zs)]
         out.append(Check(not bad, "IBC 1005 / 1010", u"Door approach clear" if not bad else
                          u"Door approach blocked by " + u", ".join(_name(i) for i in bad),
@@ -904,11 +906,17 @@ RULES = [r_required, r_fit, r_aisles, r_hood, r_flame, r_exhaust, r_handsinks, r
          r_built]
 
 
-def run(sc):
+def run(sc, skip=()):
     out = []
     for r in RULES:
-        out.extend(r(sc))
+        if r not in skip:
+            out.extend(r(sc))
     return out
+
+
+def broken(sc):
+    """How many checks fail, the pipes and ducts (slow to lay out) aside."""
+    return len([c for c in run(sc, (r_mep,)) if c.severity == "fail"])
 
 
 def summary(checks):

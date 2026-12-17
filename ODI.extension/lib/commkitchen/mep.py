@@ -356,7 +356,7 @@ def slot(mp, wall, a, r, fixed=False, zlo=-1e9, jog_z=None):
     a0 = a
     if not fixed:
         steps = [0.0]
-        sg = -1.0 if mp.tweak.get("slot") else 1.0
+        sg = -1.0 if mp.tweak.get("slot") or mp.tweak.get("mop") == 3 else 1.0
         for k in [2.0 * i for i in range(1, 31)] + [0.5 * i for i in range(3, 60)]:     # last: the narrow gaps between
             steps += [sg * k, -sg * k]
         for d in steps:
@@ -519,7 +519,7 @@ def sizes(sc, cfg):
     return _plan_once(sc, cfg, getattr(sc, "t_wall", None) or 6.0, None, {}, ducts=False).data
 
 
-KNOBS = {"spine": (1, 2, 3, 4, 5, 6, 8, 10, 12), "san": (1, 2, 3, 4, 6, 8, 12, 16), "slot": (1,), "mop": (1,), "cw_src": (1, -1, 2, -2, 3, -3),
+KNOBS = {"spine": (1, 2, 3, 4, 5, 6, 8, 10, 12), "san": (1, 2, 3, 4, 6, 8, 12, 16), "slot": (1,), "mop": (1, 2, 3), "cw_src": (1, -1, 2, -2, 3, -3),
          "gas_src": (1, -1, 2, -2, 3, -3), "vtr": (3, 6, 10, 15, 20), "ring_cw": (3, 6, 9), "ring_hw": (3, 6, 9), "ring_gas": (3, 6, 9),
          "ring_vent": (3, 6, 9, 14), "exit": (1, -1, 2, -2, 3, -3), "gi": (3, 6, 10, 15, 20)}
 
@@ -529,7 +529,7 @@ def _knobs(bad):
     txt = u" ".join(bad)
     out = []
     for word, ks in ((u"interceptor outlet", ("gi",)), (u"grease", ("spine", "exit", "san")), (u"san ", ("san", "spine", "exit")), (u"hw ", ("ring_hw", "slot", "mop")),
-                     (u"cw ", ("cw_src", "ring_cw", "slot", "mop")), (u"gas ", ("gas_src", "ring_gas", "slot")),
+                     (u"cw ", ("cw_src", "ring_cw", "slot", "mop")), (u"'cw'", ("mop", "slot")), (u"gas ", ("gas_src", "ring_gas", "slot")),
                      (u"vent ", ("ring_vent", "vtr", "spine", "slot"))):
         if word in txt:
             out += [k for k in ks if k not in out]
@@ -587,9 +587,11 @@ def _plan_once(sc, cfg, t_wall, specs, tweak, ducts=True, pipes=True):
                 r = 1.25 if p[0] == "Sanitary" else p[1] / 2.0 + 0.25
                 zlo = -C.SAN_COVER - 3.0 if p[0] == "Sanitary" else p[2][2] - (9.5 if p[0] == FS.GAS else 6.0)
                 mp.fixed[(k, p[0])] = slot(mp, it.wall, a, r, fixed=True, zlo=zlo)
-    if mp.tweak.get("mop"):                        # its water before the vents and the other fixtures
+    sinks = ("three_comp", "prep_sink", "dump_sink", "mop_sink")
+    first = {1: ("mop_sink",), 2: sinks, 3: sinks}.get(mp.tweak.get("mop"), ())
+    if first:                                      # their water before the vents and the other fixtures
         for k, it in enumerate(sc.insts):
-            for p in ports.get(k, []) if it.key == "mop_sink" else []:
+            for p in ports.get(k, []) if it.key in first else []:
                 if p[0] in ("DomesticColdWater", "DomesticHotWater"):
                     a, _y = _wall_xy(it.wall, p[2][0], p[2][1], W, D)
                     mp.fixed[(k, p[0])] = slot(mp, it.wall, a, p[1] / 2.0 + 0.25, zlo=p[2][2], jog_z=p[2][2])
@@ -1282,8 +1284,7 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         a_lo, a_hi = min(e_up, ea) - 4.0, max(e_up, ea) + 4.0
         gp_ = [q for q in mp.data.get("grease_pts", []) if a_lo <= q[0] <= a_hi and abs(q[1] - y_s) > 1.0]
         yc = y_s + sd * SIDE_IN
-        for sd_, off_ in ((sd, SIDE_IN), (-sd, SIDE_IN), (sd, SIDE_IN + 12.0), (-sd, SIDE_IN + 12.0),
-                          (sd, SIDE_IN + 24.0), (-sd, SIDE_IN + 24.0)):
+        for sd_, off_ in [(d_, SIDE_IN + o_) for o_ in (0.0, 12.0, 24.0, 36.0, 48.0, 60.0, 72.0) for d_ in (sd, -sd)]:
             c_ = y_s + sd_ * off_
             if 6.0 <= c_ <= depth - 6.0 and not any([abs(q[1] - c_) < main_dia / 2.0 + 4.0 for q in gp_]):
                 yc = c_

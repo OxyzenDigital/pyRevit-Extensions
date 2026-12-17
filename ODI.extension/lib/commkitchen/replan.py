@@ -151,19 +151,20 @@ def _same(a, b):
         abs(a.y0 - b.y0) < 0.6 and abs(a.z0 - b.z0) < 1.0 and (a.key not in ("hood", "ss_panel") or abs(a.w - b.w) < 0.3)
 
 
-def replan(sc, cfg=None):
+def replan(sc, cfg=None, hold=False):
     """The kitchen of `sc` (read from the model) with everything that follows from the equipment worked out again.
-    When the ducts cross from where the rooftop unit stands, it is placed again too."""
+    When the ducts cross from where the rooftop unit stands, it is placed again too. hold: a hood that stands there stays as it
+    is, and nothing is added that was not planned (Create, in a room with equipment in it)."""
     from commkitchen import mep as M
-    r = _replan(sc, cfg)
+    r = _replan(sc, cfg, hold=hold)
     bad = M.problems(M.get(r), kinds=(M.DUCT,))
     if bad and any([i.key == "rtu" and not _new(i) and getattr(i, "tool", False) for i in r.insts]):
         _restore(sc)
-        r2 = _replan(sc, cfg, free=("rtu", "sup_diff", "ret_grille"))
+        r2 = _replan(sc, cfg, free=("rtu", "sup_diff", "ret_grille"), hold=hold)
         if len(M.problems(M.get(r2), kinds=(M.DUCT,))) < len(bad):
             return r2
         _restore(sc)
-        r = _replan(sc, cfg)
+        r = _replan(sc, cfg, hold=hold)
         M.get(r)
     return r
 
@@ -174,7 +175,7 @@ def _restore(sc):
             i.role, i.serves = None, []
 
 
-def _replan(sc, cfg=None, free=()):
+def _replan(sc, cfg=None, free=(), hold=False):
     from commkitchen import rules as R
     cfg = cfg or sc.cfg
     W, D = sc.W, sc.D
@@ -198,7 +199,7 @@ def _replan(sc, cfg=None, free=()):
     if cook:
         wall, a, w, d = fit_hood(cfg, cook, ohood, W, D)
         same = ohood is not None and ohood.wall == wall and abs(ohood.along - a) < 0.6 and abs(ohood.w - w) < 0.5
-        if same:
+        if same or hold and ohood is not None:
             P.insts.append(ohood)
         elif ohood is not None and not getattr(ohood, "sizable", True):
             P.insts.append(ohood)
@@ -213,7 +214,7 @@ def _replan(sc, cfg=None, free=()):
                 changes.append((u"resize", u"Hood {0} -> {1}, centred on the cook line".format(
                     C.fmt_ft_in(ohood.w), C.fmt_ft_in(w)) if abs(ohood.w - w) >= 0.5 else u"Hood moved over the cook line"))
             P.insts.append(h)
-    elif ohood is not None and not getattr(ohood, "tool", False):
+    elif ohood is not None and (hold or not getattr(ohood, "tool", False)):
         P.insts.append(ohood)
     hood = P.hood()
     if hood is not None and L.ours(hood):           # a collar per exhaust unit, sized for its cfm
@@ -228,7 +229,7 @@ def _replan(sc, cfg=None, free=()):
     if cfg.auto_baffle:
         baffles(P, cfg, W, D)
     # 3. what the room must have and does not
-    if getattr(cfg, "add_missing", True):
+    if getattr(cfg, "add_missing", True) and not hold:
         want = [(k, ref) for k, ref, _w in A.BASE if not any([i.key == k for i in P.insts])]
         want += [(add, ref) for _n, grp, add, ref, _w in A.ANY_OF if not any([i.key in grp for i in P.insts])]
         for k, ref in want:

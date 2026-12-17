@@ -239,6 +239,27 @@ class Inst(object):
         return "<Inst %s %s@%.1f>" % (self.key, self.wall, self.along)
 
 
+class _Stuff(object):
+    """What a Block answers where an item's equipment is asked for: nothing a rule is about."""
+    mount = cat = key = None
+    hood = "ok"
+    Label = u"obstacle"
+    work = station = cold = fryer = open_flame = indirect = gas = swing = kw = 0
+
+
+class Block(object):
+    """Something in the room that is not the kitchen's and stays where it is: a column, a chase, a jog of the wall, a piece
+    of other equipment. In the way like a floor item; no clearance of its own. z0, z1: inches above the floor."""
+    key, wall, solid, source, elem_id, role = "block", "", True, "block", None, None
+    eq, zones, zdefs, guards, serves = _Stuff, {}, (), (), ()
+    along = y0 = w = d = lo = hi = 0.0
+
+    def __init__(self, name, rect, z0=0.0, z1=120.0):
+        self.name = self.label = name
+        self.body = tuple(float(x) for x in rect)
+        self.z0, self.z1 = float(z0), float(z1)
+
+
 class Door(object):
     """The way in. swing: both (one leaf that swings both ways) | out | in. leaf: the width of the opening; leaves: 1, or
     2 for a pair."""
@@ -277,6 +298,7 @@ class Scene(object):
         self.notes = []
         self.strays = []             # read from the model: companions away from their parent (key, name, parent, in)
         self.needs = []              # set by the rules: assembly.Need, with suggested spots
+        self.blocks = [Block(*b) for b in getattr(cfg, "blocks", None) or ()]       # what stands there and stays
         self.built = None            # read from the model: mepcheck.Built (pipes / ducts as built)
 
     def of(self, *keys):
@@ -289,7 +311,13 @@ class Scene(object):
         return None
 
     def solids(self):
-        return [i for i in self.insts if i.solid]
+        """What stands on the floor: the equipment, then what is in the room besides it."""
+        return [i for i in self.insts if i.solid] + self.blocks
+
+    def doors(self):
+        """The way in, then the other doors of the room."""
+        from commkitchen import layout as L
+        return ([self.door] if self.door is not None else []) + L.other_doors(self.cfg, self.W, self.D)
 
     @property
     def hood(self):

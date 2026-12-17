@@ -97,6 +97,7 @@ def as_built(cfg, insts):
     for i in insts:
         n[i.key] = n.get(i.key, 0) + 1
     c.arrange = None
+    c.doors, c.blocks, c.standing = [], [], []          # of the room: read again
     c.hood_on = cfg.hood_on or any([i.eq.hood == "required" for i in insts])
     c.hot = [i.key for i in sorted(insts, key=lambda i: i.along) if i.key in C.HOT_KEYS]
     c.line = []
@@ -326,7 +327,7 @@ def hints(sc, checks=None):
 
 SHAPES = [("rect", u"Straight (rectangle)"), ("ell-left", u"L, corner at the left"), ("ell-right", u"L, corner at the right")]
 SHAPE_SHORT = {"rect": u"Straight", "ell-left": u"L left", "ell-right": u"L right"}
-HOOD_POS = [("left", u"Left corner"), ("center", u"Centred"), ("right", u"Right corner")]
+HOOD_POS = [("auto", u"Auto (where it fits best)"), ("left", u"Left corner"), ("center", u"Centred"), ("right", u"Right corner")]
 
 
 def tidy(cfg):
@@ -416,7 +417,7 @@ def fixes(cfg):
     add(u"One more hand sink", lambda c: set_qty(c, "hand_sink", qty(c, "hand_sink") + 1))
     if cfg.splash_mode == "gap":
         add(u"Splash guards instead of the {0:g}\" gap".format(cfg.splash_gap), lambda c: setattr(c, "splash_mode", "guard"))
-    if L.has_hood(cfg):
+    if L.has_hood(cfg) and cfg.hood_pos != "auto":
         add(u"Hood at the other end", lambda c: setattr(c, "hood_pos", "right" if c.hood_pos == "left" else "left"))
     if cfg.mua and cfg.mua_mode == "ceiling":
         add(u"Makeup air through the hood", lambda c: setattr(c, "mua_mode", "hood"))

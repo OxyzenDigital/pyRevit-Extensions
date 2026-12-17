@@ -418,7 +418,7 @@ def test_column_taps():
     from commkitchen import choices as CH
     from commkitchen import mep as M
     kw = dict([k for name, _d, k in CH.PRESETS if name == "Grill, larger"][0])
-    kw["shape"] = "ell-left"
+    kw["shape"], kw["hood_pos"] = "ell-left", "left"
     sc, _i = L.plan(L.Config(**kw))
     m = M.get(sc)
     check(not M.problems(m), "Grill L: no pipe or duct problem {0}".format(M.problems(m)[:2]))

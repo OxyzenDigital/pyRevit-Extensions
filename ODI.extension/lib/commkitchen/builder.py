@@ -1145,7 +1145,7 @@ def zone_list(sc, fr, owners, door_id=None):
         if r is None:
             return u""
         low = L.access_low(me) if me is not None and me.eq.mount == C.WALLHIGH else -1.0
-        hit = [o for o in sc.insts if o is not me and o.solid and L.overlaps(r, o.body) and o.z1 > low]
+        hit = [o for o in sc.solids() if o is not me and L.overlaps(r, o.body) and o.z1 > low]
         return u"Clear" if not hit else u"In it: " + u", ".join(sorted(set(o.label or o.eq.Label for o in hit)))
     for k, it in enumerate(sc.insts):
         oname = it.label or it.eq.Label
@@ -1156,10 +1156,10 @@ def zone_list(sc, fr, owners, door_id=None):
                      status(r, it) if z.kind in (S.WORK, S.KEEP) else u"")
         if it.key == "hood":
             zone(it.body, u"Hood footprint", "info", u"IMC 507", oname, it.key, owners.get(k), u"")
-    if sc.door is not None:
-        for n, r in sc.door.zones(sc.W, sc.D, C.AISLE_MIN):
+    for d in sc.doors():
+        for n, r in d.zones(sc.W, sc.D, C.AISLE_MIN):
             zone(r, u"Door egress approach" if n == "egress" else u"Door swing", "keep" if n == "egress" else "info",
-                 u"IBC 1010.1.1" if n == "egress" else u"IBC 1010", u"Door", u"door", door_id,
+                 u"IBC 1010.1.1" if n == "egress" else u"IBC 1010", u"Door", u"door", door_id if d is sc.door else None,
                  status(r, None) if n == "egress" else u"")
     return out
 

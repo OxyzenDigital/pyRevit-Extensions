@@ -53,6 +53,10 @@ def settled(cfg):
         c.door_wall, c.door_pos = d
     elif c.door_pos == "auto":
         c.door_pos = d[1] if d[0] == c.door_wall else "center"
+    if c.hood_pos == "auto":                          # and the hood end it had
+        c.hood_pos = cfg.arrange.get("hood") or "left"
+        c.arrange = dict(c.arrange)
+        c.arrange["for"] = signature(c)
     return c
 
 
@@ -77,7 +81,7 @@ def capture(cfg, sc):
     for i in sc.insts:
         if i.key == "hood" or (i.solid and (i.key not in C.HOT_KEYS or sc.hood is None)):
             rows.append([i.key, i.wall + "", i.along, i.label, _want(c, i.key), 0])
-    c.arrange = {"for": signature(c), "W": sc.W, "D": sc.D, "door": [sc.door.wall + "", sc.cfg.door_pos], "items": rows}
+    c.arrange = {"for": signature(c), "hood": L.hood_end(sc.cfg), "W": sc.W, "D": sc.D, "door": [sc.door.wall + "", sc.cfg.door_pos], "items": rows}
     return c
 
 
@@ -156,7 +160,9 @@ class State(object):
         self.out = L.notch(cfg, self.W, self.D)
         self.guard = cfg.splash_mode == "guard"       # splash guards instead of the 12" by the cleaning sinks
         self.door = L.make_door(settled(cfg), self.W, self.D)
-        self.keeps = [r for _n, r in self.door.zones(self.W, self.D, C.AISLE_MIN)]
+        self.keeps = [r for d in [self.door] + L.other_doors(cfg, self.W, self.D)
+                      for _n, r in d.zones(self.W, self.D, C.AISLE_MIN)]
+        self.blocks = [S.Block(*b) for b in cfg.blocks or ()]
         self.failures, self._memo = [], {}
         self.items = []
         todo = {}
@@ -242,7 +248,7 @@ class State(object):
             seen[p.key] = n = seen.get(p.key, 0) + 1
             ids.append((p.key, n))
         hood = next((i.parts[0][0] for i in self.items if i.key == "hood"), None)
-        bodies = [p.body for _i, p in sol]
+        bodies = [p.body for _i, p in sol] + [b.body for b in self.blocks]
         for n, (_i, p) in enumerate(sol):
             b, nm = p.body, p.name.split(u" (")[0].split(u",")[0]
             if not L.inside(b, W, D) or self.off(b) or self.past(p):
@@ -251,6 +257,9 @@ class State(object):
                 if L.overlaps(b, bodies[m]):
                     out[("hit", ids[n], ids[m])] = u"{0} and {1} would be in each other's place".format(
                         nm, sol[m][1].name.split(u" (")[0].split(u",")[0])
+            for x in self.blocks:
+                if L.overlaps(b, x.body):
+                    out[("block", ids[n], x.name)] = u"{0} would stand where there is {1}".format(nm, x.name)
             if L.hits_any(b, self.keeps):
                 out[("door", ids[n])] = u"{0} would be in the way of the door".format(nm)
             if hood is not None and p.eq.hood == "no" and L.overlaps(b, hood.body):
@@ -315,7 +324,7 @@ class State(object):
         mine = [i for u in units for i in u.items]
         rest = [i for i in self.items if i not in mine]
         sol = [p for i in rest for p in i.solids]
-        env = (sol, [p.body for p in sol], next((i.parts[0][0] for i in rest if i.key == "hood"), None))
+        env = (sol, [p.body for p in sol] + [b.body for b in self.blocks], next((i.parts[0][0] for i in rest if i.key == "hood"), None))
         tag = (wall, tuple([(id(i), i.wall, i.along) for i in rest]))
         w0, w1 = S.span(wall, self.W, self.D)
         need, left = 0.0, []                          # room the units after this one take, so fewer spots are tried
