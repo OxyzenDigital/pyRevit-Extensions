@@ -1823,26 +1823,44 @@ def least_moves(cfg, space, allow, limits=None):
         while moves[side] > 1 and ok(dict(moves, **{side: moves[side] - 1})):
             moves = dict(moves, **{side: moves[side] - 1})
         return moves
-    out, least = [], MOVE_MAX
-    for side in MOVE_SIDES:
-        steps = list(range(MOVE_STEP, top(side) + 1, MOVE_STEP))
-        if top(side) and (not steps or steps[-1] != top(side)):
-            steps.append(top(side))
-        for i in steps:
-            if ok({side: i}):
-                out.append(down({side: i}, side))
-                break
+
+    def smallest(sizes, passes):
+        """The least of `sizes` that passes, or None: the largest first, then by halving."""
+        if not sizes or not passes(sizes[-1]):
+            return None
+        lo, hi = -1, len(sizes) - 1
+        while hi - lo > 1:
+            mid = (lo + hi) // 2
+            if passes(sizes[mid]):
+                hi = mid
+            else:
+                lo = mid
+        return sizes[hi]
+
+    def one(side):
+        sizes = list(range(1, top(side) + 1))
+        if side == "front" and cfg.corridor_w:          # only as far as the corridor stays wide enough for the door
+            ways = ("in", "out") if cfg.swing == "auto" else (cfg.swing,)
+            sizes = [n for n in sizes if not all(
+                corridor_blocks(_relaxed(cfg, corridor_w=cfg.corridor_w - n), s) for s in ways)]
+        i = smallest(sizes, lambda n: ok({side: n}))
+        return None if i is None else down({side: i}, side)
+
+    def two(a, b, i):
+        j = smallest(list(range(MOVE_STEP, top(b) + 1, MOVE_STEP)), lambda n: ok({a: i, b: n}))
+        return None if j is None else (i + j, abs(i - j), a, i, b, j)
+    out = [m for m in pmap(one, [s for s in MOVE_SIDES if top(s) > 0]) if m is not None]
     if not out:
         pairs = []
         for a, b in (("right", "back"), ("left", "back"), ("left", "right")):
-            for i in range(MOVE_STEP, top(a) + 1, MOVE_STEP):
-                for j in range(MOVE_STEP, top(b) + 1, MOVE_STEP):
-                    pairs.append((i + j, abs(i - j), a, i, b, j))
-        pairs.sort()
-        for n, _s, a, i, b, j in pairs:
-            if ok({a: i, b: j}):
-                out.append(down(down({a: i, b: j}, a), b))
-                break
+            if min(top(a), top(b)) >= MOVE_STEP and ok({a: top(a), b: top(b)}):
+                pairs += [(a, b, i) for i in range(MOVE_STEP, top(a) + 1, MOVE_STEP)]
+        got = [p for p in pmap(lambda p: two(*p), pairs) if p is not None]
+        if got:
+            _n, _s, a, i, b, j = min(got)
+            out.append(down(down({a: i, b: j}, a), b))
+    out.sort(key=lambda m: (len(m), sum(m.values())))
+    return out
     out.sort(key=lambda m: (len(m), sum(m.values())))
     return out
 

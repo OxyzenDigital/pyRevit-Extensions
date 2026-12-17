@@ -1566,7 +1566,8 @@ class CreateTab(MT.MultiMixin):
             # your choices set the size: the smallest room where they pass (else this size, failing)
             lay = sized if sized is not None else here
         try:
-            fixes = find_fixes(lay, inp) if (lay is not None and not lay.passed) else []
+            later = inp.get("fixes") == "later" and lay is not None and not lay.passed      # shown first, see recompute
+            fixes = find_fixes(lay, inp) if (lay is not None and not lay.passed and not later) else []
         except Exception:
             fixes = [dict(label=u"Could not work out fixes", detail=traceback.format_exc(), action=None,
                           payload=None, left=-1)]
@@ -1581,7 +1582,7 @@ class CreateTab(MT.MultiMixin):
             target = L.target_report(free, inp["target"], L.optimize(free)[0] or best if cfg.sewer else best)
         calc = P.calculate(L.plumbing_loads(lay), inp["psi"], inp["elev"], inp["loss"])
         return {"cfg": cfg, "lay": lay, "best": best, "alts": alts, "why": why, "target": target, "calc": calc,
-                "ghosts": ghosts, "mode": inp["mode"], "fixes": fixes, "hand": inp["hand"], "allow": inp["allow"],
+                "ghosts": ghosts, "mode": inp["mode"], "fixes": fixes, "fixes_for": inp if later else None, "hand": inp["hand"], "allow": inp["allow"],
                 "no_match": inp.get("no_match"), "new_off": new_off}
 
     def recompute(self):
@@ -1599,7 +1600,7 @@ class CreateTab(MT.MultiMixin):
             return self.app.say(self.blocked[1], SV.WARN)
         self._note_change()
         try:
-            inp = self._inputs()
+            inp = dict(self._inputs(), fixes="later")
         except Exception:
             return
         self._offer_larger(None)
@@ -1624,6 +1625,20 @@ class CreateTab(MT.MultiMixin):
                 self._take(res)
                 self.c["btnPlace"].IsEnabled = not self._busy and (self.layout is not None or self.chk("rbPlaceRoom"))
             self.w.Dispatcher.BeginInvoke(Action(apply))
+            later = res.get("fixes_for") if res is not None else None
+            if later is None or gen != self._gen:
+                return
+            try:                                # the layout is on screen: now what would make it pass
+                fixes = find_fixes(res["lay"], later)
+            except Exception:
+                fixes = [dict(label=u"Could not work out fixes", detail=traceback.format_exc(), action=None,
+                              payload=None, left=-1)]
+
+            def show():
+                if gen == self._gen and self.res is res:
+                    res["fixes"], res["fixes_for"] = fixes, None
+                    self._show_fixes()
+            self.w.Dispatcher.BeginInvoke(Action(show))
         th = Thread(ThreadStart(work))
         th.IsBackground = True
         th.Start()
@@ -2012,11 +2027,11 @@ class CreateTab(MT.MultiMixin):
             if k == "urinal" and chosen == "none":
                 tb.Text = u"No urinal" if self.room_type().urinal else u"Men's rooms only"
             elif self.edit is not None and k in ("door", "wc"):
-                tb.Text = u"As built: " + label.lower()
+                tb.Text = u"As built: " + label.lower().replace(u"wc", u"WC")
             elif chosen in ("auto",):
-                tb.Text = u"Auto: " + label.lower() if label else u" "
+                tb.Text = u"Auto: " + label.lower().replace(u"wc", u"WC") if label else u" "
             else:
-                tb.Text = u"Set" if now.get(k) == chosen else u"Now: " + label.lower()
+                tb.Text = u"Set" if now.get(k) == chosen else u"Now: " + label.lower().replace(u"wc", u"WC")
 
     # -- theme chips (layouts) and presets (whole sets of choices at once) --------------------------
     def _chip(self, panel, text, tip, on, handler, tag=None):
@@ -2070,6 +2085,9 @@ class CreateTab(MT.MultiMixin):
                                                                           u"s" if n == 1 else u"")
         for x in lay.failures[:3]:
             sp.Children.Add(self._line(SV.mark(SV.FAIL) + u" " + x.text, SV.FAIL))
+        if self.res.get("fixes_for") is not None:
+            sp.Children.Add(self._line(u"Looking for the least change that makes it pass…", "grey"))
+            return
         if self.space is not None:
             for side in L.MOVE_SIDES:               # why a wall is not offered
                 s = (self.space.get("sides") or {}).get(side)
@@ -2543,7 +2561,7 @@ class CreateTab(MT.MultiMixin):
             for s in tries:
                 inp = self._inputs(dict(s, wc_at=at), stand)
                 if not inp["no_match"]:
-                    todo.append((at, s, dict(inp, pick=None, user_pins=pins, target=None, try_off=())))
+                    todo.append((at, s, dict(inp, pick=None, user_pins=pins, target=None, try_off=(), fixes="later")))
         self._offer_larger(None)
         self._gen += 1
         gen, n0 = self._gen, len(lay.failures)
@@ -3840,7 +3858,7 @@ def room_fixes(lay, inp):
     for m in walls[:n]:
         add(u"Move walls", "walls", (m, False), u"one wall, as little as it takes" if len(m) == 1 else
             u"no single wall does it")
-    if steps:                                       # the corner you asked for may cost more than another one
+    if steps and (not walls or len(walls[0]) > 1 or sum(walls[0].values()) > 6):      # the corner you asked for may cost more than another one
         best = L.least_moves(free, space, None, limits)[:1]
         if best and (not walls or (len(best[0]), sum(best[0].values())) < (len(walls[0]), sum(walls[0].values()))):
             add(u"Move walls", "walls", (best[0], True), u"less, with the WC where it fits best")

@@ -1407,8 +1407,9 @@ def test_selection_routing():
         scope["route"](window, first=first)
         check(window.loaded == "room" and window.create.calls == [("open", "room", picked or inside, first)],
               "selected {0}: Check and Create both take it".format(what))
-        check(window.tabs.SelectedItem is (window.tabCheck if found else window.tabCreate),
-              "selected {0}: opens on {1}".format(what, "Check" if found else "Create"))
+        check(window.tabs.SelectedItem is window.tabCreate, "selected {0}: opens on Create".format(what))
+    scope["route"](window, prefer="check")
+    check(window.tabs.SelectedItem is window.tabCheck, "asked for Check: opens on Check")
 
 
 def test_read_back():
@@ -1843,6 +1844,55 @@ def test_wall_moves():
     check((s2["along"], s2["deep"]) == (100.0, 85.0) and s2["obstacles"][0][1][:4] == (80.0, 66.0, 90.0, 82.0) and
           s2["wc"][1][:2] == (18.0, 54.0) and s2["door"]["hinge"] == 24.0 and s2["door"]["off"] == 24.0,
           "wall moves: what stands in the room and its door stay where they are")
+
+
+def test_layout_standard():
+    """docs/LAYOUT_STANDARD.md, "Testing it": a grid of rooms, each arranged or given an offer that passes."""
+    import time
+    from adarestroom import arrange as AR
+    men = dict(room_type="men", urinal=C.URINALS[0])
+    for who, kw in (("unisex", {}), ("men", men)):
+        worst, none, odd, offers, bad = 0.0, [], [], 0, []
+        for side in (None, "left", "right", "mid"):
+            good = {}
+            for along in range(64, 137, 12):
+                for deep in range(64, 137, 12):
+                    cfg, sp = in_room(along, deep, side, **kw)
+                    t0 = time.time()
+                    lays = L.room_layouts(cfg, sp, None)
+                    worst = max(worst, time.time() - t0)
+                    if not lays:
+                        none.append((side, along, deep))
+                        continue
+                    good[along, deep] = lays[0].passed
+                    if lays[0].passed or (along + deep - 128) % 24:
+                        continue
+                    got = L.least_moves(cfg, sp, None)
+                    offers += 1
+                    if not got:
+                        bad.append((side, along, deep))
+                    for m in got[:1]:
+                        s2 = L.moved_space(sp, m)
+                        c2 = L._relaxed(cfg, hinge_off=s2["door"]["off"]) if s2["door"] else cfg
+                        if not L.room_layouts(c2, s2, None)[0].passed:
+                            bad.append((side, along, deep, m))
+            for (a, d), ok in good.items():
+                # the door's corner is the same, so a larger room holds everything the smaller one does
+                if not ok and side in (None, "left", "right") and any(g and x <= a and y <= d for (x, y), g in good.items()):
+                    odd.append((side, a, d))
+        check(not none, "standard, {0}: every room has an arrangement {1}".format(who, none[:3]))
+        check(not odd, "standard, {0}: a room never fails when a smaller one inside it passes {1}".format(who, odd[:4]))
+        check(offers > 5 and not bad, "standard, {0}: {1} failing rooms get an offer that passes {2}".format(who, offers, bad[:3]))
+        check(worst < 1.0, "standard, {0}: the slowest room takes {1:.2f} s".format(who, worst))
+    col = ((u"Column", (0.0, 110.0, 12.0, 120.0, 0.0, 96.0), 5),)
+    cfg, sp = in_room(120, 120, "left")
+    wc = (u"WC", (92.0, 92.0, 112.0, 120.0, 0.0, 30.0), 9)
+    lays = L.room_layouts(cfg, dict(sp, obstacles=col, wc=wc), None)
+    where = set()
+    for l in lays:
+        f, it = L.view(l, l.cfg.hand)[0], l.item("wc")
+        where.add(tuple(round(x) for x in f(*L.wall_point(it.wall, it.along, 0.0, l.W, l.D))))
+    check(lays and where == set([(102, 120)]), "standard: a WC that stands never moves {0}".format(where))
 
 
 def test_mid_wall_door():
@@ -4346,6 +4396,7 @@ if __name__ == "__main__":
     test_wc_corners()
     test_wc_turns_in_place()
     test_wall_moves()
+    test_layout_standard()
     test_mid_wall_door()
     test_accessories_give_way()
     test_settings()

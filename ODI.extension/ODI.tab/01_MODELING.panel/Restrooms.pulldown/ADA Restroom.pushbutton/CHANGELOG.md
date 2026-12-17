@@ -18,6 +18,8 @@
   everything back. Exterior walls and walls that cannot move are never offered; the window says why.
 
 ### Changed
+- A selected room always opens on Create, with its arrangement. Check only checks what stands in the room, and no longer
+  asks for a WC or a lavatory in a room the tool did not place.
 - The layout no longer puts the soap dispenser or the receptacle away from the lavatory in a room you pick: an
   arrangement that has no place for them there ranks after one that has.
 
@@ -33,8 +35,7 @@
 - The smallest men's rooms were missed: 47.7 sf instead of 60.7, and 60.7 with a baby changing station.
 - **Create stays with the room you select.** A room selected while the window was open reached only Check, and Create
   showed a layout of its own. Now Create lays out within that room's walls, around its door and what stands there, and
-  follows when the walls move. A room it cannot use says why instead of showing another layout. An empty room opens on
-  Create. After Place in a room, Create goes on with the restroom placed there.
+  follows when the walls move. A room it cannot use says why instead of showing another layout. After Place in a room, Create goes on with the restroom placed there.
 - **The waste-water compass lays the room out.** It only turned the drain's arrow, and showed nothing before a room was
   picked. Now the WC's wall goes to the sewer's side where a layout passes, at once, and Undo takes it back. On a placed
   room Update moves the cut-offs to the other end; before, they stayed where they were.

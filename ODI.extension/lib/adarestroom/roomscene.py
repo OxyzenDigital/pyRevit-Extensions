@@ -487,7 +487,8 @@ def read_room(doc, room, cfg_kw=None):
     if fr["rect"] < 0.97:
         sc.outline = rr.boundary          # the turning circle must fit the real outline, not the rectangle
     rr.scene, rr.cfg, rr.unknown = sc, cfg, unknown
-    rr.checks = RM.fixture_presence_checks(sc) + R.check(sc)
+    # what is missing is said only of a restroom the tool placed; in any other room Check asks for nothing
+    rr.checks = (RM.fixture_presence_checks(sc) if rid else []) + R.check(sc)
     co = rr.corridor
     if co is not None:
         hits = len([r for r in co["rays"] if r[2] is not None])

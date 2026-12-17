@@ -26,7 +26,7 @@ TYPED = {"tbAlong": u"9'-0\"", "tbDeep": u"9'-0\"", "tbHingeOff": u"0'-9\"", "tb
 def wait(c, h):
     h.pump(0.35)
     n = 0
-    while (c._computing or c.timer.IsEnabled) and n < 1200:
+    while (c._computing or c.timer.IsEnabled or (c.layout is not None and (c.res or {}).get("fixes_for"))) and n < 1200:
         h.pump(0.05)
         n += 1
 

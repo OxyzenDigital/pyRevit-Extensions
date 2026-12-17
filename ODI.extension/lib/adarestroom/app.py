@@ -6,9 +6,9 @@
           clearances, the ADA checks; follows every change you make in Revit. Select an item (here or in
           Revit) to see it and its clearances highlighted, its checks, and swap its family / type.
 
-The ADA Restroom ribbon button opens this window; what is selected decides the tab: a room (or anything in one) opens
-Check when something stands in it and Create when it is empty, a placed restroom with no room opens Create to edit it,
-nothing opens Create. Both tabs work on the room selected, also when it is selected later: Create never shows a layout of
+The ADA Restroom ribbon button opens this window; what is selected decides the tab: a room (or anything in one) is
+laid out within its walls, a placed restroom is opened to edit, nothing starts a new one: all on Create. Check only
+checks what stands in the room. Both tabs work on the room selected, also when it is selected later: Create never shows a layout of
 its own for it. The model is the only state of the Check tab: Revit events mark the room dirty and it is read
 again in Revit's API context (execute_in_revit_context). (Revit / IronPython.)"""
 
@@ -160,8 +160,8 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         """Open the tab that fits what is selected in Revit (call in Revit API context).
 
         A room (or anything in it) selected: both tabs take it. Check reads it; Create opens the restroom the tool
-        placed there as it stands, else lays out within its walls around its door and what stands there. Check is shown
-        when something stands in the room, Create when it is empty. A placed restroom without a Room: Create edits it.
+        placed there as it stands, else lays out within its walls around its door and what stands there. The window opens on
+        Create with that arrangement; prefer="check" opens it on Check. A placed restroom without a Room: Create edits it.
         Nothing selected: a new optimized layout."""
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         ids = list(uidoc.Selection.GetElementIds())
@@ -176,8 +176,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             self.selected = set(B.eid_val(i) for i in ids)
             self.load(room)
             self.create.open_room(room, mine or self.restroom, first)
-            empty = self.rr is not None and self.rr.ok and not self.rr.found
-            self.tabs.SelectedItem = self.tabCreate if empty else self.tabCheck
+            self.tabs.SelectedItem = self.tabCheck if prefer == "check" else self.tabCreate
             return
         if mine is not None and self.create.start_edit(mine):
             self.tabs.SelectedItem = self.tabCreate
@@ -963,6 +962,8 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             rr.name, C.fmt_ft_in(along), C.fmt_ft_in(deep), rr.W * rr.D / 144.0)
         fails = [c for c in rr.checks if SV.of(c) == SV.FAIL]
         st = SV.headline(rr.checks) + (u"  " + fails[0].text if fails else u"")
+        if not rr.found:
+            st += u"\nNothing stands in the room yet: only the room and its door are checked."
         if rr.message:
             st += u"\n" + rr.message
         if rr.scene.door is None:

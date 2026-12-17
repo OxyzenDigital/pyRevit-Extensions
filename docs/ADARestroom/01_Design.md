@@ -48,7 +48,8 @@ The **ADA Restroom** ribbon entry opens this unified window (with **Prepare Fami
 window starts a new smallest-room search using the current fixture and accessory choices.
 
 **A room selected, both tabs work on it** (`app.route`, `createtab.open_room`, `follow_room`), whether it was selected
-before the window opened or after. It opens on Check when something stands in the room, on Create when it is empty.
+before the window opened or after. It opens on Create with the arrangement in that room, also when something stands in
+it. **Check** only checks what stands in the room; it asks for a missing fixture only in a restroom the tool placed.
 Create opens the restroom the tool placed there as it stands; in any other room it lays out within the walls, around the
 door, a WC that stands and whatever else is there, and lays out again when the walls or the door change in Revit. A room
 it cannot use is named with the reason, and no layout of another size is shown for it. What was arranged by hand is let go
