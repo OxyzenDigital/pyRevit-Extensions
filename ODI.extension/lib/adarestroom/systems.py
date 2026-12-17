@@ -44,7 +44,7 @@ def options(st):
         inv = 0.0
     ch, sl = _opt(C.CEILING_HEIGHTS, st.get("ceiling_h")), _opt(C.DWV_SLOPES, st.get("dwv_slope"))
     return {"outlet": st.get("dwv_outlet") or "hi", "invert": inv or None, "slope": sl.slope if sl is not None else 0.25,
-            "flow": st.get("flow_world"), "ceiling_h": ch.inches if ch is not None else 96.0,
+            "flow": st.get("flow_world"), "flow_lead": st.get("flow_lead") or [], "ceiling_h": ch.inches if ch is not None else 96.0,
             "pipe_type": st.get("dwv_pipe_type") or None, "cw_pipe_type": st.get("cw_pipe_type") or None,
             "hw_pipe_type": st.get("hw_pipe_type") or None, "duct_type": st.get("duct_type") or None,
             "conduit_type": st.get("conduit_type") or None}

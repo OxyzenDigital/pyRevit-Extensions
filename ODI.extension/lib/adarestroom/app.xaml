@@ -309,7 +309,29 @@
                                                                 </Grid.ColumnDefinitions>
                                                                 <TextBlock Text="On the wall" Style="{DynamicResource RowLabel}"/>
                                                                 <ComboBox x:Name="cbMWall" Grid.Column="1" DisplayMemberPath="Label"
-                                                                          ToolTip="A lavatory or the entry door: the wall it is on (it goes where it is least in the way)"/>
+                                                                          ToolTip="A lavatory, the baby station or the entry door: the wall it is on (it goes where it is least in the way)"/>
+                                                            </Grid>
+                                                        </Border>
+                                                        <Border Style="{DynamicResource Row}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="110"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="Offset" Style="{DynamicResource RowLabel}"/>
+                                                                <TextBox x:Name="tbMOff" Grid.Column="1"
+                                                                         ToolTip="Along its wall, from the wall's start (a stall: its left edge; the others: their centreline). Feet and inches as in Revit. Press Enter to apply."/>
+                                                            </Grid>
+                                                        </Border>
+                                                        <Border Style="{DynamicResource Row}">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions>
+                                                                    <ColumnDefinition Width="110"/>
+                                                                    <ColumnDefinition Width="*"/>
+                                                                </Grid.ColumnDefinitions>
+                                                                <TextBlock Text="Type" Style="{DynamicResource RowLabel}"/>
+                                                                <ComboBox x:Name="cbMType" Grid.Column="1" DisplayMemberPath="Label"
+                                                                          ToolTip="The fixture's type: every one of its kind in the room takes it"/>
                                                             </Grid>
                                                         </Border>
                                                         <Border Style="{DynamicResource Row}">

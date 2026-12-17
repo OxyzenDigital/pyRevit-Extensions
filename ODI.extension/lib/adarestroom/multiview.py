@@ -7,7 +7,7 @@ the bottom). Pure Python apart from what planview draws; also gives the room fra
 from adarestroom import layout as L
 from adarestroom import sprites as SP
 
-LABELS = {"wc": u"WC", "urinal": u"UR", "lav": u"LAV"}
+LABELS = {"wc": u"WC", "urinal": u"UR", "lav": u"LAV", "baby": u"BABY"}
 
 
 class Inst(object):

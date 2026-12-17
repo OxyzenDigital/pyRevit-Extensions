@@ -40,7 +40,7 @@ from adarestroom import builder as B
 from adarestroom import catalog as C
 from adarestroom import dwvmath as D
 from odishared.dwvfit import orient as _orient
-from odishared import flow as F
+from adarestroom import roughmath as RMT
 
 IN = B.IN
 DWV_TYPE_NAME = "ODI - DWV"
@@ -1127,7 +1127,7 @@ def options_of(doc, info, infos):
             "wye_family": st.get("dwv_wye_family") or None,
             "cw_pipe_type": st.get("cw_pipe_type") or None, "hw_pipe_type": st.get("hw_pipe_type") or None,
             "ceiling_h": cw[st["ceiling_h"]].inches if st.get("ceiling_h") in cw else 96.0,
-            "flow": st.get("flow_world")}           # the way the waste water was set to go, if it was
+            "flow": st.get("flow_world"), "flow_lead": st.get("flow_lead") or []}           # the way the waste water was set to go, if it was
 
 
 def _auto_fittings(doc, ids):
@@ -1192,7 +1192,8 @@ def build_row(doc, row, wye_sym, opt, rid=None, ties=None):
                    if opt.get(k) is not None))
     ex = None
     if opt.get("flow") is not None:                 # the way the waste water goes: the row end, and the turn after it
-        ex = F.row_outlet(opt["flow"], (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y))
+        ex = RMT.row_exit(opt["flow"], (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y), opt.get("flow_lead") or (),
+                          kw.get("outlet") or "hi")
         kw["outlet"] = ex.side
         if ex.note():
             notes.append(ex.note())

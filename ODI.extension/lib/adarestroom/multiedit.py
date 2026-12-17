@@ -30,14 +30,14 @@ def kind_of(key):
     for k in ("stall", "urinal", "lav"):
         if o.startswith(k):
             return k
-    return "door" if o == "door" else None
+    return o if o in ("door", "baby") else None
 
 
 def _find(state, key):
     o = M.owner(key)
     k = kind_of(key)
-    if k == "door":
-        return state.get("door")
+    if k in ("door", "baby"):
+        return state.get(k)
     lst = {"stall": "stalls", "urinal": "urinals", "lav": "lavs"}.get(k)
     for x in state.get(lst, ()) if lst else ():
         if x["key"] == o:
@@ -72,6 +72,8 @@ def _width(state, key):
     if k == "door":
         return x["leaf"]
     from adarestroom import catalog as C
+    if k == "baby":
+        return C.ACC["baby"].width
     if k == "urinal":
         return C.by_key(C.URINALS, state.get("urinal"), C.URINALS[0]).width
     return C.by_key(C.LAVATORIES, state.get("lav"), C.LAVATORIES[0]).width
@@ -113,7 +115,7 @@ def to_wall(state, key, wall):
     """A lavatory or the entry door onto another wall, where it is least in the way (fewest conflicts, then
     nearest the wall's middle)."""
     k = kind_of(key)
-    if k not in ("lav", "door") or wall not in WALLS:
+    if k not in ("lav", "door", "baby") or wall not in WALLS:
         return copy.deepcopy(state)
     st = copy.deepcopy(state)
     _find(st, key)["wall"] = wall
@@ -158,12 +160,14 @@ def remove(state, key):
         st["urinals"] = [u for u in st["urinals"] if u["key"] != o]
     elif k == "lav":
         st["lavs"] = [x for x in st["lavs"] if x["key"] != o]
+    elif k == "baby":
+        st["baby"] = None
     return st
 
 
 def can_remove(state, key):
     k = kind_of(key)
-    if k in ("urinal", "lav"):
+    if k in ("urinal", "lav", "baby"):
         return True
     if k == "stall":
         x = _find(state, key)
@@ -560,6 +564,18 @@ def measured_state(state, at, door=None):
         x["wall"], x["along"] = wall, along
         keep.append(x)
     st["lavs"] = keep
+    x = st.get("baby")
+    if x:
+        if "baby" not in at:
+            changes.append(("baby", u"deleted"))
+            st["baby"] = None
+        else:
+            wall, along = nearest_wall(at["baby"][0], at["baby"][1], W, D)
+            if wall != x["wall"]:
+                changes.append(("baby", u"now on the {0} wall".format(wall)))
+            elif abs(along - x["along"]) > MOVED:
+                changes.append(("baby", u"moved {0:+.1f}\" along the {1} wall".format(along - x["along"], wall)))
+            x["wall"], x["along"] = wall, along
     if door is None:
         if st.get("door") is not None:
             changes.append(("door", u"the entry door was deleted"))

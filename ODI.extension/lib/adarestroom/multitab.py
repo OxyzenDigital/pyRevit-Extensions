@@ -39,9 +39,10 @@ from odishared.ui import checks as UC
 from odishared.ui import severity as SV
 from odishared.ui import theme as UT
 
-MULTI_CONTROLS = ("pnlMulti", "btnMLeft", "btnMRight", "btnMFlip", "btnMSwing", "btnMRemove", "cbMWall",
+MULTI_CONTROLS = ("pnlMulti", "btnMLeft", "btnMRight", "btnMFlip", "btnMSwing", "btnMRemove", "cbMWall", "tbMOff", "cbMType",
                   "btnMAddLav", "btnMAddUrinal", "btnMAddStall", "btnMUndo", "btnMMakeRoom", "btnMArrange", "txtMHint",
                   "pnlMChecks")
+TYPE_COMBO = {"wc": "cbWC", "lav": "cbLav", "urinal": "cbUrinal"}     # the room's setting a selected fixture's type is
 WALL_OPTS = [C.Option("back", u"Back wall (the stalls)"), C.Option("front", u"Entry wall (corridor)"),
              C.Option("left", u"Left wall"), C.Option("right", u"Right wall")]
 UNDO_MAX = 50
@@ -96,6 +97,8 @@ class MultiMixin(object):
         c["btnMSwing"].Click += lambda s, e: self.m_swing()
         c["btnMRemove"].Click += lambda s, e: self.take_out()
         c["cbMWall"].SelectionChanged += self._m_wall_picked
+        c["tbMOff"].KeyDown += self._m_off_typed
+        c["cbMType"].SelectionChanged += self._m_type_picked
         c["btnMAddLav"].Click += lambda s, e: self.m_add("lav")
         c["btnMAddUrinal"].Click += lambda s, e: self.m_add("urinal")
         c["btnMAddStall"].Click += lambda s, e: self.m_add("stall")
@@ -116,6 +119,11 @@ class MultiMixin(object):
         there, nor for a placed one: each of the two is edited by itself."""
         o = self.sel("cbMPair")
         return o.Key if o is not None and o.Key in MP.AXES and self.space is None and self.edit is None else None
+
+    def m_baby(self):
+        """A baby changing station is wanted (the accessory's box)."""
+        cb = getattr(self, "acc_boxes", {}).get("baby")
+        return bool(cb is not None and cb.IsChecked)
 
     def m_setup(self):
         """The stall setup as chosen, in the order of SETUP."""
@@ -232,6 +240,14 @@ class MultiMixin(object):
             W, D = self._m_size()
             if self.space is None and W and D and (abs(W - st["W"]) > 0.01 or abs(D - st["D"]) > 0.01):
                 st = ME.resize(st, W, D)
+            want = self.m_baby()
+            if st.get("baby_on", bool(st.get("baby"))) != want:      # the box was ticked or cleared
+                if want and not st.get("baby"):
+                    st = M.place_baby(st, grow=not (W and D) and self.edit is None)
+                    said = said or u"Baby station on a wall of the walkway."
+                elif not want:
+                    st["baby"] = None
+                st["baby_on"] = want
             self.mstate = st
         self._m_other()
         self.m_show(said)
@@ -250,11 +266,12 @@ class MultiMixin(object):
         if old is not None:
             obstacles = [tuple(o) for o in old.get("obstacles") or ()]
             door = copy.deepcopy(old.get("door")) if ME.door_held(old) else None
-        st = M.arrange(cnt, W, D, wc, lav, ur, sex, door, obstacles)
+        baby = self.m_baby()
+        st = M.arrange(cnt, W, D, wc, lav, ur, sex, door, obstacles, baby=baby)
         if not typed and W and D and M.realize(st).failures:    # nothing typed: what the room holds
             for n in M.SMALLER[sex][1:]:
                 less = self.m_counts(setup, sex, M.Counts(*n))
-                st2 = M.arrange(less, W, D, wc, lav, ur, sex, door, obstacles)
+                st2 = M.arrange(less, W, D, wc, lav, ur, sex, door, obstacles, baby=baby)
                 if not M.realize(st2).failures:
                     st, cnt = st2, less
                     break
@@ -502,7 +519,13 @@ class MultiMixin(object):
         c["btnMRemove"].IsEnabled = bool(key) and ME.can_remove(st, key)
         self._filling = True
         try:
-            c["cbMWall"].IsEnabled = kind == "lav" or (kind == "door" and not held and not st.get("in_room"))
+            c["cbMWall"].IsEnabled = kind in ("lav", "baby") or (kind == "door" and not held and not st.get("in_room"))
+            c["tbMOff"].IsEnabled = kind is not None and not held
+            c["tbMOff"].Text = self.format_length(pos) if kind is not None else u""
+            combo = TYPE_COMBO.get(self._m_type_kind(key))
+            c["cbMType"].IsEnabled = combo is not None
+            c["cbMType"].ItemsSource = list(self.c[combo].ItemsSource) if combo else []
+            c["cbMType"].SelectedIndex = self.c[combo].SelectedIndex if combo else -1
             w = ME.wall_of(st, key) if kind else None
             c["cbMWall"].SelectedIndex = [o.Key for o in WALL_OPTS].index(w) if w in ("back", "front", "left", "right") \
                 else -1
@@ -711,12 +734,42 @@ class MultiMixin(object):
             return self.m_show(why + u". Make room first (move or take something out), then add it.", SV.WARN)
         self.m_apply(st, u"Added {0}.".format(M.nice(key)), key)
 
+    def _m_type_kind(self, key):
+        """'wc' | 'lav' | 'urinal' | None: the fixture type the selection takes (a stall: its WC's)."""
+        k = ME.kind_of(key) if key else None
+        return {"stall": "wc", "lav": "lav", "urinal": "urinal"}.get(k)
+
+    def _m_off_typed(self, sender, args):
+        """The offset typed for what is selected, Enter: it moves there (as a step would)."""
+        if self._filling or args.Key != Key.Enter or not self.is_multi():
+            return
+        key = M.owner(self.sel_key) if self.sel_key else None
+        at = self.parse_length(self.c["tbMOff"].Text)
+        if not key or at is None or ME.position(self.mstate, key) is None:
+            return self._m_selected()
+        args.Handled = True
+        before = M.realize(self.mstate)
+        st = ME.move_to(self.mstate, key, at)
+        self._m_take_move(st, key, before, u"{0} at {1} along the {2} wall.".format(
+            u"Entry door" if key == "door" else M.nice(key).capitalize(), C.fmt_ft_in(ME.position(st, key)),
+            ME.wall_of(st, key)))
+
+    def _m_type_picked(self, sender, args):
+        """A type picked for what is selected: the room's setting for its kind (every one of them takes it)."""
+        if self._filling or not self.is_multi():
+            return
+        key = M.owner(self.sel_key) if self.sel_key else None
+        combo = TYPE_COMBO.get(self._m_type_kind(key))
+        i = self.c["cbMType"].SelectedIndex
+        if combo and i >= 0 and self.c[combo].SelectedIndex != i:
+            self.c[combo].SelectedIndex = i                 # the setting: the room follows (m_recompute)
+
     def _m_wall_picked(self, sender, args):
         if self._filling or not self.is_multi():
             return
         key = M.owner(self.sel_key) if self.sel_key else None
         o = self.c["cbMWall"].SelectedItem
-        if not key or o is None or ME.kind_of(key) not in ("lav", "door") or ME.wall_of(self.mstate, key) == o.Key:
+        if not key or o is None or ME.kind_of(key) not in ("lav", "door", "baby") or ME.wall_of(self.mstate, key) == o.Key:
             return
         before = M.realize(self.mstate)
         st = ME.to_wall(self.mstate, key, o.Key)

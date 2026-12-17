@@ -374,7 +374,7 @@ def build_row(doc, row, opt, ties=None, main_z_offset=0.0):
     keys = set(key for fixture in fixtures for key in fixture.con if fixture.branch.get(key))
     ptypes = dict((key, _water_type(doc, key, opt.get(key + "_pipe_type"), notes)) for key in keys)
     sizes = dict((key, _water_sizes(doc, key, ptype)) for key, ptype in ptypes.items())
-    feed = S.feed_side(opt.get("outlet"), opt.get("flow"), (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y))
+    feed = S.feed_side(opt.get("outlet"), opt.get("flow"), (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y), opt.get("flow_lead") or ())
     reach = {}
     for k, t in (ties or {}).items():                    # the main starts out at the tie-in, never past it
         if t:

@@ -3,6 +3,13 @@
 ## Unreleased
 
 ### Added
+- **The compass goes one step at a time.** South, then west: the drain leaves at the south end and then turns west, and
+  Place builds it that way. Auto starts again.
+- **A baby changing station in a multi-user room**, when its box is ticked: on a wall of the walkway, never in a stall
+  row, its clear floor space free and out of the entry door's way. Where no wall has room, the walkway gets deeper for it.
+  It moves, changes wall and comes out like a lavatory.
+- **What you click in the plan, its properties come forward**: the Selection tab opens. A multi-user room's item shows
+  its offset (type one and press Enter) and its type.
 - **Items move to the next place, and the others make room.** The arrows over the plan take the selected item past its
   neighbor, to the end of the wall and round the corner; a fixture never gives way to an accessory, and the soap, mirror,
   receptacle, switch, napkin disposal and seat covers stay by what they serve and go along with it. The status line says
@@ -39,6 +46,11 @@
 ### Changed
 - A selected room is arranged three to five times as fast, with the same layouts.
 - The first room after Revit starts is arranged as quickly as the rest: the engine warms up while the window opens.
+- A baby changing station goes behind the open door of a single-user room first: the window tries the 8" hinge side offset
+  it needs, and keeps it when the room stays within 5% of the smallest.
+- The WC, lavatory and urinal are placed first; outlets, the switch and everything else go round them and then keep their
+  places. An outlet or switch no longer stops a lavatory or a urinal.
+- "Hold a given size" says why it cannot be ticked when a room is picked: the room's walls hold the size.
 - A selected room always opens on Create, with its arrangement. Check only checks what stands in the room, and no longer
   asks for a WC or a lavatory in a room the tool did not place.
 - The layout no longer puts the soap dispenser or the receptacle away from the lavatory in a room you pick: an

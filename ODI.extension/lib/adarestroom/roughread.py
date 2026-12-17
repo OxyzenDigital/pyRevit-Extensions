@@ -173,7 +173,8 @@ def read_points(doc, row, opt, notes):
     if bare:
         notes.append(u"Standard connection points used where the family has no connector (the pipe ends at the wall or "
                      u"floor, not joined): " + u", ".join(sorted(set(bare))))
-    side = R.outlet_side(opt.get("flow"), (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y), opt.get("outlet"))
+    side = R.outlet_side(opt.get("flow"), (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y), opt.get("outlet"),
+                           opt.get("flow_lead") or ())
     env = {"a_lo": kw["a_lo"], "a_hi": kw["a_hi"], "p_wall": kw["p_main"], "ceiling": ceiling, "side": side,
            "slope": opt.get("slope") or 0.25, "invert": opt.get("invert"), "depth": deep}
     return rf, ref, env, points, cons

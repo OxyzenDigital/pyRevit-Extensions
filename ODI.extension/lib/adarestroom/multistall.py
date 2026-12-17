@@ -25,7 +25,10 @@ docs/ADARestroom/01_Design.md section 4:
     IPC 405.3.3     WC compartment 30" x 60" at least
     IPC 405.3.5     a wall or partition at each side of a urinal, 18" from the wall or 6" past the urinal, whichever is
                     more, from 12" to 60" off the floor (2024 numbering)
-    Privacy         no urinal in view from the corridor when the entry door opens (good practice, a warning)"""
+    Privacy         no urinal in view from the corridor when the entry door opens (good practice, a warning)
+    ODI             a baby changing station on a wall of the walkway (not in a stall row), its 30" x 48" clear floor
+                    space (ADA 305, parallel approach) clear and out of the entry door's maneuvering clearance; where
+                    no wall has room, the walkway is made deeper for it: a space of its own"""
 
 import copy
 
@@ -63,6 +66,9 @@ EYE_OUT = 48.0                 # someone passing in the corridor, this far from 
 
 
 PARTITION = "ODI - Toilet Partition"
+BABY_CFS = (48.0, 30.0)        # baby station: clear floor space along the wall x deep, in front of the open table
+BABY_STEP = 3.0                # spots tried along a wall
+BABY_GROW = (6.0, 60.0)        # a deeper walkway for it, in steps up to this much: its own space
 
 
 class Counts(object):
@@ -231,7 +237,7 @@ def mirrored(state):
         s["u0"], s["hand"] = W - s["u0"] - s["w"], other[s.get("hand", "left")]
     for x in st["urinals"]:
         x["u"] = W - x["u"]
-    for x in st["lavs"] + ([st["door"]] if st.get("door") else []):
+    for x in st["lavs"] + ([st["door"]] if st.get("door") else []) + ([st["baby"]] if st.get("baby") else []):
         if x["wall"] in ("back", "front"):
             x["along"] = W - x["along"]
             if "hinge" in x:
@@ -299,10 +305,11 @@ def first_counts(sex, **kw):
 
 
 def arrange(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men", door=None, obstacles=(), ends=("hi", "lo"),
-            sides=(0, 1)):
+            sides=(0, 1), baby=False):
     """The best arrangement (a state) of these Counts: the stalls from either end of the back wall, the entry door at either
     end of the front one (ends), the accessible stall at the left (sides 0), the right (1) or either, the lavatories where they fit. The fewest failing checks first, then the fewest
-    warnings (a urinal in view from the corridor). W, D: a size that is there; door: the door that is there."""
+    warnings (a urinal in view from the corridor). W, D: a size that is there; door: the door that is there. baby: a baby
+    changing station on a wall of the walkway (place_baby)."""
     lav = lav or C.LAVATORIES[0]
     base = start_state(counts, W, D, wc, lav, urinal, sex)
     base["obstacles"] = [list(o[:2]) for o in obstacles]
@@ -320,7 +327,64 @@ def arrange(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men", d
                     best = (score, st)
                 if not lay.failures and not lay.warnings:
                     break                               # the later rows only move lavatories off this wall
-    return best[1]
+    st = best[1]
+    if baby:
+        st = place_baby(st, grow=not (W and D))
+    st["baby_on"] = bool(baby)
+    return st
+
+
+def walkway_walls(st):
+    """[(wall, lo, hi)]: the walls of the walkway, where a baby station may go: the front wall, and the side walls in
+    front of the stalls (not the back wall, the stalls' and urinals')."""
+    W, D = float(st["W"]), float(st["D"])
+    front = max([float(s["depth"]) for s in st["stalls"]] + [SCREEN_D if st.get("urinals") else 0.0])
+    out = [("front", 0.0, W)]
+    if D - front > C.ACC["baby"].width:
+        out += [("left", front, D), ("right", front, D)]
+    return out
+
+
+def _baby_hits(lay):
+    return [c for c in conflicts(lay) if "baby" in c[:2]]
+
+
+def place_baby(state, grow=False):
+    """The state with a baby changing station on a wall of the walkway: where it is clear of everything and its clear
+    floor space too, no check fails that did not fail without it, farthest from the entry door (out of the way). With
+    grow, where no wall has room the walkway is made deeper (a space of its own); else it stands where it is least in
+    the way, and the checks say what is wrong."""
+    b = C.ACC["baby"]
+    st = copy.deepcopy(state)
+    st["baby"] = None
+    grows = [0.0] + ([BABY_GROW[0] * (i + 1) for i in range(int(BABY_GROW[1] / BABY_GROW[0]))] if grow else [])
+    least = None
+    for g in grows:
+        s0 = copy.deepcopy(st)
+        s0["D"] = float(st["D"]) + g
+        base = realize(s0)
+        nf, turn = len(base.failures), base.turning is not None
+        d = s0.get("door")
+        dpt = L.wall_point(d["wall"], d["along"], 0.0, s0["W"], s0["D"]) if d else (s0["W"] / 2.0, s0["D"])
+        clear = []
+        for wall, lo, hi in walkway_walls(s0):
+            a = lo + b.width / 2.0
+            while a <= hi - b.width / 2.0 + 1e-6:
+                s1 = dict(s0, baby={"key": "baby", "wall": wall, "along": a})
+                hits = len(_baby_hits(realize(s1, quick=True)))
+                p = L.wall_point(wall, a, 0.0, s0["W"], s0["D"])
+                far = -((p[0] - dpt[0]) ** 2 + (p[1] - dpt[1]) ** 2) ** 0.5
+                if least is None or (hits, g, far) < least[0]:
+                    least = ((hits, g, far), s1)
+                if not hits:
+                    clear.append((far, s1))
+                a += BABY_STEP
+        clear.sort(key=lambda x: x[0])
+        for _far, s1 in clear[:12]:
+            lay = realize(s1)
+            if len(lay.failures) <= nf and (lay.turning is not None or not turn):
+                return copy.deepcopy(s1)
+    return copy.deepcopy(least[1]) if least is not None else st
 
 
 def plan(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men"):
@@ -383,6 +447,7 @@ def realize(state, quick=False):
                     "hinge": d["hinge"], "leaf": d["leaf"],
                     "man": Rect(*SP.wall_rect(d["wall"], m0, m1, 0.0, depth, W, D))}
     _items(lay)
+    _baby_item(lay)
     if quick:
         return lay
     lay.turning = find_turning(lay)
@@ -553,6 +618,23 @@ def _items(lay):
                                         owner=x["key"]))
 
 
+def _baby_item(lay):
+    """The baby changing station, its plan the open table, and its clear floor space."""
+    x = lay.state.get("baby")
+    if not x:
+        return
+    b, W, D = C.ACC["baby"], lay.W, lay.D
+    a, wall = float(x["along"]), x["wall"]
+    it = Item("baby", b.Label, b.family, wall=wall, along=a, width=b.width, proj=b.proj, z0=b.z0, z1=b.z1, plane="wall")
+    it.u, it.v = L.wall_point(wall, a, 0.0, W, D)
+    it.rect = Rect(*SP.wall_rect(wall, a - b.width / 2.0, a + b.width / 2.0, 0.0, b.proj_open, W, D))
+    lay.items.append(it)
+    la, dp = BABY_CFS
+    lay.clearances.append(Clearance("baby_cfs", u"Baby station clear floor space 30\" x 48\" (ADA 305)",
+                                    rect=Rect(*SP.wall_rect(wall, a - la / 2.0, a + la / 2.0, b.proj_open,
+                                                            b.proj_open + dp, W, D)), owner="baby"))
+
+
 def _circle_hits(u, v, r, rect):
     du = max(rect[0] - u, 0.0, u - rect[2])
     dv = max(rect[1] - v, 0.0, v - rect[3])
@@ -607,6 +689,8 @@ NICE = {"wc": u"WC", "urinal": u"urinal", "lav": u"lavatory", "panel": u"partiti
 
 def nice(key):
     """A short name for an item key: 'stall2 WC', 'urinal1', 'lav2', 'stall1 partition'."""
+    if key == "baby":
+        return u"baby station"
     for part, word in (("_wc", u"WC"), ("_panel", u"partition"), ("_front", u"stall front"), ("_door", u"door"),
                        ("_grab", u"grab bar")):
         if part in key:
@@ -659,6 +743,10 @@ def conflicts(lay):
         for k, rc in sol:
             if R.overlaps(lay.door["man"], rc):
                 out.append(("door", k, u"{0} stands in the entry door's maneuvering clearance".format(nice(k))))
+        for cl in lay.clearances:                       # someone changing a baby stands in the door's way
+            if cl.owner == "baby" and cl.rect is not None and R.overlaps(lay.door["man"], cl.rect):
+                out.append(("door", "baby", u"The baby station's clear floor space is in the entry door's maneuvering "
+                                            u"clearance"))
     for (name, _tall), ro in obstacle_rects(lay):
         hit = {}
         for s in lay.stalls:
@@ -773,6 +861,13 @@ def checks(lay):
     ch.append(Check(lay.turning is not None, "ADA 304.3",
                     u"60\" turning space" + (u" clear of everything" if lay.turning is not None else
                                              u": no room for a 60\" circle - widen the aisle")))
+    x = lay.state.get("baby")
+    if x:
+        on = any(w == x["wall"] and lo - R.TOL <= x["along"] - C.ACC["baby"].width / 2.0 and
+                 x["along"] + C.ACC["baby"].width / 2.0 <= hi + R.TOL for w, lo, hi in walkway_walls(lay.state))
+        ch.append(Check(on, "ODI", u"Baby station on a wall of the walkway" if on else
+                        u"Baby station on a stall row's wall: it goes on a wall of the walkway, or in a space of its own",
+                        keys=("baby",)))
     if lay.door is None:
         ch.append(Check(False, "ADA 404.2.4", u"An entry door"))
     for a, b, text in conflicts(lay):

@@ -705,13 +705,14 @@ def soft_spot(lay, key, spec, pin, want):
     return None
 
 
-def _hold_pins(lay):
-    """Keep the wall free where pinned accessories go, so that what is placed before them leaves it. A soft one that is
-    in the way of a hard one holds nothing."""
+def _hold_pins(lay, fixtures):
+    """Keep the wall free where pinned items go, so that what is placed before them leaves it. fixtures: what takes
+    floor, the lavatory and the changing station (before the fixtures go in); else the accessories that hang on the walls (after them: an outlet, the switch or a
+    dispenser never stops a lavatory or a urinal, it goes round them). A soft one that is in the way of a hard one holds nothing."""
     hard, soft = [], []
     for key in sorted(lay.cfg.pins):
         pin = lay.cfg.pins[key]
-        if pin.get("loose"):
+        if pin.get("loose") or (key in FLOOR) != fixtures:       # lavatory, urinal, changing station: floor
             continue
         if key == "lav" and not pin.get("soft"):
             hard.append((pin["wall"], pin_along(pin, lay.W, lay.D) - (pin.get("w") or lay.cfg.lav.width) / 2.0,
@@ -915,25 +916,13 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
         if R.overlaps(SP.Inst(SP.sprite("tp", cfg), "left", tp_along, W, D).body, d["man"]) and not cfg.grab_vert:
             z0 = gtop + C.GRAB_ABOVE_CLEAR          # in the door's clearance it goes over the bar (outlet 48" max)
         lay.add_wall_item(tp, "left", tp_along, z0, z0 + tp.z1 - tp.z0, key="tp")
+    # The fixtures come first, in their order - WC, lavatory, urinal - and everything else goes round them
     if cfg.pins:
-        _hold_pins(lay)
+        _hold_pins(lay, True)
         if cfg.urinal is not None and not cfg.pins.get("urinal", {"soft": 1}).get("soft"):
             place_pinned(lay, "urinal", cfg.urinal, fixture=True)           # the one just placed: the rest goes round it
         if "baby" in cfg.acc and not cfg.pins.get("baby", {"soft": 1}).get("soft"):
-            place_pinned(lay, "baby", C.ACC["baby"])
-
-    # Light switch: first claim on the wall beside the door latch (found in the dark, by the door), its
-    # near edge a set distance from the latch edge of the opening, never farther than 18".
-    latch_out = d["latch_a"] + d["latch_dir"] * 3.0
-    if "switch" in cfg.acc:
-        sw = C.ACC["switch"]
-        ld = d["latch_dir"]
-        near = d["latch_a"] + ld * (C.SWITCH_LATCH_OFFSET + sw.width / 2.0)
-        far = d["latch_a"] + ld * (C.SWITCH_LATCH_MAX + sw.width / 2.0)
-        end = 1 if ld > 0 else 0                            # no room there: on the next wall, by the latch's corner
-        nw, ne = _CORNERS[(d["wall"], end)]
-        lay.place_acc("switch", [(d["wall"], near, min(near, far), max(near, far))],
-                      last=[(nw, 6.0 if ne == 0 else wall_length(nw, W, D) - 6.0), (d["wall"], near)])
+            place_pinned(lay, "baby", C.ACC["baby"])        # it takes floor too (moving.ORDER keeps the fixtures' order)
 
     # Lavatory (scan placement on its wall; its clear floor comes with the sprite)
     lav_it = place_pinned(lay, "lav", lav, fixture=True)
@@ -970,6 +959,22 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
             ur_it = lay.add_wall_item(ur, urinal_pos, ua, 0.0, ur.flush_h + 6.0, proj=ur.depth, key="urinal",
                                       fixture=True)
             ur_it.params = {"Rim Height": ur.rim}
+
+    if cfg.pins:                                    # accessories placed by hand hold their places, round the fixtures
+        _hold_pins(lay, False)
+
+    # Light switch: first claim on the wall beside the door latch (found in the dark, by the door), its
+    # near edge a set distance from the latch edge of the opening, never farther than 18".
+    latch_out = d["latch_a"] + d["latch_dir"] * 3.0
+    if "switch" in cfg.acc:
+        sw = C.ACC["switch"]
+        ld = d["latch_dir"]
+        near = d["latch_a"] + ld * (C.SWITCH_LATCH_OFFSET + sw.width / 2.0)
+        far = d["latch_a"] + ld * (C.SWITCH_LATCH_MAX + sw.width / 2.0)
+        end = 1 if ld > 0 else 0                            # no room there: on the next wall, by the latch's corner
+        nw, ne = _CORNERS[(d["wall"], end)]
+        lay.place_acc("switch", [(d["wall"], near, min(near, far), max(near, far))],
+                      last=[(nw, 6.0 if ne == 0 else wall_length(nw, W, D) - 6.0), (d["wall"], near)])
 
     if "napkin" in cfg.acc:
         np = C.ACC["napkin"]
@@ -1568,8 +1573,9 @@ def least_area(lays):
 
 def rank(cfg, lay, least=None):
     """Sort key: passing first; then the in-swing door (preferred whenever it complies, ADA 603.2.3); then the wet
-    fixtures near each other (short pipe runs); then the WC's wall toward the sewer, when its direction is set; then the
-    smallest area, fewest warnings, squarest room.
+    fixtures near each other (short pipe runs); then a baby station behind the open door (out of the way, folded flat);
+    then the WC's wall toward the sewer, when its direction is set; then the smallest area, fewest warnings, squarest
+    room.
     least: no room is given, and the smallest area (sq in) there is: the area counts first, and the rest only chooses
     among the layouts within SAME_AREA of it."""
     swing_pref = 0 if (cfg.swing != "auto" or lay.swing == "in") else 1
@@ -1577,8 +1583,16 @@ def rank(cfg, lay, least=None):
     over = 0.0
     if least is not None and lay.W * lay.D > least * SAME_AREA + 1e-6:
         over = round(lay.W * lay.D, 3)
-    return (0 if lay.passed else 1, swing_pref, over, wet_spread(lay), sewer, round(lay.W * lay.D, 3), len(lay.warnings),
-            abs(lay.W - lay.D))
+    return (0 if lay.passed else 1, swing_pref, over, wet_spread(lay), baby_aside(lay), sewer, round(lay.W * lay.D, 3),
+            len(lay.warnings), abs(lay.W - lay.D))
+
+
+def baby_aside(lay):
+    """0 when there is no baby station or it folds behind the open door, else 1."""
+    if "baby" not in lay.cfg.acc:
+        return 0
+    b = lay.item("baby")
+    return 0 if b is not None and b.rect is not None and R.behind_leaf_gap(lay.door, b.rect) is not None else 1
 
 
 def optimize(cfg, use_cache=True, bound=None):

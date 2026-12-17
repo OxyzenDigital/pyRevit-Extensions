@@ -1623,7 +1623,7 @@ def test_toolbar():
         def __init__(self):
             self.layout, self.res = first, {"cfg": cfg, "mode": "space"}
             self.plan = NS(data=NS(f=lambda u, v: (u, v)))
-            self.flow_world, self.compass = None, NS(set=lambda b: None)
+            self.flow_world, self.flow_lead, self.compass = None, [], NS(set=lambda b: None)
             self.c = dict((n, NS(IsEnabled=True, IsChecked=n == "chkSelInclude", Text="x"))
                           for n in ("btnMLeft", "btnMRemove", "chkSelInclude", "chkFitSpace", "tbAlong", "tbDeep", "tbHingeOff"))
             self.acc_boxes = {"soap": NS(IsChecked=True)}
@@ -4551,6 +4551,39 @@ def test_clean_new_build_conduit():
           "elec._draw_conduit_trial maps created riser elbows (NewElbowFitting) into riser_owner_map")
 
 
+def test_compass_steps_and_baby_station():
+    print("\n=== compass one step at a time; baby station: behind the door, the walkway ===")
+    from adarestroom import roughmath as RMT, multistall as M, multiedit as E
+    from odishared import flow as FL
+    U, V = (1.0, 0.0), (0.0, 1.0)
+    south, west = FL.angle(-1.0, 0.0), FL.angle(0.0, 1.0)       # south along the row, west square to it
+    check(RMT.row_exit(west, U, V).side == "hi", "square to the row with nothing before: the default end")
+    lead = RMT.lead_after(south, [], west)
+    ex = RMT.row_exit(west, U, V, lead)
+    check(ex.side == "lo" and abs(ex.turn - 90.0) < 1e-6, "south, then west: leaves at the south end, then turns west")
+    check(RMT.outlet_side(west, U, V, "hi", lead) == "lo", "the systems leave from the end clicked first")
+    check(RMT.lead_after(west, lead, None) == [], "Auto starts the steps again")
+    check(RMT.lead_after(west, lead, west) == lead, "the same direction again changes nothing")
+    for rt, ur in (("unisex", None), ("men", C.URINALS[0])):
+        kw = dict(acc=("mirror", "soap", "towel", "baby", "switch", "gfci"), room_type=rt, urinal=ur)
+        b8, _p = L.optimize(L.Config(hinge_off=C.ACC["baby"].proj + C.LEAF_HANDLE_GAP, **kw))
+        check(b8.passed and L.baby_aside(b8) == 0, rt + ": the baby station folds behind the open door")
+    for n in ((2, 1, 2), (3, 0, 2), (4, 2, 3)):
+        st = M.arrange(M.Counts(*n), sex="men", baby=True)
+        lay = M.realize(st)
+        on = [w for w, _a, _b in M.walkway_walls(st)]
+        check(st["baby"] and st["baby"]["wall"] in on and not lay.failures,
+              "multi-user {0}: the baby station on a walkway wall, nothing fails".format(n))
+        check(M.mirrored(st)["baby"]["wall"] in on and not M.realize(M.mirrored(st)).failures, "its mirror image too")
+        check(E.remove(st, "baby")["baby"] is None and E.can_remove(st, "baby"), "it can be taken out")
+        check(not M.arrange(M.Counts(*n), sex="men").get("baby"), "without it asked, none")
+    st = M.arrange(M.Counts(2, 1, 2), W=150.0, D=140.0, baby=True)
+    check(any("baby" in (c.keys or ()) for c in M.realize(st).failures), "a room with no place for it says so")
+    st = M.arrange(M.Counts(2, 1, 2), sex="men", baby=True)
+    lay = M.realize(dict(st, baby={"key": "baby", "wall": "back", "along": 200.0}))
+    check(any(c.ref == "ODI" for c in lay.failures), "on the stalls' wall it fails")
+
+
 if __name__ == "__main__":
     test_formatting()
     test_geometry()
@@ -4617,6 +4650,7 @@ if __name__ == "__main__":
     test_mep_null_box_vent_reconnect_and_hvac_elbow()
     test_clean_new_build_systemic_fixes()
     test_clean_new_build_conduit()
+    test_compass_steps_and_baby_station()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

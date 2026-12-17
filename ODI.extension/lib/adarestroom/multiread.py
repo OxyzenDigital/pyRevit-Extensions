@@ -106,7 +106,7 @@ def measure(doc, rid, fr, state):
             continue
         key = (TR.record(e) or {}).get("key") or role
         ids[key] = B.eid_val(e.Id)
-        if role in ("wc", "lav", "urinal"):
+        if role in ("wc", "lav", "urinal", "baby"):
             p = B.element_point(e)
             if p is not None:
                 u, v, _z = B.frame_coords(fr, p)

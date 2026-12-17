@@ -17,7 +17,7 @@ from System.Threading import Thread, ThreadStart
 from System.Windows import Thickness
 from System.Windows import FontWeights, GridLength, TextWrapping, VerticalAlignment, Visibility
 from System.Windows.Controls import Button, CheckBox, ColumnDefinition, ComboBox, Grid, RadioButton, StackPanel, \
-    TextBlock, TextBox, WrapPanel
+    TextBlock, TextBox, ToolTipService, WrapPanel
 from System.Windows.Threading import DispatcherTimer
 
 from Autodesk.Revit.DB import (
@@ -438,6 +438,7 @@ class CreateTab(MT.MultiMixin):
         app.chkMarks.Click += self._marks_toggled
         app.chkZones.Click += self._marks_toggled
         self.flow_world = None        # the way the waste water goes, in the model (flow.py); None: Auto
+        self.flow_lead = []           # the directions clicked before it, latest first: south, then west
         self.line_base = None         # a line picked before Place (placing.Base)
         self._sewer_held = None       # (the way to the sewer the layout was made for,) while items placed by hand hold it
         self.compass = CP.Compass(c["pnlFlow"], self._flow_changed)
@@ -546,6 +547,7 @@ class CreateTab(MT.MultiMixin):
             self.wc_at = tuple(st["wc_at"]) if st.get("wc_at") else None
             c["rbPlaceWall" if st.get("place_mode") == "wall" else "rbPlaceRoom"].IsChecked = True
             self.flow_world = st.get("flow_world")
+            self.flow_lead = list(st.get("flow_lead") or []) if self.flow_world is not None else []
             self._show_count()
             self.compass.set(None if self.flow_world is None else FL.to_view(self.flow_world, *PV.VIEW))
         finally:
@@ -956,6 +958,9 @@ class CreateTab(MT.MultiMixin):
         c["btnPickRoom"].IsEnabled = c["btnPlane"].IsEnabled = self.edit is None and not by_wall
         sp = self.space                             # the room that is there sets the size, its door the door
         c["chkFitSpace"].IsEnabled = sp is None
+        c["chkFitSpace"].Content = FIT_TEXT if sp is None else FIT_ROOM      # why it cannot be ticked, on the box itself
+        c["chkFitSpace"].ToolTip = None if sp is None else FIT_ROOM_TIP
+        ToolTipService.SetShowOnDisabled(c["chkFitSpace"], True)
         c["cbWcCl"].IsEnabled = not multi and not (sp is not None and sp.get("wc"))      # a WC that stands holds its own
         if self.edit is None and not multi:
             c["tbCount"].IsEnabled = sp is None
@@ -1179,7 +1184,8 @@ class CreateTab(MT.MultiMixin):
     def _flow_changed(self, bearing):
         """The compass was turned: the drain in the plan follows at once, and the layout with it (the WC's wall toward
         the sewer), unless the room stands or you placed items by hand."""
-        self.flow_world = None if bearing is None else FL.to_world(bearing, *PV.VIEW)
+        was, self.flow_world = self.flow_world, None if bearing is None else FL.to_world(bearing, *PV.VIEW)
+        self.flow_lead = RMT.lead_after(was, self.flow_lead, self.flow_world)     # each click goes on from the last
         self._sync_enabled()
         if self.edit is None and not self.is_multi() and not self.user_pins:
             self.pick = None                    # laid out again, as after a placement step
@@ -1220,6 +1226,11 @@ class CreateTab(MT.MultiMixin):
         d = FL.vec(self.flow_world)
         return tuple(d[0] * v[0] + d[1] * v[1] for v in ax)
 
+    def _lead_view(self, world):
+        """An earlier direction as sewer_view() gives the latest one."""
+        b = math.radians(FL.to_view(world, *PV.VIEW))
+        return (math.sin(b), math.cos(b))
+
     def _sewer_for_layout(self):
         """sewer_view(), held as it was while items you placed by hand hold the arrangement."""
         if not (self.user_pins and self._sewer_held is not None):
@@ -1259,8 +1270,9 @@ class CreateTab(MT.MultiMixin):
                 d, (U, V) = self.flow_world, way(g)
             else:                                           # no place yet: the plan stands for the Revit view
                 d, (U, V) = FL.angle(*self.sewer_view()), way(f)
-            side = RMT.outlet_side(d, U, V, side)
-            turn = FL.row_outlet(d, U, V).turn
+            lead = self.flow_lead if g is not None else [FL.angle(*self._lead_view(w)) for w in self.flow_lead]
+            ex = RMT.row_exit(d, U, V, lead, side)
+            side, turn = ex.side, ex.turn
         x, y = way(f)[0]
         k = 1.0 if side == "hi" else -1.0
         end = (u"right" if x * k > 0 else u"left") if abs(x) >= abs(y) else (u"top" if y * k > 0 else u"bottom")
@@ -1492,7 +1504,7 @@ class CreateTab(MT.MultiMixin):
         cfg.sewer_hands = allow or None
         return {
             "cfg": cfg, "mode": mode, "pick": self.pick, "allow": allow, "no_match": no_match,
-            "limits": self.wall_limits(), "try_off": self._try_off, "space": standing or (self.clear_space() if self.space is not None else None),
+            "limits": self.wall_limits(), "try_off": self._try_off or self._baby_off(), "space": standing or (self.clear_space() if self.space is not None else None),
             "W": self.edit.W if self.edit is not None else None, "D": self.edit.D if self.edit is not None else None,
             "along": self.length_in("tbAlong"), "deep": self.length_in("tbDeep"),
             "target": _f(self.c["tbTarget"].Text, 0.0) if self.chk("chkTarget") else None,
@@ -1655,7 +1667,8 @@ class CreateTab(MT.MultiMixin):
                 "walls": dict(self.wall_moves), "stand": self._standing(),
                 "acc": dict((k, bool(cb.IsChecked)) for k, cb in self.acc_boxes.items()),
                 "size": (self.c["tbAlong"].Text, self.c["tbDeep"].Text) if fit else None,
-                "hinge": self.c["tbHingeOff"].Text, "flow": self.flow_world}
+                "hinge": self.c["tbHingeOff"].Text, "flow": self.flow_world,
+                "flow_lead": list(self.flow_lead)}
 
     def _standing(self):
         """What the placed restroom is edited as: (info, reading, review, its arrangement, WC in another corner)."""
@@ -1733,6 +1746,7 @@ class CreateTab(MT.MultiMixin):
         self.set_hand(was["hand"])
         self._stand(was.get("stand"))
         self.flow_world, self._sewer_held = was["flow"], None
+        self.flow_lead = list(was.get("flow_lead") or [])
         self.compass.set(None if self.flow_world is None else FL.to_view(self.flow_world, *PV.VIEW))
         self._filling = True
         try:
@@ -2316,8 +2330,27 @@ class CreateTab(MT.MultiMixin):
             return
         if getattr(self.layout, "multi", False):
             o = MS_.owner(sel_id) if sel_id else None
-            return self.select(None if o == self.sel_key else o)
-        self.select(None if sel_id == self.sel_key else sel_id)
+            self.select(None if o == self.sel_key else o)
+        else:
+            self.select(None if sel_id == self.sel_key else sel_id)
+        self._sel_tab()
+
+    def _sel_tab(self):
+        """What is clicked in the plan, its properties come forward (the Selection tab: its offset, type, wall); with
+        nothing selected, the tab you were on comes back."""
+        try:
+            tabs, sel = self.app.FindName("tabsCreate"), self.app.FindName("tabCrSel")
+            if tabs is None or sel is None:
+                return
+            if self.sel_key is not None:
+                if not sel.IsSelected:
+                    self._tab_was = tabs.SelectedItem
+                    sel.IsSelected = True
+            elif getattr(self, "_tab_was", None) is not None and sel.IsSelected:
+                self._tab_was.IsSelected = True
+                self._tab_was = None
+        except Exception:
+            pass
 
     def show_selected(self, data):
         c = self.c
@@ -2849,6 +2882,16 @@ class CreateTab(MT.MultiMixin):
         self._sync_enabled()
         self.recompute()
 
+    def _baby_off(self):
+        """The hinge side offset that lets a baby station fold behind the open door, tried as 'Arrange for me' does when
+        the offset is still the typical 4": behind the door is the best place for it (out of the way), kept when the
+        room stays within 5% of the smallest."""
+        off = C.ACC["baby"].proj + C.LEAF_HANDLE_GAP
+        if self.edit is None and self.acc_boxes["baby"].IsChecked and self.swing() != "out" and \
+                abs(self.length_in("tbHingeOff") - C.HINGE_RETURN) < 0.01:
+            return (off,)
+        return ()
+
     def take_offset(self, res):
         """Show the hinge side offset the search settled on (see _smallest) in its field."""
         self._try_off = ()
@@ -3215,6 +3258,7 @@ class CreateTab(MT.MultiMixin):
         st["wc_at"] = list(self.wc_at) if self.wc_at and self.edit is None else None
         st["place_mode"] = "wall" if self.chk("rbPlaceWall") else "room"
         st["flow_world"] = self.flow_world
+        st["flow_lead"] = list(self.flow_lead) if self.flow_world is not None else []
         st["users"] = "multi" if self.is_multi() else "single"
         if self.is_multi():
             st["multi_state"], st["multi_fresh"] = copy.deepcopy(self.mstate), self.mfresh
@@ -3241,6 +3285,12 @@ TEXT_KEYS = ("tbCorridorW", "tbHingeOff", "tbCount", "tbPartition", "tbPsi", "tb
 MULTI_ONLY = tuple(MT.SETUP_KEYS) + ("tbMWet",)
 # What a multi-user room does not take from the settings: it has one entry door set over the plan, no accessories, ceiling
 # or devices of its own yet, and is placed along a line.
+FIT_TEXT = u"Hold a given size (else the smallest that passes)"
+FIT_ROOM = u"Size: the picked room's walls hold it"
+FIT_ROOM_TIP = (u"A room is picked, so its walls set the size and there is nothing to type here. To change the size, "
+                u"take an offer that moves a wall. For a size of your own, click Pick room or line, press Esc and draw "
+                u"a line along the corridor wall instead.")
+
 SINGLE_ONLY = ("cbDoorLeaf", "rbSwingAuto", "rbSwingIn", "rbSwingOut", "tbHingeOff", "tbCorridorW", "tbCount", "chkMirror",
                "cbWcCl", "chkFloorDrain", "chkMirrorPrivacy", "chkTarget", "tbTarget", "accPanel", "cbFloorFinish",
                "cbCeiling", "cbLight", "chkClearances", "chkRefPlanes", "chkShowFams", "famPanel", "rbPlaceWall",

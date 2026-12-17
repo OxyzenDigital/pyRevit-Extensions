@@ -29,12 +29,41 @@ GAP = 0.25                                      # in: least air between two fini
 SQUARE = 0.05                                    # a direction this near square to the row points to neither end
 
 
-def outlet_side(flow, along, across, default="hi"):
+def row_exit(flow, along, across, lead=(), default="hi"):
+    """flow.Exit of the waste water's direction in the model for a row: the end it leaves from and the turn after it.
+    The compass is clicked one step at a time (south, then west: south first, then west): a direction square to the
+    row points to neither end, so the latest earlier one that does (lead, latest first) picks the end, else default;
+    the leg then turns toward the direction."""
+    a, b = FL.local(flow, along, across)
+    if abs(a) >= SQUARE:
+        return FL.row_outlet(flow, along, across)
+    side = default or "hi"
+    for w in lead or ():
+        la = FL.local(w, along, across)[0]
+        if abs(la) >= SQUARE:
+            side = "hi" if la > 0.0 else "lo"
+            break
+    k = 1.0 if side == "hi" else -1.0
+    turn, off = FL.snap_turn(math.degrees(math.atan2(b * k, a * k)))
+    return FL.Exit(side, turn * k, off)
+
+
+def outlet_side(flow, along, across, default="hi", lead=()):
     """The end of the row ('hi' / 'lo') the systems leave from for the waste water's direction in the model (None:
-    default). Square to the row it points to neither end: default too."""
-    if flow is None or abs(FL.local(flow, along, across)[0]) < SQUARE:
+    default). Square to the row: the earlier direction that points to an end (row_exit), else default."""
+    if flow is None:
         return default or "hi"
-    return FL.row_outlet(flow, along, across).side
+    return row_exit(flow, along, across, lead, default).side
+
+
+def lead_after(was, lead, now):
+    """The earlier directions (latest first, three kept) once the compass turns from was to now: each click goes on
+    from the last; Auto (now None) starts again."""
+    if now is None:
+        return []
+    if was is None or abs(FL.signed(now - was)) < 0.5:
+        return list(lead or [])
+    return ([was] + [w for w in (lead or []) if abs(FL.signed(w - was)) >= 0.5])[:3]
 
 
 PAST = 12.0                                     # in: the cut-off stands this far past the row's end

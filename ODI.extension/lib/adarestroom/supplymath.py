@@ -15,7 +15,7 @@ feeds the water heater upstream), hot water for their hot WSFU. Branches keep th
 from adarestroom import plumbing as P
 from adarestroom import pipegraph as G
 from adarestroom import mepbudget as MB
-from odishared import flow as F
+from adarestroom import roughmath as RMT
 from odishared import piperoute as PR
 
 KEYS = ("cw", "hw")
@@ -34,10 +34,10 @@ MAX_VEL = {"cw": P.MAX_VEL_COLD, "hw": P.MAX_VEL_HOT}
 WATER_INSULATION = MB.WATER_INSULATION   # inches radially on each water pipe; insulation surfaces may touch
 
 
-def feed_side(outlet, flow, along, across):
+def feed_side(outlet, flow, along, across, lead=()):
     """Use the drain's compass-selected end for the water mains."""
     if flow is not None:
-        return F.row_outlet(flow, along, across).side
+        return RMT.row_exit(flow, along, across, lead, "hi" if outlet == "hi" else "lo").side
     return "hi" if outlet == "hi" else "lo"
 
 
