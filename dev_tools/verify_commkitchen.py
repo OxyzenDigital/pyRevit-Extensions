@@ -665,6 +665,152 @@ def as_model(sc):
     return s
 
 
+def stand(room, cfg, keep=None):
+    """The kitchen laid out in the room, read back as standing there; keep: only these items."""
+    from commkitchen import roomfit as RF
+    p = RF.arrange(cfg, room)
+    if keep:
+        p.sc.insts = [i for i in p.sc.insts if i.key in keep]
+    sc = as_model(p.sc)
+    for i in sc.insts:
+        i.ours = True
+    room.scenes, room.design, room._views = {p.turn: sc}, L.Config.from_dict(p.sc.cfg.to_dict()), {}
+    return p
+
+
+def test_layout_standard():
+    """docs/LAYOUT_STANDARD.md, "Testing it": a grid of rooms, each arranged or given an offer that passes, the least."""
+    import time
+    from commkitchen import choices as CH
+    from commkitchen import roomfit as RF
+    door = {"none": lambda W: [], "lo": lambda W: [(0, 24.0, 36.0, "in")], "mid": lambda W: [(0, W / 2.0, 36.0, "in")]}
+    for who, kw, cases in (("default", {}, ("none", "lo", "mid")), ("small fry", dict(hot=["fryer", "fryer", "griddle36"]), ("none", "mid")),
+                           ("no hood", dict(hood_on=False), ("lo",))):
+        cfg, worst, odd, n = L.Config(**kw), 0.0, [], 0
+        for dn in cases:
+            good = {}
+            for W in range(120, 289, 42):
+                for D in range(120, 289, 42):
+                    t0 = time.time()
+                    p = RF.arrange(cfg, RF.rectangle(float(W), float(D), door[dn](W)))
+                    worst = max(worst, time.time() - t0)
+                    good[W, D] = p is not None and not p.sc.failures
+                    n += 1
+            odd += [(dn, a) for a, ok in good.items() if not ok and any(
+                [g and b[0] <= a[0] and b[1] <= a[1] for b, g in good.items()])]
+        check(not odd, "standard, %s: no room fails where a smaller one passes, %d rooms %s" % (who, n, odd[:3]))
+        check(worst < 2.0, "standard, %s: the slowest room takes %.2f s" % (who, worst))
+    # offers: the least first, every one passes, an inch less does not
+    cfg = L.Config()
+    for W, D, dn in ((144.0, 144.0, "lo"), (168.0, 156.0, "mid"), (156.0, 156.0, "lo")):
+        room = RF.rectangle(W, D, door[dn](W))
+        got, why = RF.offers(cfg, room)
+        t = "offers %gx%g %s: " % (W, D, dn)
+        mv = [o for o in got if o.kind == "walls"]
+        check(mv and all([not o.plan.sc.failures and not fails(R.run(o.plan.sc)) for o in got]), t + "all pass %s" % [o.label for o in got])
+        check([sum(o.moves.values()) for o in mv] == sorted([sum(o.moves.values()) for o in mv]), t + "the least first")
+        for o in mv:
+            for s, d in o.moves.items():
+                p = RF.arrange(cfg, room, None, dict([(k, v - (k == s)) for k, v in o.moves.items()]))
+                check(p.sc.failures or fails(R.run(p.sc)), t + "%s: an inch less fails" % o.label)
+            q = o.plan.turn
+            check(len(RF.moved_lines(room, q, o.moves)) == len(o.moves), t + "the plan has the wall's old place")
+    room = RF.rectangle(120.0, 120.0, door["mid"](120.0))
+    mv = [o for o in RF.offers(cfg, room)[0] if o.kind == "walls"]
+    check(mv and len(mv[0].moves) == 2 and not RF.wall_moves(cfg, RF.rectangle(120.0, 120.0, door["mid"](120.0), tops={0: 0, 1: 0, 3: 0})),
+          "offers: two walls only when no single one does it %s" % [o.label for o in mv])
+    room = RF.rectangle(144.0, 144.0, door["lo"](144.0), tops={0: 0, 1: 6, 2: 0, 3: 0})
+    got, why = RF.offers(cfg, room)
+    check(not [o for o in got if o.kind == "walls"] and "cannot move" in why and "0'-6\"" in why, "offers: none, and why: %s" % why)
+    # the hood set where it does not work: another place for it is the offer, and no wall moves
+    tried = 0
+    for W in range(150, 235, 12):
+        room = RF.rectangle(float(W), 168.0, door["lo"](W))
+        held = L.Config(hood_pos="center")
+        if not RF.arrange(held, room, 0).sc.failures or RF.arrange(cfg, room, 0).sc.failures:
+            continue
+        got, _w = RF.offers(held, room, 0)
+        tried += 1
+        check(got and got[0].kind == "again" and not [o for o in got if o.moves], "offers %d: the same walls before any move %s" % (
+            W, [o.label for o in got]))
+    check(tried, "offers: a hood held where it does not fit")
+    # a hood that stands there never moves; the rest is laid out under and around it
+    for keep in (("hood",), ("hood", "range36", "three_comp"), None):
+        room = RF.rectangle(216.0, 160.0, [(2, 60.0, 36.0, "in")])
+        p0 = stand(room, cfg, keep)
+        c = RF.wanted(cfg if keep else CH.as_built(room.design, [i for i in room.scenes[p0.turn].insts if i.source != "exterior"]), room)
+        p = RF.arrange(c, room)
+        was = dict([(i.elem_id, (i.wall + "", i.along)) for i in room.scenes[p0.turn].insts])
+        off = [i.key for i in p.sc.insts if i.elem_id is not None and i.solid | (i.key == "hood") and
+               (i.wall + "", i.along) != was[i.elem_id]]
+        check(not p.sc.failures and not fails(R.run(p.sc)) and not off and len(p.sc.of("hood")) == 1,
+              "standing %s: laid out round it, nothing moved %s" % (keep or "kitchen", off or p.sc.failures[:2]))
+        if keep is None:
+            check(not [i for i in p.sc.insts if i.elem_id is None], "standing kitchen: complete, nothing added")
+    room = RF.rectangle(160.0, 150.0, [(2, 60.0, 36.0, "in")])
+    p0 = stand(room, cfg, ("hood",))
+    side = room.view(p0.turn).names["back"]
+    got, _w = RF.offers(RF.wanted(cfg, room), room)
+    check(got and all([side not in o.moves for o in got]) and "stands against it" in RF.top(room, side)[1],
+          "standing hood: its wall stays, the offers are %s" % [o.label for o in got])
+    for o in got:
+        h = o.plan.sc.hood
+        off = [a - b for a, b in zip(room.view(o.plan.turn, o.moves).to((0.0, 0.0)), room.view(o.plan.turn).to((0.0, 0.0)))]
+        check(abs(h.along - off[0] - room.scenes[p0.turn].hood.along) < 0.01, "standing hood: not moved by '%s'" % o.label)
+    # a column, a second door, an L, a jog, a room that is neither
+    col = (90.0, 90.0, 108.0, 108.0)
+    room = RF.rectangle(228.0, 192.0, [(0, 24.0, 36.0, "in"), (2, 60.0, 36.0, "in")], [(u"Column", col, 0.0, 120.0)])
+    p = RF.arrange(cfg, room)
+    z = [r for d in p.sc.doors() for _n, r in d.zones(p.sc.W, p.sc.D, C.AISLE_MIN)]
+    hit = [i.key for i in p.sc.insts if i.solid and (L.hits_any(i.body, z) or L.overlaps(i.body, p.sc.blocks[0].body))]
+    check(not p.sc.failures and not fails(R.run(p.sc)) and len(p.sc.doors()) == 2 and not hit, "a column and two doors kept clear %s" % hit)
+    ell = RF.polygon([(0.0, 0.0), (200.0, 0.0), (200.0, 110.0), (110.0, 110.0), (110.0, 200.0), (0.0, 200.0)], [(0, 30.0, 36.0, "in")])
+    p = RF.arrange(cfg, ell)
+    check(len(RF.turns(ell)) >= 2 and L.is_ell(p.sc.cfg) and not p.sc.failures, "an L-shaped room is laid out as an L %s" % p.sc.failures[:2])
+    tight = RF.polygon([(0.0, 0.0), (170.0, 0.0), (170.0, 90.0), (90.0, 90.0), (90.0, 160.0), (0.0, 160.0)], [(0, 30.0, 36.0, "in")])
+    got, why = RF.offers(cfg, tight)
+    check(got or why, "an L that is too small: offers %s or why none: %s" % ([o.label for o in got], why))
+    jog = RF.polygon([(0.0, 0.0), (216.0, 0.0), (216.0, 150.0), (196.0, 150.0), (196.0, 170.0), (0.0, 170.0)], [(0, 24.0, 36.0, "in")])
+    p = RF.arrange(cfg, jog)
+    check(not p.sc.failures and not L.is_ell(p.sc.cfg) and len(p.sc.blocks) == 1, "a jog is kept clear, not an L")
+    tee = RF.polygon([(0.0, 100.0), (100.0, 100.0), (100.0, 0.0), (200.0, 0.0), (200.0, 100.0), (300.0, 100.0), (300.0, 200.0), (0.0, 200.0)])
+    check("rectangle or an L" in (RF.blocked(tee) or ""), "a T-shaped room: the reason is given")
+
+
+def test_smallest():
+    """No room given: a plain search of every size, 8 in. by 8 in., finds nothing smaller by more than 5%."""
+    for who, kw in (("small fry", dict(hot=["fryer", "fryer", "griddle36"])), ("no hood", dict(hood_on=False))):
+        sc, info = L.plan(L.Config(**kw))
+        most, less, n = 0.95 * sc.W * sc.D, [], 0
+        for W in range(96, 300, 8):
+            for D in range(96, 300, 8):
+                if not 0.75 * most <= W * D < most or max(W, D) > L.Config().max_ratio * min(W, D):
+                    continue
+                n += 1
+                c = L.Config(W=float(W), D=float(D), **kw)
+                got = L.first_fit(c)
+                if got is not None and not L.by_hood(got, c.W, c.D):
+                    less.append((W, D))
+        check(info["ok"] and n > 20 and not less, "smallest, %s: %.0f sf, %d smaller rooms tried %s" % (who, sc.area_sf(), n, less[:3]))
+
+
+def test_wet_round_a_corner():
+    """The wet items together: near each other along the walls, round a corner too."""
+    from commkitchen import roomfit as RF
+    n, round_, far = 0, 0, []
+    for W in range(144, 265, 24):
+        for D in range(120, 217, 24):
+            sc = RF.arrange(L.Config(), RF.rectangle(float(W), float(D), [(0, 24.0, 36.0, "in")])).sc
+            wet = sc.of("three_comp", "dump_sink")
+            if sc.failures or len(wet) < 2:
+                continue
+            n += 1
+            round_ += wet[0].wall != wet[1].wall
+            far += [(W, D)] if not L.together(sc.cfg, sc.W, sc.D, wet[0], wet[1]) else []
+    check(n > 10 and round_ and len(far) * 4 <= n, "wet items near each other: %d rooms, %d round a corner, %d apart %s" % (
+        n, round_, len(far), far[:3]))
+
+
 def test_drainage():
     """Floor sinks by the size of the sink and the DFU; every bowl over a floor sink; pipe and vent sizes by DFU."""
     from commkitchen import drainage as DR
@@ -1083,6 +1229,9 @@ if __name__ == "__main__":
     sc = test_default()
     fx = test_fixed()
     test_rules_negative()
+    test_layout_standard()
+    test_smallest()
+    test_wet_round_a_corner()
     var = test_variants()
     test_mep()
     test_mepcheck()

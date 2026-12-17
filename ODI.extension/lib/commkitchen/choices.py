@@ -358,7 +358,7 @@ def layouts(cfg, room=False):
     for shape, _l in SHAPES:
         if room and shape != cfg.shape:
             continue
-        for hp in ("left", "right") if L.has_hood(cfg) else (cfg.hood_pos,):
+        for hp in ("left", "center", "right") if L.has_hood(cfg) and not cfg.standing else (cfg.hood_pos,):
             c = L.Config.from_dict(cfg.to_dict())
             if shape != c.shape:
                 set_shape(c, shape)
