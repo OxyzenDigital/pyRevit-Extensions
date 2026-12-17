@@ -463,7 +463,7 @@ def plan(sc, cfg, t_wall=6.0, specs=None):
             continue
         home = (unit.centre(), len(bad))
         keep = home[0]
-        for at in getattr(unit, "alts", [])[:8]:
+        for at in getattr(unit, "alts", []):
             if late(tries + MIN_TRIES - 4):
                 break
             _stand(unit, at, sc)
@@ -482,11 +482,13 @@ def plan(sc, cfg, t_wall=6.0, specs=None):
         air = first
         best = _plan_once(sc, cfg, t_wall, specs, tw, ducts=False)
         best.nets += [n for n in air.nets if n.kind == DUCT]
-        best.notes += [n for n in air.notes if n not in best.notes and n in air.data.get("duct_notes", [])]
         if "exhaust_len" in air.data:
             best.data["exhaust_len"] = air.data["exhaust_len"]
     best.data["tries"] = tries
     best.t_wall = t_wall
+    left = problems(best, kinds=(DUCT,))             # what the checks find, in the same words
+    if left:
+        best.notes.append(u"Ducts: {0} item(s) to check - {1}".format(len(left), left[0]))
     return best
 
 
@@ -1652,6 +1654,7 @@ def _gas(mp, sc, cfg, of, port, t_wall):
     if not loads:
         return
     total = sum(b for _n, b in loads)
+    cook_cfh = sum(i.eq.gas for _k, i in cook) / C.GAS_BTU_PER_CF       # not by name: in a model it is the family's
     cfh = total / C.GAS_BTU_PER_CF
     if under:
         w0 = cook[0][1].wall
@@ -1678,8 +1681,8 @@ def _gas(mp, sc, cfg, of, port, t_wall):
         gas.end((wu, wv, z), "open", u"From the gas meter (regulator, main shutoff)")
     longest = cfg.gas_meter_ft * 12.0 + _longest(gas, gas.node((wu, wv, z)))
     main = C.gas_size(cfh, longest / 12.0, 0.75)
-    cook = C.gas_size(_load_cook(loads), longest / 12.0, 0.75) if cook else 0.0
-    wh_cfh = sum(b for n, b in loads) / C.GAS_BTU_PER_CF - _load_cook(loads)
+    cook = C.gas_size(cook_cfh, longest / 12.0, 0.75) if cook else 0.0
+    wh_cfh = cfh - cook_cfh
     whs = C.gas_size(wh_cfh, longest / 12.0, 0.5) if wh_cfh > 0 else 0.0
     for e in gas.edges:
         if e[3] == "main":
@@ -1689,11 +1692,7 @@ def _gas(mp, sc, cfg, of, port, t_wall):
         elif e[3] == "heater riser":
             e[2] = max(e[2], whs)
     mp.data["gas"] = {"btu": total, "cfh": cfh, "longest_ft": longest / 12.0, "main": main, "loads": loads,
-                      "cook_cfh": _load_cook(loads), "cook": cook, "heater": whs}
-
-
-def _load_cook(loads):
-    return sum(b for n, b in loads if not n.lower().startswith(u"tankless")) / C.GAS_BTU_PER_CF
+                      "cook_cfh": cook_cfh, "cook": cook, "heater": whs}
 
 
 def _longest(net, start):
@@ -1757,7 +1756,7 @@ def _ducts(mp, sc, cfg, of, port, roof):
                     terms.append((k, p))
         if mpt and terms:
             net = _duct_tree(mp, "mua", "sup", u"Makeup air supply", sc, mpt, mk, terms, level(mp, "mua"),
-                             FS.MAU_NECK, mp.obstacles)
+                             FS.MAU_NECK, [(u, v, r_, -1e9, 1e9) for u, v, r_ in mp.obstacles])
             if net is not None:
                 mp.nets.append(net)
     vert = []                                       # the makeup air drop into the hood stands in both layers
@@ -1766,7 +1765,7 @@ def _ducts(mp, sc, cfg, of, port, roof):
             for a, b, d, r in n.edges:
                 pa, pb = n.pts[a], n.pts[b]
                 if abs(pa[0] - pb[0]) < TOL and abs(pa[1] - pb[1]) < TOL:
-                    vert.append((pa[0], pa[1], d / 2.0))
+                    vert.append((pa[0], pa[1], d / 2.0, min(pa[2], pb[2]), max(pa[2], pb[2])))
     rtu = of("rtu")
     if rtu:
         rk, r = rtu[0]
@@ -1777,10 +1776,10 @@ def _ducts(mp, sc, cfg, of, port, roof):
             rp = port(rk, system)
             terms = [(k, port(k, system)) for k, _t in of(tkey) if port(k, system)]
             if rp and terms:
-                avoid = list(mp.obstacles) + vert
+                avoid = [(u, v, r_, -1e9, 1e9) for u, v, r_ in mp.obstacles] + vert      # (u, v, radius, from z, to z)
                 other = port(rk, "SupplyAir") if system == "ReturnAir" else None
                 if other:                          # the supply riser passes down through the return's layer
-                    avoid.append((other[2][0], other[2][1], other[1] / 2.0))
+                    avoid.append((other[2][0], other[2][1], other[1] / 2.0, level(mp, "cool_sup"), other[2][2]))
                 avoid += flexes                    # the return's flex drops pass down through the supply layer
                 net = _duct_tree(mp, key, "sup" if system == "SupplyAir" else "ret", label, sc, rp, rk, terms,
                                  level(mp, key), dia, avoid)
@@ -1790,7 +1789,9 @@ def _ducts(mp, sc, cfg, of, port, roof):
                     if r == "flex":
                         pa, pb = net.pts[a], net.pts[b]
                         for t in (0.0, 0.25, 0.5, 0.75, 1.0):
-                            flexes.append((pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, d / 2.0 + 0.5))
+                            fz = pa[2] + (pb[2] - pa[2]) * t
+                            flexes.append((pa[0] + (pb[0] - pa[0]) * t, pa[1] + (pb[1] - pa[1]) * t, d / 2.0 + 0.5,
+                                           fz - d / 2.0, fz + d / 2.0))
                 mp.nets.append(net)
 
 
@@ -1891,20 +1892,18 @@ def _duct_tree(mp, key, system, label, sc, src, sk, terms, z, dia, avoid=()):
     ducts already planned and the vertical risers in `avoid`), then the shortest."""
     best = _duct_search(mp, key, system, label, sc, src, sk, terms, z, dia, avoid, False)
     if best is not None and best[0][0]:             # clashes left: terminals in one column share a branch (taps)
-        alt = _duct_search(mp, key, system, label, sc, src, sk, terms, z, dia, avoid, True)
-        if alt is not None and alt[0][0] < best[0][0]:
-            best = alt
+        for tap, fine in ((True, False), (False, True), (True, True)):       # then the main at a short branch from each
+            alt = _duct_search(mp, key, system, label, sc, src, sk, terms, z, dia, avoid, tap, fine) if best[0][0] else None
+            if alt is not None and alt[0][0] < best[0][0]:
+                best = alt
     if best is None:
         return None
-    if best[0][0]:
-        mp.notes.append(u"{0}: {1} clash(es) left in the duct route - check it".format(label, best[0][0]))
-        mp.data.setdefault("duct_notes", []).append(mp.notes[-1])
     return best[1]
 
 
-def _duct_search(mp, key, system, label, sc, src, sk, terms, z, dia, avoid, tap):
+def _duct_search(mp, key, system, label, sc, src, sk, terms, z, dia, avoid, tap, fine=False):
     """_duct_tree's search: ((clashes, length, order), net) of the best layout; with `tap`, only layouts where
-    terminals share a branch."""
+    terminals share a branch; `fine`: the main also where a terminal's branch is as short as its fittings allow."""
     W, D = sc.W, sc.D
     su, sv = src[2][0], src[2][1]
     tries = []
@@ -1927,13 +1926,19 @@ def _duct_search(mp, key, system, label, sc, src, sk, terms, z, dia, avoid, tap)
         if not eas:                                 # terminals on a ceiling grid may leave no gap: in at a tee (a cross)
             eas = sorted(set([a for a in stops if dia <= a <= alen - dia]), key=lambda a: abs(a - s_a))[:8]
         cands = set([s_b])
-        for b in tbs + [s_b] + [(u if not along_u else v) for (u, v, _r) in avoid]:
+        for b in tbs + [s_b] + [(q[0] if not along_u else q[1]) for q in avoid]:
             for d in (0.0, 0.5, -0.5, 1.0, -1.0, 1.5, -1.5, 2.0, -2.0):
                 cands.add(b + d * gap)
+        if fine:
+            for b in tbs + [(q[0] if not along_u else q[1]) for q in avoid]:
+                for d in (fit_len(dia, DUCT) + 1.0, dia + 1.5, 1.25 * gap):
+                    cands.update((b + d, b - d))
+            cands.update((dia / 2.0 + 1.0, span - dia / 2.0 - 1.0))
         st = sorted(set(tbs))
         for b0, b1 in zip(st, st[1:]):              # between two rows of terminals
             cands.add((b0 + b1) / 2.0)
-        cands = [c for c in sorted(cands) if dia <= c <= span - dia]
+        side = dia / 2.0 + 1.0 if fine else dia      # along the wall, 1" off its face
+        cands = [c for c in sorted(cands) if side <= c <= span - side]
         for c in cands:
             tp = None
             jc = jt
@@ -1998,9 +2003,9 @@ def _duct_clashes(planned, net, avoid, limit=None):
                 bad += 1
         if r == "riser":
             continue
-        for u, v, rr in avoid:
+        for u, v, rr, za, zb in avoid:
             pad = rr + 1.0
-            if x0 - pad <= u <= x1 + pad and y0 - pad <= v <= y1 + pad and _plan_dist(u, v, p, q) < d / 2.0 + pad:
+            if z0 <= zb and za <= z1 and x0 - pad <= u <= x1 + pad and y0 - pad <= v <= y1 + pad and _plan_dist(u, v, p, q) < d / 2.0 + pad:
                 bad += 1
     if bad >= limit:
         return bad
@@ -2337,7 +2342,10 @@ def problems(mp, clash=True, kinds=(PIPE, DUCT), limit=None):
         near = {}
 
         def joined(i, j):
-            """Edge j meets edge i, or one piece lies between them."""
+            """Edge j meets edge i, or one piece lies between them. A flex only where they meet: it must not go up
+            through the main its branch comes from, to a diffuser under it."""
+            if "flex" in (edges[i][3], edges[j][3]):
+                return j in adj.get(edges[i][0], []) or j in adj.get(edges[i][1], [])
             if i not in near:
                 n1 = set(adj.get(edges[i][0], []) + adj.get(edges[i][1], []))
                 n2 = set(n1)
@@ -2353,6 +2361,8 @@ def problems(mp, clash=True, kinds=(PIPE, DUCT), limit=None):
             if a1 == b1 or a2 == b2 or joined(i, j):
                 continue
             gap = _seg_dist(pts[a1], pts[b1], pts[a2], pts[b2]) - (d1 + d2) / 2.0 - (0.5 if kind == PIPE else 0)
+            if k1 == k2 and "flex" in (r1, r2):
+                gap += 1.0                          # flex gives an inch
             if gap < 0:
                 out.append(u"%s clash: %s %s / %s %s at %s (%.1f\")" % (kind, k1, r1, k2, r2, _fmt(pts[a1]), gap))
                 if limit is not None and len(out) >= limit:

@@ -2165,11 +2165,13 @@ def roof_layout(P, cfg, W, D, hood):
         got.sort()
         best = got[0][1:]
         alts = []                                   # other places for it, when its ducts do not route from here
-        for _c, u, v in got[1:]:
-            if all([math.hypot(u - a, v - b) >= 24.0 for a, b in alts + [best]]):
+        far = set()
+        for _c, u, v in got[1:]:                    # the nearest 8, then the nearest past each side and corner
+            at = (u < 0.0, u > W, v < 0.0, v > D)
+            if (len(alts) < 8 or at not in far) and all([math.hypot(u - a, v - b) >= 24.0 for a, b in alts + [best]]):
                 alts.append((u, v))
-                if len(alts) >= 16:
-                    break
+                if len(alts) > 8:
+                    far.add(at)
         it = make(key, "back", best[0], W, D, cfg, y0=best[1] - e.d / 2.0)
         it.alts = alts
         P.insts.append(it)

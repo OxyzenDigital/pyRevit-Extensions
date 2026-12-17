@@ -920,6 +920,31 @@ def test_drainage():
         FS._CACHE[:] = []
 
 
+def test_duct_notes():
+    """The plan's note and the check say the same about the ducts, and every room has a clean route: a riser above a
+    duct's layer is not in its way; a main over a diffuser's neck is a clash."""
+    from commkitchen import mep as M
+    from commkitchen import roomfit as RF
+    left = []
+    for W in range(120, 289, 24):
+        for D in (120, 168, 192, 216, 240):
+            p = RF.arrange(L.Config(), RF.rectangle(float(W), float(D), [(0, 60.0 if W < 150 else 84.0, 36.0, "out")]))
+            mp = M.get(p.sc)
+            bad = M.problems(mp, kinds=(M.DUCT,))
+            said = [n for n in mp.notes if n.startswith(u"Ducts: ")]
+            check(bool(bad) == bool(said) and (not bad or bad[0] in said[0]), "ducts {0}x{1}: the note says what the check says".format(W, D))
+            if bad:
+                left.append((W, D, bad[0]))
+    check(not left, "ducts: a clean route in every room {0}".format(left))
+    net = M.Net("cool_sup", "sup", M.DUCT, u"Cooling supply")
+    net.path([(0.0, 0.0, 129.0), (60.0, 0.0, 129.0), (120.0, 0.0, 129.0)], 14.0, "main")
+    net.path([(60.0, 0.0, 129.0), (60.0, 17.0, 129.0)], 14.0, "branch")
+    net.path([(60.0, 17.0, 129.0), (60.0, 2.0, 128.0)], 14.0, "flex")
+    mp = M.MepPlan()
+    mp.nets.append(net)
+    check([x for x in M.problems(mp) if u"clash" in x], "ducts: a main over the neck of its own diffuser is a clash")
+
+
 def test_replan():
     """Update: nothing changes when nothing moved; the hood and the devices follow what did."""
     from commkitchen import mep as M
@@ -928,6 +953,12 @@ def test_replan():
     r = RP.replan(as_model(base))
     check(not r.removed and not [i for i in r.insts if i.elem_id is None], "replan: unchanged kitchen stays %s" % r.changes)
     check(not M.problems(M.get(r)), "replan: unchanged kitchen routes clean")
+    s = as_model(base)
+    for i in s.insts:
+        i.label = u"ODI - CK " + i.key              # as the reader names them
+    g0, g1 = M.get(base).data["gas"], M.get(RP.replan(s)).data["gas"]
+    check([g0[k] for k in ("main", "cook", "heater")] == [g1[k] for k in ("main", "cook", "heater")],
+          "replan: gas pipes keep their sizes {0}".format([(g0[k], g1[k]) for k in ("main", "cook", "heater")]))
     s = as_model(base)
     s.insts = [i for i in s.insts if i.key != "range36"]
     r = RP.replan(s)
@@ -1284,6 +1315,7 @@ if __name__ == "__main__":
     test_ell()
     test_grid()
     test_drainage()
+    test_duct_notes()
     test_replan()
     test_replan_shapes()
     test_sparse()
