@@ -1034,6 +1034,36 @@ def test_fixed_fail():
           "5x5 failure cites WC clearance or fit")
 
 
+def test_sewer_direction():
+    """The compass: the WC's wall goes toward the sewer where that passes, in a new room and within walls."""
+    from adarestroom import roughmath as RMT
+    rooms = {}
+    for name, way in (("in", (0, 1)), ("right", (1, 0)), ("out", (0, -1)), ("left", (-1, 0)), ("auto", None)):
+        cfg = L.Config(sewer=way, floor_drain=False)
+        cfg.sewer_hands = L.step_templates(cfg, {})
+        best, per = L.optimize(cfg)
+        hand = L.sewer_hand(cfg, best, L.hands_of(cfg, best.tpl), "right")
+        rooms[name] = best
+        check(best.passed and L.sewer_side(cfg, best, hand) == 0, "sewer {0}: passes, the WC's wall on its side".format(name))
+        check(way is None or L.wet_spread(best) == min(L.wet_spread(l) for l in per if l.swing == best.swing),
+              "sewer {0}: the wet fixtures stay gathered".format(name))
+    check(len(set(rooms[k].door_wall for k in ("in", "right", "out"))) == 3, "each direction has its own arrangement")
+    check(rooms["auto"].area_sf <= min(l.area_sf for l in rooms.values()) + 0.01, "Auto keeps the smallest room")
+    space = dict(along=110.0, deep=110.0, obstacles=(), door=None)
+    for way in ((1, 0), (-1, 0), (0, 1)):
+        lay = L.room_layouts(L.Config(sewer=way), space, None)[0]
+        check(lay.passed and L.sewer_side(lay.cfg, lay, lay.cfg.hand) == 0, "within walls, sewer {0}: followed".format(way))
+    kw = dict(corridor_w=36.0)
+    check(L.templates(L.Config(**kw)), "a corridor too narrow for either swing still has layouts to show, failing")
+    side = RMT.outlet_side
+    check((side(0.0, (1, 0), (0, 1)), side(180.0, (1, 0), (0, 1)), side(90.0, (1, 0), (0, 1), "lo"),
+           side(None, (1, 0), (0, 1), "lo"), side(90.0, (1, 0), (0, 1))) == ("hi", "lo", "lo", "lo", "hi"),
+          "the row's end follows the direction; square to the row the chosen end holds")
+    src = io.open(os.path.join(LIB_DIR, "adarestroom", "roughin.py"), encoding="utf-8").read()
+    check("_other_end(doc, rf, env[" in src and '"side": r["side"]' in src,
+          "an update takes the cut-offs to the other end when the direction is turned")
+
+
 def test_existing_room():
     """Placing in a room that is there: the real door stays, both mirror images are tried."""
     cfg = L.Config(row=False, floor_drain=True)
@@ -1444,20 +1474,23 @@ def test_toolbar():
     path = os.path.join(LIB_DIR, "adarestroom", "createtab.py")
     cls = next(n for n in ast.parse(io.open(path, encoding="utf-8").read()).body
                if isinstance(n, ast.ClassDef) and n.name == "CreateTab")
-    want = ("_arrangement", "_note_change", "undo", "take_out", "step_item", "_pin")
+    want = ("_arrangement", "_note_change", "undo", "take_out", "step_item", "_on_screen", "_pin")
     NS = types.SimpleNamespace
     said = []
     scope = {"copy": copy, "SV": NS(WARN="warn"), "STEP_COMBOS": (("a", (), "lav"),), "_role_label": lambda k: k.title(),
-             "view_walls": lambda lay, hand: {"canon": {"N": "back"}, "back": ("N", 1, 0, 90.0)},
+             "view_walls": lambda lay, hand: {"canon": {"N": "back"}, "back": ("N", 0.0, 1.0, 90.0)},
              "view_offset": lambda vm, wall, along: along,
-             "MT": NS(UNDO_MAX=50, shift_down=lambda: False, ME=NS(STEP=6.0))}
+             "MT": NS(UNDO_MAX=50, shift_down=lambda: False, ME=NS(STEP=6.0)),
+             "L": NS(wall_point=lambda w, a, o, W, D: (a, o)), "FL": NS(to_view=lambda w, *v: w), "PV": NS(VIEW=())}
     exec(compile(ast.Module(body=[n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in want],
                             type_ignores=[]), path, "exec"), scope)
 
     class Tab(object):
         def __init__(self):
             self.item = NS(wall="N", along=45.0, width=20.0, proj=18.0, z0=0.0, z1=34.0)
-            self.layout = NS(item=lambda k: self.item)
+            self.layout = NS(item=lambda k: self.item, W=90.0, D=90.0)
+            self.plan = NS(data=NS(f=lambda u, v: (u, v)))
+            self.flow_world, self.compass = None, NS(set=lambda b: None)
             self.c = dict((n, NS(IsEnabled=True, IsChecked=n == "chkSelInclude", Text="x"))
                           for n in ("btnMLeft", "btnMRemove", "chkSelInclude", "chkFitSpace", "tbAlong", "tbDeep", "tbHingeOff"))
             self.acc_boxes = {"soap": NS(IsChecked=True)}
@@ -1496,6 +1529,15 @@ def test_toolbar():
     while t.sundo:
         t.undo()
     check(t.item.along == 45.0 and not t.user_pins, "toolbar: Undo goes back to the first arrangement")
+    t.flow_world = 90.0
+    t.recompute()
+    t.undo()
+    check(t.flow_world is None, "toolbar: Undo brings back the sewer's direction too")
+    t.plan.data.f = lambda u, v: (-u, -v)               # the Revit view shows the room turned half round
+    t.step_item(1)
+    check(t.item.along == 39.0, "toolbar: the right arrow goes right on the screen, however the plan is turned")
+    t.undo()
+    t.plan.data.f = lambda u, v: (u, v)
     t.step_item(-1)
     t.space = {"name": "another room"}
     t.recompute()
@@ -3954,6 +3996,7 @@ if __name__ == "__main__":
     test_obstacles()
     test_dwv()
     test_fixed_fail()
+    test_sewer_direction()
     test_existing_room()
     test_fixture_connectors()
     test_standards()

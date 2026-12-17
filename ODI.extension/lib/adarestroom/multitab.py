@@ -53,6 +53,8 @@ class MultiMixin(object):
         self.mstate = None              # the arrangement (multistall state)
         self.mundo = []                 # earlier arrangements, newest last
         self.mmoved = None              # what the user moved last (fixes move the others first)
+        self._multi_shown = None
+        self.mfresh = False             # the arrangement is the count's own, nothing changed by hand yet
         c = self.c
         for n in MULTI_CONTROLS:
             c[n] = self.w.FindName(n)
@@ -100,6 +102,14 @@ class MultiMixin(object):
         c = self.c
         sex = self.m_sex()
         self._m_panels(True)
+        if self.space is not None:          # a multi-user room is placed along a line, not within a room
+            self.space = None
+            self._clear_audit()
+        if self.chk("rbPlaceWall"):
+            self._filling = True
+            c["rbPlaceRoom"].IsChecked = True
+            self._filling = False
+        self._sync_enabled()
         if sex is None:
             return self._m_message(u"A multi-user room is a men's or a women's room: pick Men or Women in Room type.")
         cnt = self.m_counts()
@@ -111,7 +121,10 @@ class MultiMixin(object):
                 return self._m_message(u"Type the occupancy and occupant load under Fixture count: the room holds what "
                                        u"the code asks for (IPC Table 2902.1).")
             self.mstate = self._m_start(cnt)
-            self.mundo = []
+            self.mundo, self.mfresh = [], True
+        elif self.mfresh and self.edit is None and cnt is not None and \
+                self.mstate["need"] != [cnt.wc, cnt.urinals, cnt.lav, cnt.ambulatory]:
+            self.mstate = self._m_start(cnt)        # still typing the load: nothing of yours in it to keep
         else:
             st = copy.deepcopy(self.mstate)
             wc, lav, ur = self._m_specs()
@@ -136,15 +149,16 @@ class MultiMixin(object):
 
     def _m_message(self, text):
         c = self.c
-        self.layout = None
-        c["txtHeadline"].Text = u"Multi-user room"
-        c["txtSub"].Text = text
+        self._no_layout(u"Multi-user room", text)
         c["btnPlace"].IsEnabled = False
         self.app.say(text, SV.WARN)
 
     def _m_panels(self, multi):
         """The single-user parts (the ribbon, the Selection tab's rows) give way to Arrange."""
         c = self.c
+        if self.sel_key is not None and self._multi_shown not in (None, multi):
+            self.select(None)               # the other kind of room has other items
+        self._multi_shown = multi
         for n, on in (("pnlRibbon", not multi), ("btnSmallest", not multi), ("pnlMTools", multi), ("btnMArrange", multi)):
             c[n].Visibility = Visibility.Visible if on else Visibility.Collapsed
         c["pnlMulti"].Visibility = Visibility.Visible if multi else Visibility.Collapsed
@@ -166,7 +180,7 @@ class MultiMixin(object):
         dark = UT.is_dark(self.w)
         c["txtHeadline"].Text = u"{0} along the corridor x {1} deep  ·  {2:.1f} sf".format(
             C.fmt_ft_in(lay.W), C.fmt_ft_in(lay.D), lay.area_sf)
-        c["txtSub"].Text = lay.describe() + u".  Arranged by hand: what you move stays where you put it."
+        c["txtSub"].Text = lay.describe() + u".  Arranged by hand: what you move stays where you put it. Settings shown grey are for single-user rooms."
         c["txtRoomName"].Text = u"Restroom: {0}, multi-user".format(lay.sex.capitalize())
         need = lay.counts
         c["txtRoomHead"].Text = u"The count asks for {0} WC, {1} urinal, {2} lavatory{3}".format(
@@ -177,6 +191,7 @@ class MultiMixin(object):
         UC.fill(self.w, c["pnlChecks"], lay.checks, on_pick=lambda ch: self.select((ch.keys or (None,))[0]))
         c["lbWhy"].Items.Clear()
         c["lbWhy"].Items.Add(self._line(u"• Click a stall, urinal, lavatory or the entry door to move it.", "grey"))
+        self.show_size(lay.W, lay.D)
         self._m_fixes()
         self._m_selected()
         self._draw()
@@ -196,9 +211,14 @@ class MultiMixin(object):
             return None
         sc = MV.Scene(lay)
         ft = self.sel("cbWallFinish").thickness if self.sel("cbWallFinish") is not None else 0.0
-        return PV.PlanData(sc, MV.view_f(lay), wall_t=ft + B.DEFAULT_PARTITION_IN, checks=lay.checks,
+        g = self.world_map(lay)
+        f = MV.view_f(lay) if g is None else PV.as_in_view(g)
+        drain, how = self.drain_plan(lay, sc, g, f, ft + B.DEFAULT_PARTITION_IN / 2.0)
+        self.compass.note(how)
+        return PV.PlanData(sc, f, wall_t=ft + B.DEFAULT_PARTITION_IN, checks=lay.checks,
                            corridor={"depth": None, "rays": (), "label": u"CORRIDOR"}, walls=False,
-                           view_note=u"Seen from the corridor (the entry wall at the bottom)")
+                           drain=drain, view_note=u"As in the Revit view" if g is not None else
+                           u"Seen from the corridor (the entry wall at the bottom)")
 
     def m_mates(self, key):
         """Selection ids drawn as selected for `key`: a stall with all its parts."""
@@ -310,6 +330,7 @@ class MultiMixin(object):
             return
         self.mundo.append(self.mstate)
         del self.mundo[:-UNDO_MAX]
+        self.mfresh = False
         self.mstate = state
         if moved and key:
             self.mmoved = M.owner(key)
@@ -323,7 +344,7 @@ class MultiMixin(object):
             return
         if small is None:
             small = shift_down()
-        d = sign * (1.0 if small else ME.STEP)
+        d = sign * self._on_screen(ME.wall_of(self.mstate, key)) * (1.0 if small else ME.STEP)
         before = M.realize(self.mstate)
         st = ME.move(self.mstate, key, d)
         if ME.position(st, key) == ME.position(self.mstate, key):
@@ -410,7 +431,7 @@ class MultiMixin(object):
     def m_undo(self):
         if not self.mundo:
             return
-        self.mstate = self.mundo.pop()
+        self.mstate, self.mfresh = self.mundo.pop(), False
         self.m_show(u"Undone.")
 
     def m_make_room(self):
@@ -525,17 +546,8 @@ class MultiMixin(object):
         self.edit_problems = [u"As it stands in the model: " + u"; ".join(changes)] if changes else []
         self.user_pins = {}
         self.load_store(st)
-        try:
-            from adarestroom import elec as ELEC
-            rooms = ELEC._row_rooms(doc, [info])
-            if rooms:
-                self._audit_room(doc, rooms[0], reset_combos=True)
-            else:
-                self.audit_decisions = None
-                self._dispatch(self._clear_audit)
-        except Exception:
-            self.audit_decisions = None
-            self._dispatch(self._clear_audit)
+        self.audit_decisions = None
+        self._dispatch(self._clear_audit)
         self._dispatch(self._setup_edit)
         return True
 

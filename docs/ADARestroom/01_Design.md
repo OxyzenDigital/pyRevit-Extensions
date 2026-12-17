@@ -147,7 +147,11 @@ hot water, exhaust, supply and conduit.
   systems. A vent the new drain does not reach is listed in Check, "Vent not joined to the new drain: check it"; click
   it to select it. A cleanout an earlier version drew in the drain main goes out with that main, and the result says
   so; any other stays, and is listed the same way.
-- **The waste-water compass** says at which end of the row the systems leave.
+- **The waste-water compass** points to the sewer. Create lays the room out for it: after the checks, the in-swing door
+  and the wet fixtures gathered by the WC, the layout with the WC's wall on the sewer's side comes first, before the
+  smallest (`layout.rank`, `sewer_side`). A WC that stands, your placement steps, items you placed and a placed room
+  hold the layout; the line under the compass says so. Every system's cut-off goes to the end of the row it points to;
+  square to the row, the end chosen under it. Before a room or line is picked the plan stands for the Revit view.
 
 ### Cut-offs and Update
 
@@ -158,6 +162,8 @@ hot water, exhaust, supply and conduit.
   takes off your pipe's end is given back before the next change.
 - **Pick cut-off…** takes the open end of a pipe or duct of yours (same service, round); the next update runs to it.
   **Row's end** goes back.
+- **Turning the compass** on a placed room takes the cut-offs to the other end at the next update. One your own pipe or
+  duct is joined to stays, and the result says so.
 - **Update draws again only what changed**: a system is planned as it would be now and compared with what was drawn and
   with what stands. The same, and every fixture joined: it is not touched. So an update after moving a lavatory leaves
   the ducts and conduit, and one with nothing to do changes nothing.

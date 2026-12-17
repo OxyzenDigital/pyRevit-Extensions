@@ -165,7 +165,7 @@
                                             <Button x:Name="btnMUndo" Content="Undo" MinWidth="0" Padding="8,2" Margin="0,1,4,1" IsEnabled="False"
                                                     ToolTip="Back one change (Ctrl+Z)"/>
                                             <Button x:Name="btnSmallest" Content="Arrange for me" MinWidth="0" Padding="8,2" Margin="0,1,0,1"
-                                                    ToolTip="Every step back to Auto, no size held, items you placed by hand let go: the smallest room that passes every check, out of all door, WC, lavatory and urinal arrangements. With a baby station it also tries an 8&quot; hinge side offset, so the station can fold behind the door."/>
+                                                    ToolTip="Every step back to Auto, no size held, items you placed by hand let go: the smallest room that passes every check, out of all door, WC, lavatory and urinal arrangements. In a room you picked: the best fit within its walls. With the waste water's direction set, the WC's wall goes toward the sewer. With a baby station it also tries an 8&quot; hinge side offset, so the station can fold behind the door."/>
                                             <Button x:Name="btnMArrange" Content="Arrange for me" MinWidth="0" Padding="8,2" Margin="0,1,0,1" Visibility="Collapsed"
                                                     ToolTip="Start again from the fixture count: a new arrangement (Undo brings yours back)"/>
                                         </WrapPanel>

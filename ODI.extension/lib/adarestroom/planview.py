@@ -70,7 +70,7 @@ class PlanData(object):
     wall_t     finish + wall thickness drawn around the room, inches
     corridor   None or {"depth": inches or None (open), "label": text, "rays": [(along, hit or None, need)]}
     checks     rule Checks (red flags)
-    ceiling    [(u, v, key)] ceiling devices (dots)
+    ceiling    [(u, v, key)] ceiling devices (dots), and a floor drain (its letters)
     ids        {id(inst): selection id} (element id in the model, key in a plan); default: the key
     note       one line under the plan (e.g. side walls shared in a row)
     unknown    [((u0, v0, u1, v1), selection id)] things in the room that were not recognized
@@ -519,6 +519,9 @@ class PlanCanvas(object):
 
         for u, v, key in d.ceiling:
             p = P(u, v)
+            if key == "floor_drain":
+                text(SHORT[key], p, 8.5, (14, 116, 144), bold=True, center=True, bg=True)
+                continue
             from System.Windows.Shapes import Ellipse
             e = Ellipse()
             e.Width = e.Height = 7

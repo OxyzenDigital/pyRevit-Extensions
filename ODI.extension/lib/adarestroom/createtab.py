@@ -50,6 +50,7 @@ from adarestroom import rules as R
 from adarestroom import prepare as PF
 from adarestroom import sprites as SP
 from adarestroom import fixturecount as FC
+from adarestroom import roughmath as RMT
 from adarestroom import settings as SET
 from adarestroom import standards as ST
 from adarestroom import multistall as MS_
@@ -426,10 +427,11 @@ class CreateTab(MT.MultiMixin):
         app.chkZones.Click += self._marks_toggled
         self.flow_world = None        # the way the waste water goes, in the model (flow.py); None: Auto
         self.line_base = None         # a line picked before Place (placing.Base)
+        self._sewer_held = None       # (the way to the sewer the layout was made for,) while items placed by hand hold it
         self.compass = CP.Compass(c["pnlFlow"], self._flow_changed)
         self._wire(None)
-        c["cbOccupancy"].SelectionChanged += lambda s, a: self._show_count()
-        c["tbOccLoad"].TextChanged += lambda s, a: self._show_count()
+        c["cbOccupancy"].SelectionChanged += self._count_changed
+        c["tbOccLoad"].TextChanged += self._count_changed
         for k in LENGTH_KEYS:
             c[k].LostFocus += self._length_tidy
         c["btnCancel"].Click += self._cancel
@@ -492,6 +494,7 @@ class CreateTab(MT.MultiMixin):
             self.mstate = copy.deepcopy(st.get("multi_state")) or None
             self.mundo, self.mmoved = [], None
             self.sundo, self._now = [], None
+            self._sewer_held = None
             sw = st.get("swing", "auto")
             c["rbSwingIn" if sw == "in" else ("rbSwingOut" if sw == "out" else "rbSwingAuto")].IsChecked = True
             c["rbWcLeft" if st.get("hand") == "left" else "rbWcRight"].IsChecked = True
@@ -601,16 +604,8 @@ class CreateTab(MT.MultiMixin):
                 u"Door {0} opens into the next room (side wall shared with the neighbouring restroom): Update "
                 u"moves it to the corridor wall and gives each room its own door.".format(
                     u", ".join(str(B.eid_val(d.Id)) for d in shared)))
-        try:
-            rooms = ELEC._row_rooms(doc, [info])
-            if rooms:
-                self._audit_room(doc, rooms[0], reset_combos=True)
-            else:
-                self.audit_decisions = None
-                self._dispatch(self._clear_audit)
-        except Exception:
-            self.audit_decisions = None
-            self._dispatch(self._clear_audit)
+        self.audit_decisions = None             # what stands is the tool's own: Check > Systems shows it
+        self._dispatch(self._clear_audit)
         self._dispatch(self._setup_edit)
         return True
 
@@ -891,10 +886,13 @@ class CreateTab(MT.MultiMixin):
 
     def _sync_enabled(self):
         c = self.c
+        multi = self.is_multi()
+        for k in SINGLE_ONLY:                   # the ones with a rule of their own are set again below
+            c[k].IsEnabled = not multi and not (self.edit is not None and k in EDIT_LOCKED)
         men = self.room_type().urinal
         c["cbStepUrinal"].IsEnabled = men
-        c["cbStepUrinal"].ToolTip = None if men else u"Men's rooms only (Room type in Identity Data)."
-        c["cbUrinal"].IsEnabled = men and self.step_key("urinal") != "none"
+        c["cbStepUrinal"].ToolTip = None if men else u"Men's rooms only (Room type, under Restroom)."
+        c["cbUrinal"].IsEnabled = men and (multi or self.step_key("urinal") != "none")
         nap = self.acc_boxes.get("napkin")
         if nap is not None:
             nap.IsEnabled = self.room_type().napkin
@@ -903,39 +901,43 @@ class CreateTab(MT.MultiMixin):
         c["txtFamHint"].Visibility = show
         if self.edit is None:
             for k in EDIT_LOCKED:
-                c[k].IsEnabled = True
+                c[k].IsEnabled = not (multi and k in SINGLE_ONLY)
         c["cbBaseWall"].IsEnabled = self.chk("chkBaseWalls") and self.edit is None
         c["btnSmallest"].IsEnabled = self.edit is None
-        c["cbDoorFamily"].IsEnabled = self.chk("chkBaseWalls") or self.edit is not None
+        c["cbDoorFamily"].IsEnabled = self.chk("chkBaseWalls")
         c["gridDwv"].IsEnabled = self.chk("chkDwv")
         c["cbDwvOutlet"].IsEnabled = self.flow_world is None
-        c["cbDuctType"].IsEnabled = self.chk("chkHvacDuct")
-        c["cbElecPanel"].IsEnabled = self.chk("chkElecCircuits")
-        c["cbConduitType"].IsEnabled = self.chk("chkConduit")
-        c["tbTarget"].IsEnabled = self.chk("chkTarget")
+        c["cbDuctType"].IsEnabled = self.chk("chkHvacDuct") and not multi
+        c["cbElecPanel"].IsEnabled = self.chk("chkElecCircuits") and not multi
+        c["cbConduitType"].IsEnabled = self.chk("chkConduit") and not multi
+        free = not multi and self.space is None and not self.chk("chkFitSpace") and (
+            self.edit is None or not self.chk("chkSizeLock"))           # only a size that is free can aim at an area
+        c["chkTarget"].IsEnabled = free
+        c["tbTarget"].IsEnabled = free and self.chk("chkTarget")
         fit = self.chk("chkFitSpace") and self.space is None
         c["tbAlong"].IsEnabled = fit
         c["tbDeep"].IsEnabled = fit
         by_wall = self.chk("rbPlaceWall") and self.edit is None
         c["gridPlaceWall"].IsEnabled = by_wall
         for k in ("rbPlaceWall", "rbPlaceRoom"):
-            c[k].IsEnabled = self.edit is None
+            c[k].IsEnabled = self.edit is None and not (multi and k == "rbPlaceWall")
         c["pnlPlaceRoom"].Visibility = Visibility.Visible if self.chk("rbPlaceRoom") and self.edit is None else \
             Visibility.Collapsed
         c["gridPlaceWall"].Visibility = Visibility.Visible if by_wall else Visibility.Collapsed
         c["btnPickRoom"].IsEnabled = c["btnPlane"].IsEnabled = self.edit is None and not by_wall
         sp = self.space                             # the room that is there sets the size, its door the door
         c["chkFitSpace"].IsEnabled = sp is None
-        if self.edit is None:
-            c["tbCount"].IsEnabled = c["btnSmallest"].IsEnabled = sp is None
+        c["cbWcCl"].IsEnabled = not multi and not (sp is not None and sp.get("wc"))      # a WC that stands holds its own
+        if self.edit is None and not multi:
+            c["tbCount"].IsEnabled = sp is None
             for k in ("cbStepDoor", "cbDoorLeaf", "tbHingeOff", "rbSwingAuto", "rbSwingIn", "rbSwingOut"):
                 c[k].IsEnabled = sp is None or sp["door"] is None
             if sp is not None:
                 c["cbDoorFamily"].IsEnabled = sp["door"] is None
-        row = self.in_row()
+        row = self.in_row() or multi
         c["txtPickRoom"].Text = space_text(sp) if sp is not None else (
             u"Along the line you drew: Place builds there." if self.line_base is not None else
-            u"A row: Place asks for a line along the corridor wall and the side the rooms are on. Pick it now to see "
+            (u"A multi-user room" if multi else u"A row") + u": Place asks for a line along the corridor wall and the side the rooms are on. Pick it now to see "
             u"the plan as in Revit." if row else
             u"No room picked yet: Place takes the one selected, or asks. Esc there: draw a line along the corridor wall and "
             u"pick the side instead.")
@@ -975,6 +977,8 @@ class CreateTab(MT.MultiMixin):
             grab_vert="grab_vert" in acc, floor_drain=self.chk("chkFloorDrain"),
             mirror_privacy=self.chk("chkMirrorPrivacy"), ceiling_h=self.sel("cbCeilingH").inches,
             row=self.in_row(), corridor_w=self.parse_length(self.c["tbCorridorW"].Text) or None)
+        if self.edit is None:                   # a placed room keeps its walls and its WC
+            kw["sewer"] = self._sewer_for_layout()
         if self.space is not None and self.space["door"] is not None:
             d = self.clear_space()["door"]
             kw.update(door_leaf=d["leaf"], swing=d["swing"], door_at=d["off"])
@@ -1007,8 +1011,8 @@ class CreateTab(MT.MultiMixin):
                     wc=shift(sp["wc"]) if sp.get("wc") else None)
 
     def _place_mode(self, sender, args):
-        if not self._filling and not self.chk("rbPlaceRoom") and self.space is not None:
-            self.space = None
+        if not self._filling and not self.chk("rbPlaceRoom") and (self.space or self.line_base) is not None:
+            self.space = self.line_base = None
             self.pick = None
             self.recompute()
         self._sync_enabled()
@@ -1049,6 +1053,12 @@ class CreateTab(MT.MultiMixin):
             return None
         return FC.count(occ.Key, load)
 
+    def _count_changed(self, sender, args):
+        """Occupancy or occupant load: the count under it, and a multi-user room that follows it."""
+        self._show_count()
+        if not self._filling and self.is_multi():
+            self._changed(sender, args)
+
     def _show_count(self):
         res = self.fixture_count()
         t = self.c["txtCount"]
@@ -1080,7 +1090,7 @@ class CreateTab(MT.MultiMixin):
         ok, line = False, False
         self._space_why = None
         try:
-            room, wall = (None, None) if self.in_row() else pick_space(HOST_APP.uidoc)
+            room, wall = (None, None) if (self.in_row() or self.is_multi()) else pick_space(HOST_APP.uidoc)
             if room is None:
                 self.line_base = placing.pick_base(HOST_APP.uidoc, u"restroom", u"corridor wall")
                 ok = line = self.line_base is not None
@@ -1107,34 +1117,69 @@ class CreateTab(MT.MultiMixin):
 
     # -- the way the waste water goes, and the plan as Revit shows it ------------------------------------
     def _flow_changed(self, bearing):
+        """The compass was turned: the drain in the plan follows at once, and the layout with it (the WC's wall toward
+        the sewer), unless the room stands or you placed items by hand."""
         self.flow_world = None if bearing is None else FL.to_world(bearing, *PV.VIEW)
         self._sync_enabled()
+        if self.edit is None and not self.is_multi() and not self.user_pins:
+            self.pick = None                    # laid out again, as after a placement step
+            self._changed(None, None)
         self._draw()
 
     def view_changed(self):
         """The Revit view turned (or another one is active): the compass keeps the model direction."""
         if self.flow_world is not None:
             self.compass.set(FL.to_view(self.flow_world, *PV.VIEW))
+            if self.edit is None and not self.is_multi() and self.room_axes() is None:
+                self._changed(None, None)       # no place picked yet: the plan stands for this view
         self._draw()
+
+    def room_axes(self):
+        """The room as seen from its corridor, in the model: (to the right, into the room) as plan vectors, when the room
+        or the line is picked; else None."""
+        if self.space is not None:
+            R, Y = self.space["R"], self.space["Y"]
+            return (R.X, R.Y), (Y.X, Y.Y)
+        if self.line_base is not None:
+            a, n = self.line_base.along, self.line_base.into
+            y = (n.X - a.X * (a.X * n.X + a.Y * n.Y), n.Y - a.Y * (a.X * n.X + a.Y * n.Y))
+            k = math.hypot(y[0], y[1]) or 1.0
+            Y = (y[0] / k, y[1] / k)
+            return (Y[1], -Y[0]), Y
+        return None
+
+    def sewer_view(self):
+        """The way to the sewer as the room is seen from its corridor, (x to the right, y into the room), or None on
+        Auto. Before a place is picked the plan stands for the Revit view: its up is the view's up."""
+        if self.flow_world is None:
+            return None
+        ax = self.room_axes()
+        if ax is None:
+            b = math.radians(FL.to_view(self.flow_world, *PV.VIEW))
+            return (math.sin(b), math.cos(b))
+        d = FL.vec(self.flow_world)
+        return tuple(d[0] * v[0] + d[1] * v[1] for v in ax)
+
+    def _sewer_for_layout(self):
+        """sewer_view(), held as it was while items you placed by hand hold the arrangement."""
+        if not (self.user_pins and self._sewer_held is not None):
+            self._sewer_held = (self.sewer_view(),)
+        return self._sewer_held[0]
 
     def world_map(self, lay):
         """(u, v) -> model plan inches (no origin) when it is known where the restroom stands, else None."""
         if self.edit is not None and self.edit.frame is not None:
             _o, U, V = self.edit.frame
             return lambda u, v: (u * U.X + v * V.X, u * U.Y + v * V.Y)
-        R = Y = None
-        if self.space is not None:
-            R, Y = self.space["R"], self.space["Y"]
-        elif self.line_base is not None:
-            a, n = self.line_base.along, self.line_base.into
-            y = (n.X - a.X * (a.X * n.X + a.Y * n.Y), n.Y - a.Y * (a.X * n.X + a.Y * n.Y))
-            k = math.hypot(y[0], y[1]) or 1.0
-            Y = (y[0] / k, y[1] / k)
-            R = (Y[1], -Y[0])
-        if R is None:
+        ax = self.room_axes()
+        if ax is None:
             return None
-        R = (R.X, R.Y) if hasattr(R, "X") else R
-        Y = (Y.X, Y.Y) if hasattr(Y, "X") else Y
+        R, Y = ax
+        if getattr(lay, "multi", False):            # its frame runs with the line, not with the viewer's right
+            a = self.line_base.along if self.line_base is not None else None
+            if a is None:
+                return None
+            return lambda u, v: (u * a.X + (lay.D - v) * Y[0], u * a.Y + (lay.D - v) * Y[1])
         f, _w, _d = L.view(lay, self.hand())
 
         def g(u, v):
@@ -1142,28 +1187,58 @@ class CreateTab(MT.MultiMixin):
             return (x * R[0] + y * Y[0], x * R[1] + y * Y[1])
         return g
 
-    def drain_plan(self, sc, g, behind):
-        """(drain for PlanData, a line for the compass) of the waste water as it will be built."""
+    def drain_plan(self, lay, sc, g, f, behind):
+        """(drain for PlanData, a line for the compass) of the waste water as it will be built. g: world_map(); f: the
+        plan as drawn."""
         if not self.chk("chkDwv"):
             return None, u"The drain is off: none is drawn."
-        side, turn, txt = self.sel("cbDwvOutlet").Key, 0.0, None
-        if self.flow_world is not None and g is not None:
-            o = g(0.0, 0.0)
-            U = (g(1.0, 0.0)[0] - o[0], g(1.0, 0.0)[1] - o[1])
-            V = (g(0.0, 1.0)[0] - o[0], g(0.0, 1.0)[1] - o[1])
-            ex = FL.row_outlet(self.flow_world, U, V)
-            side, turn = ex.side, ex.turn
-            txt = ex.note() or (u"Leaves the row straight on." if not turn else
-                                u"Leaves the row, then a {0:g}\u00b0 bend toward the sewer.".format(abs(turn)))
-        elif self.flow_world is not None:
-            txt = u"Pick the room or the line to see where it leaves; Place works it out."
+        def way(h):
+            o = h(0.0, 0.0)
+            return [(h(*q)[0] - o[0], h(*q)[1] - o[1]) for q in ((1.0, 0.0), (0.0, 1.0))]
+        side, turn = self.sel("cbDwvOutlet").Key, 0.0
+        if self.flow_world is not None:
+            if g is not None:
+                d, (U, V) = self.flow_world, way(g)
+            else:                                           # no place yet: the plan stands for the Revit view
+                d, (U, V) = FL.angle(*self.sewer_view()), way(f)
+            side = RMT.outlet_side(d, U, V, side)
+            turn = FL.row_outlet(d, U, V).turn
+        x, y = way(f)[0]
+        k = 1.0 if side == "hi" else -1.0
+        end = (u"right" if x * k > 0 else u"left") if abs(x) >= abs(y) else (u"top" if y * k > 0 else u"bottom")
+        txt = u"Cut-off at the {0} end of the drain; the building's pipe goes on from there.".format(end)
+        if self.flow_world is not None:
+            txt += u" " + self._flow_note(lay, g)
         runs, out = FL.row_drain(0.0, sc.W, -behind, side, turn)
         return {"runs": runs, "out": out}, txt
+
+    def _flow_note(self, lay, g):
+        """What the layout makes of the direction, or why it stays as it is."""
+        if getattr(lay, "multi", False):
+            t = u"The stalls stay where they are arranged."
+        elif self.edit is not None:
+            t = u"The placed room keeps its arrangement: Update moves the cut-off."
+        elif getattr(lay.cfg, "held_wc", None) is not None:
+            t = u"The WC that stands in the room is kept, so the layout stays."
+        elif self.user_pins:
+            t = u"Items you placed hold the layout: Arrange for me follows the direction."
+        else:
+            t = (u"The WC's wall is on the sewer's side.", u"The WC's wall is square to the sewer's side: the best fit here.",
+                 u"The WC's wall is across the room from the sewer: the best fit here.")[L.sewer_side(lay.cfg, lay, self.hand())]
+            if self.steps():
+                t += u" Your placement steps are kept."
+        if g is None:
+            t += u" Pick the room or line to see it as it will stand."
+        return t
 
     def start_in_room(self, room):
         """Create mode laid out in the selected Room, within its walls (Revit API context): the corridor wall is
         the one its door stands in, else its longest wall. False: the room cannot be used (the user is told)."""
         self.start_new()
+        if self.is_multi():                     # last used: but only a single-user room is laid out within walls
+            self._filling = True
+            self.c["rbSingle"].IsChecked = True
+            self._filling = False
         why = None
         for wall in RS.corridor_walls(HOST_APP.doc, room):
             self._space_why = None
@@ -1262,6 +1337,7 @@ class CreateTab(MT.MultiMixin):
             allow = L.step_templates(cfg, {}, hands)
         if (steps or self.edit is not None) and allow:
             cfg.only = frozenset(allow)
+        cfg.sewer_hands = allow or None
         return {
             "cfg": cfg, "mode": mode, "pick": self.pick, "allow": allow, "no_match": no_match,
             "try_off": self._try_off, "space": self.clear_space() if self.space is not None else None,
@@ -1295,6 +1371,12 @@ class CreateTab(MT.MultiMixin):
             alts = distinct(space, 5)
         else:
             best, per = L.optimize(cfg)
+            if best is None and cfg.corridor_w and all(
+                    L.corridor_blocks(cfg, s) for s in (("in", "out") if cfg.swing == "auto" else (cfg.swing,))):
+                # the corridor alone fails, whatever the room: show the room that passes but for that
+                best, per = L.optimize(L._relaxed(cfg, corridor_w=None, swing="in" if cfg.swing == "auto" else cfg.swing))
+                per = [L.evaluate(cfg, l.W, l.D, l.tpl) for l in per]
+                best = per[0] if per else None
             for off in inp.get("try_off") or ():
                 cfg2 = L._relaxed(cfg, hinge_off=off)
                 b2, per2 = L.optimize(cfg2)
@@ -1323,7 +1405,10 @@ class CreateTab(MT.MultiMixin):
         if pick and all(tuple(a.tpl) != pick for a in alts if a is not None):
             alts.append(lay)
         if lay is not None:
-            inp = dict(inp, hand=cfg.hand if inp["mode"] == "room" else hand_for(inp["allow"], lay.tpl, inp["hand"]))
+            hand = cfg.hand if inp["mode"] == "room" else hand_for(inp["allow"], lay.tpl, inp["hand"])
+            if inp["mode"] != "room" and not inp["user_pins"]:
+                hand = L.sewer_hand(cfg, lay, L.hands_of(cfg, lay.tpl), hand)
+            inp = dict(inp, hand=hand)
         if inp["user_pins"] and lay is not None:
             cfg_p = with_user_pins(cfg, lay, inp["hand"], inp["user_pins"])
             sized = L._template_best(cfg_p, lay.tpl) if inp["mode"] == "optimum" else None
@@ -1339,7 +1424,10 @@ class CreateTab(MT.MultiMixin):
         except Exception:
             ghosts = []
         why = L.explain(cfg, lay) if (lay.passed and inp["mode"] == "optimum") else []
-        target = L.target_report(cfg, inp["target"], best) if (inp["target"] and inp["mode"] == "optimum") else None
+        target = None
+        if inp["target"] and inp["mode"] == "optimum":
+            free = L._relaxed(cfg, sewer=None)              # the area counts from the smallest room there is
+            target = L.target_report(free, inp["target"], L.optimize(free)[0] or best if cfg.sewer else best)
         calc = P.calculate(L.plumbing_loads(lay), inp["psi"], inp["elev"], inp["loss"])
         return {"lay": lay, "best": best, "alts": alts, "why": why, "target": target, "calc": calc,
                 "ghosts": ghosts, "mode": inp["mode"], "fixes": fixes, "hand": inp["hand"], "allow": inp["allow"],
@@ -1373,9 +1461,7 @@ class CreateTab(MT.MultiMixin):
                     return
                 self._computing = False
                 if err is not None:
-                    self.c["txtHeadline"].Text = u"Layout error"
-                    self.c["txtSub"].Text = err
-                    return
+                    return self._no_layout(u"Layout error", err)
                 self._take(res)
                 self.c["btnPlace"].IsEnabled = not self._busy and (self.layout is not None or self.chk("rbPlaceRoom"))
             self.w.Dispatcher.BeginInvoke(Action(apply))
@@ -1392,7 +1478,7 @@ class CreateTab(MT.MultiMixin):
                 "pins": copy.deepcopy(self.user_pins), "pick": self.pick,
                 "acc": dict((k, bool(cb.IsChecked)) for k, cb in self.acc_boxes.items()),
                 "size": (self.c["tbAlong"].Text, self.c["tbDeep"].Text) if fit else None,
-                "hinge": self.c["tbHingeOff"].Text}
+                "hinge": self.c["tbHingeOff"].Text, "flow": self.flow_world}
 
     def _note_change(self):
         """A new arrangement is about to be laid out: keep the one before. Another room starts afresh."""
@@ -1415,6 +1501,8 @@ class CreateTab(MT.MultiMixin):
         was = self.sundo.pop()
         self.set_steps(was["steps"])
         self.user_pins, self.pick = copy.deepcopy(was["pins"]), was["pick"]
+        self.flow_world, self._sewer_held = was["flow"], None
+        self.compass.set(None if self.flow_world is None else FL.to_view(self.flow_world, *PV.VIEW))
         self._filling = True
         try:
             for k, on in was["acc"].items():
@@ -1431,12 +1519,33 @@ class CreateTab(MT.MultiMixin):
         self.recompute()
         self.app.say(u"Undone.")
 
+    def _no_layout(self, head, text):
+        """Nothing to show: the plan and the checks of the layout before do not stay up as if they were this one's."""
+        c = self.c
+        self.layout, self.sel_key = None, None
+        c["txtHeadline"].Text, c["txtSub"].Text, c["txtChecks"].Text = head, text, u""
+        c["pnlChecks"].Children.Clear()
+        c["pnlThemes"].Children.Clear()
+        c["pnlFix"].Visibility = Visibility.Collapsed
+        self._panel(None)
+        self.plan.show(None)
+
+    def show_size(self, along, deep):
+        """Not held: the size fields say the size it is, so ticking Hold holds this one."""
+        if self.chk("chkFitSpace"):
+            return
+        filling, self._filling = self._filling, True
+        try:
+            self.c["tbAlong"].Text = self.format_length(along)
+            self.c["tbDeep"].Text = self.format_length(deep)
+        finally:
+            self._filling = filling
+
     def _take(self, res):
         """Show a computed layout."""
         if res.get("error"):
-            self.layout = None
-            self.c["txtHeadline"].Text, self.c["txtSub"].Text = u"No layout", res["error"]
-            return
+            self._no_layout(u"No layout", res["error"])
+            return self.app.say(res["error"], SV.WARN)
         self.layout, self.best, self.calc = res["lay"], res["best"], res["calc"]
         self.ghosts = res.get("ghosts") or []
         self.res = res
@@ -1594,7 +1703,7 @@ class CreateTab(MT.MultiMixin):
         c["txtRoomName"].Text = u"Restroom: {0}, single-user".format(rt)
         c["txtRoomHead"].Text = u"{0} x {1} clear  ·  {2:.1f} sf  ·  {3}{4}".format(
             C.fmt_ft_in(along), C.fmt_ft_in(deep), lay.area_sf,
-            {"optimum": u"smallest that passes", "space": u"size held", "room": u"the room you picked", "lock": u"built size"}.get(res.get("mode"), u""),
+            {"optimum": u"smallest that passes" if self._is_smallest() else u"the WC's wall toward the sewer", "space": u"size held", "room": u"the room you picked", "lock": u"built size"}.get(res.get("mode"), u""),
             u"  ·  your steps" if self.steps() else u"")
         self._show_steps()
 
@@ -1614,13 +1723,7 @@ class CreateTab(MT.MultiMixin):
         self._show_themes()
         self._mark_presets()
         self._show_fixes()
-        if not self.chk("chkFitSpace"):              # show the size it is: ticking Hold holds this one
-            self._filling = True
-            try:
-                c["tbAlong"].Text = self.format_length(along)
-                c["tbDeep"].Text = self.format_length(deep)
-            finally:
-                self._filling = False
+        self.show_size(along, deep)
 
         fails = lay.failures
         c["txtChecks"].Text = SV.headline(lay.checks) + (u"  " + fails[0].text if fails else u"")
@@ -1673,6 +1776,12 @@ class CreateTab(MT.MultiMixin):
                                      u"back to Auto."))
         self._draw()
 
+    def _is_smallest(self):
+        """The best layout is also the smallest of those offered (with a direction for the sewer it may not be)."""
+        best = self.res["best"]
+        return best is None or not best.cfg.sewer or all(
+            a is None or not a.passed or a.area_sf > best.area_sf - 0.05 for a in self.res["alts"])
+
     def _show_steps(self):
         """Under each step: what the layout has there now (what Auto chose, or that your choice holds)."""
         c, lay = self.c, self.layout
@@ -1717,7 +1826,8 @@ class CreateTab(MT.MultiMixin):
             seen.add(tuple(a.tpl))
             d = a.area_sf - best.area_sf if best is not None else 0.0
             if a is best:
-                txt = chip_label(a) + (u"  ·  smallest" if self.res.get("mode") == "optimum" else u"  ·  best fit")
+                txt = chip_label(a) + (u"  ·  best fit" if self.res.get("mode") != "optimum" else
+                                       u"  ·  smallest" if self._is_smallest() else u"  ·  toward the sewer")
             else:
                 txt = chip_label(a) + (u"  ·  {0:+.1f} sf".format(d) if abs(d) >= 0.05 else u"")
             if not a.passed:
@@ -1878,7 +1988,8 @@ class CreateTab(MT.MultiMixin):
                     "label": u"CORRIDOR " + (C.fmt_ft_in(cfg.corridor_w) if cfg.corridor_w else u"(width?)")}
         ceiling = [(it.u, it.v, it.key) for it in lay.items if it.plane == "ceiling"]
         note = u"Side walls shared with the next rooms" if cfg.row else None
-        drain, how = self.drain_plan(sc, g, ft + base_t / 2.0)
+        ceiling += [(it.u, it.v, it.key) for it in lay.items if it.plane == "floor"]
+        drain, how = self.drain_plan(lay, sc, g, f, ft + base_t / 2.0)
         self.compass.note(how)
         return PV.PlanData(sc, f, wall_t=ft + base_t, corridor=corridor, checks=lay.checks, ceiling=ceiling,
                            note=note, ghosts=self.ghosts, walls=True,
@@ -2092,6 +2203,12 @@ class CreateTab(MT.MultiMixin):
         elif self.sel_key is not None and self.c["btnMRemove"].IsEnabled:
             self.c["chkSelInclude"].IsChecked = False       # _sel_include does the rest
 
+    def _on_screen(self, wall):
+        """1.0 when going along the wall (its own direction) goes right or up in the plan as drawn, else -1.0."""
+        lay, f = self.layout, self.plan.data.f
+        (x0, y0), (x1, y1) = [f(*L.wall_point(wall, a, 0.0, lay.W, lay.D)) for a in (0.0, 1.0)]
+        return 1.0 if (x1 - x0 if abs(x1 - x0) >= abs(y1 - y0) else y1 - y0) > 0 else -1.0
+
     def step_item(self, sign, small=None):
         """The toolbar's arrows (and the arrow keys): the selected item along its wall."""
         if self.is_multi():
@@ -2107,6 +2224,7 @@ class CreateTab(MT.MultiMixin):
         if vw not in vm:
             return
         was = view_offset(vm, it.wall, it.along)
+        sign *= self._on_screen(it.wall) * vm[vw][2]
         half, Lw = it.width / 2.0, vm[vw][3]
         off = min(max(was + sign * (1.0 if small else MT.ME.STEP), half + 1.0), Lw - half - 1.0)
         if abs(off - was) < 0.05:
@@ -2379,7 +2497,18 @@ class CreateTab(MT.MultiMixin):
                                             self.parse_length(self.c["tbOffAlong"].Text) or 0.0,
                                             self.parse_length(self.c["tbOffDepth"].Text) or 0.0)
                 else:
-                    b = self.line_base or placing.pick_base(uidoc, u"restroom", u"corridor wall")
+                    b = self.line_base
+                    if b is None:
+                        b = placing.pick_base(uidoc, u"restroom", u"corridor wall")
+                        if b is not None and self.flow_world is not None:
+                            shown = (tuple(lay.tpl), self.hand())
+                            self.line_base = b              # now it is known how the room stands for the sewer
+                            self._plan_now()
+                            lay = self.layout
+                            if lay is None or (tuple(lay.tpl), self.hand()) != shown:
+                                return self._done(u"Laid out again for that line, toward the sewer. Review it, then "
+                                                  u"choose Place.")
+                            pitch = lay.W + 2.0 * t_in + base_t
                     frame = frame_on_line(b, lay, self.hand(), t_in, count, pitch)
                     self.line_base = None                   # used: the next one asks again
             except OperationCanceledException:
@@ -2555,6 +2684,13 @@ COMBO_KEYS = tuple(STORE_KEYS)
 SYSTEM_DEFAULT_KEYS = ("cw_pipe_type", "hw_pipe_type", "dwv_pipe_type", "duct_type", "elec_panel", "conduit_type")
 TEXT_KEYS = ("tbCorridorW", "tbHingeOff", "tbCount", "tbPartition", "tbPsi", "tbElev", "tbLoss", "tbInvert",
              "tbTarget", "tbAlong", "tbDeep", "tbOffAlong", "tbOffDepth", "tbOccLoad")
+# What a multi-user room does not take from the settings: it has one entry door set over the plan, no accessories, ceiling
+# or devices of its own yet, and is placed along a line.
+SINGLE_ONLY = ("cbDoorLeaf", "rbSwingAuto", "rbSwingIn", "rbSwingOut", "tbHingeOff", "tbCorridorW", "tbCount", "chkMirror",
+               "cbWcCl", "chkFloorDrain", "chkMirrorPrivacy", "chkTarget", "tbTarget", "accPanel", "cbFloorFinish",
+               "cbCeiling", "cbLight", "chkClearances", "chkRefPlanes", "chkShowFams", "famPanel", "rbPlaceWall",
+               "tbPartition", "chkHvacDuct", "cbDuctType", "chkElecCircuits", "cbElecPanel", "chkConduit", "cbConduitType",
+               "tbPsi", "tbElev", "tbLoss")
 EDIT_LOCKED = ("tbCount", "chkMirror", "chkBaseWalls", "cbBaseWall", "chkRoom", "rbWcLeft", "rbWcRight",
                "cbStepDoor", "cbStepWc")
 # Controls of the context panel / placement: they act themselves, they don't just recompute.

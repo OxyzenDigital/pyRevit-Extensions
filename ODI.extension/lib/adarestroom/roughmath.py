@@ -17,6 +17,8 @@ everything placed before. What finds no clear way is reported and not drawn: not
 
 import math
 
+from odishared import flow as FL
+
 SYSTEMS = ("san", "exh", "sup", "hw", "cw")
 LABEL = {"san": u"Drain", "cw": u"Cold water", "hw": u"Hot water", "exh": u"Exhaust duct", "sup": u"Supply duct",
          "el": u"Conduit stub-ups"}
@@ -24,6 +26,17 @@ KIND = {"san": "pipe", "cw": "pipe", "hw": "pipe", "exh": "duct", "sup": "duct",
 INSULATION = {"cw": 1.0, "hw": 1.0}             # in: room kept round water pipes for their insulation
 HUB = {"san": 0.3, "cw": 0.15, "hw": 0.15, "pr": 0.15, "exh": 0.25, "sup": 0.25, "el": 0.1}   # a fitting is fatter than its pipe
 GAP = 0.25                                      # in: least air between two finished surfaces
+SQUARE = 0.05                                    # a direction this near square to the row points to neither end
+
+
+def outlet_side(flow, along, across, default="hi"):
+    """The end of the row ('hi' / 'lo') the systems leave from for the waste water's direction in the model (None:
+    default). Square to the row it points to neither end: default too."""
+    if flow is None or abs(FL.local(flow, along, across)[0]) < SQUARE:
+        return default or "hi"
+    return FL.row_outlet(flow, along, across).side
+
+
 PAST = 12.0                                     # in: the cut-off stands this far past the row's end
 COVER = 8.0                                     # in: a drain's centre is at least this far below the floor
 SPARE = 1.5                                     # in: a new drain main lies this much lower than it must, so fixtures

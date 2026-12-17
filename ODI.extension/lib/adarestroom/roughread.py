@@ -18,7 +18,6 @@ from Autodesk.Revit.DB import (
 from adarestroom import builder as B
 from adarestroom import dwv as DWV
 from adarestroom import elec as EL
-from odishared import flow as F
 from adarestroom import hvac as HV
 from adarestroom import roughmath as R
 from adarestroom import supply as SUP
@@ -174,9 +173,7 @@ def read_points(doc, row, opt, notes):
     if bare:
         notes.append(u"Standard connection points used where the family has no connector (the pipe ends at the wall or "
                      u"floor, not joined): " + u", ".join(sorted(set(bare))))
-    side = opt.get("outlet") or "hi"
-    if opt.get("flow") is not None:
-        side = F.row_outlet(opt["flow"], (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y)).side
+    side = R.outlet_side(opt.get("flow"), (rf.A.X, rf.A.Y), (rf.P.X, rf.P.Y), opt.get("outlet"))
     env = {"a_lo": kw["a_lo"], "a_hi": kw["a_hi"], "p_wall": kw["p_main"], "ceiling": ceiling, "side": side,
            "slope": opt.get("slope") or 0.25, "invert": opt.get("invert"), "depth": deep}
     return rf, ref, env, points, cons

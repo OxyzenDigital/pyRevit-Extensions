@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed
+- **The waste-water compass lays the room out.** It only turned the drain's arrow, and showed nothing before a room was
+  picked. Now the WC's wall goes to the sewer's side where a layout passes, at once, and Undo takes it back. On a placed
+  room Update moves the cut-offs to the other end; before, they stayed where they were.
+- **Multi-user rooms**: typing the occupant load arranges the room; the drain shows in the plan; Hold a given size holds
+  the size shown, not the last single-user one; settings a multi-user room does not use are grey.
+- **The arrows over the plan** move an item the way they point, also when the plan is turned as the Revit view.
+- A corridor too narrow for the door is shown failing, not as an error. With no layout, the one before no longer stays up.
+- The floor drain shows in the plan. Arrange for me works in a room you picked. A target area, the WC's side distance and
+  the door family are grey where they would do nothing.
+
 ### Changed
 - **Three columns**, like Coffee Station and Walk-In Cooler, in Create and in Check: settings left, the plan in the
   middle, results right (Checks first, then Selection, Systems, and Numbers or Items). A toolbar over the plan moves the selected item,

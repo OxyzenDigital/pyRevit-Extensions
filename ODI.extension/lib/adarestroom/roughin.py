@@ -750,6 +750,8 @@ def _build_row(doc, infos, opt, extra_rids=()):
             stood[q.sys] = stood.get(q.sys, 0) + 1
     want = dict((s, t["want"]) for s, t in was.items() if t.get("want"))     # cut-offs you chose since the last build
     ties, gone, taken = dict((s, want[s] if s in want else was.get(s)) for s in asked), 0, set()
+    want.update(_other_end(doc, rf, env["side"], memo.get("side"), opt, ties, want, own, notes))
+    ties.update((s, want[s]) for s in asked if s in want)
     tries, spread = [], memo.get("spread") or 1.0
     steps = [f for f in SPREADS if f >= spread - 1e-6] or [SPREADS[-1]]
 
@@ -827,8 +829,29 @@ def _build_row(doc, infos, opt, extra_rids=()):
     return {"ids": net.ids, "failed": net.failed, "issues": net.failed_issues, "notes": notes, "purged": gone,
             "plan": pl, "rf": rf, "row": row, "infos": infos, "joined": joined, "tries": tries, "pipes": pipes,
             "clean": fin["clean"], "clean_lines": fin["lines"], "rid": ref.rid, "taken": taken, "asked": asked, "stood": stood,
-            "spread": spread, "sig": dict((s, _plan_sig(pl, s, rf, ss)) for s in asked),
+            "spread": spread, "side": env["side"], "sig": dict((s, _plan_sig(pl, s, rf, ss)) for s in asked),
             "terminal_ids": [B.eid_val(c.Owner.Id) for k, c in cons.items() if k[1] in DUCTS and k[1] in taken]}
+
+
+def _other_end(doc, rf, side, was, opt, ties, want, own, notes):
+    """{system: "back to the row's end"} for the cut-offs left at one end of the row when the waste water was turned to
+    the other since the last build (was: the end then; None: a row from before that was kept, where a direction that is
+    set decides). One your own pipe is joined to stays: said in notes."""
+    if side == was or (was is None and opt.get("flow") is None):
+        return {}
+    out, way, stay = {}, 1.0 if side != "lo" else -1.0, []
+    cuts = _cuts(doc, rf, dict((s, t) for s, t in ties.items() if s not in want), own)
+    for s, c in cuts.items():
+        if c.out[0] * way > -0.5:
+            continue                                      # it leaves that way already, or up or down
+        if c.fixed:
+            stay.append(R.LABEL[s].lower())
+        else:
+            out[s] = {"row_end": True}
+    if stay:
+        notes.append(u"The cut-off of {0} stays where your own pipe or duct is joined. To move it: Check > Systems, "
+                     u"Row's end.".format(u", ".join(sorted(stay))))
+    return out
 
 
 def _same_tie(a, b):
@@ -847,7 +870,7 @@ def remember(doc, r):
     sig.update(r["sig"])
     for s in r["asked"]:
         drawn[s] = _drawn_sig(_own(doc, r["row"], s))
-    rec["rough"] = {"sig": sig, "drawn": drawn, "spread": r["spread"]}
+    rec["rough"] = {"sig": sig, "drawn": drawn, "spread": r["spread"], "side": r["side"]}
     TR.set_record(m, rec)
 
 

@@ -219,6 +219,11 @@ class Config(object):
         # Templates the user's placement steps allow: {(lav wall, door position, urinal wall)} or None (all)
         only = kw.get("only")
         self.only = frozenset(only) if only is not None else None
+        # The way to the sewer as the room is seen from the corridor: (x to the right, y into the room), or None. The
+        # WC's wall is put toward it where that passes (rank). sewer_hands: step_templates(), the hands each may have.
+        sw = kw.get("sewer")
+        self.sewer = (round(sw[0], 3), round(sw[1], 3)) if sw else None
+        self.sewer_hands = kw.get("sewer_hands")
 
 
 class Layout(object):
@@ -1082,7 +1087,7 @@ def templates(cfg):
         lavs = FIXTURE_WALLS
     swings = ("in", "out") if cfg.swing == "auto" else (cfg.swing,)
     if cfg.swing == "auto":
-        swings = tuple(sw for sw in swings if not corridor_blocks(cfg, sw))
+        swings = tuple(sw for sw in swings if not corridor_blocks(cfg, sw)) or ("in",)   # neither: shown, failing
     urs = FIXTURE_WALLS if cfg.urinal is not None else (None,)
     out = []
     for s in swings:
@@ -1285,7 +1290,8 @@ def _cfg_key(cfg):
     return (C.REVISION[0], cfg.room_type, cfg.wc.Key, cfg.wc_cl, cfg.lav.Key, cfg.urinal.Key if cfg.urinal else None,
             cfg.door_leaf, cfg.hinge_off, cfg.lav_pos, cfg.door_pos, cfg.swing, tuple(sorted(cfg.acc)), tuple(sorted(cfg.acc_drop)),
             cfg.grab_vert, cfg.floor_drain, cfg.ceiling_h, cfg.step, cfg.max_size, cfg.mirror_privacy,
-            cfg.door_walls, cfg.row, cfg.corridor_w, cfg.only, cfg.obstacles,
+            cfg.door_walls, cfg.row, cfg.corridor_w, cfg.only, cfg.obstacles, cfg.sewer,
+            tuple(sorted((k, tuple(v)) for k, v in (cfg.sewer_hands or {}).items())) if cfg.sewer else None,
             tuple(sorted((k, tuple(sorted(v.items()))) for k, v in cfg.pins.items())))
 
 
@@ -1315,12 +1321,39 @@ def wet_spread(lay):
     return n
 
 
+def sewer_side(cfg, lay, hand):
+    """Where the WC's wall (the drain runs along it) stands for the sewer, the room shown with `hand`: 0 on the
+    sewer's side, 1 square to it, 2 across the room from it."""
+    if not cfg.sewer:
+        return 0
+    f = view(lay, hand)[0]
+    (ox, oy), (x, y) = f(0.0, 0.0), f(0.0, 1.0)             # from the WC's wall into the room
+    toward = (ox - x) * cfg.sewer[0] + (oy - y) * cfg.sewer[1]
+    return 0 if toward > 0.5 else (1 if toward > -0.5 else 2)
+
+
+def hands_of(cfg, tpl):
+    """The hands a template may be shown with."""
+    al = cfg.sewer_hands
+    if al is None:
+        return (cfg.hand,)
+    return al.get((tpl[0], tpl[1], tpl[3])) or al.get((tpl[0], tpl[1], None)) or ("right", "left")
+
+
+def sewer_hand(cfg, lay, hands, pref):
+    """The hand (of `hands`) that puts the WC's wall nearest the sewer; `pref` when it does as well."""
+    if not cfg.sewer or not hands:
+        return pref
+    return min(hands, key=lambda h: (sewer_side(cfg, lay, h), h != pref))
+
+
 def rank(cfg, lay):
     """Sort key: passing first; then the in-swing door (preferred whenever it complies, ADA 603.2.3); then the wet
-    fixtures gathered on the walls nearest the WC (one wet wall, short pipe runs); then the smallest area, fewest
-    warnings, squarest room."""
+    fixtures gathered on the walls nearest the WC (one wet wall, short pipe runs); then that wall toward the sewer,
+    when its direction is set; then the smallest area, fewest warnings, squarest room."""
     swing_pref = 0 if (cfg.swing != "auto" or lay.swing == "in") else 1
-    return (0 if lay.passed else 1, swing_pref, wet_spread(lay), round(lay.W * lay.D, 3), len(lay.warnings),
+    sewer = min(sewer_side(cfg, lay, h) for h in hands_of(cfg, lay.tpl)) if cfg.sewer else 0
+    return (0 if lay.passed else 1, swing_pref, wet_spread(lay), sewer, round(lay.W * lay.D, 3), len(lay.warnings),
             abs(lay.W - lay.D))
 
 
@@ -1519,6 +1552,7 @@ def _room_layouts(cfg, space, allow, held):
                     continue
             c = copy.copy(cfg)
             c.hand = "right" if flip != side else "left"
+            c.sewer_hands = None                            # this mirror image, as it is
             (ox, oy), (ax, ay), (bx, by) = f(0.0, 0.0), f(1.0, 0.0), f(0.0, 1.0)
             obs = []
             for name, (x0, y0, x1, y1, z0, z1), eid in space.get("obstacles") or ():
