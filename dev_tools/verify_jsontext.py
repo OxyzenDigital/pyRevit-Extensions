@@ -38,7 +38,8 @@ finally:
     shutil.rmtree(tmp, ignore_errors=True)
 
 # scan2bim runs outside Revit too, without this package
-for d, _s, names in os.walk(EXT):
+for d, subs, names in os.walk(EXT):
+    subs[:] = [x for x in subs if not x.startswith(".")]          # local backups, not part of the tools
     for n in names:
         p = os.path.join(d, n)
         if n.endswith(".py") and n != "jsontext.py" and os.sep + "scan2bim" not in p:
