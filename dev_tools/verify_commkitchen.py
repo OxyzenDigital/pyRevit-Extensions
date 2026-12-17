@@ -1042,7 +1042,8 @@ def test_door_positions():
 DOOR_ROOMS = [(190, 204, 128.0, "two water risers past one ring corner"), (192, 192, 130.0, "the same"),
               (168, 180, 110.0, "drain choices together"), (240, 204, 112.0, "drain choices together"),
               (252, 204, 22.0, "a building drain long enough for its fittings"),
-              (252, 192, 184.0, "the other hood wall, as good")]
+              (252, 192, 184.0, "the other hood wall, as good"),
+              (168, 180, 94.0, "a branch crossed over the spine drops a line further out"), (180, 180, 94.0, "the same")]
 
 
 def test_fitting_room():

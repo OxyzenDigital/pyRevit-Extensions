@@ -542,6 +542,7 @@ def _search(sc, cfg, t_wall, specs, best, tw, late):
                 break
             t2 = dict(tw)
             t2.update(combo)
+            t2["cross"] = 1                         # a branch crossed over the spine off another's drop line
             tries += 1
             mp = _plan_once(sc, cfg, t_wall, specs, t2, ducts=False)
             b2 = pipe_problems(mp, len(bad))
@@ -611,14 +612,14 @@ def sizes(sc, cfg):
 
 KNOBS = {"spine": (1, 2, 3, 4, 5, 6, 8, 10, 12), "san": (1, 2, 3, 4, 6, 8, 12, 16), "slot": (1,), "mop": (1, 2, 3), "cw_src": (1, -1, 2, -2, 3, -3),
          "gas_src": (1, -1, 2, -2, 3, -3), "vtr": (3, 6, 10, 15, 20), "ring_cw": (3, 6, 9), "ring_hw": (3, 6, 9), "ring_gas": (3, 6, 9),
-         "ring_vent": (3, 6, 9, 14), "exit": (1, -1, 2, -2, 3, -3), "gi": (3, 6, 10, 15, 20)}
+         "ring_vent": (3, 6, 9, 14), "exit": (1, -1, 2, -2, 3, -3), "gi": (3, 6, 10, 15, 20), "cross": (1,)}
 
 
 def _knobs(bad):
     """The choices worth changing for these problems, most direct first."""
     txt = u" ".join(bad)
     out = []
-    for word, ks in ((u"interceptor outlet", ("gi",)), (u"grease", ("spine", "exit", "san")), (u"san ", ("san", "spine", "exit")), (u"hw ", ("ring_hw", "slot", "mop")),
+    for word, ks in ((u"interceptor outlet", ("gi",)), (u"P-trap", ("cross",)), (u"grease", ("cross", "spine", "exit", "san")), (u"san ", ("san", "spine", "exit")), (u"hw ", ("ring_hw", "slot", "mop")),
                      (u"cw ", ("cw_src", "ring_cw", "slot", "mop")), (u"'cw'", ("mop", "slot")), (u"gas ", ("gas_src", "ring_gas", "slot")),
                      (u"vent ", ("ring_vent", "vtr", "spine", "slot"))):
         if word in txt:
@@ -1298,6 +1299,16 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
     for j in trap:
         while j["k"] and not j["flip"] and SIDE_IN + j["k"] * lvl > abs(j["y"] - y_s) - TOL:
             j["k"] -= 1                             # no room before its trap: stays on the drop line
+    for _it in range(len(trap) if mp.tweak.get("cross") else 0):
+        for i in trap:                              # one crossed over the spine to that line, whose jog would lie
+            #                                         along that one's, goes a line further out
+            for j in trap:
+                je = jog_end(j)
+                if i is j or not i["flip"] or j["flip"] or i["side"] != j["side"] or i["k"] != j["k"] or \
+                        abs(je - j["a"]) < TOL:
+                    continue
+                if min(j["a"], je) - fb - 2.0 <= i["a"] <= max(j["a"], je) + fb + 2.0:
+                    i["k"] += 1
     for j in js:
         zj = zs(j["ja"])
         dy = j["y"] - y_s
