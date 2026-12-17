@@ -152,6 +152,11 @@ FLOOR_DRAIN = Option("floor_drain", u'Floor drain 2" w/ trap primer',
 #   width: along wall; proj: projection from wall; z0/z1: bottom/top AFF
 #   oper: operable part height AFF (reach range check)
 # ---------------------------------------------------------------------------
+# How far from what they serve accessories may stand (inches past its side; a planning convention, not a code limit)
+SOAP_REACH = 12.0
+GFCI_REACH = 30.0
+WC_REACH = 24.0
+
 ACC = {
     "grab_side": Option("grab_side", u'Side grab bar 42" x 1-1/2" dia.', family="ODI - ADA Grab Bar",
                         width=SIDE_BAR_LEN, proj=GRAB_WALL_GAP + 1.5, top=34.0, dia=1.5),

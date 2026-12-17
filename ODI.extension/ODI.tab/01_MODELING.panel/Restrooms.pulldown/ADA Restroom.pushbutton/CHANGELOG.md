@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Added
+- **Items move to the next place, and the others make room.** The arrows over the plan take the selected item past its
+  neighbor, to the end of the wall and round the corner; a fixture never gives way to an accessory, and the soap, mirror,
+  receptacle, switch, napkin disposal and seat covers stay by what they serve and go along with it. The status line says
+  what made room, or why nothing moved; in the smallest room a button offers the size that makes room. Shift: 1".
+
+### Changed
+- The layout no longer puts the soap dispenser or the receptacle away from the lavatory in a room you pick: an
+  arrangement that has no place for them there ranks after one that has.
+
 ### Fixed
 - **Create stays with the room you select.** A room selected while the window was open reached only Check, and Create
   showed a layout of its own. Now Create lays out within that room's walls, around its door and what stands there, and

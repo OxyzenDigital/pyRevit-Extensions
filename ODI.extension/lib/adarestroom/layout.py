@@ -319,11 +319,14 @@ class Layout(object):
     def _occupy(self, wall, a0, a1, z0, z1, key):
         self._walls[wall].append((a0, a1, z0, z1, key))
 
-    def _free(self, wall, a0, a1, z0, z1):
+    def _free(self, wall, a0, a1, z0, z1, skip=None):
+        """skip(key): what is not in the way (the item's own place, or places held that may give way)."""
         L = wall_length(wall, self.W, self.D)
         if a0 < CORNER_GAP - 0.01 or a1 > L - CORNER_GAP + 0.01:
             return False
         for (o0, o1, oz0, oz1, _k) in self._walls[wall]:
+            if skip is not None and skip(_k):
+                continue
             if a0 < o1 + WALL_GAP - 0.01 and o0 < a1 + WALL_GAP - 0.01 and z0 < oz1 and oz0 < z1:
                 return False
         return True
@@ -433,8 +436,10 @@ class Layout(object):
         """Put an accessory on the first wall with a free slot near its target that `fits` takes.
         walls_targets: [(wall, target, amin, amax)]."""
         spec = C.ACC[key]
-        if key in self.cfg.pins:
-            return place_pinned(self, key, spec)
+        it = place_pinned(self, key, spec)
+        if it is not None:
+            return it
+        near = home(self, key)
         spr = SP.sprite(key, self.cfg)
         z0 = spec.z0 if z_override is None else z_override[0]
         z1 = spec.z1 if z_override is None else z_override[1]
@@ -443,7 +448,8 @@ class Layout(object):
             amin = wt[2] if len(wt) > 2 else None
             amax = wt[3] if len(wt) > 3 else None
             a = self.allocate(wall, target, spec.width, z0, z1, amin, amax,
-                              accept=lambda c, w=wall: self.fits(spr, w, c))
+                              accept=lambda c, w=wall: at_home(near, w, c) and self.fits(spr, w, c) and
+                              _clear_of_baby(self, key, w, c, spec.width))
             if a is not None:
                 return self.add_wall_item(spec, wall, a, z0, z1)
         self.failed_place.append(key)
@@ -558,16 +564,131 @@ def _reserve_open_leaf(lay, d):
         lay._occupy(adj, 0.0, span, 0.0, 999.0, "door_leaf")
 
 
+def pin_along(pin, W, D):
+    """Where a pin puts its item along its wall."""
+    if pin.get("from_hi"):                 # measured from the wall's far end: holds when the room is resized
+        return wall_length(pin["wall"], W, D) - pin["along"]
+    return pin["along"]
+
+
 def place_pinned(lay, key, spec, **extra):
-    """Put `key` where the model has it (cfg.pins), with its real size. Returns the Item or None."""
+    """Put `key` where the model or the user has it (cfg.pins), with its real size. A soft pin gives way: nearest to
+    its place along that wall (near what it serves). Returns the Item, or None: no pin, or no room on that wall."""
     pin = lay.cfg.pins.get(key)
     if pin is None:
         return None
-    along = pin["along"]
-    if pin.get("from_hi"):                 # measured from the wall's far end: holds when the room is resized
-        along = wall_length(pin["wall"], lay.W, lay.D) - along
+    along = pin_along(pin, lay.W, lay.D)
+    if pin.get("soft"):
+        along = soft_spot(lay, key, spec, pin, along)
+        if along is None:
+            return None
+        extra.pop("pinned", None)
     return lay.add_wall_item(spec, pin["wall"], along, pin.get("z0"), pin.get("z1"), proj=pin.get("d"),
-                             width=pin.get("w"), key=key, pinned=True, **extra)
+                             width=pin.get("w"), key=key, pinned=not pin.get("soft"), **extra)
+
+
+FLOOR = ("lav", "urinal", "baby")         # take floor: these are placed first, what hangs on the walls gives way
+_CORNERS = {("back", 0): ("left", 0), ("back", 1): ("right", 0), ("front", 0): ("left", 1), ("front", 1): ("right", 1),
+            ("right", 0): ("back", 1), ("right", 1): ("front", 1), ("left", 0): ("back", 0), ("left", 1): ("front", 0)}
+
+
+def _reach(lay, it, reach):
+    """Along the wall of item `it` up to `reach` past its sides, and on round a corner that is nearer than that."""
+    L_, half = wall_length(it.wall, lay.W, lay.D), it.width / 2.0
+    out = [(it.wall, it.along - half - reach, it.along + half + reach)]
+    for end, gap in ((0, it.along - half), (1, L_ - it.along - half)):
+        if gap <= reach:
+            w, e = _CORNERS[(it.wall, end)]
+            far = reach - gap + it.proj
+            Lw = wall_length(w, lay.W, lay.D)
+            out.append((w, 0.0, far) if e == 0 else (w, Lw - far, Lw))
+    return out
+
+
+def home(lay, key):
+    """Where an accessory has to stay to serve what it belongs to: [(wall, from, to)] for its centre; None: anywhere."""
+    if key in ("soap", "gfci", "mirror"):
+        lav = lay.item("lav")
+        if lav is None:
+            return None
+        if key == "mirror":                     # over it
+            return [(lav.wall, lav.along - lav.width / 2.0, lav.along + lav.width / 2.0)]
+        return _reach(lay, lav, C.SOAP_REACH if key == "soap" else C.GFCI_REACH)
+    if key == "switch":
+        d, w = lay.door, C.ACC["switch"].width / 2.0
+        a, b = [d["latch_a"] + d["latch_dir"] * (x + w) for x in (C.SWITCH_LATCH_OFFSET, C.SWITCH_LATCH_MAX)]
+        return [(d["wall"], min(a, b), max(a, b))]
+    if key == "napkin":                         # reached from the WC, by the toilet paper
+        return [("left", 12.0, lay.cfg.wc.depth + C.WC_REACH)]
+    if key == "seat_cover":
+        return [("back", lay.cfg.wc_cl - C.WC_REACH, lay.cfg.wc_cl + C.WC_REACH)]
+    return None
+
+
+def at_home(near, wall, along):
+    return near is None or any(w == wall and a - 0.01 <= along <= b + 0.01 for w, a, b in near)
+
+
+def _clear_of_baby(lay, key, wall, along, width):
+    """The hand dryer keeps its distance from a changing table that is there already."""
+    b = lay.item("baby") if key == "dryer" else None
+    return b is None or b.wall != wall or abs(along - b.along) >= (width + b.width) / 2.0 + C.BABY_DRYER_GAP - 0.01
+
+
+def stands(lay, key, spr, wall, along, w, d, z0, z1, skip=None, near=None):
+    """Can `key` stand there: free wall, its own clearances and the others', near what it serves."""
+    if not at_home(near, wall, along):
+        return False
+    side = w / 2.0
+    if key in ("lav", "urinal"):
+        L_ = wall_length(wall, lay.W, lay.D)
+        if not C.FIXTURE_SIDE_MIN - 0.01 <= along <= L_ - C.FIXTURE_SIDE_MIN + 0.01:
+            return False
+    elif key == "baby":
+        dry = lay.item("dryer")
+        side += C.BABY_DRYER_GAP if dry is not None and dry.wall == wall else C.BABY_SIDE_GAP
+        z0, z1 = 0.0, C.BABY_ZONE_TOP
+    return lay._free(wall, along - side, along + side, z0, z1, skip) and lay.fits(spr, wall, along, w, d) and \
+        _clear_of_baby(lay, key, wall, along, w)
+
+
+def soft_spot(lay, key, spec, pin, want):
+    """The place nearest `want` on the pin's wall: clear of what others hold, else clear of what cannot give way."""
+    spr = SP.sprite(key, lay.cfg)
+    w, d = pin.get("w") or spec.width, pin.get("d")
+    z0 = spr.z0 if pin.get("z0") is None else pin["z0"]
+    z1 = spr.z1 if pin.get("z1") is None else pin["z1"]
+    near, wall = home(lay, key), pin["wall"]
+    own = "hold:" + key
+    n = int(wall_length(wall, lay.W, lay.D)) + 1
+    for skip in (lambda k: k == own, lambda k: k.startswith("hold:")):
+        for i in range(n):
+            for a in ((want,) if i == 0 else (want - i, want + i)):
+                if stands(lay, key, spr, wall, a, w, d, z0, z1, skip, near):
+                    return a
+    return None
+
+
+def _hold_pins(lay):
+    """Keep the wall free where pinned accessories go, so that what is placed before them leaves it. A soft one that is
+    in the way of a hard one holds nothing."""
+    hard, soft = [], []
+    for key in sorted(lay.cfg.pins):
+        pin = lay.cfg.pins[key]
+        if key == "lav" and not pin.get("soft"):
+            hard.append((pin["wall"], pin_along(pin, lay.W, lay.D) - (pin.get("w") or lay.cfg.lav.width) / 2.0,
+                         pin_along(pin, lay.W, lay.D) + (pin.get("w") or lay.cfg.lav.width) / 2.0, 0.0, lay.cfg.lav.rim, key))
+        if key not in lay.cfg.acc:
+            continue
+        a, w = pin_along(pin, lay.W, lay.D), (pin.get("w") or C.ACC[key].width) / 2.0
+        z0 = C.ACC[key].z0 if pin.get("z0") is None else pin["z0"]
+        z1 = C.ACC[key].z1 if pin.get("z1") is None else pin["z1"]
+        (soft if pin.get("soft") else hard).append((pin["wall"], a - w, a + w, z0, z1, key))
+    for wall, a0, a1, z0, z1, key in hard:
+        lay._occupy(wall, a0, a1, z0, z1, "pin:" + key)
+    for wall, a0, a1, z0, z1, key in soft:
+        if lay._free(wall, a0, a1, z0, z1):
+            lay._occupy(wall, a0, a1, z0, z1, "hold:" + key)
 
 
 def fixture_spot(lay, key, wall):
@@ -744,6 +865,12 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
     tp_along = wc.depth + (C.TP_FRONT_MIN + C.TP_FRONT_MAX) / 2.0
     if place_pinned(lay, "tp", tp) is None:
         lay.add_wall_item(tp, "left", tp_along, key="tp")
+    if cfg.pins:
+        _hold_pins(lay)
+        if cfg.urinal is not None and not cfg.pins.get("urinal", {"soft": 1}).get("soft"):
+            place_pinned(lay, "urinal", cfg.urinal, fixture=True)           # the one just placed: the rest goes round it
+        if "baby" in cfg.acc and not cfg.pins.get("baby", {"soft": 1}).get("soft"):
+            place_pinned(lay, "baby", C.ACC["baby"])
     if "napkin" in cfg.acc:
         lay.place_acc("napkin", [("left", tp_along + tp.width / 2.0 + 1.0 + C.ACC["napkin"].width / 2.0)])
     if "seat_cover" in cfg.acc:
@@ -765,7 +892,7 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
         lav_wall = lav_pos
         # Centred in the wall left free between the clearance lines - unless the urinal still has to go on
         # the same wall: then packed toward the WC to leave it the rest.
-        share = cfg.urinal is not None and urinal_pos == lav_wall and "urinal" not in cfg.pins
+        share = cfg.urinal is not None and urinal_pos == lav_wall and lay.item("urinal") is None
         lav_along = (fixture_spot if share else fixture_spot_centred)(lay, "lav", lav_wall)
         if lav_along is None:
             if trial:
@@ -778,9 +905,8 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
     lav_it.params = {"Rim Height": lav.rim}
 
     # Urinal: where it fits on the chosen wall; its own clear floor may overlap the others.
-    if cfg.urinal is not None and "urinal" in cfg.pins:
-        place_pinned(lay, "urinal", cfg.urinal, fixture=True)
-    elif cfg.urinal is not None and urinal_pos:
+    if cfg.urinal is not None and lay.item("urinal") is None and (
+            place_pinned(lay, "urinal", cfg.urinal, fixture=True) is None) and urinal_pos:
         ur = cfg.urinal
         ua = fixture_spot_centred(lay, "urinal", urinal_pos)
         if ua is None:
@@ -863,8 +989,7 @@ def _place_baby(lay, behind, targets):
     and the hand dryer held 18" to the side. Behind the open door first, where the hinge offset leaves
     room (`behind`). Reserves the zone; the item keeps its real size."""
     b = C.ACC["baby"]
-    if "baby" in lay.cfg.pins:
-        place_pinned(lay, "baby", b)
+    if lay.item("baby") is not None or place_pinned(lay, "baby", b) is not None:
         return
     dry = lay.item("dryer")
     for wall, tgt in ([behind] if behind else []) + targets:

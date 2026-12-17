@@ -40,9 +40,10 @@ def seen(c):
         if hasattr(x, "Points"):
             marks.append(tuple((round(p.X, 1), round(p.Y, 1)) for p in x.Points))
         else:
-            marks.append((getattr(x, "Text", None), round(Canvas.GetLeft(x), 1), round(Canvas.GetTop(x), 1)))
+            at = [round(v, 1) if v == v else None for v in (Canvas.GetLeft(x), Canvas.GetTop(x))]      # NaN: not set
+            marks.append((getattr(x, "Text", None),) + tuple(at))
     texts = tuple(sorted((k, v.Text) for k, v in c.c.items() if v is not None and k[:3] == "txt" and hasattr(v, "Text")))
-    return sig, tuple(marks), texts
+    return sig, tuple(marks), texts + (str(c.c["famPanel"].Visibility),)
 
 
 def change(c, h, name, kind):
@@ -73,6 +74,8 @@ def every_setting(c, h, what):
     dead = []
     for r in SET.rows():
         if r[0] in ("combo", "check", "text") and r[1] not in BUILT_ONLY + MAY_HOLD:
+            if r[1] == "cbOccupancy" and not c.c["tbOccLoad"].Text:
+                continue                                    # no count without an occupant load
             if change(c, h, r[1], r[0]) is False:
                 dead.append(r[1])
     for k, cb in sorted(c.acc_boxes.items()):
@@ -133,6 +136,35 @@ def arrows(c, h, what, key):
     h.check((q[0] - p[0]) + (q[1] - p[1]) > 0.5, u"{0}: the right arrow moves {1} right or up".format(what, key))
     c.undo()
     wait(c, h)
+
+
+def makes_room(c, h, what, keys):
+    """Each item to its next places and back by Undo: it goes, the window says what made room, nothing is lost."""
+    for key in keys:
+        c.select(key)
+        wait(c, h)
+        was, n = seen(c), 0
+        have, fails = set(i.key for i in c.layout.items), len(c.layout.failures)
+        for _ in range(3):
+            p = (c.layout.item(key).wall, c.layout.item(key).along)
+            c.step_item(1)
+            wait(c, h)
+            it = c.layout.item(key)
+            if (it.wall, it.along) == p:
+                h.check(u"not moved" in c.app.statusLabel.Text.lower() if hasattr(c.app, "statusLabel") else True,
+                        u"{0}: {1} stays and it is said why".format(what, key))
+                break
+            n += 1
+        h.check(set(i.key for i in c.layout.items) == have and len(c.layout.failures) <= fails,
+                u"{0}: moving {1} {2} times loses nothing and breaks nothing".format(what, key, n))
+        if n:
+            h.check(c.by_hand()[:1] == [key] or key in c.by_hand(), u"{0}: {1} counts as placed by you".format(what, key))
+        while n:
+            c.undo()
+            wait(c, h)
+            n -= 1
+        h.check(seen(c) == was, u"{0}: Undo brings {1} back".format(what, key))
+    c.select(None)
 
 
 class Room(object):
@@ -203,7 +235,7 @@ def follows_the_room(win, h):
         c.room_changed(rooms[ElementId(101)])
         wait(c, h)
         h.check(on_screen(101), u"a wall of the room moved: laid out again to it")
-        c.select("mirror")
+        c.select("hook")
         c.step_item(1)
         wait(c, h)
         load(rooms[ElementId(100)])
@@ -241,6 +273,24 @@ def create(win, h):
     c = win.create
     every_setting(c, h, u"New room")
     compass(c, h, u"New room", True)
+    makes_room(c, h, u"New room", ("soap", "towel", "hook"))
+    was = (c.layout.W, c.layout.D)
+    c.select("lav")
+    c.step_item(1)
+    for _ in range(200):
+        if c._grow is not None:
+            break
+        h.pump(0.05)
+    h.check(c._grow is not None, u"no other place in the smallest room: a larger one is offered")
+    if c._grow is not None:
+        h.shot(u"create-larger")
+        h.click(c.c["btnMGrow"])
+        wait(c, h)
+        h.check(c.layout.passed and c.layout.W * c.layout.D > was[0] * was[1], u"the larger room is taken, and passes")
+        c.undo()
+        wait(c, h)
+        h.check((c.layout.W, c.layout.D) == was, u"Undo brings back the smallest room")
+    c.select(None)
     c.compass.set(90.0, notify=True)
     wait(c, h)
     h.shot(u"create-sewer")
@@ -262,6 +312,13 @@ def create(win, h):
     every_setting(c, h, u"Within walls")
     compass(c, h, u"Within walls", True)
     arrows(c, h, u"Within walls", "mirror")
+    makes_room(c, h, u"Within walls", ("lav", "soap", "towel", "hook", "switch"))
+    c.select("lav")
+    c.step_item(1)
+    wait(c, h)
+    h.shot(u"create-moved")
+    c.undo()
+    wait(c, h)
     h.click(win.btnSmallest)
     h.check(c.space is not None and not c.user_pins, u"Arrange for me works within the walls")
 

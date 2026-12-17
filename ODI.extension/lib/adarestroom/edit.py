@@ -1000,8 +1000,8 @@ def _kept_move(it, lay, inf, fr_old, fr):
     if it is None or it.wall is None:
         return None
     pin = lay.cfg.pins.get(it.key) or {}
-    was = pin.get("along", it.along)
-    if pin.get("from_hi"):
+    _w, was, hi = pin.get("model") or (it.wall, pin.get("along", it.along), pin.get("from_hi"))
+    if hi:
         was = L.wall_length(it.wall, inf.W, inf.D) - was
     a = L.wall_point(it.wall, was, 0.0, inf.W, inf.D)
     b = L.wall_point(it.wall, it.along, 0.0, lay.W, lay.D)

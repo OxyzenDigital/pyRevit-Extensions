@@ -49,6 +49,7 @@ from adarestroom import roomscene as RS
 from adarestroom import rules as R
 from adarestroom import prepare as PF
 from adarestroom import sprites as SP
+from adarestroom import arrange as AR
 from adarestroom import fixturecount as FC
 from adarestroom import roughmath as RMT
 from adarestroom import settings as SET
@@ -177,8 +178,7 @@ LENGTH_DEFAULTS = {"tbCorridorW": 60.0, "tbHingeOff": C.HINGE_RETURN, "tbAlong":
 
 # Items the user can move to another wall / offset (the engine places them from a pin). The WC, its grab
 # bars and the toilet paper are fixed by ADA 604 to the WC corner; the sign sits outside by the latch.
-PINNABLE = ("lav", "urinal", "mirror", "baby", "napkin", "seat_cover", "switch", "soap", "towel", "dryer", "gfci",
-            "hook", "emergency", "strobe")
+PINNABLE = AR.MOVABLE
 CEILING_ACC = ("occ_ceiling", "supply")
 VWALL_LABELS = [("back", u"Back wall (facing the door)"), ("left", u"Left wall"), ("right", u"Right wall"),
                 ("door", u"Door wall (inside face)")]
@@ -306,7 +306,12 @@ class CreateTab(MT.MultiMixin):
         self._try_off = ()                  # hinge side offsets 'Arrange for me' also tries
         self.pick = None
         self.sel_key = None                 # item key / "door" / "wall:<canonical wall>" selected in the plan
-        self.user_pins = {}                 # key -> {vwall, off, w, d, z0, z1}: items the user placed
+        # key -> {vwall, off, w, d, z0, z1}: items the user placed. soft: gives way to the one placed last. auto: not
+        # placed by the user, held where it stood when something else was moved
+        self.user_pins = {}
+        self._walk = None                   # (item, arrow, way round the room) of the last move: on round the corner
+        self._move_note = None              # what the last move was, said when its layout is there
+        self._grow = None                   # (pins) of the larger room that makes a refused move work
         self.sundo, self._now = [], None    # single-user: earlier arrangements, newest last, and the one shown
         self.ghosts = []                    # sprite insts of the items left out (drawn grey)
         self.audit_decisions = None         # {discipline: AuditDecision} when scanning an existing room
@@ -347,7 +352,7 @@ class CreateTab(MT.MultiMixin):
             "txtPickRoom", "gridPlaceWall", "tbOffAlong", "tbOffDepth",
             "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtStepDoor", "txtStepWc",
             "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest", "btnPlane", "expPlaced", "txtPlaced",
-            "pnlRibbon", "pnlMTools", "txtBarSel"))
+            "pnlRibbon", "pnlMTools", "txtBarSel", "btnMGrow"))
         c = self.c
         c["cbWC"].ItemsSource = C.WATER_CLOSETS
         c["cbWcCl"].ItemsSource = WC_CL_OPTS
@@ -461,6 +466,7 @@ class CreateTab(MT.MultiMixin):
         for k in ("rbPlaceWall", "rbPlaceRoom"):
             c[k].Checked += self._place_mode
         c["btnPickRoom"].Click += self._pick_room
+        c["btnMGrow"].Click += self._take_larger
         c["btnPlane"].Click += self._plane
         for name, _o, _k in STEP_COMBOS:
             c[name].SelectionChanged += self._step_changed
@@ -1390,11 +1396,19 @@ class CreateTab(MT.MultiMixin):
         finally:
             self._filling = False
 
+    def by_hand(self):
+        """The items the user placed."""
+        return [k for k in sorted(self.user_pins) if not self.user_pins[k].get("auto")]
+
+    def _let_go(self):
+        """Another arrangement is asked for: its fixtures go where it has them, and nothing is held because of a move."""
+        self.user_pins = dict((k, v) for k, v in self.user_pins.items() if k not in ("lav", "urinal") and not v.get("auto"))
+
     def _step_changed(self, sender, args):
         if self._filling:
             return
         self.pick = None                    # a step changed: the layouts after it re-arrange
-        self.user_pins = dict((k, v) for k, v in self.user_pins.items() if k not in ("lav", "urinal"))
+        self._let_go()
         self._changed(sender, args)
 
     def _inputs(self):
@@ -1492,9 +1506,10 @@ class CreateTab(MT.MultiMixin):
             inp = dict(inp, hand=hand)
         if inp["user_pins"] and lay is not None:
             cfg_p = with_user_pins(cfg, lay, inp["hand"], inp["user_pins"])
-            sized = L._template_best(cfg_p, lay.tpl) if inp["mode"] == "optimum" else None
+            here = L.evaluate(cfg_p, lay.W, lay.D, lay.tpl)
+            sized = L._template_best(cfg_p, lay.tpl) if inp["mode"] == "optimum" and not here.passed else None
             # your choices set the size: the smallest room where they pass (else this size, failing)
-            lay = sized if sized is not None else L.evaluate(cfg_p, lay.W, lay.D, lay.tpl)
+            lay = sized if sized is not None else here
         try:
             fixes = find_fixes(lay, inp) if (lay is not None and not lay.passed) else []
         except Exception:
@@ -1510,7 +1525,7 @@ class CreateTab(MT.MultiMixin):
             free = L._relaxed(cfg, sewer=None)              # the area counts from the smallest room there is
             target = L.target_report(free, inp["target"], L.optimize(free)[0] or best if cfg.sewer else best)
         calc = P.calculate(L.plumbing_loads(lay), inp["psi"], inp["elev"], inp["loss"])
-        return {"lay": lay, "best": best, "alts": alts, "why": why, "target": target, "calc": calc,
+        return {"cfg": cfg, "lay": lay, "best": best, "alts": alts, "why": why, "target": target, "calc": calc,
                 "ghosts": ghosts, "mode": inp["mode"], "fixes": fixes, "hand": inp["hand"], "allow": inp["allow"],
                 "no_match": inp.get("no_match"), "new_off": new_off}
 
@@ -1532,6 +1547,7 @@ class CreateTab(MT.MultiMixin):
             inp = self._inputs()
         except Exception:
             return
+        self._offer_larger(None)
         self._gen += 1
         gen = self._gen
         self._computing = True
@@ -1645,6 +1661,7 @@ class CreateTab(MT.MultiMixin):
             pass
         try:
             self._show()
+            self._say_moved()
         except Exception:
             self.layout = None
             self.c["txtHeadline"].Text = u"Display error"
@@ -1786,8 +1803,8 @@ class CreateTab(MT.MultiMixin):
         t = self.sel("cbWallFinish").thickness
         c["txtSub"].Text = u"{0}.  Clear inside the finishes; with {1:g}\" finish walls the base-wall box is {2} x {3}.".format(
             lay.short()[:1].upper() + lay.short()[1:], t, C.fmt_ft_in(along + 2 * t), C.fmt_ft_in(deep + 2 * t))
-        if self.user_pins:
-            c["txtSub"].Text += u"  Placed by you: " + u", ".join(_role_label(k) for k in sorted(self.user_pins)) + u"."
+        if self.by_hand():
+            c["txtSub"].Text += u"  Placed by you: " + u", ".join(_role_label(k) for k in self.by_hand()) + u"."
 
         rt = {"men": u"Men", "women": u"Women"}.get(self.room_type().Key, u"Unisex / family")
         c["txtRoomName"].Text = u"Restroom: {0}, single-user".format(rt)
@@ -1996,6 +2013,7 @@ class CreateTab(MT.MultiMixin):
                 self._filling = False
         elif act == "tpl":
             self.pick = tuple(val)
+            self._let_go()
         else:
             return
         self.app.say(u"Applied: " + f["label"])
@@ -2015,6 +2033,7 @@ class CreateTab(MT.MultiMixin):
                 st.pop("urinal", None)
             self.set_steps(st)
         self.pick = tpl
+        self._let_go()
         self.recompute()
 
     def _build_presets(self):
@@ -2111,6 +2130,8 @@ class CreateTab(MT.MultiMixin):
             self.plan.select(self.m_mates(self.sel_key))
             self._m_selected()
             return
+        if key != self.sel_key:
+            self._walk = None
         self.sel_key = key
         self.plan.select([key] if key else [])
         self.show_selected(self.plan.data)
@@ -2241,7 +2262,7 @@ class CreateTab(MT.MultiMixin):
                     c["cbSelWall"].SelectedIndex = i
             c["txtSelOffFrom"].Text = u"From left corner" if vw in ("door", "back") else u"From door corner"
             c["tbSelOff"].Text = self.format_length(view_offset(vm, it.wall, it.along))
-            c["btnSelReset"].IsEnabled = key in self.user_pins
+            c["btnSelReset"].IsEnabled = key in self.by_hand()
             c["pnlSelPlace"].IsEnabled = True
         else:
             c["cbSelWall"].SelectedIndex = -1
@@ -2256,23 +2277,25 @@ class CreateTab(MT.MultiMixin):
             c["pnlSelDrop"].IsEnabled = False
         if key == "wc":
             hint = u"The WC sits in its ADA corner with its grab bars: step 2 (top) sets its wall."
-        elif key == "lav" and key not in self.user_pins:
+        elif key == "lav" and key not in self.by_hand():
             hint = (u"Step 3 (top) sets its wall; it is centred in the wall left free. Type an offset to fix it "
                     u"yourself.")
-        elif key == "urinal" and key not in self.user_pins:
+        elif key == "urinal" and key not in self.by_hand():
             hint = u"Step 4 (top) sets its wall; placed after the lavatory."
         elif key in ("grab_side", "grab_rear", "grab_vert", "tp"):
             hint = u"Placed by ADA 604 with the WC (the WC moves it)."
         elif box is not None and not box.IsChecked:
             hint = u"Left out: shown grey where it would go. Tick Include to add it."
-        elif key in self.user_pins:
+        elif key in self.by_hand():
             hint = u"Placed where you put it. Reset to optimal lets the layout place it again."
         elif key in PINNABLE:
-            hint = u"Placed by the layout. Pick another wall or type an offset to move it."
+            hint = u"Placed by the layout. The arrows over the plan move it, or pick another wall or type an offset."
         elif key == "door":
             hint = u"Step 1 (top) sets its end of the wall; leaf, swing and hinge side offset are under Room > Door and corridor."
         else:
             hint = u""
+        if key in AR.SERVES:
+            hint += u" It stays by the {0}, and goes along when that moves.".format(AR.NAMES[AR.SERVES[key]])
         c["txtSelHint"].Text = hint
         c["txtSelHint"].Visibility = Visibility.Visible if hint else Visibility.Collapsed
 
@@ -2312,22 +2335,132 @@ class CreateTab(MT.MultiMixin):
             return
         if small is None:
             small = MT.shift_down()
-        vm = view_walls(lay, self.hand())
-        vw = vm["canon"].get(it.wall)
-        if vw not in vm:
+        d = 1 if sign * self._on_screen(it.wall) > 0 else -1            # along the wall, in its own direction
+        if small:
+            return self._moved(key, AR.nudge(lay, key, float(d), self._try_in(lay, key)))
+        if key == "mirror":
+            return self.app.say(u"The mirror stays over the lavatory: move that instead. Shift moves the mirror 1\".",
+                                SV.WARN)
+        way = d * dict(AR.ROUND)[it.wall]
+        if self._walk is not None and self._walk[0] == key:              # on round the corner the same way
+            way = self._walk[2] * (1 if sign == self._walk[1] else -1)
+        self._walk = (key, sign, way)
+        r = AR.move(lay, key, way, self._try_in(lay, key))
+        self._moved(key, r)
+        if not r.ok and self.res.get("mode") == "optimum":
+            self._look_larger(key, way)
+
+    def _pins_in(self, lay, key, wall, along, hand):
+        """user_pins with `key` there, every other item held where it is in `lay` but giving way."""
+        vm, mine, pins = view_walls(lay, hand), self.by_hand(), {}
+        for k, p in self.user_pins.items():
+            if lay.item(k) is None and not p.get("auto"):               # taken out: where it goes when it comes back
+                pins[k] = dict(p, soft=True)
+        for k, (w, a) in AR.wanted(lay, key, wall, along).items():
+            it = lay.item(k)
+            pins[k] = dict(vwall=vm["canon"][w], off=round(view_offset(vm, w, a), 2), w=it.width, d=it.proj, z0=it.z0,
+                           z1=it.z1)
+            if k != key:
+                pins[k]["soft"] = True
+                if k not in mine:
+                    pins[k].update(auto=True, tpl=tuple(lay.tpl))       # of no use in another arrangement
+        return pins
+
+    def _try_in(self, lay, key, hand=None):
+        """arrange.py's try_at for a layout: it is laid out again with the item there, the same size. hand: given off
+        the window's thread."""
+        base, hand = self.res["cfg"], hand or self.hand()
+
+        def go(wall, along):
+            return L.evaluate(with_user_pins(base, lay, hand, self._pins_in(lay, key, wall, along, hand)),
+                              lay.W, lay.D, lay.tpl)
+        return go
+
+    def _moved(self, key, r):
+        """Take a move (arrange.Result), or say why not."""
+        name = _role_label(key)
+        self._offer_larger(None)
+        if not r.ok:
+            return self.app.say(u"{0} not moved: {1}.".format(name, r.why), SV.WARN)
+        was = self.layout
+        self._move_note = (key, was, r.why if r.passed_over else None)
+        self.user_pins = self._pins_in(was, key, r.wall, r.along, self.hand())
+        self.recompute()
+
+    def _say_moved(self):
+        """What the last move did, from the layout it gave."""
+        note, self._move_note = self._move_note, None
+        if note is None or self.layout.item(note[0]) is None:
             return
-        was = view_offset(vm, it.wall, it.along)
-        sign *= self._on_screen(it.wall) * vm[vw][2]
-        half, Lw = it.width / 2.0, vm[vw][3]
-        off = min(max(was + sign * (1.0 if small else MT.ME.STEP), half + 1.0), Lw - half - 1.0)
-        if abs(off - was) < 0.05:
-            return self.app.say(u"Not moved: {0} is at the end of its wall.".format(_role_label(key).lower()), SV.WARN)
-        self._pin(key, vw, off, it)
-        self.app.say(u"Moved {0} {1:g}\".".format(_role_label(key).lower(), round(abs(off - was), 1)))
+        key, was, over = note
+        lay, name = self.layout, _role_label(key)
+        a, b = was.item(key), lay.item(key)
+        if a.wall != b.wall:
+            vw = view_walls(lay, self.hand())["canon"].get(b.wall)
+            t = u"{0} moved to the {1}.".format(name, VWALL_NAME.get(vw, b.wall).split(u" (")[0].lower())
+        else:
+            t = u"{0} moved {1:g}\".".format(name, round(abs(b.along - a.along), 1))
+        if (was.W, was.D) != (lay.W, lay.D):
+            x, y = L.user_dims(lay)
+            t += u" The room is now {0} x {1}.".format(C.fmt_ft_in(x), C.fmt_ft_in(y))
+        else:
+            others = AR.moved(was, lay, key)
+            along = [k for k in others if AR.SERVES.get(k) == key]
+            room = [k for k in others if k not in along]
+            for head, ks in ((u"Went along", along), (u"Made room", room)):
+                if ks:
+                    t += u" {0}: {1}.".format(head, u", ".join(_role_label(k).lower().replace(u"gfci", u"GFCI") for k in ks))
+        if over:
+            t += u" Passed over a nearer place: {0}.".format(over)
+        self.app.say(t, None if lay.passed else SV.WARN)
+
+    def _look_larger(self, key, way):
+        """In the background: the smallest larger room in which that move works, offered as a button."""
+        lay, gen, base, hand = self.layout, self._gen, self.res["cfg"], self.hand()
+        it = lay.item(key)
+        held = with_user_pins(base, lay, hand, dict((k, dict(p, soft=True)) for k, p in
+                                                    self._pins_in(lay, key, it.wall, it.along, hand).items()))
+
+        def work():
+            try:
+                got = AR.larger(lay, key, way, lambda W, D: L.evaluate(held, W, D, lay.tpl), lambda g: self._try_in(g, key, hand))
+            except Exception:
+                got = None
+            if got is None:
+                return
+
+            def apply():
+                if gen == self._gen and self.layout is lay and self.sel_key == key:
+                    g, r = got
+                    self._offer_larger((key, g, self._pins_in(g, key, r.wall, r.along, hand)))
+            self.w.Dispatcher.BeginInvoke(Action(apply))
+        th = Thread(ThreadStart(work))
+        th.IsBackground = True
+        th.Start()
+
+    def _offer_larger(self, what):
+        self._grow = what
+        b = self.c["btnMGrow"]
+        b.Visibility = Visibility.Visible if what else Visibility.Collapsed
+        if what:
+            a, d = L.user_dims(what[1])
+            b.Content = u"Make the room {0} x {1} and move it".format(C.fmt_ft_in(a), C.fmt_ft_in(d))
+
+    def _take_larger(self, sender, args):
+        if self._grow is None or self._computing:
+            return
+        key, _g, pins = self._grow
+        self._offer_larger(None)
+        self._move_note = (key, self.layout, None)
+        self.user_pins = pins
+        self.recompute()
 
     def _pin(self, key, vwall, off, it):
-        """Hold an item where the user put it, and lay the rest out around it."""
-        self.user_pins[key] = dict(vwall=vwall, off=round(off, 2), w=it.width, d=it.proj, z0=it.z0, z1=it.z1)
+        """Hold an item exactly where the user put it; the rest makes room."""
+        self._offer_larger(None)
+        lay = self.layout
+        canon, start, sign, _l = view_walls(lay, self.hand())[vwall]
+        self.user_pins = self._pins_in(lay, key, canon, (off - start) * sign, self.hand())
         self.recompute()
 
     def _sel_drop_picked(self, sender, args):
@@ -2355,17 +2488,24 @@ class CreateTab(MT.MultiMixin):
         vm = view_walls(lay, self.hand())
         if o.Key not in vm:
             return
-        canon, _s, _g, Lw = vm[o.Key]
-        if new_wall:
-            off = Lw / 2.0
-        else:
-            off = self.parse_length(self.c["tbSelOff"].Text)
-            if off is None:
-                return
+        canon, start, sgn, Lw = vm[o.Key]
+        if new_wall:                                   # the place nearest its middle that works
+            self._walk = None
+            r = AR.to_wall(lay, key, canon, self._try_in(lay, key))
+            self._moved(key, r)
+            if not r.ok:
+                self.show_selected(self.plan.data)     # the list back to the wall it is on
+            return
+        off = self.parse_length(self.c["tbSelOff"].Text)
+        if off is None:
+            return
         half = it.width / 2.0
         off = min(max(off, half + 1.0), Lw - half - 1.0)
-        cur = self.user_pins.get(key)
-        if (not new_wall and cur is None and it.wall == canon and
+        if not L.at_home(L.home(lay, key), canon, (off - start) * sgn):
+            self.show_selected(self.plan.data)
+            return self.app.say(u"{0} not moved: it stays by the {1}.".format(_role_label(key), AR.NAMES[AR.SERVES[key]]),
+                                SV.WARN)
+        if (key not in self.by_hand() and it.wall == canon and
                 abs(view_offset(vm, it.wall, it.along) - off) < 0.05):
             return                                     # nothing changed (focus left the box)
         self._pin(key, o.Key, off, it)
@@ -2402,7 +2542,7 @@ class CreateTab(MT.MultiMixin):
                              key=lambda i: view_offset(vm, canon, i.along)):
                 tb = self._line(u"{0}  -  {1} from the corner{2}".format(
                     _role_label(it.key), C.fmt_ft_in(view_offset(vm, canon, it.along)),
-                    u"  (placed by you)" if it.key in self.user_pins else u""))
+                    u"  (placed by you)" if it.key in self.by_hand() else u""))
                 tb.Tag = it.key
                 lb.Items.Add(tb)
             if lb.Items.Count == 0:
@@ -2725,6 +2865,9 @@ class CreateTab(MT.MultiMixin):
             settings = self.save_store()
             old_rids = DWV.row_rids(doc, info, self.level)
             keep = rv["keep"] if (rv and self.chk("chkKeepMine")) else None
+            if keep:                            # moved to another wall here: placed there anew, not shifted along
+                keep = dict((k, v) for k, v in keep.items() if lay.item(k) is None or
+                            (lay.cfg.pins.get(k) or {}).get("model", (lay.item(k).wall,))[0] == lay.item(k).wall)
             try:
                 res, dwv_lines = _apply_layout_and_networks(
                     doc, self, lambda: E.update(
@@ -3248,11 +3391,15 @@ def with_user_pins(cfg, lay, hand, user_pins):
     pins = dict(cfg.pins)
     for key, p in user_pins.items():
         m = vm.get(p.get("vwall"))
-        if m is None:
+        if m is None or (p.get("tpl") and tuple(p["tpl"]) != tuple(lay.tpl)):
             continue
         canon, start, sign, Lw = m
         off = float(p["off"])
         pin = dict(wall=canon, w=p.get("w"), d=p.get("d"), z0=p.get("z0"), z1=p.get("z1"))
+        if p.get("soft"):
+            pin["soft"] = True
+        if key in cfg.pins:                     # where the model has it: how far an update takes it (edit._kept_move)
+            pin["model"] = (cfg.pins[key]["wall"], cfg.pins[key]["along"], bool(cfg.pins[key].get("from_hi")))
         if sign > 0:
             pin["along"] = off - start
         else:                               # the view's corner is the wall's far end: hold it there on resize

@@ -1514,29 +1514,37 @@ def test_window():
 
 
 
+def near(a, b, tol=0.05):
+    return abs(a - b) <= tol
+
+
 def test_toolbar():
-    """The toolbar over the plan, single-user rooms: the arrows hold an item where they put it, Take out leaves it out,
-    and Undo brings back each arrangement in turn (createtab's own methods on stand-in controls)."""
+    """The toolbar over the plan, single-user rooms: the arrows take an item to its next place, the others making room,
+    Take out leaves it out, and Undo brings back each arrangement in turn (createtab's own methods on stand-in controls,
+    with the real engine)."""
     import copy
     import types
+    from adarestroom import arrange as AR
     path = os.path.join(LIB_DIR, "adarestroom", "createtab.py")
-    cls = next(n for n in ast.parse(io.open(path, encoding="utf-8").read()).body
-               if isinstance(n, ast.ClassDef) and n.name == "CreateTab")
-    want = ("_arrangement", "_note_change", "undo", "take_out", "step_item", "_on_screen", "_pin")
+    tree = ast.parse(io.open(path, encoding="utf-8").read())
+    cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "CreateTab")
+    want = ("_arrangement", "_note_change", "undo", "take_out", "step_item", "_on_screen", "_pin", "_pins_in", "_try_in",
+            "_moved", "_say_moved", "by_hand", "_let_go", "_take_larger")
+    funcs = ("view_walls", "view_offset", "with_user_pins")
     NS = types.SimpleNamespace
     said = []
     scope = {"copy": copy, "SV": NS(WARN="warn"), "STEP_COMBOS": (("a", (), "lav"),), "_role_label": lambda k: k.title(),
-             "view_walls": lambda lay, hand: {"canon": {"N": "back"}, "back": ("N", 0.0, 1.0, 90.0)},
-             "view_offset": lambda vm, wall, along: along,
-             "MT": NS(UNDO_MAX=50, shift_down=lambda: False, ME=NS(STEP=6.0)),
-             "L": NS(wall_point=lambda w, a, o, W, D: (a, o)), "FL": NS(to_view=lambda w, *v: w), "PV": NS(VIEW=())}
-    exec(compile(ast.Module(body=[n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in want],
+             "MT": NS(UNDO_MAX=50, shift_down=lambda: False), "AR": AR, "C": C, "L": L, "VWALL_NAME": {"back": u"Back wall"},
+             "FL": NS(to_view=lambda w, *v: w), "PV": NS(VIEW=())}
+    exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in funcs] +
+                            [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in want],
                             type_ignores=[]), path, "exec"), scope)
+    cfg = L.Config(acc=("mirror", "soap", "towel", "dryer", "hook", "switch", "gfci", "sign"))
+    first = L.evaluate(cfg, 110.0, 110.0, ("back", "front_lo", "in", None))
 
     class Tab(object):
         def __init__(self):
-            self.item = NS(wall="N", along=45.0, width=20.0, proj=18.0, z0=0.0, z1=34.0)
-            self.layout = NS(item=lambda k: self.item, W=90.0, D=90.0)
+            self.layout, self.res = first, {"cfg": cfg, "mode": "space"}
             self.plan = NS(data=NS(f=lambda u, v: (u, v)))
             self.flow_world, self.compass = None, NS(set=lambda b: None)
             self.c = dict((n, NS(IsEnabled=True, IsChecked=n == "chkSelInclude", Text="x"))
@@ -1544,6 +1552,7 @@ def test_toolbar():
             self.acc_boxes = {"soap": NS(IsChecked=True)}
             self.user_pins, self.pick, self.space, self.step = {}, None, None, "auto"
             self.sundo, self._now, self._filling, self._computing = [], None, False, False
+            self._walk = self._move_note = self._grow = None
             self.sel_key = "lav"
             self.app = NS(say=lambda *a: said.append(a[0]))
 
@@ -1554,21 +1563,35 @@ def test_toolbar():
         def set_steps(self, v): self.step = v["lav"]
         def room_type(self): return NS(Key="men")
         def _sync_enabled(self): pass
+        def _offer_larger(self, what): self._grow = what
 
         def recompute(self):                        # the real one notes the change, then lays out: pins are honoured
             self._note_change()
-            self.item.along = self.user_pins.get("lav", {"off": 45.0})["off"]
+            self.layout = L.evaluate(scope["with_user_pins"](cfg, first, "right", self.user_pins), first.W, first.D, first.tpl)
+            self._say_moved()
     for n in want:
         setattr(Tab, n, scope[n])
+
+    def at(t, key="lav"):
+        return (t.layout.item(key).wall, t.layout.item(key).along)
     t = Tab()
     t.recompute()
-    check(not t.sundo, "toolbar: nothing to undo at first")
-    t.step_item(1)
+    check(not t.sundo and not t.user_pins, "toolbar: nothing to undo at first")
+    a0 = at(t)
     t.step_item(1, True)
-    check(t.item.along == 52.0 and len(t.sundo) == 2, "toolbar: an arrow moves 6 in, with Shift 1 in")
-    for _ in range(9):
-        t.step_item(1)
-    check(t.item.along == 79.0 and said[-1].startswith("Not moved"), "toolbar: an item stops 1 in from the corner")
+    check(at(t)[0] == a0[0] and near(at(t)[1], a0[1] + 1.0) and len(t.sundo) == 1, "toolbar: Shift and an arrow move 1 in")
+    t.step_item(1)
+    a1 = at(t)
+    check(a1[0] == a0[0] and a1[1] > a0[1] + 3.0 and t.by_hand() == ["lav"],
+          "toolbar: an arrow takes it to the next place, and only that item counts as placed by you {0}".format(a1))
+    check(near(at(t, "mirror")[1], a1[1]) and "Went along" in said[-1] and "soap" in said[-1],
+          "toolbar: the lavatory takes its mirror and soap along, and says so: " + said[-1])
+    t.step_item(1)
+    check(at(t)[0] != a0[0], "toolbar: past the end of the wall it goes round the corner")
+    t.sel_key, t._walk = "hook", None
+    t.step_item(1)
+    check(sorted(t.by_hand()) == ["hook", "lav"] and t.user_pins["lav"].get("soft"),
+          "toolbar: what was placed before stays, and gives way to what is moved now")
     n = len(t.sundo)
     t.acc_boxes["soap"].IsChecked = False
     t.recompute()
@@ -1576,22 +1599,114 @@ def test_toolbar():
     check(t.acc_boxes["soap"].IsChecked and len(t.sundo) == n, "toolbar: Undo puts back what was taken out")
     while t.sundo:
         t.undo()
-    check(t.item.along == 45.0 and not t.user_pins, "toolbar: Undo goes back to the first arrangement")
+    check(at(t) == a0 and not t.user_pins, "toolbar: Undo goes back to the first arrangement")
+    t.sel_key = "mirror"
+    t.step_item(1)
+    check(not t.user_pins and "stays over the lavatory" in said[-1], "toolbar: the mirror is moved by the lavatory")
+    t.sel_key = "lav"
     t.flow_world = 90.0
     t.recompute()
     t.undo()
     check(t.flow_world is None, "toolbar: Undo brings back the sewer's direction too")
     t.plan.data.f = lambda u, v: (-u, -v)               # the Revit view shows the room turned half round
-    t.step_item(1)
-    check(t.item.along == 39.0, "toolbar: the right arrow goes right on the screen, however the plan is turned")
+    t.step_item(1, True)
+    check(near(at(t)[1], a0[1] - 1.0), "toolbar: the right arrow goes right on the screen, however the plan is turned")
     t.undo()
     t.plan.data.f = lambda u, v: (u, v)
-    t.step_item(-1)
+    t.step_item(-1, True)
     t.space = {"name": "another room"}
     t.recompute()
     check(not t.sundo, "toolbar: another room starts with nothing to undo")
     t.take_out()
     check(t.c["chkSelInclude"].IsChecked is False, "toolbar: Take out leaves the item out")
+
+
+def test_arrange():
+    """Moving an item to its next place (arrange.py): every item both ways in several rooms. Nothing breaks, nothing is
+    left out, nothing overlaps, what serves something stays by it, and the floor never gives way to the walls."""
+    import copy
+    from adarestroom import arrange as AR
+    kit = ("hook", "strobe", "grab_vert", "dryer", "mirror", "towel", "napkin", "sign", "soap", "switch", "gfci",
+           "seat_cover", "emergency")
+
+    def trier(cfg, lay, key):
+        def pin(i, wall, along, **kw):
+            return dict(wall=wall, along=along, w=i.width, d=i.proj, z0=i.z0, z1=i.z1, **kw)
+
+        def go(wall, along):
+            c = copy.copy(cfg)
+            c.pins = dict((k, pin(lay.item(k), w, a, soft=k != key)) for k, (w, a) in
+                          AR.wanted(lay, key, wall, along).items())
+            return L.evaluate(c, lay.W, lay.D, lay.tpl)
+        return go
+    men = L.Config(acc=kit, urinal=C.URINALS[0], room_type="men")
+    baby = L.Config(acc=kit + ("baby",), urinal=C.URINALS[0], room_type="men")
+    rooms = [("smallest unisex", L.optimize(L.Config())[0]), ("smallest men's", L.optimize(men)[0])]
+    for name, cfg, size in (("10' x 10'", baby, 120.0), ("9' x 9'", L.Config(acc=kit), 108.0)):
+        rooms.append((name, L.room_layouts(cfg, dict(along=size, deep=size, obstacles=(), door=None), None)[0]))
+    went, changed, floor_first = {}, 0, 0
+    for name, start in rooms:
+        bad = []
+        for key in [k for k in AR.MOVABLE if start.item(k) is not None]:
+            for way in (1, -1):
+                cur = start
+                for _ in range(5):
+                    r = AR.move(cur, key, way, trier(start.cfg, cur, key))
+                    if not r.ok:
+                        if not r.why:
+                            bad.append((key, "refused without a reason"))
+                        break
+                    new, where = r.lay, (key, way, r.wall, round(r.along, 1))
+                    went.setdefault(key, set()).add((name, r.wall, round(r.along)))
+                    changed += bool(AR.moved(cur, new, key))
+                    if set(AR.problems(new)) - set(AR.problems(cur)):
+                        bad.append((where, "new problem"))
+                    if set(i.key for i in cur.items) != set(i.key for i in new.items):
+                        bad.append((where, "left out"))
+                    for k in AR.SERVES:
+                        i = new.item(k)
+                        if i is not None and not L.at_home(L.home(new, k), i.wall, i.along):
+                            bad.append((where, k + " away from what it serves"))
+                    if key not in L.FLOOR:
+                        floor_first += 1
+                        if [k for k in AR.moved(cur, new) if k in L.FLOOR]:
+                            bad.append((where, "a fixture gave way to it"))
+                    ws = [i for i in new.items if i.wall and i.plane == "wall" and i.key in AR.MOVABLE]
+                    for n, a in enumerate(ws):
+                        for b in ws[n + 1:]:
+                            if a.wall == b.wall and a.z0 < b.z1 - 0.1 and b.z0 < a.z1 - 0.1 and \
+                                    abs(a.along - b.along) < (a.width + b.width) / 2.0 - 0.1:
+                                bad.append((where, a.key + " on " + b.key))
+                    cur = new
+        check(not bad, "moving every item round a {0} room: nothing breaks {1}".format(name, bad[:3]))
+    check(changed > 20 and floor_first > 100, "moving: the others make room ({0} times)".format(changed))
+    check(len(set(w for _n, w, _a in went["lav"])) > 1 and len(set(w for _n, w, _a in went["hook"])) > 2,
+          "moving: the lavatory and the hook go round the corner to other walls")
+
+    # changing places with a neighbour on the same wall
+    lay = [l for n, l in rooms if n.startswith("9'")][0]
+    soap, gfci = lay.item("soap"), lay.item("gfci")
+    d = 1 if gfci.along > soap.along else -1
+    r = AR.move(lay, "soap", d * dict(AR.ROUND)[soap.wall], trier(lay.cfg, lay, "soap"))
+    check(soap.wall == gfci.wall and r.ok and r.wall == soap.wall and "gfci" in AR.moved(lay, r.lay, "soap") and
+          (r.lay.item("gfci").along - r.along) * d < 0, "moving: the soap changes places with the receptacle beside it")
+    r = AR.to_wall(lay, "soap", "front", trier(lay.cfg, lay, "soap"))
+    check(not r.ok and "lavatory" in r.why, "moving: the soap is not let onto a wall away from the lavatory: " + r.why)
+    r = AR.to_wall(lay, "towel", "right", trier(lay.cfg, lay, "towel"))
+    check(r.ok and r.wall == "right", "moving: the towel dispenser goes onto a wall you pick")
+    r = AR.nudge(lay, "towel", 1.0, trier(lay.cfg, lay, "towel"))
+    check(r.ok and near(r.along, lay.item("towel").along + 1.0), "moving: a nudge is 1 in")
+
+    # no place in the smallest room: the smallest larger one
+    small = rooms[0][1]
+    r = AR.move(small, "lav", 1, trier(small.cfg, small, "lav"))
+    c = copy.copy(small.cfg)
+    c.pins = dict((k, dict(wall=small.item(k).wall, along=small.item(k).along, w=small.item(k).width, d=small.item(k).proj,
+                           z0=small.item(k).z0, z1=small.item(k).z1, soft=True)) for k in AR.holds(small, "lav") + ["lav"])
+    got = AR.larger(small, "lav", 1, lambda W, D: L.evaluate(c, W, D, small.tpl), lambda g: trier(small.cfg, g, "lav"))
+    check(not r.ok and got is not None and got[1].ok and got[0].area_sf > small.area_sf and got[1].lay.passed,
+          "moving: no place in the smallest room, so the larger room that has one is offered" +
+          ("" if got is None else " {0:g} x {1:g}".format(got[0].W, got[0].D)))
 
 
 def test_settings():
@@ -4053,6 +4168,7 @@ if __name__ == "__main__":
     test_button_files()
     test_window()
     test_toolbar()
+    test_arrange()
     test_settings()
     test_supply()
     test_fixture_count()

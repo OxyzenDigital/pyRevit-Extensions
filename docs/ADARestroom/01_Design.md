@@ -58,11 +58,26 @@ for another room only after asking.
   Restroom, Fixture count, Size, Door and corridor, Fixtures, Accessories, Walls and finishes, Plumbing, Ventilation
   (HVAC), Electrical & lighting, Placement in the model, In the model. The **placement steps** row sets door, WC,
   lavatory and urinal one by one; **Arrange for me** sets them all back to Auto and finds the smallest room that
-  passes. Click an item in the plan, then use the toolbar: the arrows move it 6" along
-  its wall (Shift: 1"; the arrow keys too), **Take out** (Delete) leaves it out, **Undo** (Ctrl+Z) goes back one
+  passes. Click an item in the plan, then use the toolbar: the arrows move it to the next
+  place (see "Moving an item"; Shift: 1"; the arrow keys too), **Take out** (Delete) leaves it out, **Undo** (Ctrl+Z) goes back one
   change. Its family, wall and exact offset are under Selection. When placing in an existing Room or editing a
   placed restroom, **Existing systems audit** (Systems) displays the per-discipline scan (`DWV`, `Water`, `HVAC`, `Electrical`)
   and lets you keep the `Auto (Keep if sized)` recommendation or override to `Keep & Tie-In`, `Rebuild`, or `Skip`.
+- **Moving an item** (single-user rooms, `arrange.py`). An arrow takes the selected item to the next place it can stand:
+  it changes places with its neighbor, goes to the end of the free wall, then round the corner onto the next wall, going
+  on the same way round the room. The others make room, in this order:
+  1. What takes floor (lavatory, urinal, changing station) never gives way to what hangs on a wall. When one of them
+     moves, the others keep their place if they can, else go to the nearest one.
+  2. What serves something stays by it and goes along: the mirror over the lavatory, the soap within 12" of its side and
+     the receptacle within 30" (round a near corner too), seat covers and napkin disposal by the WC, the switch by the
+     door's latch.
+  3. The rest (towels, dryer, hook, strobe, emergency light) goes to the nearest free place on its wall, else where the
+     layout would put it.
+
+  The WC, its bars and paper, the door and the sign do not move here. A place that would make a check fail, or leave an
+  item out, is passed over, and the status line says why and what made room. When no place works in the smallest room, a
+  button offers the smallest larger room in which one does. The wall list under Selection follows the same rules; a typed
+  offset is exact. In a multi-user room an arrow goes 6" along the wall and what is in the way makes room.
 - **Check** reads a placed restroom (or any toilet room with fixtures in it) back from the model and checks it.
   A single-user room without a recognized water closet or lavatory fails the restroom fixture check; unrecognized
   families may need identification. Recognized fixtures are also checked for open or unclassified piping connectors
