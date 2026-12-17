@@ -29,6 +29,7 @@ import time
 
 from commkitchen import catalog as C
 from commkitchen import famspecs as FS
+from commkitchen import fittings as FT
 from commkitchen import layout as LY
 from commkitchen import sprites as S
 
@@ -253,7 +254,7 @@ def ring_offsets_for(sc, sys_key, obstacles, items, main_dia):
     offs = ring_offsets(sc, sys_key, obstacles)
     ws = LY.walls(sc.cfg, W, D)
     for wall, a, dia in items:
-        need = fit_len(main_dia) + fit_len(dia) + 1.0
+        need = max(fit_len(main_dia) + fit_len(dia) + 1.0, FT.link(sys_key, main_dia, dia) + 0.5)
         lo, hi = S.span(wall, W, D)
         lo_w, hi_w = LY.corner_walls(ws, wall)
         for side, o, end in ((lo_w, lo + offs[lo_w] - a, lo), (hi_w, a - (hi - offs[hi_w]), hi)):
@@ -287,7 +288,8 @@ def ring_net(net, sc, sys_key, z, source_pts, source_wall, source_a, drops, main
         return s, pts
     s0, lead = link(source_wall, source_a, source_pts[-1])
     net.path(source_pts + list(reversed(lead)), main_dia, "main")
-    links = _spread_links(rg, s0, [link(d[0], d[1], d[2][0]) for d in drops], z, 2.0 * fit_len(main_dia),
+    gap = max([2.0 * fit_len(main_dia)] + [FT.link(sys_key, main_dia, d[3]) + 0.5 for d in drops])
+    links = _spread_links(rg, s0, [link(d[0], d[1], d[2][0]) for d in drops], z, gap,
                           drops, slots)
     for sign, stops in rg.tree(s0, [s for s, _p in links]):
         pts = [rg.pt(s0 + sign * d) for d in stops]
@@ -577,7 +579,10 @@ def _plan_once(sc, cfg, t_wall, specs, tweak, ducts=True, pipes=True):
         w0 = cook[0][1].wall
         al = [_wall_xy(w0, p[2][0], p[2][1], W, D)[0] for k, _i in cook for p in ports.get(k, []) if p[0] == FS.GAS]
         if al:
-            mp.bands[w0] = [(min(al) - 2.0, max(al) + 8.0)]       # the manifold and its riser
+            # the manifold and its riser, past the last appliance, or before the first where the wall ends there
+            far = 9.0 if gas_floor(cfg) else 6.0
+            turn = max(al) + far > S.span(w0, W, D)[1] - 4.0
+            mp.bands[w0] = [(min(al) - (far + 2.0 if turn else 2.0), max(al) + far + 2.0)]
     # risers that cannot move (hand sink drain and supplies, the water heater's pipes) are reserved first
     for k, it in enumerate(sc.insts):
         if it.key not in ("hand_sink", "water_heater"):
@@ -963,7 +968,8 @@ DWV = ("grease", "san", "vent")
 
 
 def fit_len(dia, kind=PIPE):
-    """Length a tee or elbow takes from the pipe at one end (Revit trims the pipe back by this)."""
+    """About what a tee or elbow takes from the pipe at one end: for placing things apart. Whether a piece has the room
+    its fittings need is told by short_pipes, from the measured lengths, and the search goes on until it has."""
     return 1.25 * dia + 0.5 if kind == PIPE else 1.0 * dia + 1.0
 
 
@@ -1297,7 +1303,7 @@ def _slab_spine(mp, net, sc, cfg, wall, y_s, a_exit, js, main_dia, br_dia, t_wal
         pts = [P(e_up, y_s, ze), P(e_up, yc, z1), P(ea, yc, z_end)]
         vu, vv, _z = pts[-1]
         sa, _sy = _wall_xy(side, vu, vv, W, D)
-        sa2 = slot(mp, side, sa, 1.25, jog_z=z_end)
+        sa2 = slot(mp, side, sa, main_dia / 2.0 + 0.25, jog_z=z_end)
         if abs(sa2 - sa) > TOL:
             z_end += s * abs(sa2 - sa)
             vu, vv = _wp(side, sa2, -t_wall / 2.0, W, D)
@@ -1596,6 +1602,22 @@ def _water(mp, sc, cfg, of, port, t_wall):
 # Gas
 # ---------------------------------------------------------------------------
 def _gas(mp, sc, cfg, of, port, t_wall):
+    """The gas piping. Its sizes follow from its longest run: routed again until it has the room its real sizes need."""
+    slots = dict((w, list(v)) for w, v in mp.slots.items())
+    jogs = dict((w, list(v)) for w, v in mp.jogs.items())
+    nets, notes = list(mp.nets), list(mp.notes)
+    dias = (1.5, 1.0, 0.0)
+    for _try in range(4):
+        mp.slots, mp.jogs = dict((w, list(v)) for w, v in slots.items()), dict((w, list(v)) for w, v in jogs.items())
+        mp.nets[:], mp.notes[:] = nets, notes
+        got = _gas_once(mp, sc, cfg, of, port, t_wall, dias)
+        if got is None or got == dias:
+            break
+        dias = got
+
+
+def _gas_once(mp, sc, cfg, of, port, t_wall, dias):
+    """dias: (main, cook line, water heater) to leave room for. Returns those the routed piping needs."""
     W, D = sc.W, sc.D
     gas = Net("gas", "gas", PIPE, u"Natural gas")
     mp.nets.append(gas)
@@ -1615,8 +1637,16 @@ def _gas(mp, sc, cfg, of, port, t_wall):
             pp.append((a, k, it, p))
             loads.append((it.name, it.eq.gas))
         pp.sort(key=lambda t: t[0])
-        a_hi = pp[-1][0] + 6.0
-        a_hi = slot(mp, wall, min(a_hi, S.span(wall, W, D)[1] - 4.0), 0.75, fixed=True, zlo=GAS_FLOOR_Z - 1.0 if under else 16.0)
+        # the riser's tee, its reducer and the reducing bend over the last appliance; fed from below, the tee is the main's
+        tie = FT.tee("gas", max(dias), max(dias), dias[1]) if under else FT.bend("gas", dias[1], dias[1])
+        end = FT.bend("gas", max(dias[1], pp[-1][3][1]), min(dias[1], pp[-1][3][1]))
+        off = max(6.0, (tie[-1] if tie else 6.0) + (end[0] if end else 4.0) + 0.25)
+        a_hi = pp[-1][0] + off
+        lo, hi = S.span(wall, W, D)
+        if a_hi > hi - 4.0 and pp[0][0] - off >= lo + 4.0:
+            pp.reverse()                              # no room at that end of the wall: the riser is at the other
+            a_hi = pp[-1][0] - off
+        a_hi = slot(mp, wall, max(min(a_hi, hi - 4.0), lo + 4.0), 0.75, fixed=True, zlo=GAS_FLOOR_Z - 1.0 if under else 16.0)
         y = -t_wall / 2.0
         # riser down the wall to the manifold, sediment trap (drip leg) below the manifold tee
         man = [_wp(wall, a, y, W, D) for a, _k, _i, _p in pp]
@@ -1624,7 +1654,7 @@ def _gas(mp, sc, cfg, of, port, t_wall):
         path = [(ru, rv, z), (ru, rv, zman)]
         mains = [(ru, rv, zman)] + [(m[0], m[1], zman) for m in reversed(man)]
         if not under:
-            drops.append((wall, a_hi, path, 1.0, "cook riser"))
+            drops.append((wall, a_hi, path, dias[1], "cook riser"))
         gas.path(mains, 1.0, "manifold")
         if not under:
             gas.path([(ru, rv, zman), (ru, rv, zman - 6.0)], 1.0, "cook riser")
@@ -1647,7 +1677,7 @@ def _gas(mp, sc, cfg, of, port, t_wall):
         zt = path[1][2]
         gas.path([(wu, wv, zt), (wu, wv, zt - 3.0)], p[1], "heater riser")
         gas.end((wu, wv, zt - 3.0), "cap", u"Sediment trap (IFGC 408.4)")
-        drops.append((wh.wall, a, path[:2], p[1], "heater riser"))
+        drops.append((wh.wall, a, path[:2], max(p[1], dias[2]), "heater riser"))
         gas.path(path[1:], p[1], "appliance")
         gas.attach_to(p[2], ("port", k, p[4]))
         loads.append((wh.name, wh.eq.gas))
@@ -1665,7 +1695,7 @@ def _gas(mp, sc, cfg, of, port, t_wall):
         if drops:                                     # the heater's line runs on up behind the hood and over the ceiling
             zc = level(mp, "gas")
             n0 = len(gas.edges)
-            ring_net(gas, sc, "gas", zc, [(ru, rv, zman), (ru, rv, zc)], w0, a_hi, drops, 1.0, mp.obstacles, mp.slots)
+            ring_net(gas, sc, "gas", zc, [(ru, rv, zman), (ru, rv, zc)], w0, a_hi, drops, max(1.0, dias[2]), mp.obstacles, mp.slots)
             for e in gas.edges[n0:]:
                 if e[3] == "main":
                     e[3] = "heater riser"             # it carries the heater only
@@ -1676,8 +1706,7 @@ def _gas(mp, sc, cfg, of, port, t_wall):
         a = min(max(a + 24.0 * mp.tweak.get("gas_src", 0), 30.0), L - 30.0)
         wu, wv = _wp(wall, a, -(t_wall + 12.0), W, D)
         iu, iv = _wp(wall, a, 0.0, W, D)
-        # routed at a provisional 1-1/2" (sized below, after the longest run is known): room for its fittings
-        ring_net(gas, sc, "gas", z, [(wu, wv, z), (iu, iv, z)], wall, a, drops, 1.5, mp.obstacles, mp.slots)
+        ring_net(gas, sc, "gas", z, [(wu, wv, z), (iu, iv, z)], wall, a, drops, dias[0], mp.obstacles, mp.slots)
         gas.end((wu, wv, z), "open", u"From the gas meter (regulator, main shutoff)")
     longest = cfg.gas_meter_ft * 12.0 + _longest(gas, gas.node((wu, wv, z)))
     main = C.gas_size(cfh, longest / 12.0, 0.75)
@@ -1693,6 +1722,7 @@ def _gas(mp, sc, cfg, of, port, t_wall):
             e[2] = max(e[2], whs)
     mp.data["gas"] = {"btu": total, "cfh": cfh, "longest_ft": longest / 12.0, "main": main, "loads": loads,
                       "cook_cfh": cook_cfh, "cook": cook, "heater": whs}
+    return main, cook, whs
 
 
 def _longest(net, start):
@@ -2150,22 +2180,100 @@ def _meeting(boxes):
     return out
 
 
+def _pipe_takes(pts, edges, adj, n):
+    """{edge: inches of it the fitting at node n takes}, from the measured lengths (fittings.py), joined as the builder joins
+    them; None when that fitting was not measured."""
+    es = adj[n]
+    if len(es) < 2 or len(es) > 3:
+        return {}                                                           # problems() tells four pipes at a point
+    u = dict((i, _unit(pts[n], pts[edges[i][1] if edges[i][0] == n else edges[i][0]])) for i in es)
+    dia = lambda i: edges[i][2]
+    net = edges[es[0]][4]
+    if len(es) == 2:
+        i, j = sorted(es, key=lambda e: -dia(e))
+        dot = _dot(u[i], u[j])
+        if dot < -0.999:
+            got = FT.straight(net, dia(i), dia(j))
+        else:
+            got = FT.bend(net, dia(i), dia(j), 180.0 - math.degrees(math.acos(max(-1.0, min(1.0, dot)))))
+        return None if got is None else {i: got[0], j: got[1]}
+    for i, j, k in ((es[0], es[1], es[2]), (es[0], es[2], es[1]), (es[1], es[2], es[0])):
+        if _dot(u[i], u[j]) < -0.97:
+            break
+    else:
+        return {}                                                           # problems() tells: no straight run
+    drain = all([edges[e][4] in ("grease", "san", "indirect") for e in es])
+    up, dn = (i, j) if u[i][2] > u[j][2] else (j, i)
+    if drain and abs(dia(up) - dia(dn)) < 0.01 and 0.6 < _dot(u[k], u[up]) < 0.8:
+        got = FT.wye(dia(up), dia(k))
+        return None if got is None else {up: got[0], dn: got[1], k: got[2]}
+    if not (drain and abs(dia(i) - dia(j)) < 0.01):
+        up, dn = (i, j) if dia(i) >= dia(j) else (j, i)
+    got = FT.tee(net, dia(up), dia(dn), dia(k))
+    if got is None:
+        return None
+    out = {up: got[0], dn: got[1], k: got[2]}
+    if abs(dia(i) - dia(j)) < 0.01 and (not drain or abs(u[i][2] - u[j][2]) < 0.001):
+        out[i] = out[j] = max(got[0], got[1])                               # either way round
+    return out
+
+
+def short_pipes(pts, edges):
+    """Pipes shorter than the fittings at their ends take, and fittings nobody measured: ([(edge, length, needed)],
+    [node]). A pipe is one piece as the builder draws it: straight on through a point where nothing joins."""
+    adj = {}
+    for i, e in enumerate(edges):
+        if e[0] != e[1]:
+            adj.setdefault(e[0], []).append(i)
+            adj.setdefault(e[1], []).append(i)
+
+    def through(n):
+        es = adj[n]
+        if len(es) != 2 or abs(edges[es[0]][2] - edges[es[1]][2]) > 0.01 or edges[es[0]][4] != edges[es[1]][4]:
+            return False
+        a, b = [edges[i][1] if edges[i][0] == n else edges[i][0] for i in es]
+        return _dot(_unit(pts[n], pts[a]), _unit(pts[n], pts[b])) < -0.999
+    takes, unknown = {}, []
+    for n in adj:
+        if not through(n):
+            t = _pipe_takes(pts, edges, adj, n)
+            if t is None:
+                unknown.append(n)
+            for i, x in (t or {}).items():
+                takes[(n, i)] = x
+    out, seen = [], set()
+    for i, e in enumerate(edges):
+        if e[0] == e[1] or i in seen:
+            continue
+        seen.add(i)
+        L, need = _dist(pts[e[0]], pts[e[1]]), 0.0
+        for n in e[:2]:
+            j = i
+            while through(n):
+                j = [k for k in adj[n] if k != j][0]
+                if j in seen:
+                    break                                                   # round in a circle
+                seen.add(j)
+                L += _dist(pts[edges[j][0]], pts[edges[j][1]])
+                n = edges[j][1] if edges[j][0] == n else edges[j][0]
+            need += takes.get((n, j), 0.0)
+        if need > 0 and L < need - 0.05:                                    # ends that just touch are joined (heal)
+            out.append((i, L, need))
+    return out, unknown
+
+
 def short_edges(pts, edges, kind):
-    """Edges (a, b, dia, role) shorter than the fittings at their ends take: [(index, length, needed)]. An elbow
-    takes fit_len, a tee fit_len (pipe) or 0.6 dia (duct), a reducer half to three quarters of a diameter; a flex
-    duct joins a duct end with no fitting."""
+    """Ducts (a, b, dia, role) shorter than the fittings at their ends take: [(index, length, needed)]. An elbow takes
+    fit_len, a tee 0.6 dia, a reducer three quarters of a diameter; a flex duct joins a duct end with no fitting. Pipes:
+    short_pipes."""
+    if kind == PIPE:
+        return short_pipes(pts, edges)[0]
     adj = {}
     for i, e in enumerate(edges):
         a, b, d, r = e[:4]
         if a != b and r != "flex":
             adj.setdefault(a, []).append(i)
             adj.setdefault(b, []).append(i)
-
-    def dwv(i):
-        return kind == PIPE and len(edges[i]) > 4 and edges[i][4] in DWV
-
-    def reach(d, i):
-        return 1.36 * d + 0.5 if dwv(i) else fit_len(d, kind)               # as Revit's PVC DWV fittings measure
 
     def alloc(n, i):
         es = adj.get(n, [])
@@ -2177,18 +2285,9 @@ def short_edges(pts, edges, kind):
             u1 = _unit(pts[n], pts[edges[i][1] if edges[i][0] == n else edges[i][0]])
             u2 = _unit(pts[n], pts[o[1] if o[0] == n else o[0]])
             if _dot(u1, u2) < -0.97:              # straight: a union or a transition
-                if abs(o[2] - d) < 0.01:
-                    return 0.0
-                if dwv(i) or (kind == PIPE and len(o) > 4 and o[4] in DWV):
-                    return 1.0 * max(d, o[2])                               # a DWV reducer
-                return 0.5 * d if kind == PIPE else 0.75 * max(d, o[2])
-            return reach(d, i)                                              # elbow
-        if kind != PIPE:
-            return 0.6 * d + 1.0                                            # tee
-        run = max([edges[j][2] for j in es])
-        if d < run - 0.01 and dwv(i) and run < 4.0:
-            return reach(run, i) + 1.05 * run                               # a smaller leg of a tee: tee + reducer
-        return reach(d, i)                                                  # tee
+                return 0.0 if abs(o[2] - d) < 0.01 else 0.75 * max(d, o[2])
+            return fit_len(d, kind)                                         # elbow
+        return 0.6 * d + 1.0                                                # tee
     out = []
     for i, e in enumerate(edges):
         a, b, d, r = e[:4]
@@ -2196,7 +2295,7 @@ def short_edges(pts, edges, kind):
             continue
         need = alloc(a, i) + alloc(b, i)
         L = _dist(pts[a], pts[b])
-        if need > 0 and L < need - 0.1:                                     # ends that just touch are joined (heal)
+        if need > 0 and L < need - 0.1:
             out.append((i, L, need))
     return out
 
@@ -2332,9 +2431,16 @@ def problems(mp, clash=True, kinds=(PIPE, DUCT), limit=None):
                         _seg_dist(q, q, pts[a], pts[b]) < 0.1:
                     out.append(u"%s: %s %s passes through a joint at %s" % (kind, k, r, _fmt(pts[n])))
         # room for the fittings at both ends
-        for i, L, need in short_edges(pts, edges, kind):
+        if kind == PIPE:
+            short, unknown = short_pipes(pts, edges)
+            for n in unknown:
+                out.append(u"%s: %s fitting %s at %s: its length was not measured, so its room is not checked" % (
+                    kind, edges[adj[n][0]][4], u" x ".join(["%g\"" % edges[i][2] for i in adj[n]]), _fmt(pts[n])))
+        else:
+            short = short_edges(pts, edges, kind)
+        for i, L, need in short:
             a, b, d, r, k = edges[i]
-            out.append(u"%s: %s %s only %.1f\" between fittings at %s" % (kind, k, r, L, _fmt(pts[a])))
+            out.append(u"%s: %s %s only %.1f\" between fittings at %s, which need %.1f\"" % (kind, k, r, L, _fmt(pts[a]), need))
         if not clash:
             continue
         if limit is not None and len(out) >= limit:

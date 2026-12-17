@@ -150,6 +150,7 @@ def _instances(doc, room, fr, W, D):
     lvl_z = fr.level.Elevation
     found, unknown = [], []
     near_by = fr.around(W, D, 600.0)
+    other = B.others(room)
     for bic in CATS:
         for e in FilteredElementCollector(doc).OfCategory(bic).OfClass(FamilyInstance).WherePasses(near_by):
             try:
@@ -182,6 +183,8 @@ def _instances(doc, room, fr, W, D):
                 near = -r_ <= cu <= W + r_ and -r_ <= cv <= D + r_
                 if not ((key == "pull_station" or far) and near):
                     continue
+                if other(e):
+                    continue                            # another kitchen's, however near it stands
             pts = _geom_points(e)
             uv = [fr.to_uv(p) for p in pts]
             rect = (min(x[0] for x in uv), min(x[1] for x in uv), max(x[0] for x in uv), max(x[1] for x in uv))

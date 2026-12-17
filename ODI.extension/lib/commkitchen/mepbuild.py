@@ -185,7 +185,7 @@ def build(doc, mp, sc, fr, insts, fams, place_family, notes, tag=u""):
     """insts: {scene index: FamilyInstance}. place_family(family, base) -> FamilyInstance for the devices.
     Returns the ids made."""
     ids = []
-    stats = {"curves": 0, "fittings": 0, "failed": 0, "caps": 0, "unmatched": 0, "miss": [], "snaps": []}
+    stats = {"curves": 0, "fittings": 0, "failed": 0, "caps": 0, "unmatched": 0, "miss": [], "snaps": [], "_free": [], "_bad": [], "_fits": []}
     lvl = fr.level.Id
 
     # P-traps
@@ -221,6 +221,7 @@ def build(doc, mp, sc, fr, insts, fams, place_family, notes, tag=u""):
         g = Graph(mp, kind, fr)
         if not g.edges:
             continue
+        stats["_free"] += [fr.pt(*g.pts[n]) for n, how in g.ends.items() if how != "cap"]      # meant to be open
         # snap attached nodes to the real connectors
         miss = []
         for n, refs in g.attach.items():
@@ -313,12 +314,14 @@ def build(doc, mp, sc, fr, insts, fams, place_family, notes, tag=u""):
                 if f is not None:
                     stats["fittings"] += 1
                     fits.append((f, cs[0][1]))
+                    stats["_fits"].append(f)
                     try:
                         f.LookupParameter("Comments").Set(u"ODI Kitchen: {0} fitting{1}".format(cs[0][1][4], tag))
                     except Exception:
                         pass
             except Exception as ex:
                 stats["failed"] += 1
+                stats["_bad"].append(p)
                 if stats["failed"] <= 8:
                     notes.append(u"{0}: fitting at {1} not made ({2})".format(cs[0][1][4], M._fmt(g.pts[n]), ex))
             if g.ends.get(n) == "cap" and len(cs) == 1:
@@ -348,12 +351,14 @@ def build(doc, mp, sc, fr, insts, fams, place_family, notes, tag=u""):
                     raise Exception(u"no flex end there")
                 f = doc.Create.NewTakeoffFitting(c, ds[0])
                 stats["fittings"] += 1
+                stats["_fits"].append(f)
                 try:
                     f.LookupParameter("Comments").Set(u"ODI Kitchen: takeoff fitting{0}".format(tag))
                 except Exception:
                     pass
             except Exception as ex:
                 stats["failed"] += 1
+                stats["_bad"].append(p)
                 notes.append(u"takeoff at {0} not made ({1})".format(M._fmt(g.pts[n]), ex))
         doc.Regenerate()
         for el in caps:
@@ -366,9 +371,56 @@ def build(doc, mp, sc, fr, insts, fams, place_family, notes, tag=u""):
         if kind == M.PIPE:
             stats["_heal"] = (fits, list(insts.values()) + list(devs.values()), like, lvl, tag)
     _join_devices(doc, devs, insts, notes)
+    return ids, stats
+
+
+def places(pts, tol):
+    """One point for each place: ends nearer to each other than tol are the two sides of one joint."""
+    out = []
+    for p in pts:
+        if not any([p[0].DistanceTo(q[0]) <= tol for q in out]):
+            out.append(p)
+    return out
+
+
+def count_open(elems, stats, fr, notes):
+    """Every end of the pipes, ducts and fittings drawn that nothing is joined to, and that was not planned open, counts as
+    failed and is named, then the summary line. After the last of them is committed: Revit drops stubs at the commit."""
+    free, bad = stats.pop("_free", []), stats.pop("_bad", [])
+    got, seen = [], set()
+    for el in list(elems) + stats.pop("_fits", []):
+        try:
+            if el is None or not el.IsValidObject or el.Id in seen:
+                continue
+            seen.add(el.Id)
+            cs = connectors(el)
+        except Exception:
+            continue
+        for c in cs:
+            try:
+                if str(c.ConnectorType) != "End" or str(c.Domain) not in ("DomainPiping", "DomainHvac") or c.IsConnected:
+                    continue
+                o = c.Origin
+            except Exception:
+                continue
+            if any([o.DistanceTo(p) <= 0.5 * IN for p in free]) or any([o.DistanceTo(p) <= 1.0 * IN for p in bad]):
+                continue
+            got.append((o, el))
+    got = places(got, 1.0 * IN)
+    stats["open"] = len(got)
+    stats["failed"] += len(got)
+    for o, el in got[:8]:
+        try:
+            what = el.LookupParameter("Comments").AsString() or u""
+        except Exception:
+            what = u""
+        u, v = fr.to_uv(o)
+        notes.append(u"{0}: an end is not joined at {1}".format(
+            what.replace(u"ODI Kitchen: ", u"") or u"pipe or duct", M._fmt((u, v, (o.Z - fr.level.Elevation) / IN))))
+    if len(got) > 8:
+        notes.append(u"{0} more ends are not joined".format(len(got) - 8))
     notes.append(u"MEP: {curves} pipes/ducts, {fittings} fittings, {caps} caps{f}".format(
         f=u", {0} failed".format(stats["failed"]) if stats["failed"] else u"", **stats))
-    return ids, stats
 
 
 def heal(doc, stats):

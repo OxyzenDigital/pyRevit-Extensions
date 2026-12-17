@@ -6,6 +6,7 @@ Run:  python dev_tools/verify_commkitchen.py [--png]
 """
 
 import ast
+import io
 import re
 import os
 import math
@@ -18,6 +19,70 @@ PULL_DIR = os.path.join(REPO_ROOT, "ODI.extension", "ODI.tab", "01_MODELING.pane
 OUT_DIR = os.path.join(REPO_ROOT, "dev_tools", "out", "kitchen")
 if LIB_DIR not in sys.path:
     sys.path.insert(0, LIB_DIR)
+
+INT_FORMATS = set()
+
+
+def _spy(text, where):
+    """text.format that notes a whole number shown with a precision: IronPython, in Revit, refuses {0:.0f} for an int."""
+    def out(*a, **k):
+        import string
+        fm = string.Formatter()
+        auto = 0
+        for _t, name, spec, _c in fm.parse(text):
+            if name is None:
+                continue
+            if name[:1] in ("", ".", "["):
+                name, auto = str(auto) + name, auto + 1
+            if spec and "." in spec and "{" not in spec:
+                v = fm.get_field(name, a, k)[0]
+                if isinstance(v, int) and not isinstance(v, bool):
+                    INT_FORMATS.add("%s: {%s:%s} gets %r" % (where, name, spec, v))
+        return text.format(*a, **k)
+    return out if hasattr(text, "isalpha") else text.format
+
+
+def watch_formats():
+    """Load the tool with every x.format(...) under _spy (CPython; under IronPython the tool itself raises)."""
+    import importlib.abc
+    import importlib.util
+
+    class Calls(ast.NodeTransformer):
+        def __init__(self, name):
+            self.name = name
+
+        def visit_Call(self, n):
+            self.generic_visit(n)
+            if isinstance(n.func, ast.Attribute) and n.func.attr == "format":
+                n.func = ast.copy_location(ast.Call(ast.Name("_spy_", ast.Load()), [
+                    n.func.value, ast.Constant("%s:%d" % (self.name, n.lineno))], []), n)
+            return ast.fix_missing_locations(n)
+
+    class Loader(importlib.abc.Loader):
+        def __init__(self, path):
+            self.path = path
+
+        def create_module(self, spec):
+            return None
+
+        def exec_module(self, m):
+            m._spy_ = _spy
+            m.__file__ = self.path
+            with io.open(self.path, encoding="utf-8") as f:
+                tree = Calls(os.path.basename(self.path)).visit(ast.parse(f.read()))
+            exec(compile(tree, self.path, "exec"), m.__dict__)
+
+    class Finder(importlib.abc.MetaPathFinder):
+        def find_spec(self, name, path, target=None):
+            p = os.path.join(LIB_DIR, *name.split(".")) + ".py"
+            if name.startswith("commkitchen.") and os.path.isfile(p):
+                return importlib.util.spec_from_loader(name, Loader(p), origin=p)
+            return None
+    sys.meta_path.insert(0, Finder())
+
+
+if sys.version_info[0] > 2:
+    watch_formats()
 
 from commkitchen import catalog as C  # noqa: E402
 from commkitchen import layout as L  # noqa: E402
@@ -238,6 +303,11 @@ def test_famspecs():
         for n in ("Autodesk", "Autodesk.Revit"):
             sys.modules[n] = types.ModuleType(n)
         db = types.ModuleType("Autodesk.Revit.DB")
+        for d in ("commkitchen", "odishared"):                # a module's __getattr__ is not asked in IronPython
+            for fn in [x for x in os.listdir(os.path.join(LIB_DIR, d)) if x.endswith(".py")]:
+                with io.open(os.path.join(LIB_DIR, d, fn), encoding="utf-8") as f:
+                    for n in set(re.findall(r"\b[A-Z]\w*", f.read())):
+                        setattr(db, str(n), _Any)
         db.__getattr__ = lambda n: _Any
         sys.modules["Autodesk.Revit.DB"] = db
         sys.modules.pop("commkitchen.famgen", None)
@@ -699,7 +769,7 @@ def test_layout_standard():
             odd += [(dn, a) for a, ok in good.items() if not ok and any(
                 [g and b[0] <= a[0] and b[1] <= a[1] for b, g in good.items()])]
         check(not odd, "standard, %s: no room fails where a smaller one passes, %d rooms %s" % (who, n, odd[:3]))
-        check(worst < 2.0, "standard, %s: the slowest room takes %.2f s" % (who, worst))
+        check(worst < (2.0 if sys.version_info[0] > 2 else 10.0), "standard, %s: the slowest room takes %.2f s" % (who, worst))
     # offers: the least first, every one passes, an inch less does not
     cfg = L.Config()
     for W, D, dn in ((144.0, 144.0, "lo"), (168.0, 156.0, "mid"), (156.0, 156.0, "lo")):
@@ -803,9 +873,11 @@ def test_smallest():
 
 def test_fitting_directions():
     """The pipes' directions are the model's, not the kitchen's: a hood on an east or west wall turns the wyes too."""
-    import ast
     path = os.path.join(LIB_DIR, "commkitchen", "mepbuild.py")
-    f = [n for n in ast.parse(open(path, encoding="utf-8").read()).body if getattr(n, "name", "") == "_dir_from"]
+    with io.open(path, encoding="utf-8") as fh:
+        src = fh.read().split("\n")
+    at = [i for i, x in enumerate(src) if x.startswith("def _dir_from(")][0]
+    end = [i for i, x in enumerate(src) if i > at and x[:1].strip()][0]
     from commkitchen import mep as M
 
     class P(object):
@@ -819,7 +891,7 @@ def test_fitting_directions():
     class G(object):
         fr, pts = Fr(), {0: (0.0, 0.0, 0.0), 1: (10.0, 0.0, 0.0)}
     scope = {"M": M, "XYZ": P}
-    exec(compile(ast.Module(body=f, type_ignores=[]), path, "exec"), scope)
+    exec(compile("\n".join(src[at:end]) + "\n", "mepbuild.py", "exec"), scope)
     d = scope["_dir_from"](None, G(), (0, 1), 0)
     check((round(d.X, 6), round(d.Y, 6), d.Z) == (0.0, 1.0, 0.0), "fittings turn with the kitchen")
 
@@ -943,6 +1015,47 @@ def test_duct_notes():
     mp = M.MepPlan()
     mp.nets.append(net)
     check([x for x in M.problems(mp) if u"clash" in x], "ducts: a main over the neck of its own diffuser is a clash")
+
+
+def test_fitting_room():
+    """No pipe is shorter than the fittings at its ends take, as measured in Revit (fittings.py), over a grid of rooms: gas,
+    water and drains; and a joint nobody measured is told, not assumed."""
+    from commkitchen import fittings as FT
+    from commkitchen import mep as M
+    from commkitchen import roomfit as RF
+
+    def scene(W, D, kw, door=None):
+        if door is None:
+            return L.plan(L.Config(W=float(W), D=float(D), **kw))[0]
+        return RF.arrange(L.Config(**kw), RF.rectangle(float(W), float(D), [(0, door, 36.0, "in")])).sc
+    cases = [(W, D, kw, None) for W in (120, 152, 190, 228, 288) for D in (120, 168, 204, 240)
+             for kw in ({}, {"gas_route": "floor"})]
+    cases += [(190, 204, {"hood_pos": "auto"}, d) for d in (40.0, 132.0, 150.0)] + [(168, 180, {"hood_pos": "auto"}, 40.0)]
+    short, unknown, n = {}, [], {}
+    for W, D, kw, door in cases:
+        mp = M.get(scene(W, D, kw, door), 4.875)
+        pts, edges = M.merged(mp, M.PIPE)
+        for e in edges:
+            n[FT.KIND[e[4]]] = n.get(FT.KIND[e[4]], 0) + 1
+        got, un = M.short_pipes(pts, edges)
+        for i, length, need in got:
+            short.setdefault(FT.KIND[edges[i][4]], []).append((W, D, door, edges[i][3], round(length, 1), round(need, 1)))
+        unknown += [(W, D, M._fmt(pts[k])) for k in un]
+    for kind, name in (("steel", "gas"), ("copper", "water"), ("dwv", "drains and vents")):
+        check(n.get(kind, 0) > 200 and not short.get(kind), "%s: every piece has room for its fittings, %d pieces in %d rooms %s" % (
+            name, n.get(kind, 0), len(cases), short.get(kind, [])[:3]))
+    check(not unknown, "every joint the router makes was measured %s" % unknown[:3])
+    # the piece of the reported kitchen: tee 2" with its reducer, then a 1-1/2" elbow, 6-1/2" apart; they take 7"
+    pts = [(-40.0, 0.0, 0.0), (0.0, 0.0, 0.0), (40.0, 0.0, 0.0), (0.0, 6.5, 0.0), (0.0, 6.5, -40.0)]
+
+    def piece(main, dia, net):
+        return M.short_pipes(pts, [[0, 1, main, "main", net], [1, 2, main, "main", net], [1, 3, dia, "riser", net],
+                                   [3, 4, dia, "riser", net]])
+    got, _un = piece(2.0, 1.5, "gas")
+    check([round(x[2], 1) for x in got] == [7.0], "a 6-1/2 in. piece between a 2 in. tee and an elbow is short %s" % got)
+    check(not piece(1.5, 1.5, "gas")[0] and not piece(1.25, 0.5, "cw")[0], "the same piece is long enough for smaller ones")
+    check(len(piece(2.0, 2.0, "san")[0]) == 0 and len(piece(3.0, 2.0, "san")[0]) == 1, "drains: the reducer counts too")
+    check(piece(1.75, 1.0, "gas")[1] == [1] and FT.tee("cw", 4.0, 4.0, 1.0) is None, "a size that was not measured is told")
 
 
 def test_replan():
@@ -1316,6 +1429,7 @@ if __name__ == "__main__":
     test_grid()
     test_drainage()
     test_duct_notes()
+    test_fitting_room()
     test_replan()
     test_replan_shapes()
     test_sparse()
@@ -1335,5 +1449,6 @@ if __name__ == "__main__":
         render("fixed_16x14", fx, R.run(fx))
         for name, s, ch in var:
             render(name, s, ch)
+    check(not INT_FORMATS, "whole numbers shown with a precision (IronPython refuses them) %s" % sorted(INT_FORMATS))
     print("\n%d failure(s)" % len(FAILS))
     sys.exit(1 if FAILS else 0)

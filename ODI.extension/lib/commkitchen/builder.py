@@ -597,7 +597,10 @@ def _mep(doc, mp, sc, fr, by_index, fams, res, tag):
         except Exception as ex:
             t.RollBack()
             notes.append(u"Short gaps in the piping not closed: {0}".format(ex))
-    return [i for i in ids if doc.GetElement(i) is not None]
+    ids = [i for i in ids if doc.GetElement(i) is not None]
+    if "mep" in res:
+        MB.count_open(_with_fittings(doc, ids), res["mep"], fr, notes)
+    return ids
 
 
 def _circuits(doc, sc, by_index, opts, res):
@@ -661,6 +664,18 @@ def _unit(doc, room):
     else:
         old = None
     return UNIT + uuid.uuid4().hex[:6].upper(), old
+
+
+def others(room):
+    """fn(element): whether it is marked as a part of another kitchen than the one in this Room."""
+    unit = (OP.get_text(room, OP.UNIT_ID) or u"") if room is not None else u""
+    if not unit.startswith(UNIT):
+        return lambda e: False
+
+    def fn(e):
+        its = OP.get_text(e, OP.UNIT_ID) or u""
+        return its.startswith(UNIT) and its != unit
+    return fn
 
 
 def _params(doc, notes):

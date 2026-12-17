@@ -1438,7 +1438,7 @@ def summary(res, failed):
     if m:
         msg.append(u"MEP: {0} pipes and ducts, {1} fittings, {2} caps{3}.".format(
             m["curves"], m["fittings"], m["caps"],
-            u", {0} could not be made (see notes)".format(m["failed"]) if m["failed"] else u""))
+            u", {0} could not be made or joined (see notes)".format(m["failed"]) if m["failed"] else u""))
     if res.get("zones"):
         msg.append(u"{0} clearance zones (tagged, in the 'ODI Clearances' schedule).".format(res["zones"]))
     if failed:

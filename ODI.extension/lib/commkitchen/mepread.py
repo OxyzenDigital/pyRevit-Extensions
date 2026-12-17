@@ -174,6 +174,8 @@ def read(doc, room, fr, sc):
             e = None
         if e is not None:
             seeds.append(e)
+    from commkitchen import builder as B
+    other = B.others(room)                          # a neighbour's sewer can pass below this room
     from Autodesk.Revit.DB.Plumbing import Pipe, FlexPipe
     from Autodesk.Revit.DB.Mechanical import Duct, FlexDuct
     for cls in (Pipe, Duct, FlexDuct, FlexPipe):
@@ -182,7 +184,7 @@ def read(doc, room, fr, sc):
             if bb is None:
                 continue
             u, v, _z = uvz((bb.Min + bb.Max) * 0.5)
-            if -24.0 <= u <= sc.W + 24.0 and -24.0 <= v <= sc.D + 24.0:
+            if -24.0 <= u <= sc.W + 24.0 and -24.0 <= v <= sc.D + 24.0 and not other(e):
                 seeds.append(e)
 
     # walk

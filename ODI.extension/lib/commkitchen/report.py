@@ -92,8 +92,8 @@ def calc_text(cfg, sc):
                                                                       pl["main"]), u""]
     ld = c["load"]
     lines += [u"UTILITIES",
-              u"  Gas {0:,.0f} Btu/h connected".format(ld["gas_btu"]),
-              u"  Electric {0:.1f} kW connected".format(ld["kw"]), u""]
+              u"  Gas {0:,.0f} Btu/h connected".format(float(ld["gas_btu"])),
+              u"  Electric {0:.1f} kW connected".format(float(ld["kw"])), u""]
     counts = {}
     for i in sc.insts:
         if i.key in ("baffle",):
