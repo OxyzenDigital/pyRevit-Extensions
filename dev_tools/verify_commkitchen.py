@@ -749,6 +749,13 @@ def test_layout_standard():
             check(not [i for i in p.sc.insts if i.elem_id is None], "standing kitchen: complete, nothing added")
     room = RF.rectangle(160.0, 150.0, [(2, 60.0, 36.0, "in")])
     p0 = stand(room, cfg, ("hood",))
+
+
+
+    room.scenes[p0.turn].hood.elem_id = type("Int64", (int,), {})(1000)       # as Revit gives it: json does not take it
+    room._views = {}
+    row = room.view(p0.turn).into(RF.wanted(cfg, room)).standing[0]
+    check(type(row["id"]) is int, "standing: element ids that can be stored")
     side = room.view(p0.turn).names["back"]
     got, _w = RF.offers(RF.wanted(cfg, room), room)
     check(got and all([side not in o.moves for o in got]) and "stands against it" in RF.top(room, side)[1],
@@ -792,6 +799,29 @@ def test_smallest():
                 if got is not None and not L.by_hood(got, c.W, c.D):
                     less.append((W, D))
         check(info["ok"] and n > 20 and not less, "smallest, %s: %.0f sf, %d smaller rooms tried %s" % (who, sc.area_sf(), n, less[:3]))
+
+
+def test_fitting_directions():
+    """The pipes' directions are the model's, not the kitchen's: a hood on an east or west wall turns the wyes too."""
+    import ast
+    path = os.path.join(LIB_DIR, "commkitchen", "mepbuild.py")
+    f = [n for n in ast.parse(open(path, encoding="utf-8").read()).body if getattr(n, "name", "") == "_dir_from"]
+    from commkitchen import mep as M
+
+    class P(object):
+        def __init__(self, *a):
+            self.X, self.Y, self.Z = a
+
+    class Fr(object):
+        def vec(self, du, dv):                            # the kitchen turned 90 degrees
+            return P(-dv, du, 0.0)
+
+    class G(object):
+        fr, pts = Fr(), {0: (0.0, 0.0, 0.0), 1: (10.0, 0.0, 0.0)}
+    scope = {"M": M, "XYZ": P}
+    exec(compile(ast.Module(body=f, type_ignores=[]), path, "exec"), scope)
+    d = scope["_dir_from"](None, G(), (0, 1), 0)
+    check((round(d.X, 6), round(d.Y, 6), d.Z) == (0.0, 1.0, 0.0), "fittings turn with the kitchen")
 
 
 def test_wet_round_a_corner():
@@ -1015,7 +1045,7 @@ def test_rules():
 
 def test_grid():
     """The 2x4 lay-in grid: troffers, diffusers and grilles in its tiles, all of them in, troffers turned with the grid,
-    border tiles 5" or wider, the same grid found again from the items, the ceiling check passing."""
+    border tiles 5" or wider where everything fits so, the same grid found again from the items, the ceiling check passing."""
     from commkitchen import mep as M
     for kw in ({}, dict(ceiling_grid="across"), dict(shape="ell-left"), dict(shape="ell-right", hood_pos="right"),
                dict(W=192.0, D=168.0), dict(mua_mode="ceiling"), dict(hood_on=False, hot=[])):
@@ -1031,7 +1061,16 @@ def test_grid():
               [n for n in sc.notes if n.startswith(u"Lights:") or n.startswith(u"Cooling:")])
         lt = sc.of("light")
         check(all((i.body[2] - i.body[0] > i.body[3] - i.body[1]) == g.long_u for i in lt), t + "troffers with the grid")
-        check(min(g.border()) >= 5.0 - 0.01, t + "border tiles %s" % (g.border(),))
+        wide = min(g.border()) >= 5.0 - 0.01
+        if not wide:                                      # only when something would have no place in any wider one
+            real = L.grid_choices
+            L.grid_choices = lambda *a, **k: [x for x in real(*a, **k) if min(x.border()) >= 5.0 - 0.01]
+            try:
+                other = L.pack(sc.cfg, sc.W, sc.D)
+            finally:
+                L.grid_choices = real
+            wide = short(other) > short(sc)
+        check(wide, t + "border tiles %s" % (g.border(),))
         ch = [c for c in R.run(sc) if c.ref == "Ceiling"]
         check(ch and ch[0].ok, t + "ceiling check %s" % [c.text for c in ch])
     sc, _i = L.plan(L.Config(ceiling_grid="none"))
@@ -1231,6 +1270,7 @@ if __name__ == "__main__":
     test_rules_negative()
     test_layout_standard()
     test_smallest()
+    test_fitting_directions()
     test_wet_round_a_corner()
     var = test_variants()
     test_mep()

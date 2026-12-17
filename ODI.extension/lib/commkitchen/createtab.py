@@ -807,7 +807,8 @@ class CreateTab(object):
                 return
             c._stop = stop
             s2, i2 = L.plan(c)
-            alts.append((key, c, s2.W, s2.D, bool(i2.get("ok")) and not s2.failures, [t for _k, t in s2.failures]))
+            alts.append((key, c, s2.W, s2.D, bool(i2.get("ok")) and not s2.failures, [t for _k, t in s2.failures],
+                         L.by_hood(s2.cfg, s2.W, s2.D)))
         self._post(gen, self._show_alts, alts)
         if room is not None and not room.scenes:
             c = L.Config.from_dict(cfg.to_dict())
@@ -956,16 +957,22 @@ class CreateTab(object):
         sf = lambda a: L.area(a[1], a[2], a[3]) / 144.0
         least = min([sf(a) for a in ok]) if ok else None
         held = self.fixed or self.in_room
-        for key, c, W, D, fits, why in sorted(alts, key=lambda a: (not a[4], sf(a))):
+        now = self.sc.area_sf()
+        at_hood = L.by_hood(self.sc.cfg, self.sc.W, self.sc.D)
+        for key, c, W, D, fits, why, near in sorted(alts, key=lambda a: (not a[4], sf(a))):
             t = u"{0}, hood {1}".format(CH.SHAPE_SHORT[key[0]], key[1])
             if not held and fits:
                 t += u"  ·  {0:.0f} sf".format(L.area(c, W, D) / 144.0)
                 if L.area(c, W, D) / 144.0 == least:
                     t += u", smallest"
+                elif at_hood and not near:              # what the way in away from the hood costs
+                    t += u", +{0:.0f} sf".format(L.area(c, W, D) / 144.0 - now)
             if not fits:
                 t += u"  ✗"
             tip = u"{0} x {1}\n{2}".format(C.fmt_ft_in(W), C.fmt_ft_in(D), u"Everything fits" if fits else
                                            u"Does not fit: " + u"; ".join(why[:3]))
+            if at_hood and fits and not near:
+                tip += u"\nThe way in is away from the hood: room for the pull station 10 ft from it"
             self._chip(p, t, tip, key == (self.cfg.shape, L.hood_end(self.sc.cfg)) and not AR.active(self.cfg),
                        self._alt_clicked, (key, c))
         self.app.say(u"Click an item, then its arrows (or the arrow keys) to change places; Shift moves 1\". "

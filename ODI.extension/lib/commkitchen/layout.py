@@ -2422,7 +2422,7 @@ def choose(cfg, door, wash):
     return c
 
 
-BY_HOOD = 1.08           # the way in at the hood: only when the room is this much smaller for it
+BY_HOOD = 1.05           # the way in at the hood: only when the room is this much smaller (the standard's one tolerance)
 
 
 def by_hood(cfg, W, D):

@@ -11,6 +11,7 @@ A wall is moved as {side of the room: whole inches out}. Pure Python, inches; th
 gives it, and a quarter turn per hood wall as reader._turn."""
 
 import copy
+import sys
 
 from commkitchen import catalog as C
 from commkitchen import choices as CH
@@ -261,7 +262,7 @@ def may_move(i):
 
 def _row(i):
     return {"key": i.key, "wall": i.wall + "", "along": i.along, "y0": i.y0, "w": i.w, "d": i.d, "z0": i.z0, "z1": i.z1,
-            "id": i.elem_id, "label": i.label}
+            "id": None if i.elem_id is None else int(i.elem_id), "label": i.label}
 
 
 def turns(room):
@@ -431,6 +432,33 @@ def move_text(room, moves):
                           for i, d in sorted(moves.items())])
 
 
+def _many(fn, items):
+    """[fn(x) for x in items], on several cores under IronPython (Revit; it has no global lock), else one by one."""
+    items = list(items)
+    if sys.platform != "cli" or len(items) < 2:
+        return [fn(x) for x in items]
+    import clr
+    try:
+        clr.AddReference("System.Threading.Tasks.Parallel")    # Revit 2025 on; before that it is in mscorlib
+    except Exception:
+        pass
+    from System import Action, Environment
+    from System.Threading.Tasks import Parallel, ParallelOptions
+    out, errs = [None] * len(items), []
+
+    def one(i):
+        try:
+            out[i] = fn(items[i])
+        except Exception as ex:
+            errs.append(ex)
+    opts = ParallelOptions()
+    opts.MaxDegreeOfParallelism = max(1, min(8, Environment.ProcessorCount - 1))
+    Parallel.For(0, len(items), opts, Action[int](one))
+    if errs:
+        raise errs[0]
+    return out
+
+
 def wall_moves(cfg, room, turn=None, stop=None, ok=None, free=False):
     """[{side: inches}], the least first; an inch less fails."""
     from odishared import leastmoves as LM
@@ -439,11 +467,8 @@ def wall_moves(cfg, room, turn=None, stop=None, ok=None, free=False):
     test = ok or (lambda m: passes(cfg, room, turn, m, free, stop))
     if halt():
         return []
-
-    def back(m):                                              # leastmoves takes names for the sides
-        return dict((int(i), n) for i, n in m.items())
-    return [back(m) for m in LM.find(lambda m: not halt() and test(back(m)), dict((str(i), n) for i, n in can.items()),
-                                     [(str(a), str(b)) for a, b in pairs(room, can)], MOVE_STEP)]
+    return LM.find(lambda m: not halt() and test(m), can, pairs(room, can), MOVE_STEP,
+                   None, _many)
 
 
 class _Tries(object):
