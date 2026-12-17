@@ -140,6 +140,7 @@ class Options(object):
         self.panel_id = None            # the panel they go to (None: no panel)
         self.t_wall = None              # wall thickness when the walls are already there
         self.in_room = None             # the Room laid out in (walls already there)
+        self.hosts = None               # {wall: [(from, to, Wall)]}: a door goes in one of them, the room has none
         for k, v in kw.items():
             setattr(self, k, v)
 
@@ -753,6 +754,8 @@ def build(doc, sc, origin, u_vec, v_vec, level, opts, fams):
             walls, t_wall, made = _walls(doc, sc, fr, opts, notes)
             t_wall = t_wall or 6.0
             door = _door(doc, sc, fr, opts, walls, t_wall, notes)
+        elif opts.hosts:
+            door = _door(doc, sc, fr, opts, opts.hosts, t_wall, notes)
         t.Commit()
         room = opts.in_room
         if opts.walls and opts.room:
@@ -817,6 +820,20 @@ def build(doc, sc, origin, u_vec, v_vec, level, opts, fams):
             tg.RollBack()
         raise
     return res
+
+
+def as_one(doc, name, fn):
+    """fn() in one transaction group: one undo step for the walls that move and what is placed; a failure leaves nothing."""
+    tg = TransactionGroup(doc, name)
+    tg.Start()
+    try:
+        got = fn()
+        tg.Assimilate()
+        return got
+    except Exception:
+        if tg.HasStarted() and not tg.HasEnded():
+            tg.RollBack()
+        raise
 
 
 # ---------------------------------------------------------------------------

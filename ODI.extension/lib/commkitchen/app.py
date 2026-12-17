@@ -7,8 +7,8 @@ markers, the bridge to Revit).
           missing. Move, add or delete equipment in Revit and it is read again; the hood, the devices and the MEP are
           planned again around it (replan.py) and listed. Nothing changes in the model until Update.
 
-Both ribbon buttons open this window. A selected kitchen opens Check; a selected empty room opens Create laid out in
-it. The model is the only state of the Check tab, with the design settings stored on the Room (store.py). Reading
+Both ribbon buttons open this window. With a room selected, Create lays it out, around what stands in it, and Kitchen
+Check reads it. The model is the only state of the Check tab, with the design settings stored on the Room (store.py). Reading
 and building run in Revit's API context (ui.window.Bridge), checks and planning on a background thread. Results go in
 the window: the status bar, the Checks lists and the Numbers; a dialog only asks "Place it anyway?".
 (Revit / IronPython.)"""
@@ -48,6 +48,7 @@ from commkitchen import planview as PV
 from commkitchen import reader as RD
 from commkitchen import replan as RPL
 from commkitchen import report as RP
+from commkitchen import roomfit as RF
 from commkitchen import rules as R
 from commkitchen import sprites as S
 from commkitchen import store as ST
@@ -205,30 +206,23 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
                 self.create.recompute()
             return
         self.load(room)
-        empty = self.rr is None or not any([f.inside for f in self.rr.found])
-        use = empty and mode != "check"
-        self.create.set_room(self._room_info(doc, room), use)
+        use = mode != "check"                           # Create lays it out, whatever stands in it already
+        self.create.set_room(*(self.room_model(doc, room) + (use,)))
         if first and not use:
             self.create.recompute()
         self.tabs.SelectedItem = self.tabCreate if use else self.tabCheck
 
-    def _room_info(self, doc, room):
+    def room_model(self, doc, room):
+        """(roomfit.Room, None, its name), or (None, why nothing can be laid out in it, its name)."""
+        name = RD.room_name(room)
         try:
-            fr, W, D = RD._frame(room, doc.GetElement(room.LevelId))
-            frames, t, ell, dd = [], 6.0, [], []
-            doors = RD.doors_of(doc, room)
-            for q in range(4):
-                f2, w, d = RD._turn(fr, W, D, q)
-                e = RD.ell_of(room, f2, w, d)
-                ws = L.walls(RD.with_ell(L.Config(), e or None), w, d)
-                sd, t = RD.sides(doc, room, f2, w, d, ws)
-                x = RD.door_at(doc, doors[0], f2, w, d, room, ws) if doors else None
-                dd.append(x and (x.wall + "", x.along, x.leaf / x.leaves, x.leaves, x.swing, x.hinge))
-                frames.append((f2, w, d, sd))
-                ell.append(e)
-            return {"name": RD.room_name(room), "frames": frames, "ell": ell, "doors": dd, "t_wall": t, "id": B.eid_val(room.Id)}
+            rm = RD.room_model(doc, room, self.create.own_cfg())
+            why = RF.blocked(rm)
+        except ValueError as ex:
+            rm, why = None, (u"{0}".format(ex)).rstrip(u".")
         except Exception:
-            return None
+            rm, why = None, u"it could not be read: {0}".format(traceback.format_exc().strip().split("\n")[-1])
+        return (None if why else rm), why, name
 
     def dispatch(self, fn, *args):
         """ui.window.Bridge.dispatch, and nothing once the window is closing."""
@@ -368,7 +362,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
             if room is not None and (B.eid_val(room.Id) != self.room_id or self._doc_key(doc) != self.doc_key):
                 self.selected_id = one
                 self.load(room)
-                self.create.set_room(self._room_info(doc, room))
+                self.create.set_room(*self.room_model(doc, room))
             elif one != self.selected_id and one in self.watch:
                 self.selected_id = one
                 self.dispatch(self.show_selected)

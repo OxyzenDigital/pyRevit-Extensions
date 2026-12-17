@@ -16,12 +16,15 @@ from Autodesk.Revit.DB import (
     BoundingBoxIntersectsFilter,
     BuiltInCategory,
     BuiltInParameter,
+    CurveElement,
+    DirectShape,
     ElementId,
     FamilyInstance,
     FilteredElementCollector,
     GeometryInstance,
     Options,
     Outline,
+    SpatialElementBoundaryLocation,
     SpatialElementBoundaryOptions,
     Solid,
     Wall,
@@ -31,10 +34,13 @@ from Autodesk.Revit.DB.Architecture import Room
 
 from commkitchen import builder as B
 from commkitchen import catalog as C
+from commkitchen import roomfit as RF
 from commkitchen import sprites as S
 from odishared import clearance as CL
 from odishared import follow as FW
 from odishared import params as P
+from odishared import roomoutline as RO
+from odishared import roomwalls as RW
 
 IN = 1.0 / 12.0
 MEP_PARTS = (u"ODI - CK P-Trap",)               # piping devices the MEP build places: not kitchen items
@@ -417,6 +423,8 @@ def ell_of(room, fr, W, D):
     if gone[0][1] == 0.0:
         return False
     u, v = sum(mu) / len(mu), sum(mv) / len(mv)
+    if min(W - u if gone[0][0] else u, D - v) < RF.ELL_MIN:
+        return None                                  # a jog, not an L
     return ("ell-left", v, u) if gone[0][0] else ("ell-right", v, W - u)
 
 
@@ -466,7 +474,8 @@ def room_name(room):
         return u"Room"
 
 
-def read_room(doc, room, cfg):
+def read_room(doc, room, cfg, quarter=None):
+    """The kitchen that stands in the room. quarter: the wall taken as the hood wall, when it is known."""
     from commkitchen import layout as L
     rr = ReadResult()
     rr.room_id = B.eid_val(room.Id)
@@ -479,8 +488,10 @@ def read_room(doc, room, cfg):
 
     # turn the frame so the hood is on the back wall (else the door on the front wall)
     hood = next((f for f in found if f.key == "hood"), None)
-    q = 0
-    if hood is not None:
+    q, base = 0, fr
+    if quarter is not None:
+        q = quarter
+    elif hood is not None:
         wall = _snap(hood, W, D)[0]
         q = {"back": 0, "right": 1, "front": 2, "left": 3}[wall]
     else:                                            # no hood: turned the way it was planned
@@ -503,6 +514,12 @@ def read_room(doc, room, cfg):
     disp = set(_snap(f, W, D, ws)[0] + "" for f in found if f.inside and f.key == "food_display48")
     rr.sides = sd
     cfg = with_sides(cfg, sd, [w for w in disp if sd.get(w) == "open"])
+    cfg.doors, cfg.blocks, cfg.standing = [], [], []
+    try:                                             # the other doors, the columns and the jogs
+        v = shell(doc, room, base, None, False)[0].view(q)
+        cfg.blocks = [[n, list(r), z0, z1] for n, r, z0, z1 in v.blocks]
+    except ValueError:
+        pass                                         # its corners are not square: checked as the rectangle round it
 
     insts = []
     for f in found:
@@ -562,6 +579,8 @@ def read_room(doc, room, cfg):
         door = door_at(doc, e, fr, W, D, room, ws, cfg)
         if door is not None:
             rr.door_id = B.eid_val(e.Id)
+            cfg.doors = [[x.wall + "", x.along, x.leaf / x.leaves, x.leaves, x.swing, x.hinge] for x in
+                         [door_at(doc, o, fr, W, D, room, ws, cfg) for o in doors if o.Id != e.Id] if x is not None]
             break
     if door is None:
         op = [w for w in ws if cfg.side(w) == "open"] + [w for w in ws if cfg.side(w) == "counter"]
@@ -600,9 +619,187 @@ def read_room(doc, room, cfg):
     return rr
 
 
+# ---------------------------------------------------------------------------
+# The room itself, for a layout in it (roomfit.py)
+# ---------------------------------------------------------------------------
+LOW, HIGH = 2.0, 80.0                               # inches above the floor: what is between is in the way
+FLAT = 4.5                                          # a device on the wall this deep is not
+SHAPES_NOT = tuple([getattr(BuiltInCategory, n) for n in (
+    "OST_Doors", "OST_Windows", "OST_CurtainWallPanels", "OST_CurtainWallMullions", "OST_PipeFitting", "OST_DuctFitting",
+    "OST_ConduitFitting", "OST_CableTrayFitting", "OST_Railings", "OST_Entourage") if hasattr(BuiltInCategory, n)])
+
+
+def _loops(room):
+    """[[((x, y), element id)]...]: the room's outlines at the finish faces, the outer one first. ValueError says why
+    nothing can be laid out in it."""
+    if room.Area <= 0:
+        raise ValueError(u"it is not enclosed")
+    opt = SpatialElementBoundaryOptions()
+    opt.SpatialElementBoundaryLocation = SpatialElementBoundaryLocation.Finish
+    out = []
+    for loop in room.GetBoundarySegments(opt) or []:
+        row = []
+        for seg in loop:
+            c = seg.GetCurve()
+            if c.GetType().Name != "Line" and not out:
+                raise ValueError(u"it has a curved wall")
+            p = c.GetEndPoint(0)
+            row.append(((p.X, p.Y), seg.ElementId))
+        if len(row) > 2:
+            out.append(row)
+    if not out:
+        raise ValueError(u"it is not enclosed")
+    return sorted(out, key=lambda l: -abs(RO.area([p for p, _i in l])))
+
+
+def _is_wall(doc, i):
+    """A wall, a column or a linked model on the room's boundary; not a separation line."""
+    e = doc.GetElement(i) if i is not None and i != ElementId.InvalidElementId else None
+    return e is not None and not isinstance(e, CurveElement)
+
+
+def shell(doc, room, fr, walls, loose=True, used=()):
+    """(roomfit.Room, its doors as elements): the corners, the sides, every door and what stands in it. fr: _frame()'s.
+    walls: odishared.roomwalls.read()'s sides, or None. loose: also what is not a column; used: ids that are items of the
+    kitchen. ValueError says why nothing can be laid out in it."""
+    loops = _loops(room)
+    got = RO.outline(loops[0])
+    if got is None:
+        raise ValueError(u"its corners are not all square")
+    uv = lambda p: fr.to_uv(XYZ(p[0], p[1], 0.0))
+    corners, ids = got
+    pts = [uv(p) for p in corners]
+    n, run = len(pts), {}
+    for a, b in zip(loops[0], loops[0][1:] + loops[0][:1]):     # the length each element has of the outline
+        k = B.eid_val(a[1])
+        run[k] = run.get(k, 0.0) + math.hypot(b[0][0] - a[0][0], b[0][1] - a[0][1])
+    sides_ = []
+    for i in range(n):
+        solid = sum([run.get(B.eid_val(x), 0.0) for x in ids[i] if _is_wall(doc, x)])
+        gap = sum([run.get(B.eid_val(x), 0.0) for x in ids[i] if not _is_wall(doc, x)])
+        s = walls[i] if walls else None
+        if s is None:
+            side = RF.Side(u"wall {0}".format(i + 1), solid >= gap, 0)
+        else:
+            far = 0 if s.fixed is not None else RF.MOVE_MAX if s.limit is None else int(s.limit * 12.0 + 1e-6)
+            side = RF.Side(s.label, solid >= gap, far, s.fixed or (s.why if far < RF.MOVE_MAX else u""), s)
+        sides_.append(side)
+    doors, els = [], doors_of(doc, room)
+    for e in els:
+        try:
+            p = uv((e.Location.Point.X, e.Location.Point.Y))
+        except Exception:
+            continue
+
+        def off(i):
+            a, b = pts[i], pts[(i + 1) % n]
+            o = RO.outward(a, b)
+            ln = abs(b[0] - a[0]) + abs(b[1] - a[1])
+            x = (p[0] - a[0]) * -o[1] + (p[1] - a[1]) * o[0]
+            return abs((p[0] - a[0]) * o[0] + (p[1] - a[1]) * o[1]) + max(-x, x - ln, 0.0)
+        i = min(range(n), key=off)
+        a, o = pts[i], RO.outward(pts[i], pts[(i + 1) % n])
+        y = (p[0] - a[0]) * o[0] + (p[1] - a[1]) * o[1]
+        at = (p[0] - o[0] * y, p[1] - o[1] * y)
+        wide = B.symbol_width_in(e.Symbol) or C.DOOR_LEAF
+        try:
+            h = e.HandOrientation                            # points to the hinge
+            hu, hv = h.DotProduct(fr.U), h.DotProduct(fr.V)
+        except Exception:
+            hu, hv = -o[1], o[0]
+        leaves = 2 if wide >= 60.0 else 1
+        doors.append(RF.Door(i, at, (at[0] + hu * wide / 2.0, at[1] + hv * wide / 2.0), wide / leaves, leaves,
+                             door_side(doc, e, room) or "out", B.eid_val(e.Id)))
+    blocks, inner = [], []
+    for loop in loops[1:]:                                   # a column, a shaft or a wall inside the room
+        q = [uv(p) for p, _i in loop]
+        e = doc.GetElement(loop[0][1])
+        inner.append((min([x[0] for x in q]), min([x[1] for x in q]), max([x[0] for x in q]), max([x[1] for x in q])))
+        what = e.Category.Name.lower() if e is not None and e.Category is not None else u"a shaft"
+        blocks.append((u"a wall" if isinstance(e, Wall) else what, inner[-1], 0.0, 240.0))
+    blocks += _obstacles(doc, room, fr, pts, inner, loose, used)
+    return RF.Room(room_name(room), pts, sides_, doors, blocks, 6.0, B.eid_val(room.Id)), els
+
+
+COLUMNS = (BuiltInCategory.OST_Columns, BuiltInCategory.OST_StructuralColumns)
+
+
+def _obstacles(doc, room, fr, pts, inner, loose, used):
+    """[(name, rect, z0, z1)] of what stands in the room and is not an item of the kitchen."""
+    bb = room.get_BoundingBox(None)
+    z = fr.level.Elevation
+    box = BoundingBoxIntersectsFilter(Outline(XYZ(bb.Min.X, bb.Min.Y, z + LOW * IN), XYZ(bb.Max.X, bb.Max.Y, z + HIGH * IN)))
+    cols = set([B.eid_val(ElementId(c)) for c in COLUMNS])
+    no = set([B.eid_val(ElementId(c)) for c in SHAPES_NOT])
+    out = []
+    for cls in (FamilyInstance, DirectShape):
+        for e in FilteredElementCollector(doc).OfClass(cls).WhereElementIsNotElementType().WherePasses(box):
+            c = e.Category
+            if c is None or B.eid_val(c.Id) in no or B.eid_val(e.Id) in used:
+                continue
+            col = B.eid_val(c.Id) in cols
+            if not col and not loose or getattr(e, "SuperComponent", None) is not None or CL.is_zone(e) or e.ViewSpecific:
+                continue
+            if e.DemolishedPhaseId != ElementId.InvalidElementId:
+                continue
+            if not col and ((P.get_text(e, P.ITEM_KEY) or u"") or e.Category.Name in (u"Structural Framing", u"Pipe Accessories",
+                                                                                    u"Duct Accessories", u"Sprinklers")):
+                continue
+            q = _geom_points(e)
+            if not q:
+                continue
+            p = [fr.to_uv(x) for x in q]
+            r = [min([x[0] for x in p]), min([x[1] for x in p]), max([x[0] for x in p]), max([x[1] for x in p])]
+            z0, z1 = (min([x.Z for x in q]) - z) / IN, (max([x.Z for x in q]) - z) / IN
+            if z1 < LOW or z0 > HIGH or min(r[2] - r[0], r[3] - r[1]) < FLAT and not col:
+                continue
+            mid = [(r[0] + (r[2] - r[0]) * i / 4.0, r[1] + (r[3] - r[1]) * j / 4.0) for i in (0.2, 1, 2, 3, 3.8) for j in (0.2, 1, 2, 3, 3.8)]
+            if not [m for m in mid if RF.inside(pts, m[0], m[1])]:
+                continue                                     # in the wall, or the other side of it
+            if [i for i in inner if i[0] - 1.0 <= r[0] and i[1] - 1.0 <= r[1] and r[2] <= i[2] + 1.0 and r[3] <= i[3] + 1.0]:
+                continue                                     # it is one of the loops
+            out.append((B.elem_name(e.Symbol) if cls is FamilyInstance else (B.elem_name(e) or c.Name), tuple(r), z0, z1))
+    return out
+
+
+def room_model(doc, room, cfg):
+    """The room as roomfit.Room, for Create: its walls and how far each can go, every door, what is in the way, and the
+    equipment that stands in it. ValueError says why nothing can be laid out in it."""
+    from commkitchen import layout as L
+    from commkitchen import store as ST
+    level = doc.GetElement(room.LevelId)
+    _loops(room)                                             # its reason first
+    fr, W, D = _frame(room, level)
+    found, _unknown, _doors = _instances(doc, room, fr, W, D)
+    used = set([f.elem_id for f in found])
+    shell(doc, room, fr, None, False)                        # square corners, before its walls are looked at
+    rm, _els = shell(doc, room, fr, RW.read(doc, room), True, used)
+    rm.frames = dict((q, _turn(fr, W, D, q)[0]) for q in range(4))
+    rm.t_wall = sides(doc, room, fr, W, D)[1]
+    here = [f for f in found if f.inside and (C.EQUIP[f.key].mount in (C.FLOOR, C.HOOD) or f.key == "hand_sink")]
+    if here and RF.blocked(rm) is None:
+        st = ST.load(room)
+        if st and st.get("config"):
+            rm.design = L.Config.from_dict(st["config"])
+        lead = [f for f in here if f.key == "hood"] or [f for f in here if f.key in C.HOT_KEYS]
+        turn = {"back": 0, "right": 1, "front": 2, "left": 3}
+        qs = [turn[_snap(lead[0], W, D)[0] + ""]] if lead else RF.turns(rm)
+        for q in qs:
+            c = L.Config.from_dict((rm.design or cfg).to_dict())
+            c.read_mep = False
+            rm.scenes[q] = read_room(doc, room, c, q).scene
+    return rm
+
+
+def same_way(a, b):
+    """Do two frames look the same way?"""
+    return a.U.DotProduct(b.U) > 0.99 and a.V.DotProduct(b.V) > 0.99
+
+
 def _own(it, f, fr):
     """What the update needs to know of a read item: is it the tool's, its real connectors, its family."""
     it.tool = f.tool
+    it.ours = f.tool and not f.grouped and not f.elem.Pinned      # the window may stand it elsewhere in the room
     it.ports = ports(f.elem, fr, it.eq)
     if (f.family or u"").startswith(u"ODI - CK"):
         it.family = f.family

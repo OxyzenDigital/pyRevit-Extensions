@@ -58,6 +58,54 @@ def create(win, h):
     h.check(c.plan.zoom == 1.0, u"a preset frames the room again")
     names(c.plan, h, u"Another preset")
     h.click(win.pnlPresets.Children[0])
+    rooms(win, h)
+
+
+def rooms(win, h):
+    """A selected room (roomfit.Room as reader.room_model() gives it): laid out, its offers, Arrange for me, one nothing can be
+    laid out in, and back to a new room."""
+    from Autodesk.Revit.DB import XYZ
+    from commkitchen import builder as B
+    from commkitchen import reader as RD
+    from commkitchen import roomfit as RF
+    c = win.create
+    own = c.cfg.to_dict()
+
+    def room(W, D, **kw):
+        r = RF.rectangle(W, D, [(0, 24.0, 36.0, "in")], name=u"101 KITCHEN", **kw)
+        fr = B.Frame(XYZ(0, 0, 0), XYZ(1, 0, 0), XYZ(0, 1, 0), Obj(Elevation=0.0))
+        r.frames = dict((q, RD._turn(fr, W, D, q)[0]) for q in range(4))
+        return r
+
+    def use(*a):
+        c.set_room(*(a + (True,)))
+        h.settle(u"the room")
+    use(room(216.0, 168.0), None, None)
+    h.check(c.in_room and c.ready and win.btnPlace.IsEnabled and not c.sc.failures and not c.moves,
+            u"a selected room is laid out in its walls")
+    use(room(168.0, 156.0), None, None)
+    offers = [b for b in win.spFixes.Children if hasattr(getattr(b, "Tag", None), "moves")]
+    h.check(c.sc.failures and offers and offers[0].Tag.kind == "walls", u"a small room is shown as it is, with offers {0}".format(
+        [b.Tag.label for b in offers]))
+    h.shot(u"room-offers")
+    if offers:
+        n = offers[0].Tag.plan.sc.W, offers[0].Tag.plan.sc.D
+        h.click(offers[0])
+        h.check(c.in_room and c.moves and not c.sc.failures and (c.sc.W, c.sc.D) == n and len(c.sc.moved) == 1 and
+                u"Place moves" in win.txtHeadline.Text, u"an offer is taken: {0}".format(win.txtHeadline.Text))
+        h.shot(u"room-moved")
+        h.click(win.btnUndo)
+        h.check(not c.moves and c.sc.failures, u"Undo takes the wall back")
+        h.click(win.btnAuto)
+        h.check(c.in_room and not c.moves, u"Arrange for me starts from the room as it stands")
+    use(None, u"it has a curved wall", u"102 STORE")
+    h.check(not c.in_room and not win.btnPlace.IsEnabled and c.sc is None and u"curved wall" in win.txtChecks.Text,
+            u"a room nothing can be laid out in says why: {0}".format(win.txtChecks.Text))
+    h.shot(u"room-blocked")
+    c.cbRoom.SelectedIndex = 0
+    h.settle(u"a new room")
+    h.check(c.cfg.to_dict() == own and c.ready, u"back to a new room: the settings are as they were {0}".format(
+        [k for k, v in c.cfg.to_dict().items() if v != own[k]]))
 
 
 def check(win, h):

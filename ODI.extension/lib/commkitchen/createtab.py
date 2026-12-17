@@ -29,9 +29,11 @@ from commkitchen import famgen as F
 from commkitchen import layout as L
 from commkitchen import planview as PV
 from commkitchen import report as RP
+from commkitchen import roomfit as RF
 from commkitchen import rules as R
 from commkitchen import sprites as S
 from odishared import placing
+from odishared import roomwalls as RW
 from odishared.ui import checks as UC
 from odishared.ui import form as FM
 from odishared.ui import severity as SV
@@ -49,6 +51,7 @@ SPLASH = [("gap", u"Keep the distance below"), ("guard", u"Splash guards, no dis
 HOODS = [(0.0, u"Auto (next stock size)")] + [(x, u"{0:g} ft".format(x / 12.0)) for x in C.HOOD_SIZES]
 MUA_MODES = [("hood", u"Hood front plenum"), ("ceiling", u"Ceiling diffusers")]
 AUTO_TURN = 9                 # "Lay out in": the hood on whichever wall of the room suits
+BLOCKED = 8                   # a room nothing can be laid out in
 SEWERS = [("auto", u"Auto (by the sinks)"), ("back", u"Hood wall"), ("left", u"Left wall"), ("right", u"Right wall"), ("front", u"Front wall")]
 SERVICES = [("208Y/120", u"208Y/120 V, 3-phase"), ("120/240", u"120/240 V, 1-phase")]
 GRIDS = [("long", u"2x4, 4 ft side along the room's length"), ("across", u"2x4, 4 ft side across the room"),
@@ -84,8 +87,11 @@ class CreateTab(object):
         self.opts = ModelOpts()
         self.sc, self.checks, self.ready = None, [], False
         self.selected = None
-        self.room_info = None                 # {"name", "frames": [(fr, W, D, sides)], "ell", "doors", "t_wall", "id"}: a room
+        self.room, self.why = None, None      # the room selected (roomfit.Room), or (its name, why it cannot be laid out in)
         self.in_room, self.room_turn, self.turn_auto = False, 0, True
+        self.moves, self.free = {}, False     # taken from the offers: walls that go out, equipment that stands there moves
+        self.own = None                       # the settings from before the room was picked
+        self.chip = None                      # the hood position set in the form, while a layout chip has another
         self._gen = 0
         self._worker = False
         self._filling = True
@@ -438,6 +444,8 @@ class CreateTab(object):
             if "door_wall" not in d["cfg"]:              # saved before the kitchen was planned by these rules
                 self.cfg = L.Config(**dict((k, getattr(self.cfg, k)) for k in ("hot", "aisle") + self.BUILDING))
             CH.tidy(self.cfg)
+        if d.get("v", 1) < 2 and not self.cfg.arrange and self.cfg.hood_pos == "left":
+            self.cfg.hood_pos = "auto"                   # saved when left was what nobody had set
         for k, v in (d.get("opts") or {}).items():
             if hasattr(self.opts, k) and k not in ("wall_type", "door_type", "panel"):
                 setattr(self.opts, k, v)
@@ -449,80 +457,114 @@ class CreateTab(object):
 
     def save_settings(self):
         try:
-            c = self.cfg.to_dict()
-            if self.in_room:
-                c.update(self.NO_ROOM)
-                c["arrange"] = None
-            o = dict((k, v) for k, v in self.opts.__dict__.items() if k not in ("wall_type", "door_type", "panel"))
+            c = self.own_cfg()
+            o = dict((k, v) for k, v in self.opts.__dict__.items() if k not in ("wall_type", "door_type", "panel", "walls", "room"))
+            o["walls"], o["room"] = (True, True) if self.in_room else (self.opts.walls, self.opts.room)
             conf = script.get_config(CONFIG_SECTION)
-            conf.settings2 = json.dumps({"cfg": c, "opts": o, "fixed": self.fixed and not self.in_room})
+            conf.settings2 = json.dumps({"v": 2, "cfg": c.to_dict(), "opts": o,
+                                         "fixed": self.own[1] if self.in_room else self.fixed})
             script.save_config()
         except Exception:
             pass
 
+    def own_cfg(self):
+        """The settings without the room: as before it was picked, with the equipment as it is now (but for a kitchen that
+        stands there, which has its own)."""
+        if not self.in_room or self.own is None:
+            return L.Config.from_dict(self.cfg.to_dict())
+        was = self.own[0]
+        if self.room.design is not None:
+            return L.Config.from_dict(was.to_dict())
+        c = L.Config.from_dict(self.cfg.to_dict())
+        for k in list(RF.NO_ROOM) + list(RF.NO_DOOR) + ["sewer_frame"]:
+            setattr(c, k, getattr(was, k))
+        if self.chip is not None:
+            c.hood_pos = self.chip
+        c.arrange = None
+        return c
+
     # -- the room to lay out in ---------------------------------------------------------------------
-    def set_room(self, info, use=False):
-        """A room selected in Revit (UI thread). use: lay out in it now."""
-        self.room_info = info
+    def set_room(self, room, why=None, name=None, use=False):
+        """A room selected in Revit (window thread). why: nothing can be laid out in it. use: lay out in it now."""
+        if self.in_room and not use:
+            return                                      # what is being laid out stays
+        self._leave_room()
+        self.room, self.why = room, (name, why) if why else None
         if use:
             self.plan.frame_room()
         was, self._filling = self._filling, True
         try:
             pairs = [(-1, u"A new room")]
-            if info is not None:
-                qs = self._turns()
+            if why:
+                pairs.append((BLOCKED, u"{0}: cannot be laid out in".format(name)))
+            elif room is not None:
+                qs = RF.turns(room)
                 if len(qs) > 1:
-                    pairs.append((AUTO_TURN, u"{0}: hood on the best wall".format(info["name"])))
+                    pairs.append((AUTO_TURN, u"{0}: hood on the best wall".format(room.name)))
                 for q in qs:
-                    pairs.append((q, u"{0}: hood on the {1} wall {2}".format(info["name"], C.fmt_ft_in(info["frames"][q][1]),
-                                                                            "ABCD"[q])))
+                    v = room.view(q)
+                    i = v.names.get("back")
+                    pairs.append((q, u"{0}: hood on the {1}, {2}".format(
+                        room.name, room.sides[i].label.split(u",")[0].lower() if i is not None else u"wall " + "ABCD"[q],
+                        C.fmt_ft_in(v.W))))
             FM.fill(self.cbRoom, pairs, pairs[1][0] if use and len(pairs) > 1 else -1)
         finally:
             self._filling = was
-        if use or self.in_room:
+        if use:
             self._room_picked(None, None)
 
-    def _turns(self):
-        """The walls of the room the hood can go on."""
-        i = self.room_info
-        return [q for q, (_fr, _W, _D, sd) in enumerate(i["frames"]) if sd.get("back", "wall") == "wall" and i["ell"][q] is not False]
-
-    NO_ROOM = {"W": None, "D": None, "wing_back": None, "wing_side": None, "shape": "rect", "sides": {}, "door_wall": "auto",
-               "door_pos": "auto", "door_leaf": C.DOOR_LEAF, "door_leaves": 1, "door_swing": "both"}
-
     def _to_room(self, c, q):
-        """Set c to the room, its wall q the hood wall: size, shape, sides, the door that is there."""
-        _fr, W, D, sd = self.room_info["frames"][q]
-        for k, v in self.NO_ROOM.items():
-            setattr(c, k, v)
-        c.W, c.D = W, D
-        ell = self.room_info["ell"][q]
-        if ell:
-            c.shape, c.wing_back, c.wing_side = ell
-        c.sides = dict((k, v) for k, v in sd.items() if k != "back")
-        d = self.room_info["doors"][q]
-        if d:
-            c.door_wall, c.door_pos, c.door_leaf, c.door_leaves, c.door_swing, c.door_hinge = d
-        CH.tidy(c)
+        """Set c to the room, its wall q the hood wall: size, shape, sides, its doors and what stands in it."""
+        hood = (c.hood_pos, c.hood_len, c.hood_on)
+        n = self.room.view(q, self.moves).into(c, self.free)
+        for k in n.to_dict():
+            setattr(c, k, getattr(n, k))
+        if c.standing:                                  # the one that stands there is not a setting
+            c.hood_pos, c.hood_len, c.hood_on = hood
         return c
+
+    def _leave_room(self):
+        if not self.in_room:
+            return
+        self.cfg, self.fixed = self.own_cfg(), self.own[1]
+        self.in_room, self.own, self.chip, self.moves, self.free = False, None, None, {}, False
+        self.opts.walls = self.opts.room = True
 
     def _room_picked(self, s, e):
         if self._filling:
             return
         o = self.cbRoom.SelectedItem
         q = o.Key if o is not None else -1
-        self.in_room = q >= 0 and self.room_info is not None
-        self.cfg.arrange, self._undo = None, []         # another room: arranged anew
+        if self.in_room and q >= 0 and q != BLOCKED:
+            self.cfg.arrange = None                     # another wall of the same room
+        else:
+            self._leave_room()
+            self.in_room = q >= 0 and q != BLOCKED and self.room is not None
+            if self.in_room:
+                self.own = (L.Config.from_dict(self.cfg.to_dict()), self.fixed)
+                if self.room.design is not None:        # a kitchen stands there: its own settings
+                    sc = list(self.room.scenes.values())[0]
+                    self.cfg = CH.as_built(self.room.design, [i for i in sc.insts if i.source != "exterior"])
+                self.cfg = RF.wanted(self.cfg, self.room)
+                self.opts.walls = self.opts.room = False
+        self.cfg.arrange, self._undo, self._off = None, [], []
+        self.moves, self.free = {}, False
         if self.in_room:
             self.turn_auto = q == AUTO_TURN
-            self.room_turn = self._turns()[0] if self.turn_auto else q
+            self.room_turn = RF.turns(self.room)[0] if self.turn_auto else q
             self._to_room(self.cfg, self.room_turn)
             self.fixed = True
-        else:
-            for k, v in self.NO_ROOM.items():
-                setattr(self.cfg, k, v)
-            self.fixed = False
-        self.opts.walls = self.opts.room = not self.in_room
+        self.show_cfg()
+        self.recompute()
+
+    def _again_in(self, room):
+        """The room has changed in Revit since it was laid out: again, with the same equipment."""
+        self.room, self.moves, self.cfg.arrange = room, {}, None
+        self.cfg = RF.wanted(self.cfg, room)
+        qs = RF.turns(room)
+        if self.room_turn not in qs:
+            self.room_turn, self.turn_auto = qs[0], True
+        self._to_room(self.cfg, self.room_turn)
         self.show_cfg()
         self.recompute()
 
@@ -533,15 +575,19 @@ class CreateTab(object):
             self.form.load()
             for _k, (st, cb, _h) in self.steps.items():
                 FM.pick(cb, st.current(self.cfg))
-            for k in ("W", "D", "fixed", "shape", "door_wall", "door_pos", "door_leaves", "door_leaf", "door_swing"):
+            for k in ("W", "D", "fixed", "shape"):
                 self.form.ctl[k].IsEnabled = not self.in_room
+            no_door = not self.in_room or not self.room.doors          # Place puts one in a room that has none
+            for k in ("door_wall", "door_pos", "door_leaves", "door_leaf", "door_swing"):
+                self.form.ctl[k].IsEnabled = no_door
             ell = L.is_ell(self.cfg)
             for k in ("wing_back", "wing_side"):
                 self.form.ctl[k].IsEnabled = ell and not self.in_room
             for w, cb in self.side_rows.items():
                 cb.IsEnabled = not self.in_room and (ell or not w.startswith("end"))
-            for k in ("door", "walls", "bend"):
+            for k in ("walls", "bend"):
                 self.steps[k][1].IsEnabled = not self.in_room
+            self.steps["door"][1].IsEnabled = no_door
             self.form.ctl["sewer_wall"].IsEnabled = self.cfg.flow_world is None
             ex = L.flow_exit(self.engine_cfg()) if self.cfg.flow_world is not None else None
             self.form.ctl["flow_world"].note(
@@ -557,8 +603,10 @@ class CreateTab(object):
     def _changed(self):
         if self._filling:
             return
-        shape, size = self.cfg.shape, (self.cfg.W, self.cfg.D)
+        shape, size, pos = self.cfg.shape, (self.cfg.W, self.cfg.D), self.cfg.hood_pos
         self.form.store()
+        if self.cfg.hood_pos != pos:
+            self.chip = None                            # set by the user: kept by Arrange for me
         if self.in_room:
             self._to_room(self.cfg, self.room_turn)
         elif self.cfg.shape != shape:
@@ -587,6 +635,8 @@ class CreateTab(object):
             ex.BringIntoView()
         if not st.put(self.cfg, s.SelectedItem.Key):
             return
+        if self.in_room:
+            self._to_room(self.cfg, self.room_turn)
         self.show_cfg()
         self.recompute()
 
@@ -600,8 +650,8 @@ class CreateTab(object):
     # -- where it stands, the way the waste water goes, the plan as Revit shows it ---------------------------
     def _frame_of(self, q):
         """((Ux, Uy), (Vx, Vy)) of the kitchen in the model when it is known where it goes (a room, a line drawn)."""
-        if self.in_room and self.room_info is not None and q is not None and q >= 0:
-            fr = self.room_info["frames"][q][0]
+        if self.in_room and self.room is not None and self.room.frames and q is not None and q >= 0:
+            fr = self.room.frames[q]
             return ((fr.U.X, fr.U.Y), (fr.V.X, fr.V.Y))
         if not self.in_room and self.line_base is not None:
             _o, U, V = self.line_base.frame(1.0)
@@ -627,10 +677,10 @@ class CreateTab(object):
         PV.refresh_view(doc)
         room = RD.selected_room(doc, uidoc)
         if room is not None:
-            info = self.app._room_info(doc, room)
-            if info is not None:
-                self.app.dispatch(lambda: self.set_room(info, True))
-                return u"Laid out in {0}: check the plan, then Place.".format(info["name"])
+            rm, why, name = self.app.room_model(doc, room)
+            self.app.dispatch(lambda: self.set_room(rm, why, name, True))
+            return u"Nothing can be laid out in {0}: {1}.".format(name, why) if why else \
+                u"Laid out in {0}: check the plan, then Place.".format(name)
         if getattr(uidoc.ActiveView, "GenLevel", None) is None:
             return u"Open a floor plan first: the hood wall's line is picked in one."
         try:
@@ -663,21 +713,20 @@ class CreateTab(object):
     def wall_t(self):
         """Thickness (in) of the walls it will stand in: the pipes shown are the ones built."""
         if self.in_room:
-            return self.room_info["t_wall"]
+            return self.room.t_wall
         return self._wall_w.get(self.opts.wall_type or self._def_wall) if self.opts.walls else None
 
     # -- engine, off the UI thread --------------------------------------------------------------------
     def recompute(self):
         self._gen += 1
-        c = self.engine_cfg()
-        turns = [(self.room_turn, c)]
-        if self.in_room and self.turn_auto and not AR.active(c):
-            turns = [(q, self._to_room(L.Config.from_dict(c.to_dict()), q)) for q in self._turns()]
-        for q, tc in turns:
-            tc.sewer_frame = self._frame_of(q)
-        self._want = (self._gen, turns, self.in_room, self.wall_t())
         self.ready = False
         self.w.btnPlace.IsEnabled = False
+        o = self.cbRoom.SelectedItem
+        if o is not None and o.Key == BLOCKED:
+            return self._show_blocked()
+        c = self.engine_cfg()
+        self._want = (self._gen, c, self.room if self.in_room else None, self.room_turn,
+                      self.turn_auto and not AR.active(c), dict(self.moves), self.free, self.wall_t())
         self.app.say(u"Laying out…")
         if self._worker:
             return                                      # the running worker picks it up
@@ -685,6 +734,23 @@ class CreateTab(object):
         th = Thread(ThreadStart(self._work))
         th.IsBackground = True
         th.Start()
+
+    def _show_blocked(self):
+        """A room nothing can be laid out in: why, and no layout."""
+        name, why = self.why
+        self.sc, self.checks, self.selected, self._at = None, [], None, None
+        w = self.w
+        w.txtHeadline.Text = u"Nothing can be laid out in {0}".format(name)
+        w.txtChecks.Text = u"The reason: {0}. Change the room in Revit and pick it again, or lay out a new room.".format(why)
+        w.txtChecks.ToolTip = None
+        w.txtChecks.Foreground = UT.sev_brush(SV.FAIL, UT.is_dark(self.app))
+        for p in (w.pnlChecks, w.pnlThemes):
+            p.Children.Clear()
+        w.pnlFix.Visibility = Visibility.Collapsed
+        self.plan.sc = None
+        self.plan.draw()
+        self.show_selected()
+        self.app.say(u"Nothing can be laid out in {0}: {1}.".format(name, why), SV.FAIL)
 
     def _post(self, gen, fn, *a):
         def go():
@@ -697,9 +763,10 @@ class CreateTab(object):
 
     def _work(self):
         while not self.app._closing:
-            gen, turns, in_room, t_wall = self._want
+            job = self._want
+            gen = job[0]
             try:
-                self._stages(gen, turns, in_room, t_wall)
+                self._stages(*job)
             except Exception:
                 self._post(gen, self._failed, traceback.format_exc())
             if gen == self._gen:
@@ -708,16 +775,21 @@ class CreateTab(object):
                     return
                 self._worker = True                      # asked for again just now
 
-    def _stages(self, gen, turns, in_room, t_wall):
-        best = None
-        for q, cfg in turns:                             # the wall of the room that takes it best
-            cfg._stop = lambda: gen != self._gen or self.app._closing
+    def _stages(self, gen, cfg, room, q, any_wall, moves, free, t_wall):
+        stop = cfg._stop = lambda: gen != self._gen or self.app._closing
+        turn = None if any_wall else q                   # the hood wall that is set
+        asked = cfg
+        if room is not None and not AR.active(cfg):
+            p = RF.arrange(cfg, room, turn, moves, free, stop, self._frame_of)
+            if p is None or stop():
+                return
+            sc, info, q, cfg = p.sc, p.info, p.turn, p.cfg
+            cfg._stop = stop
+        else:
             sc, info = L.plan(cfg)
-            rank = (len(sc.failures), L.by_hood(sc.cfg, sc.W, sc.D), -sc.W)
-            if best is None or rank < best[0]:
-                best = (rank, q, cfg, sc, info)
-        _r, q, cfg, sc, info = best
         sc.t_wall = t_wall
+        if room is not None:
+            sc.moved = RF.moved_lines(room, q, moves)
         self._post(gen, self._show_plan, sc, info, q)
         if gen != self._gen:
             return
@@ -730,24 +802,32 @@ class CreateTab(object):
         hints = CH.hints(sc, checks)
         self._post(gen, self._show_checks, sc, checks, text, hints)
         alts = []
-        for key, c in CH.layouts(cfg, in_room):
+        for key, c in CH.layouts(cfg, room is not None):
             if gen != self._gen:
                 return
+            c._stop = stop
             s2, i2 = L.plan(c)
             alts.append((key, c, s2.W, s2.D, bool(i2.get("ok")) and not s2.failures, [t for _k, t in s2.failures]))
         self._post(gen, self._show_alts, alts)
-        if in_room:
+        if room is not None and not room.scenes:
             c = L.Config.from_dict(cfg.to_dict())
-            for k, v in self.NO_ROOM.items():
+            for k, v in list(RF.NO_ROOM.items()) + list(RF.NO_DOOR.items()):
                 setattr(c, k, v)
-            c.arrange = None
+            c.arrange, c._stop = None, stop
             s2, i2 = L.plan(c)
             if i2.get("ok"):
                 self._post(gen, self._say_room, sc, s2)
         bad = [c for c in checks if c.severity == "fail"]
-        if not bad:
+        if not bad or gen != self._gen:
             return
         got = []
+        if room is not None:                             # each change that makes it pass, the least first
+            def found(o):
+                got.append((o.label, o, o.plan.sc.W, o.plan.sc.D, []))
+                self._post(gen, self._show_fixes, bad, list(got))
+            _o, why = RF.offers(asked, room, turn, stop, found, self._frame_of, moves, free)
+            self._post(gen, self._show_fixes, bad, got, True, why)
+            return
         for label, c in CH.fixes(cfg)[:7]:
             if gen != self._gen:
                 return
@@ -785,7 +865,8 @@ class CreateTab(object):
             self._to_room(self.cfg, turn)
             self.show_cfg()
         self.sc, self.info, self.checks = sc, info, []
-        self.w.txtHeadline.Text = self._size_text(sc) + (u"  ·  arranged by you" if AR.active(sc.cfg) else u"")
+        self.w.txtHeadline.Text = self._size_text(sc) + (u"  ·  arranged by you" if AR.active(sc.cfg) else u"") + (
+            u"  ·  Place moves {0} out".format(RF.move_text(self.room, self.moves)) if self.in_room and self.moves else u"")
         self.w.txtChecks.Text = u"Routing pipes and ducts, checking…"
         self.w.txtChecks.ToolTip = None
         self.w.txtChecks.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
@@ -826,6 +907,16 @@ class CreateTab(object):
         else:
             self.form.say("room", u"\n".join(notes + list(sc.notes)) or u"The smallest room that passes."
                           if not (self.fixed or self.in_room) else u"\n".join(sc.notes) or u"Fits.")
+        if self.in_room:
+            t = []
+            if self.moves:
+                t.append(u"The dashed line is where the wall stands now. Place asks first, then moves it and builds in one step.")
+            if self.room.scenes:
+                t.append(u"Laid out around what stands in the room.")
+            if not self.room.doors and not self.room.scenes and sc.door is not None and not sc.door.opening:
+                t.append(u"The room has no door: Place puts one in where it is drawn.")
+            if t:
+                self.form.say("room", u"\n".join(t + list(sc.notes)))
         for k, (_st, _cb, h) in self.steps.items():
             h.Text = hints.get(k, u" ")
             h.ToolTip = h.Text
@@ -875,7 +966,7 @@ class CreateTab(object):
                 t += u"  ✗"
             tip = u"{0} x {1}\n{2}".format(C.fmt_ft_in(W), C.fmt_ft_in(D), u"Everything fits" if fits else
                                            u"Does not fit: " + u"; ".join(why[:3]))
-            self._chip(p, t, tip, key == (self.cfg.shape, self.cfg.hood_pos) and not AR.active(self.cfg),
+            self._chip(p, t, tip, key == (self.cfg.shape, L.hood_end(self.sc.cfg)) and not AR.active(self.cfg),
                        self._alt_clicked, (key, c))
         self.app.say(u"Click an item, then its arrows (or the arrow keys) to change places; Shift moves 1\". "
                      u"Delete takes it out, Esc lets it go. Wheel zooms, right-drag pans.")
@@ -892,9 +983,12 @@ class CreateTab(object):
 
     def _alt_clicked(self, s, e):
         self.plan.frame_room()
+        was = self.cfg.hood_pos
         self._take(s.Tag[1])
+        if self.chip is None:
+            self.chip = was                             # Arrange for me goes back to what the form had
 
-    def _show_fixes(self, bad, fixes, done=False):
+    def _show_fixes(self, bad, fixes, done=False, why=u""):
         w = self.w
         w.pnlFix.Visibility = Visibility.Visible
         w.txtFixHead.Text = u"How to pass  ({0} to fix)".format(len(bad))
@@ -903,8 +997,9 @@ class CreateTab(object):
         for c in bad[:3]:
             sp.Children.Add(self.app.line(SV.mark(SV.FAIL) + u" " + c.text, SV.FAIL))
         if not fixes:
-            sp.Children.Add(self.app.line(u"No single change makes it pass: free the size, pick another layout above, "
-                                          u"or leave something out." if done else u"Trying changes…", grey=True))
+            sp.Children.Add(self.app.line((why + u" Leave more out, or lay out a new room." if self.in_room and why else
+                                           u"No single change makes it pass: free the size, pick another layout above, "
+                                           u"or leave something out.") if done else u"Trying changes…", grey=True))
             return
         sp.Children.Add(self.app.line(u"Tested fixes (click to apply):", bold=True))
         for label, c, W, D, left in fixes:
@@ -917,20 +1012,34 @@ class CreateTab(object):
             b.Tag = c
             b.Click += self._fix_clicked
             sp.Children.Add(b)
+        if done and why:
+            sp.Children.Add(self.app.line(why, grey=True))
+        elif not done and self.in_room:
+            sp.Children.Add(self.app.line(u"Trying more…", grey=True))
 
     def _fix_clicked(self, s, e):
         c = s.Tag
-        if self.in_room and (c.W, c.D) != (self.cfg.W, self.cfg.D):
-            self.in_room = False
-            for k, v in self.NO_ROOM.items():
-                setattr(c, k, v)
-            self.opts.walls = self.opts.room = True
-            was, self._filling = self._filling, True
-            FM.pick(self.cbRoom, -1)
-            self._filling = was
-        self.fixed = bool(c.W or c.D)
         self.plan.frame_room()
+        if isinstance(c, RF.Offer):
+            return self._take_offer(c)
+        self.fixed = bool(c.W or c.D)
         self._take(c)
+
+    def _take_offer(self, o):
+        """One of the changes that make the room pass: shown at once, its wall moves only on Place."""
+        self._keep()
+        self.moves, self.free = dict(o.moves), o.free
+        self.cfg = L.Config.from_dict(json.loads(json.dumps(o.cfg.to_dict())))
+        self.room_turn = o.plan.turn
+        if o.turn is None and not self.turn_auto:
+            self.turn_auto = True
+            was, self._filling = self._filling, True
+            FM.pick(self.cbRoom, AUTO_TURN)
+            self._filling = was
+        self._to_room(self.cfg, self.room_turn)
+        self._say_move(u"")
+        self.show_cfg()
+        self.recompute()
 
     def _build_presets(self):
         for name, tip, kw in CH.PRESETS:
@@ -939,11 +1048,14 @@ class CreateTab(object):
     def _preset(self, s, e):
         c = L.Config(**json.loads(json.dumps(s.Tag)))
         c.line = [tuple(x) for x in c.line]
-        if self.in_room:
-            self._to_room(c, self.room_turn)
         for k in self.BUILDING:
             setattr(c, k, getattr(self.cfg, k))
         self._keep()
+        self.chip = None
+        if self.in_room:
+            c = RF.wanted(c, self.room)
+            self.moves = {}
+            self._to_room(c, self.room_turn)
         if not self.in_room:
             self.fixed = False
         self.cfg = c
@@ -1033,7 +1145,7 @@ class CreateTab(object):
         for b in (w.btnMoveLo, w.btnMoveHi, w.btnInchLo, w.btnInchHi):
             b.IsEnabled = on
         w.btnUndo.IsEnabled = bool(self._undo)
-        w.btnAuto.IsEnabled = AR.active(self.cfg)
+        w.btnAuto.IsEnabled = AR.active(self.cfg) or self.in_room or self.chip is not None
         if not on:
             self.plan.mates([])
             return
@@ -1069,7 +1181,8 @@ class CreateTab(object):
     def _keep(self):
         """Remember how it stands, for Undo."""
         d = self.cfg.to_dict()
-        self._undo.append((json.dumps(dict((k, d[k]) for k in self.KEPT)), self.fixed, self._at))
+        self._undo.append((json.dumps(dict((k, d[k]) for k in self.KEPT)), self.fixed, self._at,
+                           (self.room_turn, self.turn_auto, dict(self.moves), self.free, self.chip)))
         del self._undo[:-60]
 
     def _move(self, d, inch):
@@ -1079,6 +1192,9 @@ class CreateTab(object):
         """One change to the arrangement, checked before it is taken."""
         if self._at is None or self.sc is None or (self._plan_gen != self._gen and not AR.active(self.cfg)):
             return                                      # the plan on screen is of other settings
+        if self.in_room and self.room.scenes:
+            self._say_move(u"Equipment stands in this room: move it in Revit, and the plan follows when it is picked again.", False)
+            return
         r = fn(self.engine_cfg(), self.sc, self._at, *a)
         if r.ok:
             self._moved(r.cfg, r.sel)
@@ -1105,16 +1221,30 @@ class CreateTab(object):
     def _undo_clicked(self, s, e):
         if not self._undo:
             return
-        d, self.fixed, self._at = self._undo.pop()
+        d, self.fixed, self._at, at = self._undo.pop()
+        self.room_turn, auto, self.moves, self.free, self.chip = at
         for k, v in json.loads(d).items():
             setattr(self.cfg, k, [tuple(x) for x in v] if k == "line" else v)
+        if self.in_room:
+            if auto != self.turn_auto:
+                self.turn_auto = auto
+                was, self._filling = self._filling, True
+                FM.pick(self.cbRoom, AUTO_TURN if auto else self.room_turn)
+                self._filling = was
+            self._to_room(self.cfg, self.room_turn)
         self._say_move(u"")
         self.show_cfg()
         self.recompute()
 
     def _auto_clicked(self, s, e):
+        """From the start, with nothing held but what is set in the form (and, in a room, the hood wall picked)."""
         self._keep()
         self.cfg.arrange = None
+        if self.chip is not None:
+            self.cfg.hood_pos, self.chip = self.chip, None
+        if self.in_room:
+            self.moves, self.free = {}, False
+            self._to_room(self.cfg, self.room_turn)
         self.cfg.hot = CH.cook_order(self.cfg.hot)
         self._say_move(u"")
         self.show_cfg()
@@ -1172,17 +1302,27 @@ class CreateTab(object):
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         sc, checks = self.sc, self.checks
         self.save_settings()
+        now = None
+        if self.in_room:                                # as it stands at this moment
+            el = doc.GetElement(B.eid(self.room.id))
+            if el is None:
+                return u"Not placed: the room was deleted. Pick another one."
+            now, why, name = self.app.room_model(doc, el)
+            if why:
+                self.app.dispatch(lambda: self.set_room(None, why, name, True))
+                return u"Not placed: nothing can be laid out in {0} now: {1}.".format(name, why)
+            if not now.same(self.room):
+                self.app.dispatch(lambda: self._again_in(now))
+                return u"Not placed: the room has changed since this plan. It is laid out again: check it, then Place."
         bad = [c for c in checks if SV.of(c) == SV.FAIL]
-        if bad and not forms.alert(u"{0} to fix:\n\n{1}\n\nPlace it anyway?".format(
-                len(bad), u"\n".join(c.text for c in bad[:6])), yes=True, no=True):
+        ask = [self._walls_question(now)] if now is not None and self.moves else []
+        if bad:
+            ask.append(u"{0} to fix:\n\n{1}".format(len(bad), u"\n".join(c.text for c in bad[:6])))
+        question = u"\n\n".join(ask + [u"Place it anyway?" if bad else u"Move and place?"])
+        if ask and not forms.alert(question, yes=True, no=True):
             return u"Not placed."
         opts = self.build_options()
-        if self.in_room:
-            fr = self.room_info["frames"][self.room_turn][0]
-            origin, U, V, level = fr.origin, fr.U, fr.V, fr.level
-            opts.t_wall = self.room_info["t_wall"]
-            opts.in_room = doc.GetElement(B.eid(self.room_info["id"]))
-        else:
+        if now is None:
             level = getattr(uidoc.ActiveView, "GenLevel", None)
             if level is None:
                 return u"Not placed: open a floor plan."
@@ -1202,8 +1342,16 @@ class CreateTab(object):
             from commkitchen import mep as M
             mp = M.get(sc)
         fams, failed = ensure(doc, self.resources_dir, B.needed_families(sc, mp))
-        res = B.build(doc, sc, origin, U, V, level, opts, fams)
-        head = u"Commercial kitchen {0} placed: {1} items.".format(self._size_text(sc), res["placed"])
+        if now is None:
+            res = B.build(doc, sc, origin, U, V, level, opts, fams)
+        else:
+            try:
+                res = B.as_one(doc, "ODI Commercial Kitchen", lambda: self._build_in(doc, sc, now, dict(self.moves), opts, fams))
+            except ValueError as ex:
+                return u"Nothing was placed. {0}".format(ex)
+        head = u"Commercial kitchen {0} placed: {1} items{2}.".format(self._size_text(sc), res["placed"], u"".join([
+            u", {0} moved".format(res["moved"]) if res.get("moved") else u"",
+            u", {0} out".format(RF.move_text(now, self.moves)) if now is not None and self.moves else u""]))
         more = summary(res, failed)
         self.last = [head] + more                       # in the Numbers tab, under "Placed last"
         self.app.dispatch(self.show_numbers)
@@ -1213,6 +1361,57 @@ class CreateTab(object):
             self.app.load(room)
         return head + u" Change it in Revit, then Check > Update. The Numbers tab has what was made" + (
             u", and what was not." if failed or res["missing"] or res["notes"] else u".")
+
+
+    def _walls_question(self, room):
+        """Which walls go out, how far, and what that does to what is next to them."""
+        t = [u"Place first moves {0} out. The other walls stay. One Undo in Revit puts everything back.".format(
+            RF.move_text(room, self.moves))]
+        for i in sorted(self.moves):
+            more = room.sides[i].ref.effects()
+            if more:
+                t.append(u"- {0}: {1}".format(room.sides[i].label, more))
+        return u"\n".join(t)
+
+    def _build_in(self, doc, sc, room, moves, opts, fams):
+        """The walls, then the kitchen in the room (Revit, inside one transaction group). ValueError: says why not."""
+        el, fr = doc.GetElement(B.eid(room.id)), room.frames[self.room_turn]
+        if moves:
+            RW.move(doc, el, [(room.sides[i].ref, n / 12.0) for i, n in sorted(moves.items())])
+            fr = moved_frame(el, fr, sc.W, sc.D)
+        opts.t_wall, opts.in_room = room.t_wall, el
+        if room.scenes:
+            return B.update(doc, sc, fr, el, opts, fams, room.doors[0].ref if room.doors else None)
+        if not room.doors and sc.door is not None and not sc.door.opening:
+            i = room.view(self.room_turn, moves).names.get(sc.door.wall + "")
+            if i is not None:
+                opts.hosts = {sc.door.wall + "": hosts(doc, fr, room.sides[i].ref.ids, sc)}
+        return B.build(doc, sc, fr.origin, fr.U, fr.V, fr.level, opts, fams)
+
+
+def moved_frame(room, was, W, D):
+    """The frame of the room after its walls moved, seen the way `was` is."""
+    from commkitchen import reader as RD
+    fr, w, d = RD._frame(room, was.level)
+    for q in range(4):
+        f2, w2, d2 = RD._turn(fr, w, d, q)
+        if RD.same_way(f2, was):
+            if abs(w2 - W) < 0.25 and abs(d2 - D) < 0.25:
+                return f2
+            break
+    raise ValueError(u"The room did not come out as planned. Move the walls by hand; the layout follows.")
+
+
+def hosts(doc, fr, ids, sc):
+    """[(from, to, Wall)] along the side of the way in: where a door can go."""
+    out = []
+    for i in ids:
+        w = doc.GetElement(i)
+        c = getattr(getattr(w, "Location", None), "Curve", None)
+        if c is not None and w.GetType().Name == "Wall":
+            x = [S.wall_xy(sc.door.wall, *(fr.to_uv(c.GetEndPoint(k)) + (sc.W, sc.D)))[0] for k in (0, 1)]
+            out.append((min(x), max(x), w))
+    return out
 
 
 def ensure(doc, resources_dir, names):

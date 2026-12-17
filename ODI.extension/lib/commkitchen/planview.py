@@ -327,29 +327,12 @@ class PlanCanvas(object):
                 if b - a >= 24.0:
                     self._text(u"COUNTER" if side == "counter" else u"OPEN", S.wall_point(w, (a + b) / 2.0, -9.0, W, D),
                                (100, 116, 139), 9, centre=True)
-        d = sc.door
-        if d is not None and d.opening:
-            for _n, z in d.zones(sc.W, sc.D, C.AISLE_MIN):
-                self._rect(z, fill=None, stroke=(239, 68, 68), w=0.8, dash=True)
-        elif d is not None:
-            a0, a1 = d.lo, d.hi
-            r = S.wall_rect(d.wall, a0, a1, -t - 0.5, 0.5, sc.W, sc.D)
-            self._rect(r, fill=(255, 255, 255), stroke=None)
-            # leaf and swing arc: a leaf that swings both ways hangs in the middle of the wall
-            leaf = d.leaf / d.leaves
-            hung = [(a0, a0 + leaf), (a1, a1 - leaf)] if d.leaves == 2 else [(a0, a1) if d.hinge == "lo" else (a1, a0)]
-            for h, o in hung:
-                for sgn in {"in": (1.0,), "out": (-1.0,)}.get(d.swing, (1.0, -1.0)):
-                    y0 = {"in": 0.0, "out": -t}.get(d.swing, -t / 2.0)
-                    self._line(S.wall_point(d.wall, h, y0, sc.W, sc.D), S.wall_point(d.wall, h, y0 + sgn * leaf, sc.W, sc.D),
-                               INK, 1.5)
-                    pts = []
-                    for i in range(13):
-                        th = math.pi / 2.0 * i / 12.0
-                        pts.append(S.wall_point(d.wall, h + (o - h) * math.sin(th), y0 + sgn * leaf * math.cos(th), sc.W, sc.D))
-                    self._poly(pts, (100, 116, 139), 0.8, dash=True)
-            for _n, z in d.zones(sc.W, sc.D, C.AISLE_MIN):
-                self._rect(z, fill=None, stroke=(239, 68, 68), w=0.8, dash=True)
+        for name, r, _z0, _z1 in sc.cfg.blocks or ():      # a column, or a jog of the wall
+            self._rect(r, fill=(203, 213, 225), stroke=(100, 116, 139), w=0.8)
+            if u"jog" not in name:
+                self._text(name[:24], ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0), (71, 85, 105), 9, centre=True)
+        for d in sc.doors():
+            self._door(sc, d, t)
 
         sel = self.selected
         order = {C.INFLOOR: 0, C.UNDER: 1, C.FLOOR: 2, C.WALL: 2, C.ATTACH: 3, C.WALLHIGH: 4, C.EXTERIOR: 4,
@@ -383,6 +366,11 @@ class PlanCanvas(object):
                            (91, 33, 182), size=10)
         if self.show_mep:
             self._mep(sc)
+        for p, q, text in getattr(sc, "moved", None) or []:      # a wall that moves: where it stands now
+            self._line(p, q, NEW, 2.2, dash=True)
+            at = [(p[0] + (q[0] - p[0]) * f, p[1] + (q[1] - p[1]) * f) for f in (0.5, 0.35, 0.65, 0.2, 0.8)]
+            free = [m for m in at if not [i for i in sc.solids() if L.pt_rect_dist(m, i.body) < 14.0]]
+            self._text(text, (free or at)[0], NEW, 11, centre=True, over=True)
         self._put_labels()
         if self.marks and self.win is not None:
             self._marks(sc)
@@ -390,6 +378,30 @@ class PlanCanvas(object):
             self._arrows(self.selected)
         if self.view_note:
             self._note(self.view_note)
+
+    def _door(self, sc, d, t):
+        if d.opening:
+            for _n, z in d.zones(sc.W, sc.D, C.AISLE_MIN):
+                self._rect(z, fill=None, stroke=(239, 68, 68), w=0.8, dash=True)
+        else:
+            a0, a1 = d.lo, d.hi
+            r = S.wall_rect(d.wall, a0, a1, -t - 0.5, 0.5, sc.W, sc.D)
+            self._rect(r, fill=(255, 255, 255), stroke=None)
+            # leaf and swing arc: a leaf that swings both ways hangs in the middle of the wall
+            leaf = d.leaf / d.leaves
+            hung = [(a0, a0 + leaf), (a1, a1 - leaf)] if d.leaves == 2 else [(a0, a1) if d.hinge == "lo" else (a1, a0)]
+            for h, o in hung:
+                for sgn in {"in": (1.0,), "out": (-1.0,)}.get(d.swing, (1.0, -1.0)):
+                    y0 = {"in": 0.0, "out": -t}.get(d.swing, -t / 2.0)
+                    self._line(S.wall_point(d.wall, h, y0, sc.W, sc.D), S.wall_point(d.wall, h, y0 + sgn * leaf, sc.W, sc.D),
+                               INK, 1.5)
+                    pts = []
+                    for i in range(13):
+                        th = math.pi / 2.0 * i / 12.0
+                        pts.append(S.wall_point(d.wall, h + (o - h) * math.sin(th), y0 + sgn * leaf * math.cos(th), sc.W, sc.D))
+                    self._poly(pts, (100, 116, 139), 0.8, dash=True)
+            for _n, z in d.zones(sc.W, sc.D, C.AISLE_MIN):
+                self._rect(z, fill=None, stroke=(239, 68, 68), w=0.8, dash=True)
 
     def _marks(self, sc):
         """A round marker (odishared.ui.review) at every item a failing or doubtful check is about, in the top right
@@ -614,9 +626,11 @@ class PlanCanvas(object):
         s.IsHitTestVisible = False
         self.cv.Children.Add(s)
 
-    def _text(self, txt, at, rgb, size=11, centre=False):
+    def _text(self, txt, at, rgb, size=11, centre=False, over=False):
         tb = TextBlock()
         tb.Text = txt
+        if over:                                        # readable on top of what is there
+            tb.Background = brush((255, 255, 255))
         tb.FontSize = size
         tb.Foreground = brush(rgb)
         tb.IsHitTestVisible = False
