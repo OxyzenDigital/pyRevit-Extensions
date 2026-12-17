@@ -111,7 +111,7 @@ def duct_systems(doc):
 # ---------------------------------------------------------------------------
 class Graph(object):
     def __init__(self, mp, kind, fr):
-        self.kind = kind
+        self.kind, self.fr = kind, fr
         self.pts, edges = M.merged(mp, kind)
         self.edges = [list(e) for e in edges]          # [a, b, dia, role, net]
         self.attach, self.ends = {}, {}
@@ -459,11 +459,12 @@ def _join_devices(doc, devs, insts, notes, tol=0.05 * IN):
 
 
 def _dir_from(c, g, e, n):
-    """Unit direction of edge e leaving node n."""
+    """Unit direction of edge e leaving node n, in the model (a fitting is turned to it)."""
     a, b = e[0], e[1]
     other = b if a == n else a
     d = M._unit(g.pts[n], g.pts[other])
-    return XYZ(d[0], d[1], d[2])
+    h = g.fr.vec(d[0], d[1])
+    return XYZ(h.X, h.Y, d[2])
 
 
 def dwv_fittings(doc):
