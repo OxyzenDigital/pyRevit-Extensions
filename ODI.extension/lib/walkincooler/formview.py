@@ -27,6 +27,8 @@ SPEC = (
          u'Which end of the reference wall the cooler stands at, seen facing the glass doors', 'rect'),
         ('check', 'FitRoom', u'Size', u'Largest that fits',
          u'Most doors, then the greatest depth up to 12 ft. Typing a number of doors or a depth turns this off.', None),
+        ('check', 'FixEntry', u'Entry door end', u'Keep it where I set it',
+         u'Off: the tool tries both ends of every wall and takes what gives the best cooler. Choosing the entry door turns this on.', None),
         ('combo', 'FrontMode', u'In front of doors', None,
          u'Aisle in this room: the space people need is kept inside the room. Open: the glass doors face another space.', None),
         ('text', 'FrontClearIn', u'Aisle at doors (in)', None,

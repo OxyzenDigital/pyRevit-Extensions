@@ -10,7 +10,7 @@ clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
 
-from System.Windows import Thickness
+from System.Windows import TextWrapping, Thickness
 from System.Windows.Controls import Canvas, TextBlock
 from System.Windows.Media import DoubleCollection
 from System.Windows.Shapes import Line, Rectangle, Shape
@@ -111,8 +111,12 @@ class PlanCanvas(object):
         cv.Children.Clear()
         p = self.plan
         if p is None or not p.ok or cv.ActualWidth < 20:
+            if p is not None and p.room and cv.ActualWidth >= 20:       # no cooler fits it
+                self._fit()
+                self._room(p.room)
             if p is not None and p.message:
-                self._text(p.message, 12, 12, "KitTextLight", 12)
+                t = self._text(p.message, 12, 12, "KitText" if p.room else "KitTextLight", 12)
+                t.TextWrapping, t.MaxWidth = TextWrapping.Wrap, max(60.0, cv.ActualWidth - 24)
             return
         self._fit()
         if p.room:
@@ -320,7 +324,7 @@ class PlanCanvas(object):
 
     # -- input ------------------------------------------------------------------------------------
     def _clicked(self, sender, args):
-        if self.plan is None or not self.plan.ok:
+        if self.plan is None or not (self.plan.ok or self.plan.room):
             return
         pt = args.GetPosition(self.cv)
         u, v = self._uv(pt.X, pt.Y)

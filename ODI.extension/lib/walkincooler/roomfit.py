@@ -599,15 +599,15 @@ def clear_in(s, what, minimum=None):
     return _inches(s.EntryClearIn, auto) if minimum is None else auto
 
 
-def need_for(s, minimum=None):
+def need_for(s, minimum=None, entry=None):
     """Need from view model s (LNeed for an L). minimum True / False: the code minimum / preferred clearances whatever is
-    typed."""
+    typed. entry: the entry door on this side ("Left", "Right") in place of the one set."""
     t = s.SelectedPanelThickness.thickness_ft
     jambs = s.SelectedHingeSide.left_ft + s.SelectedHingeSide.right_ft
     dw, fe = s.SelectedDoorSize.width_ft, s.FrameExtraFt
     gap = _inches(s.WallGapIn, C.WALL_GAP_IN) * IN
     frozen = C.BOX_TYPES[s.SelectedBoxType.key].frozen
-    wall = s.SelectedSideDoor.wall if s.SelectedSideDoor is not None else None
+    wall = entry or (s.SelectedSideDoor.wall if s.SelectedSideDoor is not None else None)
     drains = s.AddEquipment and s.AddLines and not RF.drop_for(s.SelectedDrainDrop.key, frozen, wall).inside
     back = max(gap, RF.DRAIN_OUT + 2.0 * IN) if drains else gap
     front = clear_in(s, "front", minimum) * IN if s.SelectedFrontMode.key == "aisle" else None
@@ -617,8 +617,8 @@ def need_for(s, minimum=None):
                 s.SelectedCeilingHeight.height_ft + t)
 
 
-def findings(s, f):
-    """Checks of the Fit f for settings s."""
+def findings(s, f, largest=None):
+    """Checks of the Fit f for settings s. largest: the standing.Place of the largest cooler the room takes, to offer."""
     out, v, need = [], f.view, f.need
     add = out.append
     if f.ok:
@@ -627,7 +627,7 @@ def findings(s, f):
     else:
         fix = (u"Allow walls to move", {"move_walls": True}) if getattr(f, "can_move", False) else None
         if fix is None:
-            b = best(v, need, s.SelectedKeepTo.key)
+            b = largest.fit if largest is not None else best(v, need, s.SelectedKeepTo.key)
             fix = (u"Use " + _size(b), {"fit_room": True}) if b is not None else None
             if b is None and isinstance(need, LNeed):
                 fix = next(((u"Wing 2 on the {0}, doors {1}".format(t, k), {"turn": t, "face": k, "fit_room": True})
@@ -792,6 +792,19 @@ def _l_more(s, view, need, now, offer):
         f = min(tries, key=lambda x: sum(x.moves.values()))
         offer("move", u"One more door ({0} + {1}): {2}".format(f.n, f.n2, moves_text(f)), u"The reference wall stays.",
               {"move_walls": True, "doors": f.n, "depth": f.depth, "doors2": f.n2, "depth2": f.depth2})
+
+
+def room_picture(view):
+    """picture() of the room alone, when no cooler fits it."""
+    n = len(view.pts)
+
+    def uv(p):
+        return p[0], -p[1]
+    sides = [(i, uv(view.pts[i]), uv(view.pts[(i + 1) % n]), "ref" if i == view.k else
+              ("wall" if view.edges[i].solid else "open")) for i in range(n)]
+    things = [((b.rect[0], -b.rect[3], b.rect[2], -b.rect[1]), b.name) for b in view.blocks]
+    us, vs = [p[0] for p in view.pts], [-p[1] for p in view.pts]
+    return dict(sides=sides, things=things, zones=[], extent=(min(us), min(vs), max(us), max(vs)))
 
 
 def picture(f):

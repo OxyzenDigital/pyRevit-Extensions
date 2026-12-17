@@ -175,6 +175,7 @@ class Read(object):
     def __init__(self):
         self.space = self.room = self.level = None
         self.o = self.ex = self.ey = None
+        self.uids = []                  # UniqueId of the first wall of each side, for reference()
         self.watch = set()
         self.box = None
 
@@ -443,6 +444,8 @@ def read(room, wall=None, skip=(), direction=None):
             if b.id is not None:
                 rd.watch.add(b.id)
     rd.space = sp
+    rd.uids = [doc.GetElement(ids[0]).UniqueId if doc.GetElement(ids[0]) is not None else None for ids in sides]
+    rd.uid = room.UniqueId
     if wall is not None:
         val = B.get_id_val(wall.Id)
         on = [i for i, e in enumerate(edges) if val in e.ids]
@@ -492,12 +495,11 @@ def _door_space(doc, rd, d, base, edges):
 
 
 def reference(rd):
-    """What is stored with the cooler to find its room and reference wall again."""
-    doc, sp = B.doc, rd.space
-    e = doc.GetElement(_eid(sp.edges[sp.ref].ids[0]))
+    """What is stored with the cooler to find its room and reference wall again. Reads nothing from the model."""
+    sp = rd.space
     v = sp.view()
     w = rd.vec((-v.Y[0], -v.Y[1]))
-    return {"room": rd.room.UniqueId, "wall": e.UniqueId, "dir": [round(w.X, 4), round(w.Y, 4)]}
+    return {"room": rd.uid, "wall": rd.uids[sp.ref], "dir": [round(w.X, 4), round(w.Y, 4)]}
 
 
 def _eid(i):

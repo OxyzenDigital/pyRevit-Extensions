@@ -120,7 +120,7 @@
                                                     <ColumnDefinition Width="170"/>
                                                 </Grid.ColumnDefinitions>
                                                 <TextBlock Text="Reference wall" Style="{DynamicResource RowLabel}"/>
-                                                <ComboBox Grid.Column="1" x:Name="cbRef" ToolTip="This wall never moves. The back of the cooler stands against it and the glass doors face away from it. You can also click a wall in the plan."/>
+                                                <ComboBox Grid.Column="1" x:Name="cbRef" ToolTip="The back of the cooler stands against this wall and the glass doors face away from it. Auto: the tool tries every wall. Pick one here, or click it in the plan, and it stays."/>
                                             </Grid>
                                         </Border>
                                         <StackPanel x:Name="pnlRoomForm"/>
@@ -159,10 +159,12 @@
                                         ToolTip="A ceiling light: one step toward the doors (Shift: 1&quot;). The others: along their wall."/>
                                 <Button x:Name="btnArrOut" Content="Take out" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"
                                         ToolTip="Take the selected item out (Delete): a ceiling light, a shelving unit. Not a unit cooler or the entry door."/>
+                                <Button x:Name="btnArrNext" Content="Next place" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"
+                                        ToolTip="Stand the cooler at the next wall or end of the room where it fits, the best first"/>
                                 <Button x:Name="btnArrUndo" Content="Undo" Padding="6,0" Margin="0,0,4,0" Style="{DynamicResource Tool}"
                                         ToolTip="Back one move (Ctrl+Z)"/>
                                 <Button x:Name="btnArrAuto" Content="Arrange for me" Padding="6,0" Style="{DynamicResource Tool}"
-                                        ToolTip="Everything back where the tool puts it: the unit coolers, shelving, lights and entry door (Undo brings yours back)"/>
+                                        ToolTip="Everything back where the tool puts it: the cooler at its best wall (one you set stays), the unit coolers, shelving, lights and entry door (Undo brings yours back)"/>
                             </WrapPanel>
                             <TextBlock x:Name="txtArrHint" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
                                        Foreground="{DynamicResource KitTextLight}"

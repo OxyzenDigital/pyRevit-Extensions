@@ -285,7 +285,7 @@ def test_layout():
 def test_sources():
     for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
                 "builder.py", "app.py", "planview.py", "refrigerant.py", "roomfit.py", "asbuilt.py", "reader.py", "shape.py", "roomread.py", "camshelving_family.py", "doorlight_family.py",
-                "equipment_family.py", "calcsheet.py", "calcview.py", "formview.py", "clash.py"):
+                "equipment_family.py", "calcsheet.py", "calcview.py", "formview.py", "clash.py", "arrange.py", "standing.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
         src = io.open(path, encoding="utf-8").read()
         ast.parse(src)
@@ -329,6 +329,7 @@ def test_sources():
     shown = set(name for _c, _k, name in rows)
     stored = set(VM.CoolerAppViewModel._CHOICES + VM.CoolerAppViewModel._TEXTS + VM.CoolerAppViewModel._SWITCHES
                  + VM.CoolerAppViewModel._FLAGS + VM.CoolerAppViewModel._ANCHORS)
+    shown.add("FixWall")                       # the list of walls (cbRef) sets it
     check(not (stored - shown), "formview: every stored setting has a row ({0})".format(sorted(stored - shown)))
     check(set(c[0] for c in FV.SPEC) >= set(["box", "doors", "shelving", "lighting", "refrigeration"]),
           "formview: the categories the plan opens")
@@ -861,6 +862,208 @@ def test_room():
     check(len(sq) == 4 and RO.square_outline([(0, 0), (10, 0), (12, 10), (0, 10)]) is None, "outline: joins straight runs, refuses slanted walls")
 
 
+def _grid(sizes, step_door=True):
+    """(w, d, door, Space) of rooms w x d ft, each without a door and with one at either end and in the middle."""
+    for w in sizes:
+        for d in sizes:
+            for door in (None, "lo", "mid", "hi") if step_door else (None,):
+                blocks = []
+                if door:
+                    x = {"lo": 0.5, "mid": 0.5 * w - 1.5, "hi": w - 3.5}[door]
+                    blocks = [RO.Block(u"Door space", (x, 0.0, x + 3.0, 44 / 12.0), 0.0, 7.0, 9, True)]
+                yield w, d, door, _space([(0, 0), (w, 0), (w, d), (0, d)], blocks=blocks)
+
+
+def test_standing():
+    """docs/LAYOUT_STANDARD.md, steps 1, 3 and 4, on the engine alone."""
+    import time
+    from walkincooler import standing as ST
+    for shape, sizes in (("rect", range(8, 41, 2)), ("L", range(8, 41, 4))):
+        vm = VM.CoolerAppViewModel()
+        vm.select_key("Shape", shape)
+        step, got, bad, slow, held, n_none = sizes[1] - sizes[0], {}, [], 0.0, [], 0
+        for w, d, door, sp in _grid(sizes):
+            t = time.time()
+            ps = ST.places(vm, sp)
+            p = ST.pick(vm, sp, ps)
+            slow = max(slow, time.time() - t)
+            got[w, d, door] = p
+            if p is None:
+                n_none += 1
+                if u"fits" not in ST.why_none(vm, sp):
+                    bad.append((w, d, door, "no reason"))
+                for k in range(4):                                   # by hand: no wall, no end, has room
+                    for side in ("Left", "Right") if shape == "rect" else ():
+                        if RO.best(sp.view(k), RO.need_for(vm, None, side)) is not None:
+                            bad.append((w, d, door, k, side))
+                continue
+            for q in ps:
+                if RO.problems(sp.view(q.k), q.fit.need, q.fit.box) or q.fit.moves:
+                    bad.append((w, d, door, q.key))
+                if ST.aim(q.fit) > ST.aim(p.fit) and not q.bad:
+                    bad.append((w, d, door, "a better one was passed over"))
+            for k in range(4):                                       # held: never another wall
+                sp.ref = k
+                if [q for q in ST.places(vm, sp, None, True, True) if q.k != k or q.key[1:] != ST.now(vm, sp)[1:]]:
+                    held.append((w, d, door, k))
+            sp.ref = 0
+        lost = [k for k, p in got.items() if p is None and (got.get((k[0] - step, k[1], k[2])) or got.get((k[0], k[1] - step, k[2])))]
+        check(not bad, "%s: %d rooms, each an arrangement that passes or a reason, %d with none (%s)" % (shape, len(got), n_none, bad[:3]))
+        check(not lost, "%s: no room fails when a smaller one passes (%s)" % (shape, lost[:3]))
+        check(not held, "%s: a wall and an entry door end that are set stay (%s)" % (shape, held[:3]))
+        check(slow < 1.0, "%s: a room is arranged in under a second (%.3f s)" % (shape, slow))
+
+    # every corner and wall is tried; the settings are only borrowed
+    vm = VM.CoolerAppViewModel()
+    sp = _space([(0, 0), (40, 0), (40, 40), (0, 40)])
+    ps = ST.places(vm, sp)
+    check(len(set(p.key for p in ps)) == 8, "a large room: four walls, both ends for the entry door (%d)" % len(ps))
+    was = vm.settings()
+    ST.pick(vm, sp, ps)
+    check(vm.settings() == was and sp.ref == 0, "trying a place leaves the settings alone")
+    vm.select_key("Shape", "L")
+    ps = ST.places(vm, sp)
+    check(set(p.k for p in ps) == set(range(4)) and set(p.end for p in ps) == set("12"), "an L: every corner, the entry at either wing")
+    sp.edges[1].solid = False
+    check(all(p.k != 1 and RO.corner_side(sp.view(p.k), p.turn) != 1 for p in ST.places(vm, sp)), "an L: never against an open side")
+    vm.select_key("Shape", "rect")
+    check(all(p.k != 1 for p in ST.places(vm, sp)), "never against an open side")
+
+    # a typed size: the place it has now, another only when it does not fit there
+    sp = _space([(0, 0), (30, 0), (30, 14), (0, 14)])
+    vm.DoorCount, vm.ClearDepthFt = "3", "7.5"
+    for k in (0, 2):
+        sp.ref = k
+        check(ST.places(vm, sp, ST.size_of(vm))[0].k == k, "a typed size stays at its wall while it fits")
+    sp.ref = 1
+    p = ST.places(vm, sp, ST.size_of(vm))[0]
+    check(p.k in (0, 2) and (p.fit.n, p.fit.depth) == (3, 7.5), "a typed size goes to a wall where it fits")
+    vm.DoorCount = "40"
+    check(not ST.places(vm, sp, ST.size_of(vm)), "a typed size that fits nowhere has no place")
+    sp.ref = 0
+    top = ST.pick(vm, sp, ST.places(vm, sp))
+    for e in sp.edges:
+        e.fixed = u"it is pinned"
+    f = RO.solve(sp.view(), RO.need_for(vm), 40, 7.5)
+    fs = dict((x.key, x) for x in RO.findings(vm, f, top))
+    check(fs["room_fit"].fix and fs["room_fit"].fix[0] == u"Use " + RO._size(top.fit), "and the largest that fits is offered (%s)" % fs["room_fit"].fix[0])
+    r = RO.room_picture(sp.view())
+    check(len(r["sides"]) == 4 and r["extent"] == (0.0, -14.0, 30.0, 0.0), "the room alone can be drawn (%s)" % (r["extent"],))
+
+    # doors that open to another space: not at a wall when another place is free
+    vm.DoorCount = "5"
+    vm.select_key("FrontMode", "open")
+    sp = _space([(0, 0), (30, 0), (30, 13), (0, 13)], e0=dict(solid=False))
+    p = ST.pick(vm, sp, ST.places(vm, sp))
+    check(p.k == 2 and not p.bad, "open front: the doors face the open side (%s)" % sp.edges[p.k].label)
+
+
+class _Win(object):
+    """The window's own methods for the place in a room, without the window."""
+
+    def __init__(self, vm, space):
+        import ast
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ODI.extension", "lib", "walkincooler", "app.py")
+        with io.open(path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        names = ("_fit_room", "_typed", "_held", "_all_places", "_largest", "_take", "_user_set", "_stood", "_stand_back",
+                 "arr_next", "arr_auto", "arr_undo_one", "_arr_done", "set_ref", "_suit_corner", "_offers_key")
+        cls = [c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "CoolerWindow"][0]
+        cls.body, cls.bases = [f for f in cls.body if isinstance(f, ast.FunctionDef) and f.name in names], []
+        from walkincooler import arrange as AR, standing as ST
+
+        class RR(object):
+            @staticmethod
+            def reference(rd):
+                return {"room": "r", "wall": rd.space.ref}
+
+        class SV(object):
+            WARN = OK = FAIL = None
+        ns = dict(RO=RO, ST=ST, AR=AR, RR=RR, SV=SV)
+        exec(compile(ast.Module([cls], []), "app.py", "exec"), ns)
+        for n in names:
+            setattr(type(self), n, ns["CoolerWindow"].__dict__[n])
+        self.vm, self.edit_ids, self.checking = vm, None, False
+        self.room = type("Rd", (), {})()
+        self.room.space = space
+        self._auto = self._stepped = self.nofit = self.fit = None
+        self._places, self._placing, self.arr_undo, self.said = {}, False, [], []
+        vm.add_PropertyChanged(lambda s, n: self._user_set(getattr(n, "PropertyName", n)))
+        self.recompute()
+
+    def recompute(self):
+        self._fit_room()
+
+    def _fill_refs(self):
+        pass
+
+    _show_room = _arr_buttons = _fill_refs
+
+    def say(self, text, sev=None):
+        self.said.append(text)
+
+
+def test_window_place():
+    """What the window does with the place: the tool's choice, the user's, typing, stepping, Undo, Arrange for me."""
+    from walkincooler import standing as ST
+    vm = VM.CoolerAppViewModel()
+    sp = _space([(0, 0), (19, 0), (19, 24), (0, 24)])
+    w = _Win(vm, sp)
+    first = ST.now(vm, sp)
+    check(sp.ref in (1, 3) and w.fit.ok and not vm.FixWall and not vm.FixEntry and vm.DoorCount == str(w.fit.n),
+          "opens with the largest cooler, on the wall that takes it")
+    w.recompute()
+    check(ST.now(vm, sp) == first, "and stays there when nothing changes")
+    top = w.fit.n
+    vm.DoorCount = "2"
+    w.recompute()
+    check(not vm.FitRoom and w.fit.ok and w.fit.n == 2 and vm.DoorCount == "2", "a typed door count is fitted")
+    check(w._largest().fit.n == top, "with the largest beside it")
+    vm.FitRoom = True
+    w.recompute()
+    check(w.fit.n == top and ST.now(vm, sp)[0] in (1, 3), "Largest that fits brings it back")
+    start = ST.now(vm, sp)
+    seen = []
+    for _i in range(8):
+        w.arr_next()
+        seen.append(ST.now(vm, sp))
+        if not w.fit.ok or vm.FixWall is not True:
+            seen.append("bad")
+    check("bad" not in seen and len(set(seen)) > 2 and start in seen, "Next place goes round the places that fit (%d)" % len(set(seen)))
+    at = ST.now(vm, sp)
+    w.arr_undo_one()
+    check(ST.now(vm, sp) == seen[-2], "Undo goes back one place")
+    w.arr_next()
+    check(ST.now(vm, sp) == at, "and Next place on again")
+    w.arr_auto()
+    check(ST.now(vm, sp) == start and not vm.FixWall and not vm.FixEntry, "Arrange for me: the best place, nothing held")
+    w.arr_undo_one()
+    check(ST.now(vm, sp) == at and vm.FixWall, "Undo brings the place back")
+    w.arr_auto()
+    w.set_ref(0)
+    check(sp.ref == 0 and vm.FixWall and w.fit.ok and w.fit.view.k == 0, "a wall the user picks stays (%d doors)" % w.fit.n)
+    w.arr_next()
+    w.arr_auto()
+    check(sp.ref == 0 and vm.FixWall, "Arrange for me keeps the wall the user picked")
+    w.set_ref(None)
+    check(ST.now(vm, sp) == start and not vm.FixWall, "Auto gives it back to the tool")
+    other = [o for o in vm.SideDoorOptions if o.wall in ("Left", "Right") and o is not vm.SelectedSideDoor][0]
+    vm.SelectedSideDoor = other
+    w.recompute()
+    check(vm.FixEntry and vm.SelectedSideDoor is other, "an entry door end the user picks stays")
+    w2 = _Win(VM.CoolerAppViewModel(), _space([(0, 0), (9, 0), (9, 9), (0, 9)]))
+    check(w2.fit is None and w2.nofit and u"9'-0\"" in w2.nofit, "a room too small: the reason, no cooler (%s)" % w2.nofit)
+    w2.edit_ids = [1]
+    w2.recompute()
+    check(w2.nofit is None and w2.fit is not None and not w2.fit.ok, "a cooler that stands there is still shown")
+    big = _space([(0, 0), (30, 0), (30, 30), (0, 30)])
+    w3 = _Win(VM.CoolerAppViewModel(), big)
+    w3.edit_ids = [1]
+    big.ref = 2
+    w3.recompute()
+    check(big.ref == 2, "a cooler that stands stays at its wall")
+
+
 def _placed(vm):
     """What reader.py would find of the planned cooler, as built."""
     sel = LC.design(LY.box_design(vm, LY.plan_from(vm)))
@@ -1344,6 +1547,8 @@ if __name__ == "__main__":
     test_lines()
     test_drain()
     test_room()
+    test_standing()
+    test_window_place()
     test_asbuilt()
     test_l_shape()
     test_l_room()
