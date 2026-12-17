@@ -3,7 +3,8 @@
 Every ODI tool that lays out a space (Coffee Station, Counter Space, Commercial Kitchen, ADA Restroom, Walk-In
 Cooler) and every tool that reviews a drawing (Auto Dimension) should feel like one product: the same window, the
 same words, the same way to place, arrange, check and fix. This is the standard, and `lib/odishared/ui` is the kit
-that makes it cheap to follow.
+that makes it cheap to follow. How a tool arranges a room, from the room selected to Place, is in
+`LAYOUT_STANDARD.md`.
 
 It takes the best of what is already built:
 
