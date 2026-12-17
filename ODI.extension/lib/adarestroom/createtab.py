@@ -3064,7 +3064,7 @@ class CreateTab(MT.MultiMixin):
             if e:
                 more.append(u"- {0}: {1}".format(s.label, e))
         return t + (u":\n{0}\n".format(u"\n".join(more)) if more else u". ") + \
-            u"The other walls stay. One Undo in Revit puts everything back.\n\n"
+            u"Walls joined to it follow; no exterior wall moves. One Undo in Revit puts everything back.\n\n"
 
     def _place_in_room(self):
         """Place in an existing room: pick it (or read it again), lay it out, build (Revit API context). No room: along
