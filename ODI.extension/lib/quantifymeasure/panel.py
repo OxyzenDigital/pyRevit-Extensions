@@ -6,7 +6,7 @@ IronPython 2.7 + CPython 3 compatible (with graceful guards for non-Revit tests)
 """
 
 import csv
-import json
+from odishared import jsontext as json
 import os
 import sys
 

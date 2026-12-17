@@ -21,7 +21,7 @@ Order (each step sees everything placed before it):
 Pure Python (CPython-testable). Inches.
 """
 
-import json
+from odishared import jsontext as json
 import math
 
 from commkitchen import catalog as C

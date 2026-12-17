@@ -5,7 +5,7 @@ __author__ = "ODI"
 
 import os
 import clr  # type: ignore
-import json
+from odishared import jsontext as json
 clr.AddReference("System")
 clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")

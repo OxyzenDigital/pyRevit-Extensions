@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 import os
-import json
+from odishared import jsontext as json
 import re
 
 DEFAULT_CONFIG_PATH = os.path.join(os.path.dirname(__file__), "classification.json")

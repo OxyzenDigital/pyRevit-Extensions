@@ -11,7 +11,7 @@ Features:
 
 import os
 import sys
-import json
+from odishared import jsontext as json
 import clr
 import System
 import tempfile

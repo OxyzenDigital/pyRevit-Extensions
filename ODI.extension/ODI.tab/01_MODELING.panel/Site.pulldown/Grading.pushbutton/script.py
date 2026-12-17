@@ -5,7 +5,7 @@ __author__ = "Oxyzen Digital"
 __context__ = "doc-project"
 
 import os
-import json
+from odishared import jsontext as json
 import math
 import clr
 import traceback

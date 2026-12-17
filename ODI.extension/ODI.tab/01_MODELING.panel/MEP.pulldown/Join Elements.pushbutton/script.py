@@ -7,7 +7,7 @@ __context__ = "active-view-type: FloorPlan,CeilingPlan,EngineeringPlan,AreaPlan,
 import sys
 import os
 import clr
-import json # Added
+from odishared import jsontext as json
 import traceback # Added for error details
 
 clr.AddReference('RevitAPI')

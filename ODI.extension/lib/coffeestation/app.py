@@ -5,7 +5,7 @@ floor), the elevation and plan in the middle, the checks, schedule, circuits and
 plans the station again; nothing is in the model until Place. Placing asks for the wall line (odishared.placing)
 unless one was drawn. (Revit / IronPython.)"""
 
-import json
+from odishared import jsontext as json
 import os
 import traceback
 

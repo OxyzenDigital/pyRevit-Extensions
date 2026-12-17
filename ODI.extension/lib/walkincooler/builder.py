@@ -7,7 +7,7 @@ sensor, switch and power circuits. Driven by a viewmodel.WalkinCoolerViewModel; 
 API context after bind(). (Revit / IronPython; moved here from the button's script.py.)
 """
 
-import json
+from odishared import jsontext as json
 import os
 import math
 import uuid

@@ -6,7 +6,7 @@ space again; nothing is in the model until Place. A piece of the front counter i
 (counterspace.arrange). Placing asks for the line of the wall behind (odishared.placing) unless one was picked.
 What happened is said in the status bar and the Numbers tab, not in a dialog. (Revit / IronPython.)"""
 
-import json
+from odishared import jsontext as json
 import os
 import traceback
 

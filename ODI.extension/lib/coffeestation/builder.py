@@ -945,7 +945,7 @@ def _records(doc):
 
 def store_record(doc, rec):
     """Keep the record of a placed station in the model (in the caller's transaction); one per unit."""
-    import json
+    from odishared import jsontext as json
     import System
     from Autodesk.Revit.DB.ExtensibleStorage import DataStorage, Entity
     for e, d in _records(doc):

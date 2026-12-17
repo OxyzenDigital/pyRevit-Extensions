@@ -28,7 +28,7 @@ Revit work (picks, transactions, reading the selection) runs in Revit's API cont
 The design settings are stored with the placed cooler and read back when it is edited. (Revit / IronPython.)"""
 
 import io
-import json
+from odishared import jsontext as json
 import os
 import traceback
 

@@ -7,7 +7,7 @@ A preset is a dict:
 values hold only what differs from the rule set's own defaults; applied() makes a rule set with them.
 """
 import copy
-import json
+from odishared import jsontext as json
 
 from autodim import rules as R
 

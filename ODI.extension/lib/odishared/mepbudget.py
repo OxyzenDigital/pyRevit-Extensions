@@ -6,6 +6,8 @@ Provides the 6-band elevation and chase clearance budget above finished floor
 segment geometry helpers shared across ODI piping and MEP tools.
 """
 
+from __future__ import division
+
 import math
 
 GAP_IN = 0.25

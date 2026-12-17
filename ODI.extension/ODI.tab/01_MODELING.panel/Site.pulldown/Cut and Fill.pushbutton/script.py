@@ -8,7 +8,7 @@ __version__ = "2.1"
 __author__ = "Oxyzen Digital"
 __context__ = "doc-project"
 
-import json
+from odishared import jsontext as json
 import os
 import codecs
 import datetime

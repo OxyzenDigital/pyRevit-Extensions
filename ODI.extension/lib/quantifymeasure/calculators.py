@@ -4,7 +4,7 @@
 Compatible with both IronPython 2.7 and CPython 3.
 """
 
-import json
+from odishared import jsontext as json
 import os
 
 DEFAULT_SETTINGS_FILE = os.path.join(

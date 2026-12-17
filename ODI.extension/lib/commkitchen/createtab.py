@@ -3,7 +3,7 @@
 Place, in the ODI look (odishared.ui). The engine runs on a background thread: first the plan, then the routing and the checks, then the other
 layouts and - when something fails - the changes that fix it. (WPF / IronPython.)"""
 
-import json
+from odishared import jsontext as json
 import traceback
 
 from System import Action, TimeSpan

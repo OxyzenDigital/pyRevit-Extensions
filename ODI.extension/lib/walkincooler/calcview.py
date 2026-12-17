@@ -5,7 +5,7 @@ Each cooler has one view. Drawing it again replaces only what the tool drew ther
 its name, and anything the user added. The view remembers its cooler and the drawn elements in extensible storage.
 (Revit / IronPython.)"""
 
-import json
+from odishared import jsontext as json
 
 import System
 from Autodesk.Revit.DB import (

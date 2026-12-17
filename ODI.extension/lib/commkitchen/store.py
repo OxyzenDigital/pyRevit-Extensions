@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 """The design settings of a kitchen, stored with its Room (extensible storage): layout.Config as JSON. (Revit.)"""
 
-import json
+from odishared import jsontext as json
 
 GUID = "2f9f6a51-0d1e-4b86-a0f2-6a7c9d3e5b14"
 
