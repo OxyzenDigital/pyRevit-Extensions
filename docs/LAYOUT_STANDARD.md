@@ -22,7 +22,7 @@ what the engine does. The steps are the user's (16 December 2026).
    first another arrangement in the same walls, then the wall that has to move least (one wall before two; never an
    exterior wall, one that Revit holds (linked, pinned, in a group), or into what stands behind it), then leaving
    something out. The plan shows the wall's new place before anything changes; Place asks, naming the wall, how far it
-   goes and what that does next door, and moves it in the same undo step (`odishared/roomwalls.py`). "Make the room larger in Revit" alone is not an answer.
+   goes and what that does next door, and moves it in the same undo step (`odishared/roomwalls.py`; the least move: `odishared/leastmoves.py`). "Make the room larger in Revit" alone is not an answer.
 6. **No room: the smallest that works.** The tool searches again and again, from coarse to fine, until no arrangement it
    can make is smaller, then shows it. **Arrange for me** runs this search; in a selected room it runs steps 1 to 5
    with nothing held but what the user fixed. Area comes first. Preferences (wet fixtures together, toward the sewer, the

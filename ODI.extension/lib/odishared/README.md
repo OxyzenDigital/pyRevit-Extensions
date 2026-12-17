@@ -22,6 +22,9 @@ sides = RW.move(doc, room, [(sides[1], 0.5)])   # feet; after the user confirmed
 `move` reads the room again and undoes itself when the outline is not the one planned; ValueError says why, for the
 user. Sides that face a direction: `roomoutline.facing(sides, dx, dy)`. Offline check: `dev_tools/verify_roomwalls.py`.
 
+How little they have to move for a layout to pass: `leastmoves.find(ok, tops, pairs)`, where `ok(moves)` is the tool's own
+test of the room with `{side: inches}` moved out. Offline check: `dev_tools/verify_leastmoves.py`.
+
 ## Identification parameters (`params.py`)
 
 Instance project parameters, bound to the model categories in `item_categories()`

@@ -37,7 +37,7 @@ ribbon always runs finished work.
 
 | Part | What it is | Offline checks |
 |---|---|---|
-| `lib/odishared` | units, clearances, family kit, DWV fittings, DFU tables, flow, sleeves, shared parameters, placing, a room's walls (see its `README.md`) | `verify_units.py`, `verify_clearance.py`, `verify_flow.py`, `verify_roomwalls.py` |
+| `lib/odishared` | units, clearances, family kit, DWV fittings, DFU tables, flow, sleeves, shared parameters, placing, a room's walls (see its `README.md`) | `verify_units.py`, `verify_clearance.py`, `verify_flow.py`, `verify_leastmoves.py`, `verify_roomwalls.py` |
 | `lib/odishared/ui` | the UI kit every tool window uses: theme and styles, settings form, severity, Checks list, review markers, window bridge (`docs/UI_STANDARD.md`) | `verify_ui.py` |
 | `lib/odi_theme.py`, `startup.py` | window theme, extension start-up | - |
 | Buttons on `odishared` | Clearances, Remove Unit, Select Unit, MEP > Pipe Sleeves | as above |
