@@ -50,6 +50,7 @@ ok = room(90, 80, ((100, 80),))
 check(LM.find(ok, {}) == [] and LM.find(ok, {"right": 9}) == [], "nothing can move far enough")
 check(LM.find(ok, {"right": 10}) == [{"right": 10}], "just enough")
 check(LM.find(ok, {"right": 48}, sizes=lambda s: [4, 8, 12, 16]) == [{"right": 10}], "from its own sizes, down to the inch")
+check(LM.find(lambda m: m.get(0, 0) >= 7 and m.get(2, 0) >= 5, {0: 48, 2: 48}, ((0, 2),)) == [{0: 7, 2: 5}], "sides by number")
 
 
 def threads(fn, items):

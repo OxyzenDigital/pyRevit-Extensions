@@ -42,8 +42,12 @@ def find(ok, tops, pairs=(), step=STEP, sizes=None, pmap=None):
 
     def down(moves, side):
         """As little of `side` as passes, the others held."""
-        while moves[side] > 1 and ok(dict(moves, **{side: moves[side] - 1})):
-            moves = dict(moves, **{side: moves[side] - 1})
+        while moves[side] > 1:
+            less = dict(moves)                  # (a side may be any key: not dict(moves, **{side: n}))
+            less[side] -= 1
+            if not ok(less):
+                break
+            moves = less
         return moves
 
     def one(side):
