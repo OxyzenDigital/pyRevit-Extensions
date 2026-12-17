@@ -309,6 +309,7 @@ class CreateTab(MT.MultiMixin):
         # key -> {vwall, off, w, d, z0, z1}: items the user placed. soft: gives way to the one placed last. auto: not
         # placed by the user, held where it stood when something else was moved
         self.user_pins = {}
+        self.wc_at = None                   # the corner the user moved the WC to (arrange.WC_SPOTS)
         self._walk = None                   # (item, arrow, way round the room) of the last move: on round the corner
         self._move_note = None              # what the last move was, said when its layout is there
         self._grow = None                   # (pins) of the larger room that makes a refused move work
@@ -537,6 +538,7 @@ class CreateTab(MT.MultiMixin):
             self.fam_sel = dict(st.get("fam_subs") or {})
             self._fam_rows_key = None
             self.user_pins = dict(st.get("user_pins") or {})
+            self.wc_at = tuple(st["wc_at"]) if st.get("wc_at") else None
             c["rbPlaceWall" if st.get("place_mode") == "wall" else "rbPlaceRoom"].IsChecked = True
             self.flow_world = st.get("flow_world")
             self._show_count()
@@ -602,6 +604,7 @@ class CreateTab(MT.MultiMixin):
         self.sel_key = None
         self.reading = rd
         self.load_store(st)
+        self.wc_at = None
         self.user_pins = {}                 # the model's own changes come in as review pins
         try:
             cfg = self.config(pins=False)
@@ -1108,7 +1111,7 @@ class CreateTab(MT.MultiMixin):
                     self.blocked = None
                 if ok and self.space is not None:
                     self.space = None
-                    self.pick, self.user_pins = None, {}
+                    self.pick, self.user_pins, self.wc_at = None, {}, None
             else:
                 ok = self._read_space(room, wall)
                 if ok:
@@ -1258,7 +1261,7 @@ class CreateTab(MT.MultiMixin):
             self.c["rbPlaceRoom"].IsChecked = True
         finally:
             self._filling = False
-        self.space, self.line_base, self.pick, self.user_pins = None, None, None, {}
+        self.space, self.line_base, self.pick, self.user_pins, self.wc_at = None, None, None, {}, None
         self.at_room = B.eid_val(room.Id)
         why = None
         for wall in RS.corridor_walls(HOST_APP.doc, room):
@@ -1353,7 +1356,7 @@ class CreateTab(MT.MultiMixin):
             return False
         same_room = self.space is not None and self.space["room"] == sp["room"]
         if not same_room:
-            self.pick, self.user_pins = None, {}
+            self.pick, self.user_pins, self.wc_at = None, {}, None
         self.space, self.blocked, self.at_room = sp, None, B.eid_val(room.Id)
         try:
             self._audit_room(HOST_APP.doc, room, reset_combos=not same_room)
@@ -1382,6 +1385,8 @@ class CreateTab(MT.MultiMixin):
             v = self.step_key(k)
             if v not in ("auto", "none") and not (self.edit is not None and k in ("door", "wc")):
                 out[k] = v
+        if self.wc_at is not None and self.edit is None:
+            out["wc_at"] = self.wc_at
         return out
 
     def set_steps(self, vals):
@@ -1408,10 +1413,13 @@ class CreateTab(MT.MultiMixin):
         if self._filling:
             return
         self.pick = None                    # a step changed: the layouts after it re-arrange
+        if sender is self.c["cbStepWc"]:
+            self.wc_at = None
         self._let_go()
         self._changed(sender, args)
 
-    def _inputs(self):
+    def _inputs(self, steps=None):
+        """steps: other placement steps than the ones set."""
         mode = "optimum"
         if self.space is not None:
             mode = "room"
@@ -1422,7 +1430,7 @@ class CreateTab(MT.MultiMixin):
         rt = self.room_type()
         ghost_acc = [k for k, _l, _d in ACC_CHOICES if k not in CEILING_ACC and (rt.napkin or k != "napkin")]
         cfg = self.config()
-        steps = self.steps()
+        steps = self.steps() if steps is None else dict(steps)
         if self.space is not None and self.space["door"] is not None:
             steps.pop("door", None)
         hands = (self.hand(),) if self.edit is not None else ("right", "left")
@@ -1579,7 +1587,7 @@ class CreateTab(MT.MultiMixin):
         size held and the door's offset."""
         fit = self.chk("chkFitSpace")
         return {"steps": dict((k, self.step_key(k)) for _n, _o, k in STEP_COMBOS),
-                "pins": copy.deepcopy(self.user_pins), "pick": self.pick,
+                "pins": copy.deepcopy(self.user_pins), "pick": self.pick, "wc_at": self.wc_at,
                 "acc": dict((k, bool(cb.IsChecked)) for k, cb in self.acc_boxes.items()),
                 "size": (self.c["tbAlong"].Text, self.c["tbDeep"].Text) if fit else None,
                 "hinge": self.c["tbHingeOff"].Text, "flow": self.flow_world}
@@ -1590,7 +1598,7 @@ class CreateTab(MT.MultiMixin):
         where = (None if self.space is None else id(self.space), self.room_type().Key)
         if self._now is not None and self._now[0] == where:
             if now != self._now[1]:
-                self.sundo.append(self._now[1])
+                self.sundo.append(dict(self._now[1], hand=self.hand()))     # the way round it was shown
                 del self.sundo[:-MT.UNDO_MAX]
         else:
             self.sundo = []
@@ -1604,7 +1612,9 @@ class CreateTab(MT.MultiMixin):
             return
         was = self.sundo.pop()
         self.set_steps(was["steps"])
-        self.user_pins, self.pick = copy.deepcopy(was["pins"]), was["pick"]
+        self.user_pins, self.pick, self.wc_at = copy.deepcopy(was["pins"]), was["pick"], was["wc_at"]
+        self._walk = None
+        self.set_hand(was["hand"])
         self.flow_world, self._sewer_held = was["flow"], None
         self.compass.set(None if self.flow_world is None else FL.to_view(self.flow_world, *PV.VIEW))
         self._filling = True
@@ -2251,7 +2261,7 @@ class CreateTab(MT.MultiMixin):
         it = lay.item(key)
         placed = it is not None and it.wall is not None and it.plane == "wall"
         can = key in PINNABLE and placed                    # the toolbar over the plan: move along its wall, take out
-        c["btnMLeft"].IsEnabled = c["btnMRight"].IsEnabled = can
+        c["btnMLeft"].IsEnabled = c["btnMRight"].IsEnabled = it is not None or key == "door"    # or it says why not
         c["btnMRemove"].IsEnabled = c["chkSelInclude"].IsEnabled and bool(c["chkSelInclude"].IsChecked)
         c["txtBarSel"].Text = u"Door" if key == "door" else _role_label(key)
         if can:
@@ -2276,7 +2286,8 @@ class CreateTab(MT.MultiMixin):
             c["cbSelDrop"].SelectedIndex = -1
             c["pnlSelDrop"].IsEnabled = False
         if key == "wc":
-            hint = u"The WC sits in its ADA corner with its grab bars: step 2 (top) sets its wall."
+            hint = (u"The arrows over the plan take the WC from corner to corner with its grab bars, 16\"-18\" off the wall "
+                    u"beside it; the rest is laid out again round it. Step 2 (top) sets its wall.")
         elif key == "lav" and key not in self.by_hand():
             hint = (u"Step 3 (top) sets its wall; it is centred in the wall left free. Type an offset to fix it "
                     u"yourself.")
@@ -2331,10 +2342,15 @@ class CreateTab(MT.MultiMixin):
             return self.m_step(sign, small)
         key, lay = self.sel_key, self.layout
         it = lay.item(key) if (lay is not None and key) else None
-        if it is None or self._computing or not self.c["btnMLeft"].IsEnabled:
+        if lay is None or not key or self._computing or not self.c["btnMLeft"].IsEnabled:
             return
         if small is None:
             small = MT.shift_down()
+        if key == "wc" and it is not None:
+            return self._step_wc(sign, small)
+        if key not in PINNABLE or it is None or it.wall is None:
+            return self.app.say(u"{0} not moved: {1}.".format(
+                u"Door" if key == "door" else _role_label(key), AR.FIXED.get(key, u"the layout sets its place")), SV.WARN)
         d = 1 if sign * self._on_screen(it.wall) > 0 else -1            # along the wall, in its own direction
         if small:
             return self._moved(key, AR.nudge(lay, key, float(d), self._try_in(lay, key)))
@@ -2349,6 +2365,87 @@ class CreateTab(MT.MultiMixin):
         self._moved(key, r)
         if not r.ok and self.res.get("mode") == "optimum":
             self._look_larger(key, way)
+
+    def _step_wc(self, sign, small):
+        """The WC to its next corner that works, the room laid out again round it (searched in the background)."""
+        lay, hand = self.layout, self.hand()
+        if self.edit is not None:
+            return self.app.say(u"Water closet not moved: an update keeps a placed WC in its corner. To change it, start "
+                                u"a new restroom.", SV.WARN)
+        if getattr(lay.cfg, "held_wc", None) is not None:
+            return self.app.say(u"Water closet not moved: it stands in the room already, and the layout goes round it.",
+                                SV.WARN)
+        if small:
+            return self.app.say(u"Water closet not moved: the code holds it 16\"-18\" off the wall beside it. Without Shift "
+                                u"it goes to the next corner.", SV.WARN)
+        vm = view_walls(lay, hand)["canon"]
+        spot = (vm["back"], vm["left"])
+        way = (1 if sign * self._on_screen("back") > 0 else -1) * AR.wc_along(spot)
+        if self._walk is not None and self._walk[0] == "wc":
+            way = self._walk[2] * (1 if sign == self._walk[1] else -1)
+        self._walk = ("wc", sign, way)
+        steps = self.steps()
+        steps.pop("wc", None)
+        free = dict((k, v) for k, v in steps.items() if k not in ("lav", "urinal"))
+        tries = []                      # the door stays at its end when it can, then the lavatory's and urinal's steps hold
+        for s in (dict(steps, door=layout_steps(lay, hand)["door"]), dict(free, door=layout_steps(lay, hand)["door"]),
+                  steps, free):
+            if s not in tries:
+                tries.append(s)
+        pins = dict((k, dict(p, soft=True)) for k, p in self.user_pins.items() if k not in ("lav", "urinal") and
+                    not p.get("auto"))
+        todo = []
+        for at in AR.wc_walk(spot, way):
+            for s in tries:
+                inp = self._inputs(dict(s, wc_at=at))
+                if not inp["no_match"]:
+                    todo.append((at, s, dict(inp, pick=None, user_pins=pins, target=None, try_off=())))
+        self._offer_larger(None)
+        self._gen += 1
+        gen, n0 = self._gen, len(lay.failures)
+        self._computing = True
+        self.c["btnPlace"].IsEnabled = False
+        self.app.say(u"Looking for the WC's next corner…")
+
+        def work():
+            got, first, err = None, None, None
+            try:
+                for at, s, inp in todo:
+                    if got is not None and (at != got[0] or (inp["mode"] != "optimum" and got[2].passed)):
+                        break
+                    new = self.compute(inp).get("lay")
+                    # from a room that passes to one that passes; where nothing passes, each corner is shown as it is
+                    if new is not None and new.item("wc") is not None and (new.passed or n0):
+                        # the first that works; the size free, a later one when it is a much smaller room
+                        if got is None or (new.passed, -new.area_sf * 1.15) > (got[2].passed, -got[2].area_sf):
+                            got = (at, s, new)
+                    elif new is not None and first is None:
+                        first = (at, new.failures[0].text)
+            except Exception:
+                err = traceback.format_exc()
+
+            def apply():
+                if gen != self._gen:
+                    return
+                self._computing = False
+                self.c["btnPlace"].IsEnabled = not self._busy
+                why = None if first is None or (got is not None and got[0] == first[0]) else \
+                    u"{0}: {1}".format(AR.spot_name(first[0]), first[1])
+                if got is None:
+                    return self.app.say(u"Water closet not moved: " + (
+                        u"the corners could not be worked out" if err else u"no other corner works in this room" +
+                        (u" ({0})".format(why) if why else u"")) + u".", SV.WARN)
+                at, s, new = got
+                kept = dict((k, self.step_key(k)) for k in ("lav", "urinal"))
+                self.set_steps(dict(dict((k, "auto") for k, v in kept.items() if v not in ("auto", "none") and k not in s),
+                                    wc=L.WC_ORIENT[new.door_wall]))
+                self.wc_at, self.pick, self.user_pins = at, tuple(new.tpl), pins
+                self._move_note = ("wc", lay, why)
+                self.recompute()
+            self.w.Dispatcher.BeginInvoke(Action(apply))
+        th = Thread(ThreadStart(work))
+        th.IsBackground = True
+        th.Start()
 
     def _pins_in(self, lay, key, wall, along, hand):
         """user_pins with `key` there, every other item held where it is in `lay` but giving way."""
@@ -2395,15 +2492,21 @@ class CreateTab(MT.MultiMixin):
         key, was, over = note
         lay, name = self.layout, _role_label(key)
         a, b = was.item(key), lay.item(key)
-        if a.wall != b.wall:
+        if key == "wc":
+            vm = view_walls(lay, self.hand())["canon"]
+            t = u"Water closet moved: now {0}, the rest laid out round it.".format(AR.spot_name((vm["back"], vm["left"])))
+            if not lay.passed:
+                n, m = len(lay.failures), len(was.failures)
+                t += u" {0} to fix there{1}.".format(n, u" (it was {0})".format(m) if m != n else u"")
+        elif a.wall != b.wall:
             vw = view_walls(lay, self.hand())["canon"].get(b.wall)
             t = u"{0} moved to the {1}.".format(name, VWALL_NAME.get(vw, b.wall).split(u" (")[0].lower())
         else:
             t = u"{0} moved {1:g}\".".format(name, round(abs(b.along - a.along), 1))
-        if (was.W, was.D) != (lay.W, lay.D):
+        if sorted((was.W, was.D)) != sorted((lay.W, lay.D)):
             x, y = L.user_dims(lay)
             t += u" The room is now {0} x {1}.".format(C.fmt_ft_in(x), C.fmt_ft_in(y))
-        else:
+        elif key != "wc":
             others = AR.moved(was, lay, key)
             along = [k for k in others if AR.SERVES.get(k) == key]
             room = [k for k in others if k not in along]
@@ -2599,7 +2702,7 @@ class CreateTab(MT.MultiMixin):
         self.set_steps({"door": "auto", "wc": "auto", "lav": "auto",
                         "urinal": "none" if urinal in (None, "none") else "auto"})
         self.pick = None
-        self.user_pins = {}
+        self.user_pins, self.wc_at = {}, None
         self._filling = True
         try:
             self.c["chkFitSpace"].IsChecked = False
@@ -2911,6 +3014,7 @@ class CreateTab(MT.MultiMixin):
         st["acc_drop"] = [k for k, dd in self.acc_drop.items() if dd.SelectedIndex == 1]
         st["fam_subs"] = dict(self.fam_sel)
         st["user_pins"] = dict(self.user_pins)
+        st["wc_at"] = list(self.wc_at) if self.wc_at and self.edit is None else None
         st["place_mode"] = "wall" if self.chk("rbPlaceWall") else "room"
         st["flow_world"] = self.flow_world
         st["users"] = "multi" if self.is_multi() else "single"

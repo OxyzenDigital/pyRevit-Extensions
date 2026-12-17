@@ -167,6 +167,41 @@ def makes_room(c, h, what, keys):
     c.select(None)
 
 
+def wc_corners(c, h, what, least):
+    """The arrow takes the WC round the room's corners, the same item still selected, and Undo brings it back."""
+    c.select("wc")
+    wait(c, h)
+    was, spots, n, fails = seen(c), [], 0, len(c.layout.failures)
+    size = sorted((c.layout.W, c.layout.D))
+    for _ in range(8):
+        before = len(c.sundo)
+        c.step_item(1)
+        wait(c, h)
+        said = c.app.statusLabel.Text
+        if len(c.sundo) == before:
+            break
+        n += 1
+        vm = CT.view_walls(c.layout, c.hand())["canon"]
+        spots.append((vm["back"], vm["left"]))
+        h.check(c.wc_at == spots[-1] and (fails or c.layout.passed) and c.sel_key == "wc" and
+                (c.space is None or sorted((c.layout.W, c.layout.D)) == size),
+                u"{0}: the WC goes {1}: {2}".format(what, spots[-1], c.app.statusLabel.Text))
+        if n == 1:
+            h.shot(u"create-wc")
+    h.check(len(set(frozenset(s) for s in spots)) >= least, u"{0}: the WC reaches {1} corners {2} {3}".format(
+                what, least, spots, u"" if spots else (said, c._computing, c.sel_key)))
+    while n:
+        c.undo()
+        wait(c, h)
+        n -= 1
+    h.check(seen(c) == was, u"{0}: Undo brings the WC back".format(what))
+    c.select("sign")
+    c.step_item(1)
+    wait(c, h)
+    h.check(u"outside" in c.app.statusLabel.Text, u"{0}: what cannot move says why".format(what))
+    c.select(None)
+
+
 class Room(object):
     """A Room in the stand-in model: along x deep inside its walls (why: the reason it cannot be used)."""
     Area, IsValidObject = 50.0, True
@@ -273,6 +308,7 @@ def create(win, h):
     c = win.create
     every_setting(c, h, u"New room")
     compass(c, h, u"New room", True)
+    wc_corners(c, h, u"New room", 4)
     makes_room(c, h, u"New room", ("soap", "towel", "hook"))
     was = (c.layout.W, c.layout.D)
     c.select("lav")
@@ -312,12 +348,26 @@ def create(win, h):
     every_setting(c, h, u"Within walls")
     compass(c, h, u"Within walls", True)
     arrows(c, h, u"Within walls", "mirror")
+    wc_corners(c, h, u"Within walls", 4)
     makes_room(c, h, u"Within walls", ("lav", "soap", "towel", "hook", "switch"))
     c.select("lav")
     c.step_item(1)
     wait(c, h)
     h.shot(u"create-moved")
     c.undo()
+    wait(c, h)
+    # a room as small as 7'-4" x 6'-4", its door 14" off the corner: nothing passes, and each corner is still shown
+    was = c.space
+    c.space = dict(was, room=2, along=88.0 + 1.0, deep=76.0 + 1.0, name=u"102",
+                   door=dict(leaf=36.0, left=True, hinge=14.0, swing="in"))
+    c._sync_enabled()
+    c.recompute()
+    wait(c, h)
+    h.check(c.layout is not None and not c.layout.passed, u"a room too small is laid out, failing")
+    wc_corners(c, h, u"Too small a room", 3)
+    c.space = was
+    c._sync_enabled()
+    c.recompute()
     wait(c, h)
     h.click(win.btnSmallest)
     h.check(c.space is not None and not c.user_pins, u"Arrange for me works within the walls")

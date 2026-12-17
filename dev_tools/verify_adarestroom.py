@@ -1534,7 +1534,7 @@ def test_toolbar():
     NS = types.SimpleNamespace
     said = []
     scope = {"copy": copy, "SV": NS(WARN="warn"), "STEP_COMBOS": (("a", (), "lav"),), "_role_label": lambda k: k.title(),
-             "MT": NS(UNDO_MAX=50, shift_down=lambda: False), "AR": AR, "C": C, "L": L, "VWALL_NAME": {"back": u"Back wall"},
+             "MT": NS(UNDO_MAX=50, shift_down=lambda: False), "AR": AR, "PINNABLE": AR.MOVABLE, "C": C, "L": L, "VWALL_NAME": {"back": u"Back wall"},
              "FL": NS(to_view=lambda w, *v: w), "PV": NS(VIEW=())}
     exec(compile(ast.Module(body=[n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in funcs] +
                             [n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name in want],
@@ -1552,7 +1552,7 @@ def test_toolbar():
             self.acc_boxes = {"soap": NS(IsChecked=True)}
             self.user_pins, self.pick, self.space, self.step = {}, None, None, "auto"
             self.sundo, self._now, self._filling, self._computing = [], None, False, False
-            self._walk = self._move_note = self._grow = None
+            self.wc_at = self._walk = self._move_note = self._grow = None
             self.sel_key = "lav"
             self.app = NS(say=lambda *a: said.append(a[0]))
 
@@ -1561,6 +1561,7 @@ def test_toolbar():
         def hand(self): return "right"
         def step_key(self, k): return self.step
         def set_steps(self, v): self.step = v["lav"]
+        def set_hand(self, hand): pass
         def room_type(self): return NS(Key="men")
         def _sync_enabled(self): pass
         def _offer_larger(self, what): self._grow = what
@@ -1707,6 +1708,25 @@ def test_arrange():
     check(not r.ok and got is not None and got[1].ok and got[0].area_sf > small.area_sf and got[1].lay.passed,
           "moving: no place in the smallest room, so the larger room that has one is offered" +
           ("" if got is None else " {0:g} x {1:g}".format(got[0].W, got[0].D)))
+
+
+def test_wc_corners():
+    """The WC's eight places (each corner, on either wall): the steps ask for each, and the layout has it there."""
+    from adarestroom import arrange as AR
+    check(len(set(AR.WC_SPOTS)) == 8 and len(set(frozenset(s) for s in AR.WC_SPOTS)) == 4, "WC: four corners, twice each")
+    check(AR.wc_walk(("back", "left"), 1)[0] == ("back", "right") and AR.wc_walk(("back", "left"), -1)[0] == ("left", "back"),
+          "WC: the next corner along its wall, or round the corner")
+    there = []
+    for spot in AR.WC_SPOTS:
+        cfg = L.Config()
+        allow = L.step_templates(cfg, {"wc_at": spot})
+        cfg.only = frozenset(allow)
+        lay = L.optimize(cfg)[0]
+        hand = allow[(lay.tpl[0], lay.tpl[1], None)][0]
+        vm = L.view_map(cfg, lay.door_pos, hand)[0]
+        cl = lay.item("wc").along
+        there.append((vm["back"], vm["left"]) == spot and lay.passed and 16.0 <= cl <= 18.0)
+    check(all(there), "WC: a passing room for each of them, 16-18 in off the side wall {0}".format(there))
 
 
 def test_settings():
@@ -4169,6 +4189,7 @@ if __name__ == "__main__":
     test_window()
     test_toolbar()
     test_arrange()
+    test_wc_corners()
     test_settings()
     test_supply()
     test_fixture_count()

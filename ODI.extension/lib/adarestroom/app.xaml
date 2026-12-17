@@ -171,9 +171,9 @@
                                         </WrapPanel>
                                         <WrapPanel>
                                             <Button x:Name="btnMLeft" Content="&#x25C0;" MinWidth="0" Width="30" Padding="0,2" Margin="0,1,2,1" IsEnabled="False"
-                                                    ToolTip="Move the selected item to the next place it can stand, past its neighbor or round the corner; the others make room (Left arrow key). In a multi-user room: 6&quot; along its wall. With Shift: 1&quot;."/>
+                                                    ToolTip="Move the selected item to the next place it can stand, past its neighbor or round the corner; the others make room (Left arrow key). The WC goes from corner to corner. In a multi-user room: 6&quot; along its wall. With Shift: 1&quot;."/>
                                             <Button x:Name="btnMRight" Content="&#x25B6;" MinWidth="0" Width="30" Padding="0,2" Margin="0,1,8,1" IsEnabled="False"
-                                                    ToolTip="Move the selected item to the next place it can stand, past its neighbor or round the corner; the others make room (Right arrow key). In a multi-user room: 6&quot; along its wall. With Shift: 1&quot;."/>
+                                                    ToolTip="Move the selected item to the next place it can stand, past its neighbor or round the corner; the others make room (Right arrow key). The WC goes from corner to corner. In a multi-user room: 6&quot; along its wall. With Shift: 1&quot;."/>
                                             <Button x:Name="btnMRemove" Content="Take out" MinWidth="0" Padding="8,2" Margin="0,1,4,1" IsEnabled="False"
                                                     ToolTip="Takes the selected item out of the room (Delete key)"/>
                                             <StackPanel x:Name="pnlMTools" Orientation="Horizontal" Visibility="Collapsed">

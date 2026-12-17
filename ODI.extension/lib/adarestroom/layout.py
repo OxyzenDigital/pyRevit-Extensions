@@ -1266,6 +1266,7 @@ def step_templates(cfg, steps, hands=("right", "left")):
 
     steps: door   None | 'left' | 'right'            door at that end of the corridor wall
            wc     None | 'facing' | 'side' | 'door'  wall the WC is on, seen from the door
+           wc_at  None | (view wall it backs onto, view wall beside it): that corner, that way round
            lav    None | 'beside' | a view wall      'beside' = on the WC's wall
            urinal None | a view wall
     Returns {(lav, door, urinal): [hand, ...]}."""
@@ -1279,6 +1280,8 @@ def step_templates(cfg, steps, hands=("right", "left")):
         for h in hands:
             vm, end = view_map(cfg, d, h)
             if steps.get("door") and end != steps["door"]:
+                continue
+            if steps.get("wc_at") and (vm["back"], vm["left"]) != tuple(steps["wc_at"]):
                 continue
             for l in lavs:
                 lv = steps.get("lav")

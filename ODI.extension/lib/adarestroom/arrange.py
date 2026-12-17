@@ -12,7 +12,8 @@ Who gives way, in this order:
   2. What serves something stays by it (layout.home): mirror, soap and receptacle by the lavatory, napkin disposal and
      seat covers by the WC, the switch by the door's latch. They go along when it moves.
   3. The rest goes to the nearest free place on its wall, else where the layout would put it.
-The WC, its bars and paper, the door and the sign are held by the code and do not move here.
+The WC goes from corner to corner (wc_walk), its bars and paper with it, and the room is laid out again round it: the
+caller does that. The door and the sign do not move here.
 
 Nothing is taken that makes a check fail which passed, or that leaves an item out. The caller gives try_at(), which
 lays the room out with the moved item pinned, the others held softly (layout.place_pinned).
@@ -32,6 +33,36 @@ STRUCTURE = ("door", "wc", "grab_side", "grab_rear", "grab_vert", "tp")
 APART = 3.0              # places nearer than this are one place
 MOVED = 0.6
 ROUND = (("back", 1), ("right", 1), ("front", -1), ("left", -1))        # clockwise: the walls, and the way along each
+
+
+# The WC's places: the wall it backs onto and the wall beside it (its 16"-18"), seen from the corridor, clockwise round
+# the room. Each corner twice: once on either of its walls.
+WC_SPOTS = (("back", "left"), ("back", "right"), ("right", "back"), ("right", "door"), ("door", "right"),
+            ("door", "left"), ("left", "door"), ("left", "back"))
+FIXED = {"door": u"step 1 (top) sets the door's end of the wall, Room > Door and corridor its leaf and offset",
+         "sign": u"the code has it outside, by the door's latch",
+         "grab_side": u"it goes with the WC, so move that", "grab_rear": u"it goes with the WC, so move that",
+         "grab_vert": u"it goes with the WC, so move that", "tp": u"it goes with the WC, so move that"}
+
+
+def spot_name(spot):
+    """Where a place is, without left and right: the plan may be turned as the Revit view is."""
+    if spot[0] == "back":
+        return u"facing the door"
+    if spot[0] == "door":
+        return u"on the door wall"
+    return u"on a side wall, " + (u"at the door's end" if spot[1] == "door" else u"in the far corner")
+
+
+def wc_along(spot):
+    """1: along its wall away from the wall beside it is clockwise round the room; else -1."""
+    return 1 if WC_SPOTS.index(tuple(spot)) % 2 == 0 else -1
+
+
+def wc_walk(spot, way):
+    """The WC's other places in the order it comes by them, clockwise (1) or the other way (-1)."""
+    i = WC_SPOTS.index(tuple(spot))
+    return [WC_SPOTS[(i + way * k) % 8] for k in range(1, 8)]
 
 
 class Result(object):

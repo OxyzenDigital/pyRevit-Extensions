@@ -8,6 +8,9 @@
   receptacle, switch, napkin disposal and seat covers stay by what they serve and go along with it. The status line says
   what made room, or why nothing moved; in the smallest room a button offers the size that makes room. Shift: 1".
 
+- **The WC moves from corner to corner.** With the WC selected, the arrows take it to each corner that works, on either
+  wall, and lay the room out again round it. What cannot move says why instead of doing nothing.
+
 ### Changed
 - The layout no longer puts the soap dispenser or the receptacle away from the lavatory in a room you pick: an
   arrangement that has no place for them there ranks after one that has.
