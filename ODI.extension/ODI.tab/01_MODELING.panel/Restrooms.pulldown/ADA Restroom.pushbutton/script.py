@@ -25,6 +25,8 @@ RESOURCES_DIR = os.path.abspath(os.path.join(_HERE, "..", "_Resources"))
 
 if __name__ == "__main__":
     try:
+        from adarestroom import layout
+        layout.warm_up()                        # while the window is built: the first room comes quicker
         from adarestroom import app
         app.launch(RESOURCES_DIR)
     except Exception:

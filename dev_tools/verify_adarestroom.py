@@ -1513,6 +1513,13 @@ def test_button_files():
           "control names are unique")
     both = sorted(xaml_names & set(SET.names()))
     check(not both, "no control is both in app.xaml and in the settings list {0}".format(both))
+    btn_src = open(os.path.join(os.path.dirname(BTN_DIR), "ADA Restroom.pushbutton", "script.py"), encoding="utf-8").read()
+    check(btn_src.index("layout.warm_up()") < btn_src.index("from adarestroom import app"),
+          "the button warms the engine up before it builds the window")
+    th = L.warm_up() or None
+    if th is not None:
+        th.join()
+    check(L._WARM and L.warm_up() is None, "the warm-up runs once")
     for btn in ("ADA Restroom.pushbutton",):
         src = open(os.path.join(os.path.dirname(BTN_DIR), btn, "script.py"), encoding="utf-8").read()
         ast.parse(src)

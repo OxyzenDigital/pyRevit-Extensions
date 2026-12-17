@@ -1876,6 +1876,31 @@ def _room_layouts(cfg, space, allow, held):
     return [lay for _k, lay in out]
 
 
+_WARM = []
+
+
+def warm_up():
+    """Arrange a stand-in room on a background thread, once: IronPython compiles the engine only after it has run it a few
+    times, so the user's first room would take over a second. Started before the window is built (it takes longer than
+    this); nothing of Revit is read, and the window does not wait for it. Returns the thread, or None."""
+    if _WARM:
+        return None
+    _WARM.append(True)
+
+    def run():
+        try:
+            d = dict(hinge=14.0, left=True, leaf=36.0, swing="in", off=14.0)
+            cfg = Config(acc=("mirror", "soap", "towel", "hook", "switch", "gfci", "sign"), room_type="men",
+                         urinal=C.URINALS[0], door_leaf=36.0, swing="in", door_at=14.0)
+            room_layouts(cfg, dict(along=84.0, deep=84.0, obstacles=(), door=d, wc=None), None)
+        except Exception:
+            pass
+    th = threading.Thread(target=run)
+    th.daemon = True
+    th.start()
+    return th
+
+
 def _same_for(lay, cfg):
     """The layout for a cfg that differs in its hand only (which no placement and no rule reads), with items of its own."""
     out = copy.copy(lay)
