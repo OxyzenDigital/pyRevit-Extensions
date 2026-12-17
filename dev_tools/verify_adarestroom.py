@@ -1566,7 +1566,7 @@ def test_toolbar():
     tree = ast.parse(io.open(path, encoding="utf-8").read())
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "CreateTab")
     want = ("_arrangement", "_standing", "_stand", "_note_change", "undo", "take_out", "step_item", "_on_screen", "_pin", "_pins_in", "_try_in",
-            "_moved", "_say_moved", "by_hand", "_let_go", "_take_larger")
+            "_moved", "_say_moved", "by_hand", "_let_go")
     funcs = ("view_walls", "view_offset", "with_user_pins")
     NS = types.SimpleNamespace
     said = []
@@ -1590,7 +1590,7 @@ def test_toolbar():
             self.user_pins, self.pick, self.space, self.step = {}, None, None, "auto"
             self.sundo, self._now, self._filling, self._computing = [], None, False, False
             self.wall_moves, self.edit = {}, None
-            self.wc_at = self._walk = self._move_note = self._grow = None
+            self.wc_at = self._walk = self._move_note = None
             self.sel_key = "lav"
             self.app = NS(say=lambda *a: said.append(a[0]))
 
@@ -1602,7 +1602,6 @@ def test_toolbar():
         def set_hand(self, hand): pass
         def room_type(self): return NS(Key="men")
         def _sync_enabled(self): pass
-        def _offer_larger(self, what): self._grow = what
 
         def recompute(self):                        # the real one notes the change, then lays out: pins are honoured
             self._note_change()
@@ -1672,9 +1671,9 @@ def test_arrange():
         def pin(i, wall, along, **kw):
             return dict(wall=wall, along=along, w=i.width, d=i.proj, z0=i.z0, z1=i.z1, **kw)
 
-        def go(wall, along):
+        def go(wall, along, free=()):
             c = copy.copy(cfg)
-            c.pins = dict((k, pin(lay.item(k), w, a, soft=k != key)) for k, (w, a) in
+            c.pins = dict((k, pin(lay.item(k), w, a, soft=k != key, loose=k in free)) for k, (w, a) in
                           AR.wanted(lay, key, wall, along).items())
             return L.evaluate(c, lay.W, lay.D, lay.tpl)
         return go
@@ -1750,8 +1749,34 @@ def test_arrange():
                            z0=small.item(k).z0, z1=small.item(k).z1, soft=True)) for k in AR.holds(small, "lav") + ["lav"])
     got = AR.larger(small, "lav", 1, lambda W, D: L.evaluate(c, W, D, small.tpl), lambda g: trier(small.cfg, g, "lav"))
     check(not r.ok and got is not None and got[1].ok and got[0].area_sf > small.area_sf and got[1].lay.passed,
-          "moving: no place in the smallest room, so the larger room that has one is offered" +
+          "moving: no place in the smallest room, so it grows to the smallest that has one" +
           ("" if got is None else " {0:g} x {1:g}".format(got[0].W, got[0].D)))
+
+    # the order WC, lavatory, urinal, changing station: each finds a place both ways, the ones after it making room
+    n, stuck, wc = 0, [], []
+    for who in (dict(), dict(room_type="men", urinal=C.URINALS[0])):
+        for acc in (("mirror", "soap", "towel", "hook", "switch", "gfci", "sign"), kit, kit + ("baby",)):
+            for along, deep in ((92, 84), (90, 90), (96, 96), (108, 96), (120, 108), (144, 120)):
+                for side in ("left", "right") if along > 90 or "baby" not in acc else ():
+                    if (along, deep) == (92, 84) and "baby" in acc:
+                        continue                                # full: everything has its one place
+                    cfg, sp = in_room(along, deep, side, acc, **who)
+                    lay = L.room_layouts(cfg, sp, None)[0]
+                    for key in AR.ORDER[1:]:
+                        if lay.item(key) is None:
+                            continue
+                        for way in (1, -1):
+                            n += 1
+                            r = AR.move(lay, key, way, trier(lay.cfg, lay, key), settle=True)
+                            if not r.ok:
+                                stuck.append((key, along, deep, side, len(acc), r.why))
+                            elif any(abs(r.lay.item(k).along - lay.item(k).along) > 0.01 for k in ("wc", "grab_side", "grab_rear", "tp")):
+                                wc.append((key, along, deep, side))
+    check(n > 200 and not stuck, "moving: {0} of {1} fixture moves in rooms 92 x 84 and up find a place {2}".format(
+        n - len(stuck), n, stuck[:3]))
+    check(not wc, "moving: the WC with its bars and paper never gives way {0}".format(wc[:3]))
+    e = [l.item("emergency") for _n, l in rooms if l.item("emergency") is not None]
+    check(e and all(AR.SERVES["emergency"] == "door" for _ in e), "moving: the emergency light stays with the door")
 
 
 def test_wc_corners():
@@ -2284,6 +2309,93 @@ def test_multistall():
         check(near >= M.DRAIN_CLEAR - 1e-6 and all(y - x >= 30.0 for x, y in zip(al, al[1:])),
               "lavatories set between the back-wall fixtures along the row ({0:g}\" from the nearest) for the "
               "drain wyes".format(near))
+
+
+def test_multistall_rooms():
+    """Stalls in a room that is there, by the stall setup, the urinals' privacy, and a men's and women's pair."""
+    from adarestroom import multistall as M, multiedit as E, multipair as P, fixturecount as FC
+
+    def door(W, end):
+        return dict(wall="front", along={"lo": 32.0, "hi": W - 32.0, "mid": W / 2.0}[end], swing="in",
+                    hinge="hi" if end == "hi" else "lo", leaf=36.0)
+    bad, n = [], 0
+    for sex in ("men", "women"):
+        need = M.needed_size(M.first_counts(sex))
+        for W in range(108, 241, 22):
+            for D in range(126, 193, 22):
+                for end in ("lo", "hi", "mid"):
+                    d = door(float(W), end)
+                    st = M.arrange(M.first_counts(sex), W, D, sex=sex, door=d)
+                    if st["door"] != d or (st["W"], st["D"]) != (W, D):
+                        bad.append((sex, W, D, end, "the room changed"))
+                    if W >= need[0] + 12 and D >= need[1]:
+                        n += 1
+                        if not M.realize(st).passed:
+                            bad.append((sex, W, D, end, M.realize(st).failures[0].text))
+    check(n > 40 and not bad, "stalls in {0} rooms round the door that is there {1}".format(n, bad[:3]))
+    col = [(u"Column", [60.0, 92.0, 72.0, 104.0, 0.0, 96.0])]
+    st = M.arrange(M.first_counts("men"), 200.0, 170.0, obstacles=col)
+    check(M.realize(st).passed, "stalls round a column {0}".format([c.text for c in M.realize(st).failures]))
+    st["lavs"][0].update(wall="left", along=98.0)
+    st["obstacles"] = [(u"Column", [0.0, 92.0, 12.0, 104.0, 0.0, 96.0])]
+    check(any("Column" in c.text for c in M.realize(st).failures), "a lavatory on a column fails")
+    fixed = dict(M.arrange(M.first_counts("men"), 170.0, 150.0, door=door(170.0, "lo")), door_fixed=True, in_room=True)
+    fixed = E.move(fixed, "lav1", -60.0)
+    check(all(f.key != "door" for f in E.fixes(fixed)), "the room's own door is never offered to move")
+
+    # setup
+    lay = M.realize(M.arrange(M.Counts(5, 2, 3, True, 32.0, 66.0)))
+    w = [(s["kind"], s["u1"] - s["u0"]) for s in sorted(lay.stalls, key=lambda s: s["kind"])]
+    check(lay.passed and sorted(set(w)) == [("accessible", 60.0), ("ambulatory", 36.0), ("standard", 32.0)] and
+          all(s["depth"] == 66.0 for s in lay.stalls), "stall setup: widths, depth and an ambulatory stall {0}".format(w))
+
+    # urinals
+    for c in lay.urinals:
+        edges = lay.screens + [0.0, lay.W] + [s[k] for s in lay.stalls for k in ("u0", "u1")]
+        check(min([c - e for e in edges if e <= c]) <= 20.0 and min([e - c for e in edges if e >= c]) <= 20.0,
+              "a partition or wall on each side of the urinal")
+    check(M.screen_depth(lay) >= max(18.0, lay.urinal_spec.depth + 6.0), "screens 18 in, and 6 in past the urinal")
+    st = M.arrange(M.Counts(2, 1, 2), 160.0, 140.0)
+    check(not M.urinals_seen(M.realize(st)), "the arrangement keeps the urinal out of view from the corridor")
+    u = st["urinals"][0]["u"]
+    st2 = dict(st, door=dict(wall="front", along=min(max(u, 32.0), 128.0), swing="in", hinge="hi", leaf=36.0))
+    lay2 = M.realize(st2)
+    check(M.urinals_seen(lay2) == ["urinal1"] and any(c.ref == "Privacy" and not c.ok and c.severity == "warn" for c in lay2.checks),
+          "a urinal straight in from the entry door is warned about")
+
+    # occupancies
+    for key, load, men, women in (("a3e", 1000, 4, 8), ("a2e", 600, 4, 4), ("a2n", 400, 5, 5), ("a4", 4000, 25, 46),
+                                  ("a3w", 600, 2, 4), ("b", 200, 3, 3)):
+        r = FC.count(key, load)
+        got = (r["men"].wc + r["men"].urinals, r["women"].wc)
+        check(got == (men, women), "IBC 2024 Table 2902.1, {0} {1}: {2}".format(key, load, got))
+    keys = [o.Key for o in FC.OCCUPANCIES]
+    check(len(set(keys)) == len(keys) and {"a1", "a2r", "a2n", "a3", "a3w", "b", "e", "f", "m", "s"} <= set(keys),
+          "occupancies: the ones saved before are still there")
+    check(sum("Event center" in o.Label for o in FC.OCCUPANCIES) == 2, "occupancies: event center by name")
+
+    # a pair
+    for occ, load in (("a3e", 500), ("a2r", 300), ("b", 300)):
+        r = FC.count(occ, load)
+        a, b = M.Counts.of(r["men"]), M.Counts.of(r["women"])
+        for axis in P.AXES:
+            W, D = P.sizes(axis, a, b)
+            one = M.arrange(a, W, D, sex="men")
+            two = P.other(one, axis, b, "women")
+            l1, l2 = M.realize(one), M.realize(two)
+            check(l1.passed and l2.passed, "pair {0} {1}: both rooms pass {2}".format(occ, axis, [c.text for c in (l1.failures + l2.failures)[:2]]))
+            check(abs(l1.W - l2.W) < 0.01 if axis == "back" else abs(l1.D - l2.D) < 0.01, "pair {0} {1}: they line up".format(occ, axis))
+            g, t = P.gap(axis, 0.6, 5.0, 8.0), 0.6
+            to = P.to_first(axis, g, l1.W, l2.W)
+            du, dv, su, sv = P.frame(axis, g, l1.W, l2.W, t)
+            off = 0.0
+            for q in ((0.0, 0.0), (l2.W, 0.0), (30.0, l2.D)):
+                p = to(*q)                          # in the first room's frame: origin + (u + t), (v + t)
+                m = (du + su * (q[0] + t), dv + sv * (q[1] + t))
+                off = max(off, abs(p[0] + t - m[0]), abs(p[1] + t - m[1]))
+            check(off < 1e-6, "pair {0}: the plan shows the second room where it is built".format(axis))
+            near_ = {"back": to(10.0, 0.0)[1], "left": to(0.0, 10.0)[0], "right": l1.W - to(l2.W, 10.0)[0]}[axis]
+            check(abs(near_ + g) < 1e-6, "pair {0}: {1:g} in apart".format(axis, g))
 
 
 def test_pipegraph():
@@ -4408,6 +4520,7 @@ if __name__ == "__main__":
     test_supply()
     test_fixture_count()
     test_multistall()
+    test_multistall_rooms()
     test_urinal_riser_over_main()
     test_multiedit()
     test_pipegraph()

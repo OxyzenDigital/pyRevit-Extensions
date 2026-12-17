@@ -352,16 +352,15 @@ def create(win, h):
     was = (c.layout.W, c.layout.D)
     c.select("lav")
     c.step_item(1)
-    for _ in range(200):
-        if c._grow is not None:
+    for _ in range(400):
+        if c.layout.W * c.layout.D > was[0] * was[1]:
             break
         h.pump(0.05)
-    h.check(c._grow is not None, u"no other place in the smallest room: a larger one is offered")
-    if c._grow is not None:
-        h.shot(u"create-larger")
-        h.click(c.c["btnMGrow"])
-        wait(c, h)
-        h.check(c.layout.passed and c.layout.W * c.layout.D > was[0] * was[1], u"the larger room is taken, and passes")
+    wait(c, h)
+    h.check(c.layout.passed and c.layout.W * c.layout.D > was[0] * was[1],
+            u"no other place in the smallest room: it grows by the least, and passes: " + win.statusLabel.Text)
+    h.shot(u"create-larger")
+    if c.layout.W * c.layout.D > was[0] * was[1]:
         c.undo()
         wait(c, h)
         h.check((c.layout.W, c.layout.D) == was, u"Undo brings back the smallest room")

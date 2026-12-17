@@ -184,8 +184,6 @@
                                                 <Button x:Name="btnMMakeRoom" Content="Make room" MinWidth="0" Padding="8,2" Margin="0,1,4,1" IsEnabled="False"
                                                         ToolTip="Move what is in the way, as little as it takes"/>
                                             </StackPanel>
-                                            <Button x:Name="btnMGrow" MinWidth="0" Padding="8,2" Margin="0,1,4,1" Visibility="Collapsed"
-                                                    ToolTip="No place for it in this room: the smallest larger room in which the move works"/>
                                             <TextBlock x:Name="txtBarSel" Text="Click an item or a wall" VerticalAlignment="Center" Margin="4,0,0,0" Foreground="{DynamicResource KitTextLight}"/>
                                         </WrapPanel>
                                     </DockPanel>

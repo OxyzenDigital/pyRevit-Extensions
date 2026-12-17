@@ -184,7 +184,6 @@ class MultiMixin(object):
         c, said = self.c, None
         self._gen += 1                          # a single-user layout still being worked out is not shown any more
         self._computing = False
-        self._offer_larger(None)
         self._m_panels(True)
         self._filling = True
         try:

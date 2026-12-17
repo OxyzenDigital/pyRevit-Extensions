@@ -316,7 +316,6 @@ class CreateTab(MT.MultiMixin):
         self.wc_at = None                   # the corner the user moved the WC to (arrange.WC_SPOTS)
         self._walk = None                   # (item, arrow, way round the room) of the last move: on round the corner
         self._move_note = None              # what the last move was, said when its layout is there
-        self._grow = None                   # (pins) of the larger room that makes a refused move work
         self.sundo, self._now = [], None    # single-user: earlier arrangements, newest last, and the one shown
         self.ghosts = []                    # sprite insts of the items left out (drawn grey)
         self.audit_decisions = None         # {discipline: AuditDecision} when scanning an existing room
@@ -357,7 +356,7 @@ class CreateTab(MT.MultiMixin):
             "txtPickRoom", "gridPlaceWall", "tbOffAlong", "tbOffDepth",
             "cbStepDoor", "cbStepWc", "cbStepLav", "cbStepUrinal", "txtStepDoor", "txtStepWc",
             "txtStepLav", "txtStepUrinal", "txtRoomName", "txtRoomHead", "btnSmallest", "btnPlane", "expPlaced", "txtPlaced",
-            "pnlRibbon", "pnlMTools", "txtBarSel", "btnMGrow"))
+            "pnlRibbon", "pnlMTools", "txtBarSel"))
         c = self.c
         c["cbWC"].ItemsSource = C.WATER_CLOSETS
         c["cbWcCl"].ItemsSource = WC_CL_OPTS
@@ -472,7 +471,6 @@ class CreateTab(MT.MultiMixin):
         for k in ("rbPlaceWall", "rbPlaceRoom"):
             c[k].Checked += self._place_mode
         c["btnPickRoom"].Click += self._pick_room
-        c["btnMGrow"].Click += self._take_larger
         c["btnPlane"].Click += self._plane
         for name, _o, _k in STEP_COMBOS:
             c[name].SelectionChanged += self._step_changed
@@ -1608,7 +1606,6 @@ class CreateTab(MT.MultiMixin):
             inp = dict(self._inputs(), fixes="later")
         except Exception:
             return
-        self._offer_larger(None)
         self._gen += 1
         gen = self._gen
         self._computing = True
@@ -2516,7 +2513,7 @@ class CreateTab(MT.MultiMixin):
                 u"Door" if key == "door" else _role_label(key), AR.FIXED.get(key, u"the layout sets its place")), SV.WARN)
         d = 1 if sign * self._on_screen(it.wall) > 0 else -1            # along the wall, in its own direction
         if small:
-            return self._moved(key, AR.nudge(lay, key, float(d), self._try_in(lay, key)))
+            return self._moved(key, AR.nudge(lay, key, float(d), self._try_in(lay, key), self.by_hand()))
         if key == "mirror":
             return self.app.say(u"The mirror stays over the lavatory: move that instead. Shift moves the mirror 1\".",
                                 SV.WARN)
@@ -2524,10 +2521,12 @@ class CreateTab(MT.MultiMixin):
         if self._walk is not None and self._walk[0] == key:              # on round the corner the same way
             way = self._walk[2] * (1 if sign == self._walk[1] else -1)
         self._walk = (key, sign, way)
-        r = AR.move(lay, key, way, self._try_in(lay, key))
+        r = AR.move(lay, key, way, self._try_in(lay, key), self.by_hand(), self.res.get("mode") != "optimum")
         self._moved(key, r)
         if not r.ok and self.res.get("mode") == "optimum":
-            self._look_larger(key, way)
+            self.app.say(u"{0}: no other place in the smallest room; looking for the least it has to grow…".format(
+                _role_label(key)))
+            self._look_larger(key, way, r.why)
 
     def _step_wc(self, sign, small):
         """The WC to its next corner that works, the room laid out again round it (searched in the background)."""
@@ -2570,7 +2569,6 @@ class CreateTab(MT.MultiMixin):
                 inp = self._inputs(dict(s, wc_at=at), stand)
                 if not inp["no_match"]:
                     todo.append((at, s, dict(inp, pick=None, user_pins=pins, target=None, try_off=(), fixes="later")))
-        self._offer_larger(None)
         self._gen += 1
         gen, n0 = self._gen, len(lay.failures)
         self._computing = True
@@ -2623,8 +2621,8 @@ class CreateTab(MT.MultiMixin):
         th.IsBackground = True
         th.Start()
 
-    def _pins_in(self, lay, key, wall, along, hand):
-        """user_pins with `key` there, every other item held where it is in `lay` but giving way."""
+    def _pins_in(self, lay, key, wall, along, hand, free=()):
+        """user_pins with `key` there, every other item held where it is in `lay` but giving way; those in free let go."""
         vm, mine, pins = view_walls(lay, hand), self.by_hand(), {}
         for k, p in self.user_pins.items():
             if lay.item(k) is None and not p.get("auto"):               # taken out: where it goes when it comes back
@@ -2637,6 +2635,8 @@ class CreateTab(MT.MultiMixin):
                 pins[k]["soft"] = True
                 if k not in mine:
                     pins[k].update(auto=True, tpl=tuple(lay.tpl))       # of no use in another arrangement
+            if k in free:
+                pins[k]["loose"] = True
         return pins
 
     def _try_in(self, lay, key, hand=None):
@@ -2644,20 +2644,19 @@ class CreateTab(MT.MultiMixin):
         the window's thread."""
         base, hand = self.res["cfg"], hand or self.hand()
 
-        def go(wall, along):
-            return L.evaluate(with_user_pins(base, lay, hand, self._pins_in(lay, key, wall, along, hand)),
+        def go(wall, along, free=()):
+            return L.evaluate(with_user_pins(base, lay, hand, self._pins_in(lay, key, wall, along, hand, free)),
                               lay.W, lay.D, lay.tpl)
         return go
 
     def _moved(self, key, r):
         """Take a move (arrange.Result), or say why not."""
         name = _role_label(key)
-        self._offer_larger(None)
         if not r.ok:
             return self.app.say(u"{0} not moved: {1}.".format(name, r.why), SV.WARN)
         was = self.layout
         self._move_note = (key, was, r.why if r.passed_over else None)
-        self.user_pins = self._pins_in(was, key, r.wall, r.along, self.hand())
+        self.user_pins = self._pins_in(was, key, r.wall, r.along, self.hand(), r.free)
         self.recompute()
 
     def _say_moved(self):
@@ -2689,12 +2688,15 @@ class CreateTab(MT.MultiMixin):
             for head, ks in ((u"Went along", along), (u"Made room", room)):
                 if ks:
                     t += u" {0}: {1}.".format(head, u", ".join(_role_label(k).lower().replace(u"gfci", u"GFCI") for k in ks))
+        if key != "wc" and len(lay.failures) > len(was.failures):
+            old = set(x.text for x in was.failures)
+            t += u" To fix there: {0}.".format(u"; ".join(x.text for x in lay.failures if x.text not in old))
         if over:
             t += u" Passed over a nearer place: {0}.".format(over)
         self.app.say(t, None if lay.passed else SV.WARN)
 
-    def _look_larger(self, key, way):
-        """In the background: the smallest larger room in which that move works, offered as a button."""
+    def _look_larger(self, key, way, why):
+        """In the background: the room's size is free, so it grows by the least that gives the item its next place."""
         lay, gen, base, hand = self.layout, self._gen, self.res["cfg"], self.hand()
         it = lay.item(key)
         held = with_user_pins(base, lay, hand, dict((k, dict(p, soft=True)) for k, p in
@@ -2705,38 +2707,22 @@ class CreateTab(MT.MultiMixin):
                 got = AR.larger(lay, key, way, lambda W, D: L.evaluate(held, W, D, lay.tpl), lambda g: self._try_in(g, key, hand))
             except Exception:
                 got = None
-            if got is None:
-                return
-
             def apply():
                 if gen == self._gen and self.layout is lay and self.sel_key == key:
+                    if got is None:
+                        return self.app.say(u"{0} not moved: {1}, also in a room 5' larger.".format(
+                            _role_label(key), why), SV.WARN)
                     g, r = got
-                    self._offer_larger((key, g, self._pins_in(g, key, r.wall, r.along, hand)))
+                    self._move_note = (key, lay, None)
+                    self.user_pins = self._pins_in(g, key, r.wall, r.along, hand, r.free)
+                    self.recompute()
             self.w.Dispatcher.BeginInvoke(Action(apply))
         th = Thread(ThreadStart(work))
         th.IsBackground = True
         th.Start()
 
-    def _offer_larger(self, what):
-        self._grow = what
-        b = self.c["btnMGrow"]
-        b.Visibility = Visibility.Visible if what else Visibility.Collapsed
-        if what:
-            a, d = L.user_dims(what[1])
-            b.Content = u"Make the room {0} x {1} and move it".format(C.fmt_ft_in(a), C.fmt_ft_in(d))
-
-    def _take_larger(self, sender, args):
-        if self._grow is None or self._computing:
-            return
-        key, _g, pins = self._grow
-        self._offer_larger(None)
-        self._move_note = (key, self.layout, None)
-        self.user_pins = pins
-        self.recompute()
-
     def _pin(self, key, vwall, off, it):
         """Hold an item exactly where the user put it; the rest makes room."""
-        self._offer_larger(None)
         lay = self.layout
         canon, start, sign, _l = view_walls(lay, self.hand())[vwall]
         self.user_pins = self._pins_in(lay, key, canon, (off - start) * sign, self.hand())
@@ -2770,7 +2756,7 @@ class CreateTab(MT.MultiMixin):
         canon, start, sgn, Lw = vm[o.Key]
         if new_wall:                                   # the place nearest its middle that works
             self._walk = None
-            r = AR.to_wall(lay, key, canon, self._try_in(lay, key))
+            r = AR.to_wall(lay, key, canon, self._try_in(lay, key), self.by_hand())
             self._moved(key, r)
             if not r.ok:
                 self.show_selected(self.plan.data)     # the list back to the wall it is on
@@ -3727,8 +3713,9 @@ def with_user_pins(cfg, lay, hand, user_pins):
         canon, start, sign, Lw = m
         off = float(p["off"])
         pin = dict(wall=canon, w=p.get("w"), d=p.get("d"), z0=p.get("z0"), z1=p.get("z1"))
-        if p.get("soft"):
-            pin["soft"] = True
+        for k in ("soft", "loose"):
+            if p.get(k):
+                pin[k] = True
         if key in cfg.pins:                     # where the model has it: how far an update takes it (edit._kept_move)
             pin["model"] = (cfg.pins[key]["wall"], cfg.pins[key]["along"], bool(cfg.pins[key].get("from_hi")))
         if sign > 0:

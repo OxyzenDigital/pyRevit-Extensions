@@ -446,7 +446,7 @@ class Layout(object):
         spr = SP.sprite(key, self.cfg)
         z0 = spec.z0 if z_override is None else z_override[0]
         z1 = spec.z1 if z_override is None else z_override[1]
-        if self.cfg.pins:                       # something is being moved: the rest stays by what it serves
+        if self.cfg.pins and not is_loose(self.cfg, key):       # something is being moved: the rest stays by what it serves
             last = ()
         for n, wt in enumerate(list(walls_targets) + list(last)):
             if n == len(walls_targets):
@@ -579,11 +579,16 @@ def pin_along(pin, W, D):
     return pin["along"]
 
 
+def is_loose(cfg, key):
+    """Let go so that something else could move: placed as if nothing had held it."""
+    return bool(cfg.pins.get(key, {}).get("loose"))
+
+
 def place_pinned(lay, key, spec, **extra):
     """Put `key` where the model or the user has it (cfg.pins), with its real size. A soft pin gives way: nearest to
-    its place along that wall (near what it serves). Returns the Item, or None: no pin, or no room on that wall."""
+    its place along that wall (near what it serves); a loose one is placed anew, round the rest. Returns the Item, or None: no pin, or no room on that wall."""
     pin = lay.cfg.pins.get(key)
-    if pin is None:
+    if pin is None or pin.get("loose"):
         return None
     along = pin_along(pin, lay.W, lay.D)
     if pin.get("soft"):
@@ -626,6 +631,9 @@ def home(lay, key):
         d, w = lay.door, C.ACC["switch"].width / 2.0
         a, b = [d["latch_a"] + d["latch_dir"] * (x + w) for x in (C.SWITCH_LATCH_OFFSET, C.SWITCH_LATCH_MAX)]
         return [(d["wall"], min(a, b), max(a, b))]
+    if key == "emergency":                      # over the door, or beside it
+        d, w = lay.door, C.ACC["emergency"].width
+        return [(d["wall"], d["a0"] - w, d["a1"] + w)]
     if key == "napkin":                         # reached from the WC, by the toilet paper
         return [("left", 12.0, lay.cfg.wc.depth + C.WC_REACH)]
     if key == "seat_cover":
@@ -703,6 +711,8 @@ def _hold_pins(lay):
     hard, soft = [], []
     for key in sorted(lay.cfg.pins):
         pin = lay.cfg.pins[key]
+        if pin.get("loose"):
+            continue
         if key == "lav" and not pin.get("soft"):
             hard.append((pin["wall"], pin_along(pin, lay.W, lay.D) - (pin.get("w") or lay.cfg.lav.width) / 2.0,
                          pin_along(pin, lay.W, lay.D) + (pin.get("w") or lay.cfg.lav.width) / 2.0, 0.0, lay.cfg.lav.rim, key))
@@ -798,6 +808,15 @@ def fixture_spot_centred(lay, key, wall):
         return None
     k0, k1 = max(runs, key=lambda r: r[1] - r[0])     # first of the longest
     return lo + k0 + (k1 - k0) // 2
+
+
+def any_wall(lay, key, wall):
+    """(wall, along) on the first of the other walls with a place for a fixture that gave way; (wall, None): none."""
+    for w in ("back", "right", "front", "left"):
+        a = fixture_spot(lay, key, w) if w != wall else None
+        if a is not None:
+            return w, a
+    return wall, None
 
 
 def _place_floor_drain(lay):
@@ -924,6 +943,8 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
         # the same wall: then packed toward the WC to leave it the rest.
         share = cfg.urinal is not None and urinal_pos == lav_wall and lay.item("urinal") is None
         lav_along = (fixture_spot if share else fixture_spot_centred)(lay, "lav", lav_wall)
+        if lav_along is None and "lav" in cfg.pins:          # it gave way to something moved: another wall
+            lav_wall, lav_along = any_wall(lay, "lav", lav_pos)
         if lav_along is None:
             if trial:
                 return None
@@ -939,6 +960,8 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
             place_pinned(lay, "urinal", cfg.urinal, fixture=True) is None) and urinal_pos:
         ur = cfg.urinal
         ua = fixture_spot_centred(lay, "urinal", urinal_pos)
+        if ua is None and "urinal" in cfg.pins:
+            urinal_pos, ua = any_wall(lay, "urinal", urinal_pos)
         if ua is None:
             if trial:
                 return None
@@ -953,7 +976,7 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
         beside = ("left", tp_along + tp.width / 2.0 + 1.0 + np.width / 2.0)
         # along the side wall, else behind the WC on its open side (under the rear bar), else on the next wall
         others = [("back", cfg.wc_cl + wc.width / 2.0 + 2.0 + np.width / 2.0), ("right", np.width), ("front", W / 2.0)]
-        if lay.place_acc("napkin", [beside], last=others) is None and not cfg.pins:
+        if lay.place_acc("napkin", [beside], last=others) is None and (not cfg.pins or is_loose(cfg, "napkin")):
             lay.failed_place.remove("napkin")
             lay.place_acc("napkin", [beside], z_override=(C.KNEE_MIN, C.KNEE_MIN + np.z1 - np.z0), last=others)
     if "seat_cover" in cfg.acc:
@@ -1011,8 +1034,8 @@ def build_layout(cfg, W, D, lav_pos, door_pos, swing, urinal_pos=None, extras=Tr
 
     # Emergency light: battery unit on the inside face of the door wall, over the door
     if "emergency" in cfg.acc:
-        lay.place_acc("emergency", [(d["wall"], d["center"]), ("front", W / 2.0), ("right", D / 2.0),
-                                    ("left", D / 2.0)])
+        lay.place_acc("emergency", [(d["wall"], d["center"])], last=[("front", W / 2.0), ("right", D / 2.0),
+                                                                     ("left", D / 2.0)])
 
     # Fire alarm visual strobe: high on a wall seen from the whole room (NFPA 72 18.5.5)
     if "strobe" in cfg.acc:

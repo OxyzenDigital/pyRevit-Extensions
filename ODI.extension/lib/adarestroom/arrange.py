@@ -7,16 +7,18 @@ Commercial Kitchen: commkitchen/arrange.py).
   nudge   1" along its wall; what it touches gives way.
 
 Who gives way, in this order:
-  1. What takes floor (layout.FLOOR: lavatory, urinal, changing station) never gives way to what hangs on a wall. When
-     one of them moves, the others keep their place if they can, else go to the nearest one.
+  1. What takes floor goes first, in the order WC, lavatory, urinal, changing station (ORDER), and never gives way to what
+     hangs on a wall. When one of them moves, the others keep their place if they can, else go to the nearest one. Where
+     that does not clear a place, what hangs on the walls is let go and placed round it anew, then the fixtures after it in
+     the order as well (levels): it gets the nearest place that can be cleared at all.
   2. What serves something stays by it (layout.home): mirror, soap and receptacle by the lavatory, napkin disposal and
-     seat covers by the WC, the switch by the door's latch. They go along when it moves.
+     seat covers by the WC, the switch by the door's latch, the emergency light over the door. They go along when it moves.
   3. The rest goes to the nearest free place on its wall, else where the layout would put it.
 The WC goes from corner to corner (wc_walk), its bars and paper with it, and the room is laid out again round it: the
 caller does that. The door and the sign do not move here.
 
 Nothing is taken that makes a check fail which passed, or that leaves an item out. The caller gives try_at(), which
-lays the room out with the moved item pinned, the others held softly (layout.place_pinned).
+lays the room out with the moved item pinned, the others held softly (layout.place_pinned), those in `free` let go.
 
 Pure Python (CPython-testable). Inches, in the layout's own frame."""
 
@@ -26,9 +28,10 @@ from adarestroom import sprites as SP
 
 MOVABLE = ("lav", "urinal", "mirror", "baby", "napkin", "seat_cover", "switch", "soap", "towel", "dryer", "gfci",
            "hook", "emergency", "strobe")
-SERVES = {"mirror": "lav", "soap": "lav", "gfci": "lav", "switch": "door", "napkin": "wc", "seat_cover": "wc"}
+ORDER = ("wc", "lav", "urinal", "baby")            # who makes room for whom
+SERVES = {"emergency": "door", "mirror": "lav", "soap": "lav", "gfci": "lav", "switch": "door", "napkin": "wc", "seat_cover": "wc"}
 FOLLOW_LAV = ("mirror", "soap", "gfci", "towel", "dryer")         # go along with the lavatory
-NAMES = {"lav": u"lavatory", "door": u"door's latch", "wc": u"water closet"}
+NAMES = {"lav": u"lavatory", "door": u"door", "wc": u"water closet"}
 STRUCTURE = ("door", "wc", "grab_side", "grab_rear", "grab_vert", "tp")
 APART = 3.0              # places nearer than this are one place
 MOVED = 0.6
@@ -68,7 +71,8 @@ def wc_walk(spot, way):
 class Result(object):
     """ok: taken. lay: the layout it gives, wall / along: where the item is, why: what kept it off nearer places."""
 
-    def __init__(self, ok, why=u"", lay=None, wall=None, along=None, passed_over=False):
+    def __init__(self, ok, why=u"", lay=None, wall=None, along=None, passed_over=False, free=()):
+        self.free = tuple(free)              # what was let go for it (levels)
         self.ok, self.why, self.lay, self.wall, self.along = ok, why, lay, wall, along
         self.passed_over = passed_over
 
@@ -77,6 +81,33 @@ def holds(lay, key):
     """The items to hold where they are while `key` moves (they give way to it): all that do not go along with it."""
     return [it.key for it in lay.items if it.key in MOVABLE and it.key != key and it.wall is not None and
             not (key == "lav" and it.key in FOLLOW_LAV)]
+
+
+def levels(lay, key, keep=()):
+    """What to let go for `key`, a little more each time: nothing; what hangs on the walls (keep: not what you placed); then
+    everything that comes after it in ORDER too."""
+    if key not in L.FLOOR:
+        return [()]
+    on = [it.key for it in lay.items if it.key in MOVABLE and it.key != key and it.wall is not None]
+    hung = tuple(k for k in on if k not in L.FLOOR)
+    after = tuple(k for k in on if k in ORDER and ORDER.index(k) > ORDER.index(key))
+    out = [()]
+    for free in (tuple(k for k in hung if k not in keep), hung + after):
+        if free not in out:
+            out.append(free)
+    return out
+
+
+def _take(lay, key, wall, along, try_at, keep):
+    """(Layout, what was let go, None) the first way `key` can stand there; (None, (), why) when none works."""
+    why = None
+    for free in levels(lay, key, keep):
+        new = try_at(wall, along, free) if free else try_at(wall, along)
+        bad = _judge(lay, new, key)
+        if bad is None:
+            return new, free, None
+        why = why or bad
+    return None, (), why
 
 
 def wanted(lay, key, wall, along):
@@ -184,10 +215,12 @@ def walk(lay, key, way):
 
 
 def _judge(lay, new, key):
-    """Why `new` cannot be taken for `lay` with `key` moved; None: it can."""
+    """Why `new` cannot be taken for `lay` with `key` moved; None: it can. In a room that fails already a fixture may go
+    where as many checks fail, others than before."""
     had = problems(lay)
-    bad = [t for k, t in sorted(problems(new).items(), key=lambda x: x[1]) if k not in had]
-    if bad:
+    has = problems(new)
+    bad = [t for k, t in sorted(has.items(), key=lambda x: (x[0][0] != "left out", x[1])) if k not in had]
+    if bad and len(has) >= max(len(had), 1) + (1 if had and key in L.FLOOR else 0):      # one problem for another: your call
         return bad[0]
     gone = set(i.key for i in lay.items if i.wall) - set(i.key for i in new.items)
     if gone:
@@ -197,6 +230,18 @@ def _judge(lay, new, key):
             if k in L.FLOOR:
                 return u"the {0} would have to move".format(NAMES.get(k, k))
     return None
+
+
+HANGS = ("mirror", "soap", "towel", "dryer", "gfci", "hook", "napkin", "seat_cover", "strobe", "emergency")
+
+
+def small_price(lay, new, key):
+    """The fixture and its clearances are right there and nothing is left out, only a check on what hangs on the walls fails
+    (the mirror facing the door): you can settle that."""
+    had = problems(lay)
+    if key not in L.FLOOR or set(i.key for i in lay.items if i.wall) - set(i.key for i in new.items):
+        return False
+    return all(k[0] != "left out" and k[1] and set(k[1]) <= set(HANGS) for k in problems(new) if k not in had)
 
 
 def moved(lay, new, but=None):
@@ -210,22 +255,28 @@ def moved(lay, new, but=None):
     return out
 
 
-def move(lay, key, way, try_at):
-    """The next place for `key` going `way` round the room. try_at(wall, along) -> Layout."""
+def move(lay, key, way, try_at, keep=(), settle=False):
+    """The next place for `key` going `way` round the room. try_at(wall, along, free=()) -> Layout. keep: what
+    you placed yourself, let go last. settle: where no place is clean, take the nearest at a small price."""
     it = lay.item(key)
-    first = None
+    first = near = None
     for wall, a in walk(lay, key, way):
-        new = try_at(wall, a)
-        why = _judge(lay, new, key)
+        new, free, why = _take(lay, key, wall, a, try_at, keep)
         if why is None:
-            return Result(True, first or u"", new, wall, a, first is not None)
+            return Result(True, first or u"", new, wall, a, first is not None, free)
         first = first or why
+        if settle and near is None:
+            new = try_at(wall, a)
+            if small_price(lay, new, key):
+                near = Result(True, first, new, wall, a)
+    if near is not None:                        # no place without a check failing: the nearest where the fixtures pass
+        return near
     if first is None and key in SERVES:
         first = u"it stays by the " + NAMES[SERVES[key]]
     return Result(False, first or u"no other place is free", wall=it.wall, along=it.along)
 
 
-def nudge(lay, key, d, try_at):
+def nudge(lay, key, d, try_at, keep=()):
     """d inches along its wall, what it touches giving way."""
     it = lay.item(key)
     half, L_ = it.width / 2.0, L.wall_length(it.wall, lay.W, lay.D)
@@ -235,20 +286,18 @@ def nudge(lay, key, d, try_at):
     near = L.home(lay, key)
     if not L.at_home(near, it.wall, a) and L.at_home(near, it.wall, it.along):
         return Result(False, u"it stays by the " + NAMES[SERVES[key]], wall=it.wall, along=it.along)
-    new = try_at(it.wall, a)
-    why = _judge(lay, new, key)
-    return Result(why is None, why or u"", new, it.wall, a)
+    new, free, why = _take(lay, key, it.wall, a, try_at, keep)
+    return Result(why is None, why or u"", new, it.wall, a, free=free)
 
 
-def to_wall(lay, key, wall, try_at):
+def to_wall(lay, key, wall, try_at, keep=()):
     """Onto `wall`, at the place nearest its middle that works."""
     it, first = lay.item(key), None
     mid = L.wall_length(wall, lay.W, lay.D) / 2.0
     for a in sorted(places(lay, key, wall), key=lambda a: abs(a - mid)):
-        new = try_at(wall, a)
-        why = _judge(lay, new, key)
+        new, free, why = _take(lay, key, wall, a, try_at, keep)
         if why is None:
-            return Result(True, u"", new, wall, a)
+            return Result(True, u"", new, wall, a, free=free)
         first = first or why
     near = L.home(lay, key)
     if near is not None and not [1 for w, _a, _b in near if w == wall]:
