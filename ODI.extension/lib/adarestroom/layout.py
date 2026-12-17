@@ -1860,12 +1860,31 @@ def _room_layouts(cfg, space, allow, held):
 
     What stands in the room breaks the symmetry, so both mirror images are tried; each layout's cfg has its hand
     and the obstacles in the layout's own frame."""
+    frames, at, once = list(_room_frames(cfg, space, allow, held)), {}, []
+    keys = [(W, D, tpl, c.obstacles, c.wc_cl, c.held_wc) for c, W, D, tpl in frames]
+    for k, f in zip(keys, frames):              # with nothing in the room to tell them apart both mirror images are one layout
+        if k not in at:
+            at[k] = len(once)
+            once.append(f)
+    lays = pmap(lambda f: evaluate(*f), once)
     out = []
-    for c, W, D, tpl in _room_frames(cfg, space, allow, held):
-        lay = evaluate(c, W, D, tpl)
+    for k, (c, _W, _D, _tpl) in zip(keys, frames):
+        lay = lays[at[k]]
+        lay = lay if lay.cfg is c else _same_for(lay, c)
         out.append(((len(lay.failures),) + rank(c, lay)[1:] + (c.hand != cfg.hand,), lay))
     out.sort(key=lambda x: x[0])
     return [lay for _k, lay in out]
+
+
+def _same_for(lay, cfg):
+    """The layout for a cfg that differs in its hand only (which no placement and no rule reads), with items of its own."""
+    out = copy.copy(lay)
+    out.cfg = cfg
+    for k in ("clearances", "checks", "ref_planes", "failed_place", "insts", "blockers"):
+        setattr(out, k, list(getattr(lay, k)))
+    out.items = [copy.copy(i) for i in lay.items]
+    out._walls = dict((w, list(v)) for w, v in lay._walls.items())
+    return out
 
 
 def _room_frames(cfg, space, allow, held):

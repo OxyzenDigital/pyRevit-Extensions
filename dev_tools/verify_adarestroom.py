@@ -1959,8 +1959,15 @@ def test_layout_standard():
         check(not none, "standard, {0}: every room has an arrangement {1}".format(who, none[:3]))
         check(not odd, "standard, {0}: a room never fails when a smaller one inside it passes {1}".format(who, odd[:4]))
         check(offers > 5 and not bad, "standard, {0}: {1} failing rooms get an offer that passes {2}".format(who, offers, bad[:3]))
-        # under a second by the standard, on an idle machine in Python 3; the tool's own engine takes about three times that
-        check(worst < (1.0 if sys.version_info[0] > 2 else 6.0), "standard, {0}: the slowest room takes {1:.2f} s".format(who, worst))
+        check(worst < 1.0, "standard, {0}: the slowest room takes {1:.2f} s".format(who, worst))
+    cfg, sp = in_room(100, 100, None, **men)          # no door: both mirror images come from one layout
+    lays = L.room_layouts(cfg, sp, None)
+    own = [L.evaluate(x.cfg, x.W, x.D, x.tpl) for x in lays]
+    at = lambda x: ([(i.key, i.wall, i.along, i.u, i.v) for i in x.items], [(c.ok, c.ref, c.text) for c in x.checks], x.turning)
+    check(len(lays) == 192 and [at(x) for x in lays] == [at(x) for x in own] and
+          sorted(x.cfg.hand for x in lays) == ["left"] * 96 + ["right"] * 96 and
+          len(set(id(i) for x in lays for i in x.items)) == sum(len(x.items) for x in lays),
+          "standard: each mirror image is what it would be laid out on its own, with its own items")
     col = ((u"Column", (0.0, 110.0, 12.0, 120.0, 0.0, 96.0), 5),)
     cfg, sp = in_room(120, 120, "left")
     wc = (u"WC", (92.0, 92.0, 112.0, 120.0, 0.0, 30.0), 9)

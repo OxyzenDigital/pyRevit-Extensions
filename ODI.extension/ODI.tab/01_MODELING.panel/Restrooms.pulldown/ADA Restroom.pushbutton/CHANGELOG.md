@@ -37,6 +37,7 @@
   everything back. Exterior walls and walls that cannot move are never offered; the window says why.
 
 ### Changed
+- A selected room is arranged three to five times as fast, with the same layouts.
 - A selected room always opens on Create, with its arrangement. Check only checks what stands in the room, and no longer
   asks for a WC or a lavatory in a room the tool did not place.
 - The layout no longer puts the soap dispenser or the receptacle away from the lavatory in a room you pick: an
