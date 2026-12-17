@@ -619,6 +619,9 @@ def test_optimizer():
     # wet fixtures gathered by the WC come first among the options that pass (same swing)
     for lay_, per_ in ((best, per), (men, L.optimize(L.Config(room_type="men", urinal=C.URINALS[0]))[1])):
         same = [l for l in per_ if l.passed and l.swing == lay_.swing]
+        least = min(l.W * l.D for l in same)
+        check(lay_.W * lay_.D <= least * 1.05 + 0.01, "no room given: within 5% of the smallest ({0})".format(lay_.short()))
+        same = [l for l in same if l.W * l.D <= least * 1.05 + 0.01]
         check(L.wet_spread(lay_) == min(L.wet_spread(l) for l in same),
               "first option keeps the wet fixtures nearest the WC (%s, spread %d)" % (lay_.short(), L.wet_spread(lay_)))
     for lay in (best, inn, men):
@@ -1034,6 +1037,33 @@ def test_fixed_fail():
           "5x5 failure cites WC clearance or fit")
 
 
+def test_wet_together():
+    """Together is near, not on one wall: round a corner counts as near, across the room does not."""
+    class Lay(object):
+        W, D = 96.0, 110.0
+
+        def __init__(self, wall, along):
+            self.its = {"wc": (("back", 18.0, 20.0)), "lav": (wall, along, 20.0)}
+
+        def item(self, k):
+            if k not in self.its:
+                return None
+            o = type("It", (), {})()
+            o.wall, o.along, o.width = self.its[k]
+            return o
+    check(L.wet_gap(Lay("back", 78.0), "lav") == 40.0 and L.wet_gap(Lay("left", 70.0), "lav") == 68.0,
+          "wet fixtures: measured along the walls, round the corner")
+    check(L.wet_spread(Lay("left", 70.0)) == L.wet_spread(Lay("back", 78.0)) == 0,
+          "wet fixtures: near round a corner counts as much as along the WC's own wall")
+    check(L.wet_spread(Lay("front", 60.0)) > 0 and L.wet_spread(Lay("right", 100.0)) > 0, "wet fixtures: across is apart")
+    for who in ({}, dict(room_type="men", urinal=C.URINALS[0]), dict(room_type="men", urinal=C.URINALS[0], acc=("baby", "soap", "towel"))):
+        cfg = L.Config(**who)
+        lay = L.optimize(cfg)[0]
+        less = [t for t in L.templates(cfg) if t[2] == lay.swing for W in range(60, 121, 2) for Dd in range(60, 121, 2)
+                if W * Dd * 1.05 < lay.W * lay.D and L.evaluate(cfg, float(W), float(Dd), t, quick=True).passed]
+        check(not less, "no room given: nothing passes more than 5% below {0} x {1} {2}".format(lay.W, lay.D, less[:2]))
+
+
 def test_sewer_direction():
     """The compass: the WC's wall goes toward the sewer where that passes, in a new room and within walls."""
     from adarestroom import roughmath as RMT
@@ -1045,7 +1075,8 @@ def test_sewer_direction():
         hand = L.sewer_hand(cfg, best, L.hands_of(cfg, best.tpl), "right")
         rooms[name] = best
         check(best.passed and L.sewer_side(cfg, best, hand) == 0, "sewer {0}: passes, the WC's wall on its side".format(name))
-        check(way is None or L.wet_spread(best) == min(L.wet_spread(l) for l in per if l.swing == best.swing),
+        small = min(l.W * l.D for l in per if l.swing == best.swing) * 1.05 + 0.01
+        check(L.wet_spread(best) == min(L.wet_spread(l) for l in per if l.swing == best.swing and l.W * l.D <= small),
               "sewer {0}: the wet fixtures stay gathered".format(name))
     check(len(set(rooms[k].door_wall for k in ("in", "right", "out"))) == 3, "each direction has its own arrangement")
     check(rooms["auto"].area_sf <= min(l.area_sf for l in rooms.values()) + 0.01, "Auto keeps the smallest room")
@@ -1691,10 +1722,16 @@ def test_arrange():
           "moving: the lavatory and the hook go round the corner to other walls")
 
     # changing places with a neighbour on the same wall
-    lay = [l for n, l in rooms if n.startswith("9'")][0]
-    soap, gfci = lay.item("soap"), lay.item("gfci")
-    d = 1 if gfci.along > soap.along else -1
-    r = AR.move(lay, "soap", d * dict(AR.ROUND)[soap.wall], trier(lay.cfg, lay, "soap"))
+    swaps = []
+    for _n, lay in rooms:
+        soap, gfci = lay.item("soap"), lay.item("gfci")
+        if soap.wall == gfci.wall:
+            d = 1 if gfci.along > soap.along else -1
+            r = AR.move(lay, "soap", d * dict(AR.ROUND)[soap.wall], trier(lay.cfg, lay, "soap"))
+            if r.ok and "gfci" in AR.moved(lay, r.lay, "soap"):
+                swaps.append((lay, soap, gfci, d, r))
+    check(swaps, "moving: there is a room where the soap passes the receptacle")
+    lay, soap, gfci, d, r = swaps[0]
     check(soap.wall == gfci.wall and r.ok and r.wall == soap.wall and "gfci" in AR.moved(lay, r.lay, "soap") and
           (r.lay.item("gfci").along - r.along) * d < 0, "moving: the soap changes places with the receptacle beside it")
     r = AR.to_wall(lay, "soap", "front", trier(lay.cfg, lay, "soap"))
@@ -4252,6 +4289,7 @@ if __name__ == "__main__":
     test_obstacles()
     test_dwv()
     test_fixed_fail()
+    test_wet_together()
     test_sewer_direction()
     test_existing_room()
     test_fixture_connectors()

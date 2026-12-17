@@ -291,10 +291,10 @@ class Layout(object):
         lav = self.item("lav")
         bits = [self.orientation()]
         if lav is not None:
-            bits.append(u"lavatory beside the WC" if lav.wall == "back" else u"lavatory " + self.rel(lav.wall))
+            bits.append(u"lavatory on the WC's wall" if lav.wall == "back" else u"lavatory " + self.rel(lav.wall))
         ur = self.item("urinal")
         if ur is not None:
-            bits.append(u"urinal beside the WC" if ur.wall == "back" else u"urinal " + self.rel(ur.wall))
+            bits.append(u"urinal on the WC's wall" if ur.wall == "back" else u"urinal " + self.rel(ur.wall))
         bits.append(u"door swings in" if self.swing == "in" else u"door swings out")
         return u"{0} x {1} clear ({2:.1f} sf): {3}".format(
             C.fmt_ft_in(self.W), C.fmt_ft_in(self.D), self.area_sf, u", ".join(bits))
@@ -1467,7 +1467,7 @@ def _cfg_key(cfg):
             tuple(sorted((k, tuple(sorted(v.items()))) for k, v in cfg.pins.items())))
 
 
-URINAL_STAGE_KEEP = 6
+URINAL_STAGE_KEEP = 12  # fewer missed the smallest room with a baby changing station
 
 
 def _without_urinal(cfg):
@@ -1479,17 +1479,29 @@ def _without_urinal(cfg):
 ALT_MARGIN = 1.35      # alternatives up to 35 % larger than the best are worth showing
 
 
-WET_DIST = {"back": 0, "left": 1, "right": 1, "front": 2}   # from the WC's wet wall: same, next to it, across
+def _along_walls(wall, along, W, D):
+    """A place on a wall as a distance round the room's walls, from the WC's side corner."""
+    return {"back": along, "right": W + along, "front": 2.0 * W + D - along, "left": 2.0 * (W + D) - along}[wall]
+
+
+def wet_gap(lay, key):
+    """Inches of wall between the WC and a fixture, edge to edge, the shorter way round the room: None without it."""
+    wc, it = lay.item("wc"), lay.item(key)
+    if wc is None or it is None or it.wall is None:
+        return None
+    round_ = 2.0 * (lay.W + lay.D)
+    d = abs(_along_walls(it.wall, it.along, lay.W, lay.D) - _along_walls(wc.wall, wc.along, lay.W, lay.D))
+    return max(0.0, min(d, round_ - d) - (it.width + wc.width) / 2.0)
 
 
 def wet_spread(lay):
-    """How far the other wet fixtures are from the WC's wall: 0 all on it, 1 per one on a wall next to it, 2 per
-    one across the room. The WC stays put; the lavatory and urinal gather on the walls nearest it."""
+    """How far the lavatory and the urinal are from the WC along the walls: 0 for one near it (C.WET_TOGETHER), on the
+    same wall or round the corner alike, 1 for one farther, 2 for one far off (C.WET_FAR). The WC stays put."""
     n = 0
     for k in ("lav", "urinal"):
-        it = lay.item(k)
-        if it is not None:
-            n += WET_DIST.get(it.wall, 1)
+        g = wet_gap(lay, k)
+        if g is not None:
+            n += 0 if g <= C.WET_TOGETHER else (1 if g <= C.WET_FAR else 2)
     return n
 
 
@@ -1519,13 +1531,27 @@ def sewer_hand(cfg, lay, hands, pref):
     return min(hands, key=lambda h: (sewer_side(cfg, lay, h), h != pref))
 
 
-def rank(cfg, lay):
+SAME_AREA = 1.05         # layouts this close to the smallest count as the same size
+
+
+def least_area(lays):
+    """The area the others are measured against: the smallest that passes with the door that is preferred."""
+    ok = [l for l in lays if l.passed] or lays
+    return min(l.W * l.D for l in ([l for l in ok if l.swing == "in"] or ok)) if ok else None
+
+
+def rank(cfg, lay, least=None):
     """Sort key: passing first; then the in-swing door (preferred whenever it complies, ADA 603.2.3); then the wet
-    fixtures gathered on the walls nearest the WC (one wet wall, short pipe runs); then that wall toward the sewer,
-    when its direction is set; then the smallest area, fewest warnings, squarest room."""
+    fixtures near each other (short pipe runs); then the WC's wall toward the sewer, when its direction is set; then the
+    smallest area, fewest warnings, squarest room.
+    least: no room is given, and the smallest area (sq in) there is: the area counts first, and the rest only chooses
+    among the layouts within SAME_AREA of it."""
     swing_pref = 0 if (cfg.swing != "auto" or lay.swing == "in") else 1
     sewer = min(sewer_side(cfg, lay, h) for h in hands_of(cfg, lay.tpl)) if cfg.sewer else 0
-    return (0 if lay.passed else 1, swing_pref, wet_spread(lay), sewer, round(lay.W * lay.D, 3), len(lay.warnings),
+    over = 0.0
+    if least is not None and lay.W * lay.D > least * SAME_AREA + 1e-6:
+        over = round(lay.W * lay.D, 3)
+    return (0 if lay.passed else 1, swing_pref, over, wet_spread(lay), sewer, round(lay.W * lay.D, 3), len(lay.warnings),
             abs(lay.W - lay.D))
 
 
@@ -1544,7 +1570,7 @@ def optimize(cfg, use_cache=True, bound=None):
         # Stage 1: arrangements without the urinal; stage 2: the urinal on every wall of the best few
         # (the urinal goes where it costs the least area).
         _b, base_per = optimize(_without_urinal(cfg), use_cache=use_cache, bound=bound)
-        keep = [l.tpl for l in sorted(base_per, key=lambda l: rank(cfg, l))[:URINAL_STAGE_KEEP]]
+        keep = [l.tpl for l in sorted(base_per, key=lambda l: l.W * l.D)[:URINAL_STAGE_KEEP]]
         tpls = [(t[0], t[1], t[2], u) for t in keep for u in FIXTURE_WALLS
                 if allowed(cfg, (t[0], t[1], t[2], u))] or tpls
     # Search in-swing templates first: their best is the one to beat (and the bound for the rest).
@@ -1573,7 +1599,8 @@ def optimize(cfg, use_cache=True, bound=None):
     if per:
         top = min(l.W * l.D for l in per) * ALT_MARGIN + 1e-6
         per = [l for l in per if l.W * l.D <= top]
-    per.sort(key=lambda l: rank(cfg, l))            # stable: ties keep the search order
+    least = least_area(per)
+    per.sort(key=lambda l: rank(cfg, l, least))     # stable: ties keep the search order
     best = per[0] if per else None
     if use_cache:
         def k(l):

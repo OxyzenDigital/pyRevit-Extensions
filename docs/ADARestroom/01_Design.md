@@ -116,6 +116,14 @@ After Place or Update the Systems tab comes forward with the result. Both tabs s
 
 Place shows the failing checks and asks "Place anyway?" before it builds a layout that fails.
 
+### Which layout comes first
+
+With no room given (`layout.rank` with `least`): a door that swings in where it complies, then the least area; among
+layouts within 5% of the smallest (`SAME_AREA`), wet fixtures together, then the WC's wall on the sewer's side, then the
+squarest. In a room that exists: the in-swing door, wet fixtures together, the sewer's side. "Together" is the run of wall
+from the WC's edge to the lavatory's or urinal's edge, the shorter way round the room: 96" or less (`WET_TOGETHER`, a
+planning value), so round a near corner counts as much as along the WC's own wall.
+
 ### A room that fails: the least change
 
 Each offer is laid out and checked before it is shown (`createtab.room_fixes`), in this order: another arrangement within
@@ -188,8 +196,8 @@ hot water, exhaust, supply and conduit.
   it to select it. A cleanout an earlier version drew in the drain main goes out with that main, and the result says
   so; any other stays, and is listed the same way.
 - **The waste-water compass** points to the sewer. Create lays the room out for it: after the checks, the in-swing door
-  and the wet fixtures gathered by the WC, the layout with the WC's wall on the sewer's side comes first, before the
-  smallest (`layout.rank`, `sewer_side`). A WC that stands, your placement steps, items you placed and a placed room
+  and the wet fixtures gathered by the WC, the layout with the WC's wall on the sewer's side comes first: in a room you have before the
+  smallest, with no room given among those within 5% of it (`layout.rank`, `sewer_side`). A WC that stands, your placement steps, items you placed and a placed room
   hold the layout; the line under the compass says so. Every system's cut-off goes to the end of the row it points to;
   square to the row, the end chosen under it. Before a room or line is picked the plan stands for the Revit view.
 

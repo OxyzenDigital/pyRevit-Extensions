@@ -255,9 +255,12 @@ ROOM_TYPES = [
     Option("women", u"Single-user, women", urinal=False, napkin=True),
 ]
 
+WET_TOGETHER = 96.0         # planning: wet fixtures up to this much wall apart, edge to edge, are together
+WET_FAR = 144.0             # planning: beyond this they are far apart
+
 LAV_POSITIONS = [
     Option("auto", u"Auto (smallest room)"),
-    Option("back", u"Wet wall, beside the WC"),
+    Option("back", u"On the WC's wall"),
     Option("side", u"Opposite side wall, facing the WC"),
 ]
 

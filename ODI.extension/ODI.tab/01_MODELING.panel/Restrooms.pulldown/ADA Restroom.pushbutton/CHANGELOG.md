@@ -19,10 +19,15 @@
 - The layout no longer puts the soap dispenser or the receptacle away from the lavatory in a room you pick: an
   arrangement that has no place for them there ranks after one that has.
 
+- With no room given, the smallest layout wins. Wet fixtures together, the sewer's side and a square room only choose among
+  layouts within 5% of it; a larger one is listed beside it with its area. In a room you have, wet fixtures together still
+  comes first.
+- "Together" now means near along the walls, round a corner too (96" or less of wall), not on the WC's own wall.
 - Accessories give way to the WC: the napkin disposal, soap, receptacle and switch go to another place when the usual
   one would cost the WC a corner.
 
 ### Fixed
+- The smallest men's rooms were missed: 47.7 sf instead of 60.7, and 60.7 with a baby changing station.
 - **Create stays with the room you select.** A room selected while the window was open reached only Check, and Create
   showed a layout of its own. Now Create lays out within that room's walls, around its door and what stands there, and
   follows when the walls move. A room it cannot use says why instead of showing another layout. An empty room opens on

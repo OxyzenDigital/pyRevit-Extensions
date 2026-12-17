@@ -190,7 +190,7 @@ STEP_DOOR = [("auto", u"Auto"), ("left", u"Left end of the wall"), ("right", u"R
 STEP_WC = [("auto", u"Auto"), ("facing", u"Facing the door"), ("side", u"On a side wall"),
            ("door", u"On the door wall")]
 _STEP_WALLS = [("back", u"Facing the door"), ("left", u"Left wall"), ("right", u"Right wall"), ("door", u"Door wall")]
-STEP_LAV = [("auto", u"Auto"), ("beside", u"Beside the WC")] + _STEP_WALLS
+STEP_LAV = [("auto", u"Auto"), ("beside", u"On the WC's wall")] + _STEP_WALLS
 STEP_URINAL = [("none", u"None"), ("auto", u"Auto")] + _STEP_WALLS
 STEP_COMBOS = (("cbStepDoor", STEP_DOOR, "door"), ("cbStepWc", STEP_WC, "wc"), ("cbStepLav", STEP_LAV, "lav"),
                ("cbStepUrinal", STEP_URINAL, "urinal"))
@@ -1519,7 +1519,8 @@ class CreateTab(MT.MultiMixin):
             for off in inp.get("try_off") or ():
                 cfg2 = L._relaxed(cfg, hinge_off=off)
                 b2, per2 = L.optimize(cfg2)
-                if b2 is not None and (best is None or L.rank(cfg2, b2) < L.rank(cfg, best)):
+                least = L.least_area([x for x in (b2, best) if x is not None])
+                if b2 is not None and (best is None or L.rank(cfg2, b2, least) < L.rank(cfg, best, least)):
                     new_off = (off, best.area_sf - b2.area_sf if best is not None else None)
                     cfg, best, per = cfg2, b2, per2
             if best is None:
@@ -3810,7 +3811,7 @@ def chip_label(lay):
         bits.append(u"lav " + lay.rel(lav.wall).replace(u"on the ", u"").replace(u"facing the door", u"opposite"))
     ur = lay.item("urinal")
     if ur is not None:
-        bits.append(u"urinal " + (u"beside WC" if ur.wall == "back" else
+        bits.append(u"urinal " + (u"by WC" if ur.wall == "back" else
                                   lay.rel(ur.wall).replace(u"on the ", u"").replace(u"facing the door", u"opposite")))
     if lay.swing == "out":
         bits.append(u"out-swing")
