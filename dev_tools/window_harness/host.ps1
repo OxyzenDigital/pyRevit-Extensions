@@ -1,5 +1,6 @@
-# Runs driver.py in pyRevit's IronPython 2.7 engine (Windows PowerShell: .NET Framework, STA). Started by window_harness.py.
-param([string]$Engine, [string]$Parts, [string]$Lib, [string]$Job, [string]$Tmp)
+# Runs driver.py in pyRevit's IronPython 2.7 engine (Windows PowerShell: .NET Framework, STA). Started by window_harness.py,
+# and by ipy_tests.py with -Driver tests.py.
+param([string]$Engine, [string]$Parts, [string]$Lib, [string]$Job, [string]$Tmp, [string]$Driver = "driver.py")
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding $false
 try {
@@ -39,10 +40,10 @@ try {
     $sc.SetVariable("JOB", $Job)
 }
 catch { [Console]::WriteLine("FAIL  the engine did not start: $($_.Exception.Message)"); [Environment]::Exit(1) }
-try { [void]$e.ExecuteFile((Join-Path $Parts "driver.py"), $sc) }
+try { [void]$e.ExecuteFile((Join-Path $Parts $Driver), $sc) }
 catch {
     $x = $_.Exception; while ($x.InnerException) { $x = $x.InnerException }
-    [Console]::WriteLine("FAIL  driver.py: $($x.GetType().Name): $($x.Message)")
+    [Console]::WriteLine("FAIL  ${Driver}: $($x.GetType().Name): $($x.Message)")
     [Environment]::Exit(1)
 }
 [Environment]::Exit(0)

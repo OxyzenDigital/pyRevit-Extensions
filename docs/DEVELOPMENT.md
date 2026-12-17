@@ -43,6 +43,7 @@ ribbon always runs finished work.
 | Buttons on `odishared` | Clearances, Remove Unit, Select Unit, MEP > Pipe Sleeves | as above |
 | `dev_tools/validate_bindings.py` | checks every tool's WPF (XAML) bindings | itself |
 | `dev_tools/window_harness.py` | opens a tool's real window outside Revit, checks it and saves pictures: `python dev_tools/window_harness.py <package>` or `all` (`docs/UI_STANDARD.md`, Testing a window) | itself |
+| `dev_tools/ipy_tests.py` | runs a tool's `verify_*.py` in pyRevit's own IronPython 2.7, outside Revit: finds what only fails there, such as `"{0:.0f}".format(3)` (a precision on a whole number). `python dev_tools/ipy_tests.py <package>` or `all`; 5 to 20 times slower than Python 3, so before a merge, not after every change | itself |
 | `dev_tools/filter.py` | repo housekeeping (untracks `.pyc` files) | - |
 
 **Small scripts** (one `script.py`, no library: Site, Structural, Energy, Create Schedules, Import, Manage,

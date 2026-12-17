@@ -40,7 +40,7 @@ def from_offset(parent, off):
 
 
 def fmt_offset(off):
-    return u"{0:.2f}, {1:.2f}, {2:.2f}, {3:.1f}".format(*off)
+    return u"{0:.2f}, {1:.2f}, {2:.2f}, {3:.1f}".format(*[float(v) for v in off])
 
 
 def _floats(text, n):
@@ -59,7 +59,7 @@ def parse_offset(text):
 # Link: the offset and the owner's pose when it was recorded
 # ---------------------------------------------------------------------------
 def make_link(owner, child):
-    return u", ".join(u"{0:.4f}".format(v) for v in tuple(offset(owner, child)) + tuple(owner))
+    return u", ".join(u"{0:.4f}".format(float(v)) for v in tuple(offset(owner, child)) + tuple(owner))
 
 
 def _same(a, b):
