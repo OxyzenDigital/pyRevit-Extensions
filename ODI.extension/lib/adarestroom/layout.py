@@ -1861,8 +1861,6 @@ def least_moves(cfg, space, allow, limits=None):
             out.append(down(down({a: i, b: j}, a), b))
     out.sort(key=lambda m: (len(m), sum(m.values())))
     return out
-    out.sort(key=lambda m: (len(m), sum(m.values())))
-    return out
 
 
 def _room_layouts(cfg, space, allow, held):

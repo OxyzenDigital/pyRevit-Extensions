@@ -3605,20 +3605,23 @@ def _apply_layout_and_networks(doc, win, build_layout, extra_rids=None):
     if whole.Start() != TransactionStatus.Started:
         raise RuntimeError(u"Could not start the restroom's transaction group.")
     group = TransactionGroup(doc, "ODI restroom layout and plumbing")
-    if group.Start() != TransactionStatus.Started:
-        raise RuntimeError(u"Could not start the restroom layout transaction group.")
     try:
+        if group.Start() != TransactionStatus.Started:
+            raise RuntimeError(u"Could not start the restroom layout transaction group.")
         result = build_layout()
         if group.Assimilate() != TransactionStatus.Committed:
             raise RuntimeError(u"Restroom layout transaction group did not commit.")
     except Exception as ex:
-        if group.GetStatus() == TransactionStatus.Started:
-            status = group.RollBack()
-            if status != TransactionStatus.RolledBack:
-                raise RuntimeError(u"Restroom build failed ({0}); rollback returned {1}. Review the model."
-                                   .format(ex, status))
-        if whole.GetStatus() == TransactionStatus.Started:
-            whole.RollBack()
+        status = TransactionStatus.RolledBack
+        try:
+            if group.GetStatus() == TransactionStatus.Started:
+                status = group.RollBack()
+        finally:                                        # never left open, whatever failed
+            if whole.GetStatus() == TransactionStatus.Started:
+                whole.RollBack()
+        if status != TransactionStatus.RolledBack:
+            raise RuntimeError(u"Restroom build failed ({0}); rollback returned {1}. Review the model."
+                               .format(ex, status))
         raise
     try:
         lines = _run_systems(doc, win, result["restrooms"], extra_rids)
