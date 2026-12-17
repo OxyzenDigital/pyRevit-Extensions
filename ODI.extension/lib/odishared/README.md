@@ -9,6 +9,19 @@ The window every tool shares (`docs/UI_STANDARD.md`): `ui.theme.apply(win)` for 
 `ui.review` for markers on the preview and select-and-zoom in Revit; `ui.window` for one modeless window per tool and
 work sent to Revit. Offline check: `dev_tools/verify_ui.py`.
 
+## Moving a room's walls (`roomwalls.py`)
+
+Step 5 of `docs/LAYOUT_STANDARD.md`: the room is too small, and one of its walls can go out.
+
+```python
+from odishared import roomwalls as RW
+sides = RW.read(doc, room)                  # each: label, a, b, out, fixed (why not), limit and why, effects()
+sides = RW.move(doc, room, [(sides[1], 0.5)])   # feet; after the user confirmed, inside the tool's TransactionGroup
+```
+
+`move` reads the room again and undoes itself when the outline is not the one planned; ValueError says why, for the
+user. Sides that face a direction: `roomoutline.facing(sides, dx, dy)`. Offline check: `dev_tools/verify_roomwalls.py`.
+
 ## Identification parameters (`params.py`)
 
 Instance project parameters, bound to the model categories in `item_categories()`

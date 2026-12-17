@@ -9,9 +9,10 @@ what the engine does. The steps are the user's (16 December 2026).
    the reason; no layout of another size is shown for it.
 2. **Check only checks.** It looks at what is being added (or what was placed) against the rules and the room. It
    arranges nothing and asks for nothing.
-3. **The lead item is fixed or free, by the user's choice.** The lead item is the one the rest depends on (table
-   below). Fixed: it stays exactly there, also one that stands in the room already. Free: every corner, and both walls
-   of it, is tried, and the user can step it from one to the next that fits.
+3. **The lead item first: fixed only when it exists.** The lead item is the one the rest depends on (table below). One
+   that stands in the room already stays exactly there: with the exterior walls, that is the only hard limit. A new one
+   is free: every corner, and both walls of it, is tried, and the user can step it from one to the next that fits or set
+   its wall.
 4. **The rest gathers round it.** Each item goes to its own place by what it serves, and the others make room, as long
    as everything fits. Nothing is taken that breaks a rule or drops an item.
    **Wet fixtures together** means near each other, on the same wall or round the corner on the next one: what counts is
@@ -19,8 +20,9 @@ what the engine does. The steps are the user's (16 December 2026).
    wall, is apart.
 5. **When it does not fit, the tool finds the least change that does**, and offers it as a button, tried and passing:
    first another arrangement in the same walls, then the wall that has to move least (one wall before two; never an
-   exterior, bearing, pinned, grouped or linked wall, nor into what stands behind it), then leaving something out. The
-   plan shows the wall's new place before anything changes. "Make the room larger in Revit" alone is not an answer.
+   exterior wall, one that Revit holds (linked, pinned, in a group), or into what stands behind it), then leaving
+   something out. The plan shows the wall's new place before anything changes; Place asks, naming the wall, how far it
+   goes and what that does next door, and moves it in the same undo step (`odishared/roomwalls.py`). "Make the room larger in Revit" alone is not an answer.
 6. **No room: the smallest that works.** The tool searches again and again, from coarse to fine, until no arrangement it
    can make is smaller, then shows it. **Arrange for me** runs this search; in a selected room it runs steps 1 to 5
    with nothing held but what the user fixed. Area comes first. Preferences (wet fixtures together, toward the sewer, the
