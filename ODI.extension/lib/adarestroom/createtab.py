@@ -294,6 +294,8 @@ class CreateTab(MT.MultiMixin):
         except Exception:
             self.store = {}
         self.edit = None                    # E.Info when editing a placed restroom
+        self._door_at = None                # see _as_built
+        self.is_turned = False              # its WC goes to another corner: edit, reading and review in the new frame
         self.edit_in_row = False            # editing: the room has a neighbour sharing a side wall
         self.edit_alike = 1                 # editing: how many restrooms were built alike
         self.edit_problems = []
@@ -552,6 +554,7 @@ class CreateTab(MT.MultiMixin):
     def start_new(self):
         """Create mode: a new restroom with the last-used settings."""
         self.edit, self.reading, self.review, self.edit_in_row = None, None, None, False
+        self.is_turned = False
         self.wall_moves = {}
         self.space, self.line_base, self.blocked = None, None, None
         self.at_room = self.app.room_id         # asked for a new one: the room in Check is not taken until selected again
@@ -601,7 +604,7 @@ class CreateTab(MT.MultiMixin):
         rd = MS.read(doc, info)
         self.edit_problems = []
         self._as_built(st, info, rd)
-        self.edit, self.space, self.line_base = info, None, None
+        self.edit, self.space, self.line_base, self.is_turned = info, None, None, False
         self.edit_alike = len(E.alike(info, infos))
         self.edit_in_row = E.in_row(doc, info, infos)
         self.pick = tuple(st.get("tpl") or ()) or None
@@ -856,6 +859,9 @@ class CreateTab(MT.MultiMixin):
         if self.reading is not None and self.reading.extra:
             lines.append(u"Also in the room (stays; the layout works around it): " + u", ".join(
                 sorted(f.name for f in self.reading.extra)))
+        if self.is_turned:
+            lines.append(u"The WC goes to another corner: the room keeps its size and its door, and Update lays the rest out "
+                         u"round it again.")
         if inf.away:
             lines.append(u"{0} item(s) you moved out of the room are left alone.".format(len(inf.away)))
         if inf.legacy:
@@ -960,7 +966,7 @@ class CreateTab(MT.MultiMixin):
             u"pick the side instead.")
         if self.edit is not None:
             c["chkKeepMine"].IsEnabled = bool(self.review and self.review["keep"])
-            c["chkSizeLock"].IsEnabled = not fit
+            c["chkSizeLock"].IsEnabled = not fit and not self.is_turned     # the WC changes corners in the room as it is
 
     # -- model -------------------------------------------------------------
     def in_row(self):
@@ -976,7 +982,8 @@ class CreateTab(MT.MultiMixin):
         return L.LEGACY_DOOR.get(st.get("door_pos"), "front_hi") if st.get("door_pos") not in (None, "auto") \
             else "front_hi"
 
-    def config(self, pins=True):
+    def config(self, pins=True, standing=None):
+        """standing: for another corner of the placed room (L.standing_space), its walls and door as they are."""
         if ST.sync(self.resources_dir):             # Prepare Family was used while this window is open
             self._new_standards()
         rt = self.room_type()
@@ -993,7 +1000,7 @@ class CreateTab(MT.MultiMixin):
             swing=self.swing(), hand=self.hand(), acc=acc, acc_drop=drop,
             grab_vert="grab_vert" in acc, floor_drain=self.chk("chkFloorDrain"),
             mirror_privacy=self.chk("chkMirrorPrivacy"), ceiling_h=self.sel("cbCeilingH").inches,
-            row=self.in_row(), corridor_w=self.parse_length(self.c["tbCorridorW"].Text) or None)
+            row=self.in_row() and not self.is_turned and standing is None, corridor_w=self.parse_length(self.c["tbCorridorW"].Text) or None)
         if self.edit is None:                   # a placed room keeps its walls and its WC
             kw["sewer"] = self._sewer_for_layout()
         if self.space is not None and self.space["door"] is not None:
@@ -1001,7 +1008,10 @@ class CreateTab(MT.MultiMixin):
             kw.update(door_leaf=d["leaf"], swing=d["swing"], door_at=d["off"])
         if self.space is not None and kw["corridor_w"] and self.wall_moves.get("front"):
             kw["corridor_w"] -= self.wall_moves["front"]
-        if self.edit is not None:
+        if standing is not None:
+            d = standing["door"]
+            kw.update(door_leaf=d["leaf"], swing=d["swing"], door_at=d["off"])
+        elif self.edit is not None:
             dp = self.edit_door_pos()
             kw["door_pos"] = dp
             if self._door_at is not None and abs(kw["hinge_off"] - self._door_at[0]) < 0.01:
@@ -1454,22 +1464,22 @@ class CreateTab(MT.MultiMixin):
         self._let_go()
         self._changed(sender, args)
 
-    def _inputs(self, steps=None):
-        """steps: other placement steps than the ones set."""
+    def _inputs(self, steps=None, standing=None):
+        """steps: other placement steps than the ones set. standing: see config."""
         mode = "optimum"
-        if self.space is not None:
+        if self.space is not None or standing is not None:
             mode = "room"
         elif self.chk("chkFitSpace"):
             mode = "space"
-        elif self.edit is not None and self.chk("chkSizeLock"):
+        elif self.edit is not None and (self.is_turned or self.chk("chkSizeLock")):
             mode = "lock"
         rt = self.room_type()
         ghost_acc = [k for k, _l, _d in ACC_CHOICES if k not in CEILING_ACC and (rt.napkin or k != "napkin")]
-        cfg = self.config()
+        cfg = self.config(standing=standing)
         steps = self.steps() if steps is None else dict(steps)
-        if self.space is not None and self.space["door"] is not None:
+        if standing is not None or (self.space is not None and self.space["door"] is not None):
             steps.pop("door", None)
-        hands = (self.hand(),) if self.edit is not None else ("right", "left")
+        hands = (self.hand(),) if self.edit is not None and standing is None else ("right", "left")
         allow = L.step_templates(cfg, steps, hands)
         no_match = bool(steps) and not allow
         if no_match:
@@ -1479,7 +1489,7 @@ class CreateTab(MT.MultiMixin):
         cfg.sewer_hands = allow or None
         return {
             "cfg": cfg, "mode": mode, "pick": self.pick, "allow": allow, "no_match": no_match,
-            "limits": self.wall_limits(), "try_off": self._try_off, "space": self.clear_space() if self.space is not None else None,
+            "limits": self.wall_limits(), "try_off": self._try_off, "space": standing or (self.clear_space() if self.space is not None else None),
             "W": self.edit.W if self.edit is not None else None, "D": self.edit.D if self.edit is not None else None,
             "along": self.length_in("tbAlong"), "deep": self.length_in("tbDeep"),
             "target": _f(self.c["tbTarget"].Text, 0.0) if self.chk("chkTarget") else None,
@@ -1625,10 +1635,61 @@ class CreateTab(MT.MultiMixin):
         fit = self.chk("chkFitSpace")
         return {"steps": dict((k, self.step_key(k)) for _n, _o, k in STEP_COMBOS),
                 "pins": copy.deepcopy(self.user_pins), "pick": self.pick, "wc_at": self.wc_at,
-                "walls": dict(self.wall_moves),
+                "walls": dict(self.wall_moves), "stand": self._standing(),
                 "acc": dict((k, bool(cb.IsChecked)) for k, cb in self.acc_boxes.items()),
                 "size": (self.c["tbAlong"].Text, self.c["tbDeep"].Text) if fit else None,
                 "hinge": self.c["tbHingeOff"].Text, "flow": self.flow_world}
+
+    def _standing(self):
+        """What the placed restroom is edited as: (info, reading, review, its arrangement, WC in another corner)."""
+        if self.edit is None:
+            return None
+        return self.edit, self.reading, self.review, tuple(self.store.get("tpl") or ()), self.is_turned, self.hand()
+
+    def _stand(self, was):
+        if was is not None:
+            self.edit, self.reading, self.review, tpl, self.is_turned, hand = was
+            self.set_hand(hand)
+            self.store["tpl"] = list(tpl) or None
+            self.set_edit_text()
+
+    def _turn(self, new, hand):
+        """The placed restroom's WC goes to the corner it has in `new`: the same room in that layout's frame. Update
+        builds it there (edit.update); what stands in the room and is yours keeps its place."""
+        lay = self.layout
+        to_old = L.turned(lay, self.hand(), new, hand)
+        to_new = L.inverse(to_old)
+        t, (o, U, V) = self.edit.t, self.edit.frame
+        (ou, ov), (au, av), (bu, bv) = to_old(-t, -t), to_old(1.0 - t, -t), to_old(-t, 1.0 - t)
+        info = copy.copy(self.edit)
+
+        def vec(a, b):
+            return U * a + V * b
+        info.frame = (o + vec((ou + t) / 12.0, (ov + t) / 12.0), vec(au - ou, av - ov), vec(bu - ou, bv - ov))
+        info.W, info.D = new.W, new.D
+        rd = copy.copy(self.reading)
+        if rd is not None:
+            def moved(x):
+                y = copy.copy(x)
+                y.box = L.box_map(to_new, x.box)
+                return y
+            rd.extra = [moved(x) for x in rd.extra]
+            rd.mine = dict((k, moved(x)) for k, x in rd.mine.items())
+        rv = self.review
+        if rv is not None:              # what the tool placed goes with the new corner; yours stays
+            own = set(rd.mine) if rd is not None else set()
+            walls0, walls1 = view_walls(lay, self.hand()), view_walls(new, hand)
+            pins = {}
+            for k, p in rv["pins"].items():
+                if k in own:
+                    w, start, sign, _n = walls1[walls0["canon"][p["wall"]]]
+                    pins[k] = dict(p, wall=w, along=round((view_offset(walls0, p["wall"], p["along"]) - start) * sign, 2))
+            rv = dict(rv, pins=pins, keep=dict((k, i) for k, i in rv["keep"].items() if k in own))
+        self.edit, self.reading, self.review, self.is_turned = info, rd, rv, True
+        self.store["tpl"] = list(new.tpl)
+        self.set_hand(hand)
+        self.set_edit_text()
+        self._sync_enabled()
 
     def _note_change(self):
         """A new arrangement is about to be laid out: keep the one before. Another room starts afresh."""
@@ -1653,6 +1714,7 @@ class CreateTab(MT.MultiMixin):
         self.user_pins, self.pick, self.wc_at = copy.deepcopy(was["pins"]), was["pick"], was["wc_at"]
         self._walk, self.wall_moves = None, dict(was["walls"])
         self.set_hand(was["hand"])
+        self._stand(was.get("stand"))
         self.flow_world, self._sewer_held = was["flow"], None
         self.compass.set(None if self.flow_world is None else FL.to_view(self.flow_world, *PV.VIEW))
         self._filling = True
@@ -2444,10 +2506,9 @@ class CreateTab(MT.MultiMixin):
     def _step_wc(self, sign, small):
         """The WC to its next corner that works, the room laid out again round it (searched in the background)."""
         lay, hand = self.layout, self.hand()
-        if self.edit is not None:
-            return self.app.say(u"Water closet not moved: an update keeps a placed WC in its corner. To change it, start "
-                                u"a new restroom.", SV.WARN)
-        if getattr(lay.cfg, "held_wc", None) is not None:
+        held = self.edit is not None and ((self.edit.settings or {}).get("held_wc") or (
+            self.reading is not None and "wc" in self.reading.mine))
+        if held or getattr(lay.cfg, "held_wc", None) is not None:
             return self.app.say(u"Water closet not moved: it stands in the room already, and the layout goes round it.",
                                 SV.WARN)
         if small:
@@ -2469,10 +2530,18 @@ class CreateTab(MT.MultiMixin):
                 tries.append(s)
         pins = dict((k, dict(p, soft=True)) for k, p in self.user_pins.items() if k not in ("lav", "urinal") and
                     not p.get("auto"))
+        stand = None
+        if self.edit is not None:       # in the room as it stands, round what is yours in it
+            stand = L.standing_space(lay, hand, self.reading.obstacles() if self.reading is not None else ())
+            own = self.reading.mine if self.reading is not None else ()
+            walls = view_walls(lay, hand)
+            for k, p in ((self.review or {}).get("pins") or {}).items():
+                if k in own:
+                    pins[k] = dict(p, vwall=walls["canon"][p["wall"]], off=view_offset(walls, p["wall"], p["along"]))
         todo = []
         for at in AR.wc_walk(spot, way):
             for s in tries:
-                inp = self._inputs(dict(s, wc_at=at))
+                inp = self._inputs(dict(s, wc_at=at), stand)
                 if not inp["no_match"]:
                     todo.append((at, s, dict(inp, pick=None, user_pins=pins, target=None, try_off=())))
         self._offer_larger(None)
@@ -2488,12 +2557,13 @@ class CreateTab(MT.MultiMixin):
                 for at, s, inp in todo:
                     if got is not None and (at != got[0] or (inp["mode"] != "optimum" and got[2].passed)):
                         break
-                    new = self.compute(inp).get("lay")
+                    res = self.compute(inp)
+                    new = res.get("lay")
                     # from a room that passes to one that passes; where nothing passes, each corner is shown as it is
                     if new is not None and new.item("wc") is not None and (new.passed or n0):
                         # the first that works; the size free, a later one when it is a much smaller room
                         if got is None or (new.passed, -new.area_sf * 1.15) > (got[2].passed, -got[2].area_sf):
-                            got = (at, s, new)
+                            got = (at, s, new, res["hand"])
                     elif new is not None and first is None:
                         first = (at, new.failures[0].text)
             except Exception:
@@ -2510,7 +2580,12 @@ class CreateTab(MT.MultiMixin):
                     return self.app.say(u"Water closet not moved: " + (
                         u"the corners could not be worked out" if err else u"no other corner works in this room" +
                         (u" ({0})".format(why) if why else u"")) + u".", SV.WARN)
-                at, s, new = got
+                at, s, new, side = got
+                if self.edit is not None:
+                    self._turn(new, side)
+                    for k in list(pins):
+                        if not pins[k].get("soft"):         # yours: held by the review's pins from here on
+                            del pins[k]
                 kept = dict((k, self.step_key(k)) for k in ("lav", "urinal"))
                 self.set_steps(dict(dict((k, "auto") for k, v in kept.items() if v not in ("auto", "none") and k not in s),
                                     wc=L.WC_ORIENT[new.door_wall]))
@@ -3068,6 +3143,8 @@ class CreateTab(MT.MultiMixin):
             settings = self.save_store()
             old_rids = DWV.row_rids(doc, info, self.level)
             keep = rv["keep"] if (rv and self.chk("chkKeepMine")) else None
+            if self.is_turned and (abs(lay.W - info.W) > 0.05 or abs(lay.D - info.D) > 0.05):
+                return self._done(u"Not updated: a WC that changes corners keeps the room's size.", SV.FAIL)
             if keep:                            # moved to another wall here: placed there anew, not shifted along
                 keep = dict((k, v) for k, v in keep.items() if lay.item(k) is None or
                             (lay.cfg.pins.get(k) or {}).get("model", (lay.item(k).wall,))[0] == lay.item(k).wall)
@@ -3077,7 +3154,8 @@ class CreateTab(MT.MultiMixin):
                         doc, info, lay, opts, fams, self.calc, settings, all_copies=self.chk("chkAllCopies"),
                         move_walls=self.chk("chkMoveWalls"), level_fallback=self.level,
                         door_symbol=opts.door_symbol if (info.settings or {}).get("chkBaseWalls") else None,
-                        keep=keep, own=self.reading.mine if self.reading is not None else ()),
+                        keep=keep, own=self.reading.mine if self.reading is not None else (),
+                        turned=self.is_turned),
                     old_rids)
             except Exception:
                 return self._failed(u"Not updated: the restroom layout failed.")

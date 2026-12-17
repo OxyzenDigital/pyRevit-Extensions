@@ -77,8 +77,10 @@ for another room only after asking.
   The **WC** goes from corner to corner, on either wall of each (eight places), its centerline 16"-18" off the wall beside
   it, its bars and paper with it, and the room is laid out again round it: the door stays at its end when it can, then your
   lavatory and urinal steps hold when they can. In a room you pick the walls stay, and a corner that
-  fails a check is passed over; where the room fails already, each corner is shown with what is to fix there. With the size free the room takes the size that corner needs. A WC that stands in the room already, or in a
-  placed restroom, stays. Selecting the door, the sign, a bar or the paper and pressing an arrow says what moves it.
+  fails a check is passed over; where the room fails already, each corner is shown with what is to fix there. With the size free the room takes the size that corner needs. In a
+  placed restroom the WC goes to the other corners too: the room, its door and what is yours in it stay where they are, and
+  Update builds the rest in the new corner (`createtab._turn`, `edit.update(turned=True)`: the same room, its frame turned).
+  Only a WC that stood in the room before stays. Selecting the door, the sign, a bar or the paper and pressing an arrow says what moves it.
 
   A place that would make a check fail, or leave an
   item out, is passed over, and the status line says why and what made room. When no place works in the smallest room, a

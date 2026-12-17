@@ -708,15 +708,18 @@ class _Job(object):
 
 
 def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_walls=True, door_symbol=None,
-           level_fallback=None, keep=None, own=()):
+           level_fallback=None, keep=None, own=(), turned=False):
     """Rebuild the selected restroom (and those built alike) for layout `lay`. Opens its own transaction.
 
     keep: {item key: element id} of items that stay as they are (modelscene.review): yours, and those you changed
     that pass the rules. They only move with their wall when the size changes. own: the keys among them that are
-    your own elements, not the tool's."""
+    your own elements, not the tool's.
+    turned: sel.frame is the frame `lay` is built in, the WC in another corner of the same room: no wall moves, what is
+    yours stays where it is, and the restrooms updated along turn the same way."""
     keep, own = dict(keep or {}), set(own)
     notes = []
     infos = all_infos(doc, level_fallback)
+    to = sel.frame
     sel = [i for i in infos if i.gid == sel.gid][0]
     held = (sel.settings or {}).get("held_wc")              # a WC that stood there before the restroom: it stays
     if held and doc.GetElement(MS.eid(held)) is not None:
@@ -726,6 +729,15 @@ def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_wall
     targets = [sel] + [i for i in same if i.gid != sel.gid] if all_copies else [sel]
     upd_ids = set(i.gid for i in targets)
     _free(doc, targets)
+    frames = dict((i.gid, i.frame) for i in targets)
+    if turned:
+        move_walls = False
+        o, U, V = sel.frame
+        at, au, av = [(_dot(x, U), _dot(x, V)) for x in (to[0].Subtract(o), to[1], to[2])]
+        for i in targets:
+            o, U, V = i.frame
+            frames[i.gid] = (o.Add(U.Multiply(at[0])).Add(V.Multiply(at[1])),
+                             U.Multiply(au[0]).Add(V.Multiply(au[1])), U.Multiply(av[0]).Add(V.Multiply(av[1])))
 
     t_new = opts.wall_finish.thickness
     grow = dict((i.gid, (lay.W + 2.0 * t_new - i.box()[0], lay.D + 2.0 * t_new - i.box()[1])) for i in targets)
@@ -793,7 +805,7 @@ def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_wall
             for w, mv in pl["walls"]:
                 wall_moves.setdefault(w.Id, (w, mv))
         for inf in targets:
-            new_origin.setdefault(inf.gid, inf.frame[0])
+            new_origin.setdefault(inf.gid, frames[inf.gid][0])
 
         # 2. Walls, rooms after the edited ones, their doors and Room elements.
         along = dict((inf.gid, _standing(doc, inf)) for inf, _d, _a in moved)
@@ -825,7 +837,8 @@ def update(doc, sel, lay, opts, fams, calc, settings, all_copies=True, move_wall
         # 3. Every room: drop what the tool placed, keep yours, build anew.
         placed = []
         for job in jobs:
-            fr = B.RoomFrame(new_origin[job.inf.gid], job.inf.frame[1], job.inf.frame[2], job.inf.level, t_new)
+            fr = B.RoomFrame(new_origin[job.inf.gid], frames[job.inf.gid][1], frames[job.inf.gid][2], job.inf.level, t_new)
+            job.turned = turned
             old = TR.record(doc.GetElement(job.inf.gid)) or {}
             carry = dict((k, old[k]) for k in TR.CARRY if k in old)
             pr = _rebuild(doc, job, fr, lay, opts, fams, calc, dets[job.inf.gid], notes,
@@ -938,7 +951,8 @@ def _rebuild(doc, job, fr, lay, opts, fams, calc, old_zones, notes, first):
     doc.Regenerate()
 
     # Yours move with the room's corner; what was mounted on a wall that had to be rebuilt may be gone.
-    shift = fr.pt(0.0, 0.0).Subtract(fr_old.pt(0.0, 0.0))
+    still = getattr(job, "turned", False)
+    shift = XYZ(0.0, 0.0, 0.0) if still else fr.pt(0.0, 0.0).Subtract(fr_old.pt(0.0, 0.0))
     for v, i in mine.items():
         if doc.GetElement(i) is None and v not in set(B.eid_val(x) for x in keep.values()):
             notes.append(u"{0}: {1} went with the finish wall it was mounted on.".format(inf.name, names[v]))
@@ -959,7 +973,7 @@ def _rebuild(doc, job, fr, lay, opts, fams, calc, old_zones, notes, first):
         yours = key in job.own_keys
         rec = TR.record(e) or {}
         what = rec.get("mine") or _what(e, rec, inf) or u"changed by you"
-        _move(doc, [i], _kept_move(lay.item(key), lay, inf, fr_old, fr) or shift)
+        _move(doc, [i], shift if still else _kept_move(lay.item(key), lay, inf, fr_old, fr) or shift)
         B.tag(e, job.rid, key, own=yours)
         TR.set_record(e, {"own": True, "id": job.rid, "role": key} if yours else
                       dict(rec, id=job.rid, role=key, mine=what))
@@ -981,11 +995,12 @@ def _rebuild(doc, job, fr, lay, opts, fams, calc, old_zones, notes, first):
                     inf.name, key, ex))
 
     opts.keep, opts.finish_walls = set(kept), walls
+    side = dict((B.eid_val(w.Id), k) for k, ws in (walls or {}).items() for w in ws)     # named for this frame
     new = []
     try:
         for i in wall_ids:
             w = doc.GetElement(i)
-            B.tag(w, job.rid, B.parse_tag(w)[1])
+            B.tag(w, job.rid, "finish_wall_" + side[B.eid_val(i)])
         ids = B.build_room(doc, lay, fr, opts, fams, calc, job.rid, new)
     finally:
         opts.keep, opts.finish_walls = set(), None

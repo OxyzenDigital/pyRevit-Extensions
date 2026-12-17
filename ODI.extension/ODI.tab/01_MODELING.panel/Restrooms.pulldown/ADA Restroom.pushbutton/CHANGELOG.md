@@ -9,7 +9,9 @@
   what made room, or why nothing moved; in the smallest room a button offers the size that makes room. Shift: 1".
 
 - **The WC moves from corner to corner.** With the WC selected, the arrows take it to each corner that works, on either
-  wall, and lay the room out again round it. What cannot move says why instead of doing nothing.
+  wall, and lay the room out again round it. What cannot move says why instead of doing nothing. In a restroom the tool
+  placed it goes too: the room, its door and what is yours in it stay, and Update builds the rest there. Only a WC that
+  stood in the room already stays where it is.
 - **A room that is too small offers the least change that makes it pass.** Another arrangement first, then the one wall that
   has to move least (two when one is not enough), then something to leave out; each was tried and passes every check. The
   plan shows where the wall stands now. Place asks before it moves a wall, says what goes with it, and one Undo puts
@@ -27,6 +29,7 @@
   one would cost the WC a corner.
 
 ### Fixed
+- With a door in the middle of the wall, the corner beside its hinge was never tried for the WC.
 - The smallest men's rooms were missed: 47.7 sf instead of 60.7, and 60.7 with a baby changing station.
 - **Create stays with the room you select.** A room selected while the window was open reached only Check, and Create
   showed a layout of its own. Now Create lays out within that room's walls, around its door and what stands there, and

@@ -181,7 +181,8 @@ class Config(object):
         self.door_leaf = float(kw.get("door_leaf", 36.0))
         # Hinge jamb to the adjoining side wall (finish faces)
         self.hinge_off = min(max(float(kw.get("hinge_off") or C.HINGE_RETURN), C.HINGE_OFF_MIN), C.HINGE_OFF_MAX)
-        if kw.get("door_at") is not None:                 # a door that stands in the wall: where it is
+        self.door_stands = kw.get("door_at") is not None
+        if self.door_stands:                              # a door that stands in the wall: where it is
             self.hinge_off = float(kw["door_at"])
         lp = kw.get("lav_pos", "auto")
         self.lav_pos = {"back": "beside", "side": "right"}.get(lp, lp)     # beside | auto | a wall name
@@ -1234,8 +1235,9 @@ def door_positions(cfg):
     out = []
     for w in cfg.door_walls:
         for e in ("hi", "lo"):
-            if (w, e) in (("back", "lo"), ("left", "lo")):
-                continue                    # on top of the WC / its grab bars
+            if (w, e) in (("back", "lo"), ("left", "lo")) and not (
+                    cfg.door_stands and cfg.hinge_off > cfg.wc_cl + cfg.wc.width / 2.0):
+                continue                    # on top of the WC / its grab bars; a door that stands may be well clear
             out.append(w + "_" + e)
     return tuple(out)
 
@@ -1460,7 +1462,7 @@ def pmap(fn, items):
 
 def _cfg_key(cfg):
     return (C.REVISION[0], cfg.room_type, cfg.wc.Key, cfg.wc_cl, cfg.lav.Key, cfg.urinal.Key if cfg.urinal else None,
-            cfg.door_leaf, cfg.hinge_off, cfg.lav_pos, cfg.door_pos, cfg.swing, tuple(sorted(cfg.acc)), tuple(sorted(cfg.acc_drop)),
+            cfg.door_leaf, cfg.hinge_off, cfg.door_stands, cfg.lav_pos, cfg.door_pos, cfg.swing, tuple(sorted(cfg.acc)), tuple(sorted(cfg.acc_drop)),
             cfg.grab_vert, cfg.floor_drain, cfg.ceiling_h, cfg.step, cfg.max_size, cfg.mirror_privacy,
             cfg.door_walls, cfg.row, cfg.corridor_w, cfg.only, cfg.obstacles, cfg.sewer,
             tuple(sorted((k, tuple(v)) for k, v in (cfg.sewer_hands or {}).items())) if cfg.sewer else None,
@@ -1707,6 +1709,37 @@ def _view_walls(f, W, D, Wx, Dy):
         x, y = f(*wall_point(w, wall_length(w, W, D) / 2.0, 0.0, W, D))
         out[w] = "door" if y < 1.0 else ("back" if y > Dy - 1.0 else ("left" if x < Wx / 2.0 else "right"))
     return out
+
+
+def box_map(f, b):
+    """A box (x0, y0, x1, y1, z0, z1) through f(u, v) -> (x, y)."""
+    (xa, ya), (xb, yb) = f(b[0], b[1]), f(b[2], b[3])
+    return (min(xa, xb), min(ya, yb), max(xa, xb), max(ya, yb)) + tuple(b[4:])
+
+
+def inverse(f):
+    """(x, y) -> (u, v) of a view f (a turn, a mirror and a shift)."""
+    (ox, oy), (ax, ay), (bx, by) = f(0.0, 0.0), f(1.0, 0.0), f(0.0, 1.0)
+
+    def g(x, y):
+        return (x - ox) * (ax - ox) + (y - oy) * (ay - oy), (x - ox) * (bx - ox) + (y - oy) * (by - oy)
+    return g
+
+
+def turned(lay0, hand0, lay1, hand1):
+    """lay1 stands in the same room as lay0 with the WC in another corner: f(u, v) of lay1 -> (u, v) of lay0."""
+    g, f = inverse(view(lay0, hand0)[0]), view(lay1, hand1)[0]
+    return lambda u, v: g(*f(u, v))
+
+
+def standing_space(lay, hand, obstacles=()):
+    """The room a placed restroom stands in, as room_layouts takes it: its door and size as they are, seen from the
+    corridor. obstacles in the layout's frame."""
+    f, Wx, Dy = view(lay, hand)
+    d = lay.door
+    hx, lx = [f(*wall_point(d["wall"], d[k], 0.0, lay.W, lay.D))[0] for k in ("hinge_a", "latch_a")]
+    return dict(along=Wx, deep=Dy, wc=None, obstacles=tuple((n, box_map(f, b), i) for n, b, i in obstacles),
+                door=dict(hinge=hx, left=hx < lx, leaf=d["leaf"], swing=d["swing"], off=hx if hx < lx else Wx - hx))
 
 
 HOLD_BACK = 4.0          # inches: a WC this close to a wall has its back to it (the wet wall)

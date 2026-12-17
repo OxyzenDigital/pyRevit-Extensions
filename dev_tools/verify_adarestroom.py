@@ -1564,7 +1564,7 @@ def test_toolbar():
     path = os.path.join(LIB_DIR, "adarestroom", "createtab.py")
     tree = ast.parse(io.open(path, encoding="utf-8").read())
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "CreateTab")
-    want = ("_arrangement", "_note_change", "undo", "take_out", "step_item", "_on_screen", "_pin", "_pins_in", "_try_in",
+    want = ("_arrangement", "_standing", "_stand", "_note_change", "undo", "take_out", "step_item", "_on_screen", "_pin", "_pins_in", "_try_in",
             "_moved", "_say_moved", "by_hand", "_let_go", "_take_larger")
     funcs = ("view_walls", "view_offset", "with_user_pins")
     NS = types.SimpleNamespace
@@ -1588,7 +1588,7 @@ def test_toolbar():
             self.acc_boxes = {"soap": NS(IsChecked=True)}
             self.user_pins, self.pick, self.space, self.step = {}, None, None, "auto"
             self.sundo, self._now, self._filling, self._computing = [], None, False, False
-            self.wall_moves = {}
+            self.wall_moves, self.edit = {}, None
             self.wc_at = self._walk = self._move_note = self._grow = None
             self.sel_key = "lav"
             self.app = NS(say=lambda *a: said.append(a[0]))
@@ -1772,6 +1772,32 @@ def test_wc_corners():
     check(all(there), "WC: a passing room for each of them, 16-18 in off the side wall {0}".format(there))
 
 
+def test_wc_turns_in_place():
+    """A placed restroom whose WC goes to another corner: the same room, its door and what stands in it unmoved, only the
+    frame it is built in turns."""
+    from adarestroom import arrange as AR
+    n, odd = 0, []
+    for tpl in (("back", "front_lo", "in", None), ("right", "right_hi", "in", None)):
+        for hand in ("left", "right"):
+            lay = L.evaluate(L.Config(), 112.0, 100.0, tpl)
+            box = (u"Column", (100.0, 2.0, 108.0, 10.0, 0.0, 96.0), 7)
+            sp = L.standing_space(lay, hand, (box,))
+            cfg0 = L.Config(door_leaf=36.0, swing="in", door_at=sp["door"]["off"])
+            for spot in AR.WC_SPOTS:
+                allow = L.step_templates(cfg0, {"wc_at": spot})
+                for new in L.room_layouts(L._relaxed(cfg0, only=frozenset(allow)), sp, allow)[:3]:
+                    n += 1
+                    g = L.turned(lay, hand, new, new.cfg.hand)
+                    pts = [(lay.door[k], new.door[k]) for k in ("hinge_a", "latch_a")]
+                    off = max(abs(p - q) for a, b in pts for p, q in zip(
+                        L.wall_point(lay.door["wall"], a, 0.0, lay.W, lay.D), g(*L.wall_point(new.door["wall"], b, 0.0, new.W, new.D))))
+                    col = L.box_map(g, new.cfg.obstacles[0][1])
+                    if off > 0.05 or max(abs(a - b) for a, b in zip(col, box[1])) > 0.05 or \
+                            sorted((new.W, new.D)) != sorted((lay.W, lay.D)):
+                        odd.append((tpl, hand, spot, off, col))
+    check(n > 30 and not odd, "placed: the WC turns to another corner, the room stays ({0} layouts) {1}".format(n, odd[:2]))
+
+
 def in_room(along, deep, side, acc=("mirror", "soap", "towel", "hook", "switch", "gfci", "sign"), **kw):
     """(cfg, space) of a room with its door 14 in off the left or right corner, in the middle, or without one."""
     d = None
@@ -1817,6 +1843,23 @@ def test_wall_moves():
     check((s2["along"], s2["deep"]) == (100.0, 85.0) and s2["obstacles"][0][1][:4] == (80.0, 66.0, 90.0, 82.0) and
           s2["wc"][1][:2] == (18.0, 54.0) and s2["door"]["hinge"] == 24.0 and s2["door"]["off"] == 24.0,
           "wall moves: what stands in the room and its door stay where they are")
+
+
+def test_mid_wall_door():
+    """A door in mid-wall: every corner is tried, on both walls; what does not pass has a fixture's or the door's reason."""
+    from adarestroom import arrange as AR
+    tried, passed, why = [], 0, set()
+    for along, deep in ((120, 120), (144, 120)):
+        cfg, sp = in_room(along, deep, "mid")
+        for spot in AR.WC_SPOTS:
+            al = L.step_templates(cfg, {"wc_at": spot})
+            lays = L.room_layouts(L._relaxed(cfg, only=frozenset(al)), sp, al)
+            tried.append(bool(lays))
+            passed += bool(lays and lays[0].passed)
+            if lays and not lays[0].passed:
+                why |= set(c.zone or "" for c in lays[0].failures)
+    check(all(tried), "mid-wall door: all eight places tried")
+    check(passed >= 12, "mid-wall door: {0} of 16 pass {1}".format(passed, why))
 
 
 def test_accessories_give_way():
@@ -4301,7 +4344,9 @@ if __name__ == "__main__":
     test_toolbar()
     test_arrange()
     test_wc_corners()
+    test_wc_turns_in_place()
     test_wall_moves()
+    test_mid_wall_door()
     test_accessories_give_way()
     test_settings()
     test_supply()

@@ -4,6 +4,7 @@ nothing: the layout, the plan or a text in the window must answer, unless the se
 (BUILT_ONLY). For a new single-user room, one within walls and a multi-user room. (IronPython 2.7.)"""
 
 from Autodesk.Revit.DB import XYZ, ElementId
+from adarestroom import modelscene as MS
 from System.Windows.Controls import Canvas
 
 from adarestroom import layout as L
@@ -167,6 +168,41 @@ def makes_room(c, h, what, keys):
     c.select(None)
 
 
+class Info(object):
+    """A placed restroom as edit.Info has it, as far as the Create tab needs it."""
+    away, legacy, ok = (), False, True
+    t, settings, gid, rid, name = 0.5, {}, 1, u"77", u"ADA Restroom 77"
+
+    def __init__(self, lay):
+        self.W, self.D, self.built, self.frame = lay.W, lay.D, (lay.W, lay.D), (XYZ(), XYZ(1, 0, 0), XYZ(0, 1, 0))
+
+
+def placed(c, h):
+    """A restroom the tool placed: its WC goes to the other corners too, in the room as it is."""
+    c.c["chkFitSpace"].IsChecked = True
+    c.c["tbAlong"].Text, c.c["tbDeep"].Text = u"10'", u"10'"
+    wait(c, h)
+    lay, rd = c.layout, MS.Reading()
+    rd.extra, rd.mine, rd.tool, rd.changed, rd.missing = [], {}, {}, {}, []
+    c.edit, c.reading, c.review = Info(lay), rd, {"pins": {}, "keep": {}, "redo": {}, "changed": {}, "checks": []}
+    c.store["tpl"], c.pick, c.edit_alike, c.edit_problems = list(lay.tpl), tuple(lay.tpl), 1, []
+    c._setup_edit()
+    wait(c, h)
+    h.check(c.edit is not None and c.layout.tpl == lay.tpl, u"a placed restroom is open for editing")
+    frame = c.edit.frame
+    wc_corners(c, h, u"Placed", 3)        # the fourth has the door hinged in it
+    h.check(c.edit.frame is frame and not c.is_turned, u"Undo has the placed restroom's own frame again")
+    c.select("wc")
+    c.step_item(1)
+    wait(c, h)
+    h.check(c.is_turned and c.edit.frame is not frame and c.layout.passed and not c.c["chkSizeLock"].IsEnabled,
+            u"the WC in another corner holds the room's size")
+    h.shot(u"create-placed-wc")
+    c.start_new()
+    c.recompute()
+    wait(c, h)
+
+
 def wc_corners(c, h, what, least):
     """The arrow takes the WC round the room's corners, the same item still selected, and Undo brings it back."""
     c.select("wc")
@@ -194,7 +230,9 @@ def wc_corners(c, h, what, least):
         c.undo()
         wait(c, h)
         n -= 1
-    h.check(seen(c) == was, u"{0}: Undo brings the WC back".format(what))
+    now = seen(c)
+    h.check(now == was, u"{0}: Undo brings the WC back {1}".format(what, u"" if now == was else (
+        now[0] == was[0], now[1] == was[1], [(a, b) for a, b in zip(now[2], was[2]) if a != b][:3])))
     c.select("sign")
     c.step_item(1)
     wait(c, h)
@@ -309,6 +347,7 @@ def create(win, h):
     every_setting(c, h, u"New room")
     compass(c, h, u"New room", True)
     wc_corners(c, h, u"New room", 4)
+    placed(c, h)
     makes_room(c, h, u"New room", ("soap", "towel", "hook"))
     was = (c.layout.W, c.layout.D)
     c.select("lav")
