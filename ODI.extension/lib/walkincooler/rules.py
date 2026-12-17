@@ -220,7 +220,7 @@ def check(d, sel, elec, facts=None):
             add(Finding("off_floor", FAIL, _f(u"Lowest shelf {0:.0f}\" < 6\" above floor", facts.lowest_shelf_in),
                         u"", "off_floor"))
     if facts.min_aisle_in is not None:
-        if facts.min_aisle_in >= C.MIN_AISLE_IN:
+        if facts.min_aisle_in >= C.MIN_AISLE_IN - 0.01:     # sizes are kept to 0.001 ft
             add(Finding("aisle", PASS, _f(u"Aisle {0:.0f}\"", facts.min_aisle_in), u"", "aisle"))
         else:
             add(Finding("aisle", FAIL, _f(u"Aisle {0:.0f}\" < 36\"", facts.min_aisle_in), u"", "aisle"))

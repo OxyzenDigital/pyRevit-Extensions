@@ -10,6 +10,7 @@ Pure Python (no Revit)."""
 
 import math
 
+from walkincooler import catalog as C
 from walkincooler import electrical as E
 from walkincooler import layout as LY
 from walkincooler import loadcalc as LC
@@ -57,10 +58,23 @@ def size_of(s):
     return (n, d, n2, s.get_parsed_clear_depth_2_ft() or d) if n2 else None
 
 
+def least_depth(s):
+    """The least clear depth, ft in whole inches, that leaves the aisle between the shelving its width."""
+    with Quiet(s, None):
+        n = int(round(RO.MIN_DEPTH_FT * 12.0))
+        for i in range(n, n + 61):
+            s.DoorCount = s.DoorCount2 = "4"
+            s.ClearDepthFt, s.ClearDepth2Ft = feet(i / 12.0), ""
+            plan = LY.plan_from(s)
+            if not plan.ok or plan.aisle_in is None or plan.aisle_in >= C.MIN_AISLE_IN - 0.01:
+                return i / 12.0
+    return RO.MIN_DEPTH_FT
+
+
 def needs(s, space, wall=False, entry=False, both=False):
     """[(k, Need, Place without a fit)] of every wall (or corner) and entry door end to try. wall, entry: held as set.
     both: an L's two wings are of a set size, so each corner is tried with either wing along either wall."""
-    here, out = now(s, space), []
+    here, out, least = now(s, space), [], least_depth(s)
     walls = [space.ref] if wall else [k for k, e in enumerate(space.edges) if e.solid]
     if RO.SH.is_l(s):
         ends = [here[3]] if entry or here[3] == "none" else ["1", "2"]
@@ -71,6 +85,7 @@ def needs(s, space, wall=False, entry=False, both=False):
                 face = RO.corner_kind(space.view(k), turn) if not wall else s.SelectedDoorsFace.key
                 for end in ends:
                     need = base.like()
+                    need.least = least
                     need.turn, need.inside = turn, face == "inside"
                     if end != "none":
                         need.entry_end = int(end) - 1
@@ -78,6 +93,8 @@ def needs(s, space, wall=False, entry=False, both=False):
         return out
     sides = [here[1]] if entry or here[1] is None else [here[1], OTHER[here[1]]]
     by = dict((x, RO.need_for(s, None, x)) for x in sides)
+    for need in by.values():
+        need.least = least
     return [(k, by[x], Place(k, None, x)) for k in walls for x in sides]
 
 
@@ -111,13 +128,15 @@ class Quiet(object):
         self.told = getattr(s, "_property_changed_handlers", None)
         if self.told is not None:
             s._property_changed_handlers = []
-        self.was = (self.space.ref, s.SelectedSideDoor, s.DoorCount, s.ClearDepthFt, s.DoorCount2, s.ClearDepth2Ft,
+        self.was = (self.space.ref if self.space is not None else None, s.SelectedSideDoor, s.DoorCount, s.ClearDepthFt, s.DoorCount2, s.ClearDepth2Ft,
                     [(n, s._sel[n].key) for n in ("Turn", "DoorsFace", "EntryEnd")])
         return self
 
     def __exit__(self, *exc):
         s = self.s
-        self.space.ref, s.SelectedSideDoor, s.DoorCount, s.ClearDepthFt, s.DoorCount2, s.ClearDepth2Ft, sel = self.was
+        ref, s.SelectedSideDoor, s.DoorCount, s.ClearDepthFt, s.DoorCount2, s.ClearDepth2Ft, sel = self.was
+        if self.space is not None:
+            self.space.ref = ref
         for n, key in sel:
             s.select_key(n, key)
         if self.told is not None:
@@ -149,20 +168,40 @@ def put(s, space, p, size=True):
         s.ClearDepth2Ft = "" if abs(f.depth - f.depth2) < 1e-6 else feet(f.depth2)
 
 
+def _titles(fs):
+    """Titles of the findings that no button of theirs puts right."""
+    return [f.title for f in fs if (f.status == R.FAIL and f.fix is None) or f.key in COUNTS]
+
+
+def _own(s):
+    """The checks of the cooler as s has it: unit coolers, shelving, lights and aisle. Nothing of the room."""
+    plan = LY.plan_from(s)
+    if not plan.ok:
+        return [R.Finding("shape", R.FAIL, plan.message)]
+    d = LY.box_design(s, plan)
+    sel = LC.design(d)
+    plan = LY.plan_from(s, sel)
+    el = E.electrical(sel, d, s.SelectedVoltage.key, **LY.counts(s, plan))
+    return R.check(d, sel, el, LY.facts(s, plan))
+
+
 def rules_out(s, space, p):
-    """Titles of the checks that fail with the cooler at p and that no button of theirs puts right: unit coolers, shelving,
-    lights and aisle with it, not only the box."""
+    """Titles of the checks that fail with the cooler at p and that no button of theirs puts right: its own and the
+    room's."""
     with Quiet(s, space):
         put(s, space, p)
-        plan = LY.plan_from(s)
-        if not plan.ok:
-            return [plan.message]
-        d = LY.box_design(s, plan)
-        sel = LC.design(d)
-        plan = LY.plan_from(s, sel)
-        el = E.electrical(sel, d, s.SelectedVoltage.key, **LY.counts(s, plan))
-        got = R.check(d, sel, el, LY.facts(s, plan)) + RO.findings(s, p.fit)
-        return [f.title for f in got if (f.status == R.FAIL and f.fix is None) or f.key in COUNTS]
+        return _titles(_own(s) + RO.findings(s, p.fit))
+
+
+def own_breaks(s, size, end=None):
+    """The same for a size without a room. end: the wing with the entry door."""
+    with Quiet(s, None):
+        n, d, n2, d2 = size
+        s.DoorCount, s.ClearDepthFt = str(n), feet(d)
+        if n2:
+            s.DoorCount2, s.ClearDepth2Ft = str(n2), feet(d2)
+            s.select_key("EntryEnd", end)
+        return _titles(_own(s))
 
 
 def pick(s, space, ps):
@@ -189,10 +228,11 @@ def why_none(s, space, wall=False):
         return u"No L-shaped cooler fits: {0}, and one door in each wing with the space people need has no room {1}.".format(
             room, on if wall else u"in any of its corners")
     along = need.width(1) + need.gap + (max(need.gap, need.entry) if need.entry_side else need.gap)
-    out = need.back_gap + RO.MIN_DEPTH_FT + 2.0 * need.t + (need.front or 0.0)
+    least = least_depth(s)
+    out = need.back_gap + least + 2.0 * need.t + (need.front or 0.0)
     return u"No cooler fits {0}: {1}. The smallest, 1 door and {2} deep, takes {3} along its wall and {4} out from it, with " \
            u"the space people need{5}.".format(
-               on, room, RO.ft_in(RO.MIN_DEPTH_FT), RO.ft_in(math.ceil(along * 12.0 - 1e-3) / 12.0),
+               on, room, RO.ft_in(least), RO.ft_in(math.ceil(along * 12.0 - 1e-3) / 12.0),
                RO.ft_in(math.ceil(out * 12.0 - 1e-3) / 12.0),
                u", clear of the room's doors and what stands there" if space.blocks else u"")
 

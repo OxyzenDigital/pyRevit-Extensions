@@ -201,6 +201,7 @@ class View(object):
 
 class Need(object):
     """The box and what it needs around it (feet). front None: open to the next space."""
+    least = MIN_DEPTH_FT                # the least clear depth chosen by itself (standing.least_depth)
 
     def __init__(self, width, t, gap, back_gap, front, entry_side, entry, top):
         self.width = width              # callable(door count) -> exterior width
@@ -392,7 +393,7 @@ def _depths(view, need, deepest):
         for f in (0.0, need.front or 0.0):
             d = y - f - need.back_gap - 2 * need.t
             d = math.floor(min(d, deepest) * 12.0 + 1e-3) / 12.0              # whole inches
-            if d >= MIN_DEPTH_FT - EPS:
+            if d >= need.least - EPS:
                 out.add(d)
     return sorted(out, reverse=True)
 
@@ -499,14 +500,14 @@ def _l_best(view, need, deepest):
                     found[key] = k
                     break
         return found[key]
-    std = [x for x in (MIN_DEPTH_FT, 8.0, 9.0, 10.0, 11.0, 12.0) if x <= deepest]
+    std = [need.least] + [x for x in (8.0, 9.0, 10.0, 11.0, 12.0) if need.least < x <= deepest]
     best_key, out = None, None
     for d in std:
         for d2 in std:
             n, n2 = most(0, d, d2), most(1, d2, d)
             f = _l_fit(view, need, n, d, n2, d2) if n and n2 else None
-            # 7'-6" only when nothing deeper stands there: the least a wing can be
-            key = (min(d, d2) > MIN_DEPTH_FT, n + n2, SH.area(SH.outline(f.need.ws)), -abs(n - n2)) if f else None
+            # the least only when nothing deeper stands there: the least a wing can be
+            key = (min(d, d2) > need.least, n + n2, SH.area(SH.outline(f.need.ws)), -abs(n - n2)) if f else None
             if f is not None and (best_key is None or key > best_key) and _fits(view, f.need, f.box):
                 best_key, out = key, f
     return out

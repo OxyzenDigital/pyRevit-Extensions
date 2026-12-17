@@ -976,12 +976,12 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
               "DoorShiftFt", "DoorShift2Ft")
     _SWITCHES = ("AddBackShelving", "AddDoorShelving", "AddLights", "AddDoorLights", "AddDoorOutlets", "CreateCircuit",
                  "CreateDoorLightCircuit")
-    _FLAGS = ("AddEquipment", "AddLines", "AddClearances", "FitRoom", "UseMinimums", "BeerCave",
+    _FLAGS = ("AddEquipment", "AddLines", "AddClearances", "FitRoom", "UseMinimums", "BeerCave", "Smallest",
               "FixWall", "FixEntry")        # the room wall / the entry door's end as the user set it, else the tool's choice
     _ANCHORS = ("EntryAt", "DrainAt")    # {"from": "auto" | an end, "along": in, "back": in} (odishared.ui.form.anchor)
     _TEXTS = ("ExteriorDesignF", "RoofAmbientF", "LightHours", "SafetyPct", "MaxEvaporators", "RoofElevationFt",
               "WallGapIn", "FrontClearIn", "EntryClearIn", "DoorCount2", "ClearDepth2Ft", "Wing1LengthFt",
-              "Wing2LengthFt", "DoorShiftFt", "DoorShift2Ft")
+              "Wing2LengthFt", "DoorShiftFt", "DoorShift2Ft", "StorageArea")
 
     def __init__(self, *args, **kw):
         super(CoolerAppViewModel, self).__init__(*args, **kw)
@@ -1002,13 +1002,13 @@ class CoolerAppViewModel(WalkinCoolerViewModel):
         self._txt = {"ExteriorDesignF": "95", "RoofAmbientF": "105", "LightHours": "24", "SafetyPct": "10",
                      "MaxEvaporators": "2", "RoofElevationFt": "", "WallGapIn": "0", "FrontClearIn": "",
                      "EntryClearIn": "", "DoorCount2": "5", "ClearDepth2Ft": "", "Wing1LengthFt": "",
-                     "Wing2LengthFt": "", "DoorShiftFt": "", "DoorShift2Ft": ""}
+                     "Wing2LengthFt": "", "DoorShiftFt": "", "DoorShift2Ft": "", "StorageArea": ""}
         self._hold_area = False
         self.HeldAreaSqFt = None        # clear sq ft an L keeps while wing 1 changes (HoldArea)
         self.Arrangement = None         # items moved or taken out by hand in the window (arrange.py)
         self._floor_insulated = True
         self._add_equipment = self._add_lines = self._add_clearances = True
-        self._room_flags = {"FitRoom": True, "UseMinimums": False, "BeerCave": False,
+        self._room_flags = {"FitRoom": True, "UseMinimums": False, "BeerCave": False, "Smallest": False,
                             "FixWall": False, "FixEntry": False}
         self.room_ref = None            # {"room", "wall", "dir"} of the room the cooler stands in (roomread.py)
         self._anchors = dict((n, {"from": "auto", "along": None, "back": None}) for n in self._ANCHORS)
@@ -1327,7 +1327,7 @@ def anchored(a):
 
 for _n in CoolerAppViewModel._ANCHORS:
     _add_anchor(_n)
-for _n in ("FitRoom", "UseMinimums", "BeerCave", "FixWall", "FixEntry"):
+for _n in ("FitRoom", "Smallest", "UseMinimums", "BeerCave", "FixWall", "FixEntry"):
     _add_room_flag(_n)
 for _n in CoolerAppViewModel._CHOICES:
     _add_choice(_n)

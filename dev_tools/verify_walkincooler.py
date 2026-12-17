@@ -286,7 +286,7 @@ def test_layout():
 def test_sources():
     for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
                 "builder.py", "app.py", "planview.py", "refrigerant.py", "roomfit.py", "asbuilt.py", "reader.py", "shape.py", "roomread.py", "camshelving_family.py", "doorlight_family.py",
-                "equipment_family.py", "calcsheet.py", "calcview.py", "formview.py", "clash.py", "arrange.py", "standing.py", "offers.py"):
+                "equipment_family.py", "calcsheet.py", "calcview.py", "formview.py", "clash.py", "arrange.py", "standing.py", "offers.py", "smallest.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
         src = io.open(path, encoding="utf-8").read()
         ast.parse(src)
@@ -873,7 +873,9 @@ def test_standing():
                     bad.append((w, d, door, "no reason"))
                 for k in range(4):                                   # by hand: no wall, no end, has room
                     for side in ("Left", "Right") if shape == "rect" else ():
-                        if RO.best(sp.view(k), RO.need_for(vm, None, side)) is not None:
+                        nd = RO.need_for(vm, None, side)
+                        nd.least = ST.least_depth(vm)
+                        if RO.best(sp.view(k), nd) is not None:
                             bad.append((w, d, door, k, side))
                 continue
             for q in ps:
@@ -1004,6 +1006,14 @@ def test_offers():
     check(OF.top(sp, 2, True)[0] == 0 and OF.top(sp, 2)[0] == 48, "a placed cooler keeps its wall, a new one need not")
     check(all(2 not in m for m in OF.least(vm, sp, size, True, True, stands=True)), "and its wall is not moved")
 
+    # a room an inch too shallow whose walls all stay, at the code minimum already: without the back shelving
+    vm = VM.CoolerAppViewModel()
+    vm.UseMinimums = True
+    s2 = _space([(0, 0), (30, 0), (30, 12.04), (0, 12.04)], **dict(("e%d" % k, dict(fixed=u"it is pinned")) for k in range(4)))
+    got = OF.find(vm, s2)
+    check([o.kind for o in got] == ["out"] and not got[0].place.bad and vm.AddBackShelving, "leaving something out comes last (%s)" % [
+        o.label for o in got])
+
     # typed clearances stay; the smaller ones are offered for the rest
     vm = VM.CoolerAppViewModel()
     vm.FrontClearIn = "70"
@@ -1019,6 +1029,97 @@ def test_offers():
     check([o for o in got if o.kind == "move"] and all(ST.aim(o.place.fit) > ST.aim(f) for o in got), "larger ones: %s" % [o.label for o in got])
 
 
+def _plain(vm, doors, area, deepest=30.0):
+    """The least floor, sq ft, found by trying every size inch by inch: every count of doors, every depth."""
+    from walkincooler import smallest as SM, standing as ST
+    an_l, need = SH.is_l(vm), RO.need_for(vm)
+    low = None
+    for n, n2 in doors:
+        for i in range(90, int(deepest * 12) + 1):
+            for j in range(90, int(deepest * 12) + 1, 6) if an_l and not area else (i,):
+                size = (n, i / 12.0, n2, j / 12.0 if n2 else None)
+                for end in ("1", "2") if an_l else (None,):
+                    z = SM.floor(vm, need, size, end)
+                    if z is None or (area and z.clear < area) or (low is not None and z.floor >= low):
+                        continue
+                    if not ST.own_breaks(vm, size, end):
+                        low = z.floor
+    return low
+
+
+def test_smallest():
+    """Step 6: no room, the least floor, against a plain search of every size."""
+    import time
+    from walkincooler import smallest as SM, standing as ST
+    for shape, n, area, kw in (("rect", "5", "", {}), ("rect", "1", "", {}), ("rect", "12", "", dict(AddBackShelving=False)),
+                               ("rect", "", "100", {}), ("rect", "", "240", {}), ("rect", "", "600", {}), ("L", "3", "", {}),
+                               ("L", "", "300", {})):
+        vm = VM.CoolerAppViewModel()
+        vm.select_key("Shape", shape)
+        vm.DoorCount, vm.DoorCount2, vm.StorageArea = n or "5", n or "5", area
+        for k, v in kw.items():
+            setattr(vm, k, v)
+        was = vm.settings()
+        t = time.time()
+        take, beside, low = SM.find(vm)
+        t = time.time() - t
+        name = "%s, %s" % (shape, n + " doors" if n else area + " sq ft")
+        check(vm.settings() == was, name + ": the settings are only borrowed")
+        c = range(1, 13) if shape == "L" else range(1, 51)
+        doors = [(int(n), int(n) if shape == "L" else None)] if n else [(a, b) for a in c for b in (c if shape == "L" else (None,))]
+        if shape == "L" and area:
+            plain = None                                     # every pair, at the least depth that holds it
+            nd = RO.need_for(vm)
+            for a, b in doors:
+                for i in range(90, 361):
+                    z = [SM.floor(vm, nd, (a, i / 12.0, b, i / 12.0), e) for e in ("1", "2")]
+                    z = [x for x in z if x is not None and x.clear >= float(area)]
+                    if z:
+                        z = min(z, key=lambda x: x.floor)
+                        if (plain is None or z.floor < plain) and not ST.own_breaks(vm, z.size, z.end):
+                            plain = z.floor
+                        break
+        else:
+            plain = _plain(vm, doors, float(area) if area else None, 30.0 if area else 10.0)
+        check(not take.bad and low.floor <= plain * 1.001 and take.floor <= plain * 1.05 + 0.01,
+              "%s: %s; every size inch by inch gives no less than %.1f sq ft" % (name, take.text(), plain))
+        check(not area or take.clear >= float(area) - 0.1, name + ": the storage area is there (%.0f sq ft)" % take.clear)
+        check(take.deep <= 12.01 or beside is not None, name + ": deeper than 12 ft: the one that is not, beside it (%s)" % (
+            beside and beside.text()))
+        check(t < 5.0, name + ": found in %.2f s" % t)
+
+    # in the window
+    vm = VM.CoolerAppViewModel()
+    vm.Smallest = True
+    w = _Win(vm, None)
+    least = VM.CoolerAppViewModel()
+    check(abs(float(vm.ClearDepthFt) - ST.least_depth(least)) < 0.001 and vm.DoorCount == "5", "no room: opens with the least depth (%s)" % vm.ClearDepthFt)
+    check(any(u"smallest that works" in f.detail for f in w._floor_findings()), "and says the floor it takes (%s)" % w._floor_findings()[0].title)
+    vm.DoorCount = "8"
+    w.recompute()
+    check(vm.Smallest and vm.DoorCount == "8" and w.small[0].size[0] == 8, "more doors: the smallest for them")
+    vm.StorageArea = "150"
+    w.recompute()
+    got = int(vm.DoorCount)
+    check(vm.Smallest and w.small[0].clear >= 149.9, "a storage area: %s" % w.small[0].text())
+    w.recompute()
+    check(int(vm.DoorCount) == got and vm.StorageArea == "150", "and it stays")
+    vm.DoorCount = "3"
+    w.recompute()
+    check(vm.StorageArea == "" and vm.DoorCount == "3" and vm.Smallest, "typing the doors takes the area away")
+    vm.ClearDepthFt = "11"
+    w.recompute()
+    check(not vm.Smallest and vm.ClearDepthFt == "11", "a typed depth stays")
+    w.arr_auto()
+    check(vm.Smallest and vm.ClearDepthFt != "11", "Arrange for me: the smallest again")
+    w.arr_undo_one()
+    check(not vm.Smallest and vm.ClearDepthFt == "11", "and Undo the typed one")
+    vm.Smallest = True
+    w.edit_ids = [1]
+    w.recompute()
+    check(vm.ClearDepthFt == "11", "a cooler that stands keeps its size")
+
+
 class _Win(object):
     """The window's own methods for the place in a room, without the window."""
 
@@ -1027,7 +1128,7 @@ class _Win(object):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ODI.extension", "lib", "walkincooler", "app.py")
         with io.open(path, encoding="utf-8") as fh:
             tree = ast.parse(fh.read())
-        names = ("_fit_room", "_typed", "_held", "_all_places", "_take", "_user_set", "_stood", "_stand_back",
+        names = ("_fit_room", "_fit_free", "_floor_findings", "_typed", "_held", "_all_places", "_take", "_user_set", "_stood", "_stand_back",
                  "_take_offer", "_fails", "_room_offers", "arr_next", "arr_auto", "arr_undo_one", "_arr_done", "set_ref", "_suit_corner", "_offers_key")
         cls = [c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "CoolerWindow"][0]
         cls.body, cls.bases = [f for f in cls.body if isinstance(f, ast.FunctionDef) and f.name in names], []
@@ -1040,13 +1141,17 @@ class _Win(object):
 
         class SV(object):
             WARN = OK = FAIL = None
-        ns = dict(RO=RO, ST=ST, OF=OF, AR=AR, RR=RR, SV=SV)
+        from walkincooler import smallest as SM
+        ns = dict(RO=RO, ST=ST, OF=OF, SM=SM, R=R, AR=AR, RR=RR, SV=SV)
         exec(compile(ast.Module([cls], []), "app.py", "exec"), ns)
         for n in names:
             setattr(type(self), n, ns["CoolerWindow"].__dict__[n])
         self.vm, self.edit_ids, self.checking = vm, None, False
-        self.room = type("Rd", (), {})()
-        self.room.space = space
+        self.room = None
+        if space is not None:
+            self.room = type("Rd", (), {})()
+            self.room.space = space
+        self.small, self._sized = None, (None, None, None)
         self._auto = self._stepped = self.nofit = self.fit = None
         self._places, self._placing, self.arr_undo, self.said = {}, False, [], []
         self._moves, self._offers = {}, (None, [])
@@ -1619,6 +1724,7 @@ if __name__ == "__main__":
     test_room()
     test_standing()
     test_offers()
+    test_smallest()
     test_window_place()
     test_asbuilt()
     test_l_shape()

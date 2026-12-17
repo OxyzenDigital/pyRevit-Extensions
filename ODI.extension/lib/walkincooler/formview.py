@@ -18,7 +18,7 @@ A row: (kind, name, label, content, tip, when)
     check   the switch <name>; content is the words beside the box
     info    a grey line the view model works out: "<label>: <name>"
     button  a button the window wires (on_button(name, button))
-    when    None, or "L" / "rect": the row shows for that shape only
+    when    None, or "L" / "rect": the row shows for that shape only; "free": when there is no room
 """
 
 SPEC = (
@@ -27,8 +27,6 @@ SPEC = (
          u'Which end of the reference wall the cooler stands at, seen facing the glass doors', 'rect'),
         ('check', 'FitRoom', u'Size', u'Largest that fits',
          u'Most doors, then the greatest depth up to 12 ft. Typing a number of doors or a depth turns this off.', None),
-        ('check', 'FixEntry', u'Entry door end', u'Keep it where I set it',
-         u'Off: the tool tries both ends of every wall and takes what gives the best cooler. Choosing the entry door turns this on.', None),
         ('combo', 'FrontMode', u'In front of doors', None,
          u'Aisle in this room: the space people need is kept inside the room. Open: the glass doors face another space.', None),
         ('text', 'FrontClearIn', u'Aisle at doors (in)', None,
@@ -49,6 +47,10 @@ SPEC = (
          u'Inside: the backs stand along a room corner and the doors face each other across the inner corner. Outside: the doors are on the two long outer sides.', 'L'),
         ('text', 'DoorCount', u'Display doors', None,
          u'Number of glass display doors', None),
+        ('text', 'StorageArea', u'Storage area (sq ft)', None,
+         u'Without a room, in place of the number of doors: the clear floor inside the box. The tool finds the doors and the depth with the least floor. Typing a number of doors clears it.', 'free'),
+        ('check', 'Smallest', u'Size', u'Smallest that works',
+         u'Without a room: the depth with the least floor for these doors or this storage area, with the aisle at the glass doors and the space at the entry door, and every check met. Typing a depth turns it off.', 'free'),
         ('combo', 'DoorSize', u'Door size', None,
          u'Width and height of one glass display door', None),
         ('text', 'ClearDepthFt', u'Clear depth (ft)', None,
@@ -100,6 +102,8 @@ SPEC = (
          u"The corner where the two wings meet becomes a room customers walk into: two partition panels close it off from the stock side, and a 36 in customer door opens to the sales floor (in wing 1's front, beside the corner). Wing 1's display doors start past it.", 'L'),
         ('combo', 'SideDoor', u'Entry door', None,
          u'The side wall with the walk-in entry door. None: the way in is an end display door', 'rect'),
+        ('check', 'FixEntry', u'Entry door end', u'Keep it where I set it',
+         u'Off: the tool tries both ends of every wall of the room (an L: both wings) and takes what gives the best cooler. Choosing the entry door turns this on.', None),
         ('combo', 'AccessDoor', u'Access without it', None,
          u'Used only when Entry door is None: this end display door is made 36 in wide as the way in, and the shelving unit behind it is on casters. On an L it is the door at the free end of wing 1.', 'rect'),
         ('anchor', 'EntryAt', u'Entry door place', {"along": u"To its centre", "back": None, "ends": "entry"},
@@ -218,7 +222,7 @@ class View(object):
     def __init__(self, form):
         self.form = form
         self.infos = []                  # (key, label, attribute)
-        self.shape_rows = []             # (row Border, "L" | "rect")
+        self.shape_rows = []             # (row Border, "L" | "rect" | "free")
 
     def refresh(self, vm):
         """The view model in the controls, the lines it works out, and the rows of its shape."""
@@ -232,7 +236,8 @@ class View(object):
             self.form.say(key, u"{0}: {1}".format(label, v) if label else u"{0}".format(v))
         l = bool(vm.IsL)
         for border, when in self.shape_rows:
-            border.Visibility = Visibility.Visible if (when == "L") == l else Visibility.Collapsed
+            border.Visibility = Visibility.Visible if (
+                vm.room_ref is None if when == "free" else (when == "L") == l) else Visibility.Collapsed
 
     def open_cats(self):
         return dict((k, bool(ex.IsExpanded)) for k, ex in self.form.cats.items())

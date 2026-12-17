@@ -22,12 +22,13 @@ MIN_REF = u"IBC 1018.3, IBC 1010.1.5"     # 44 in: the aisle at the glass doors,
 
 
 class Offer(object):
-    """One change. kind: again | walls | minimum | doors | depth | largest; place: the cooler it gives; walls: {side:
+    """One change. kind: again | walls | minimum | doors | depth | largest | out; place: the cooler it gives; walls: {side:
     inches}; minimum: with the smaller clearances; free: the size goes on following the room."""
 
     def __init__(self, kind, label, detail, place, walls=None, minimum=False, free=False, ref=None):
         self.kind, self.label, self.detail, self.place = kind, label, detail, place
         self.walls, self.minimum, self.free, self.ref = walls or {}, minimum, free, ref
+        self.shelving = True            # False: without the back shelving
 
     def finding(self):
         detail = self.detail
@@ -147,7 +148,8 @@ class _Nowhere(object):
 
 
 def smallest(s):
-    return (1, RO.MIN_DEPTH_FT) + ((1, RO.MIN_DEPTH_FT) if RO.SH.is_l(s) else (None, None))
+    d = ST.least_depth(s)
+    return (1, d) + ((1, d) if RO.SH.is_l(s) else (None, None))
 
 
 def _walls(s, space, size, held, stands, say=u""):
@@ -178,13 +180,15 @@ def _fewer(size):
             if n - i >= 1 and n2 - (t - i) >= 1]
 
 
-def _shallower(size):
-    """As many doors, less and less deep, by 3 inches."""
+def _shallower(size, least):
+    """As many doors, less and less deep, by 3 inches and at last the least."""
     n, d, n2, d2 = size
     out, x = [], math.ceil(max(d, d2 or 0.0) * 4.0 - 1e-6) / 4.0 - 0.25
-    while x >= RO.MIN_DEPTH_FT - 1e-6:
+    while x > least + 1e-6:
         out.append((n, min(d, x), n2, min(d2, x) if n2 else None))
         x -= 0.25
+    if least < max(d, d2 or 0.0) - 1e-6:
+        out.append((n, min(d, least), n2, min(d2, least) if n2 else None))
     return out
 
 
@@ -208,18 +212,36 @@ def find(s, space, size=None, held=(False, False), stands=False):
         p = _first(s, space, _fewer(size), held)
         if p is not None:
             out.append(Offer("doors", u"Fewer doors: " + RO._size(p.fit), u"", p))
-        p = _first(s, space, _shallower(size), held)
+        p = _first(s, space, _shallower(size, ST.least_depth(s)), held)
         if p is not None:
             out.append(Offer("depth", u"Less depth: " + RO._size(p.fit), u"", p))
         p = ST.pick(s, space, ST.places(s, space, None, *held))
         if p is not None and RO._size(p.fit) not in [RO._size(o.place.fit) for o in out if not o.walls and not o.minimum]:
             out.append(Offer("largest", u"The largest that fits: " + RO._size(p.fit), ST.label(space, p) + u".", p, free=True))
+    if s.AddBackShelving and not out:
+        out += _no_back_shelving(s, space, size, held)
     if not out and mins:                                   # one thing is not enough: a wall and the smaller clearances
         with _Minimum(s):
             for o in _walls(s, space, want, held, stands, u". " + _named(s).rstrip(u".")):
                 o.minimum, o.ref = True, MIN_REF
                 out.append(o)
     return out
+
+
+def _no_back_shelving(s, space, size, held):
+    """Leaving the back shelving out: the box can be that much less deep."""
+    told, s._property_changed_handlers = s._property_changed_handlers, []
+    try:
+        s.AddBackShelving = False
+        p = ST.pick(s, space, ST.places(s, space, size, *held))
+    finally:
+        s.AddBackShelving = True
+        s._property_changed_handlers = told
+    if p is None:
+        return []
+    o = Offer("out", u"Leave out the back shelving: " + RO._size(p.fit), u"", p, free=size is None)
+    o.shelving = False
+    return [o]
 
 
 def why_no_offer(space, stands=False):
