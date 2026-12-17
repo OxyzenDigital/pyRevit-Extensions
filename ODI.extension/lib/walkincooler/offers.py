@@ -63,7 +63,7 @@ def top(space, i, stands=False):
         return 0, u"the cooler stands against it"
     if e.limit is not None and e.limit * 12.0 < MOVE_MAX:
         return int(math.floor(e.limit * 12.0 + 1e-6)), e.limit_why
-    return MOVE_MAX, u"{0:.0f}\" is the most a wall is moved".format(MOVE_MAX)
+    return MOVE_MAX, u"{0}\" is the most a wall is moved".format(MOVE_MAX)
 
 
 def _pairs(space, can):

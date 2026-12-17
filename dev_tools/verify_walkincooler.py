@@ -1147,7 +1147,7 @@ class _Win(object):
             WARN = OK = FAIL = None
         from walkincooler import smallest as SM
         ns = dict(RO=RO, ST=ST, OF=OF, SM=SM, R=R, AR=AR, RR=RR, SV=SV)
-        exec(compile(ast.Module([cls], []), "app.py", "exec"), ns)
+        exec(compile(ast.Module(*(([cls], []) if sys.version_info[0] > 2 else ([cls],))), "app.py", "exec"), ns)
         for n in names:
             setattr(type(self), n, ns["CoolerWindow"].__dict__[n])
         self.vm, self.edit_ids, self.checking = vm, None, False

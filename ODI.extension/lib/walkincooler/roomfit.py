@@ -469,7 +469,7 @@ def _l_best(view, need, deepest):
     xs, ys = [p[0] for p in view.pts], [p[1] for p in view.pts]
     span = (max(xs) - min(xs), max(ys) - min(ys))
     dw = need.s.SelectedDoorSize.width_ft
-    found = {}
+    found, tops = {}, {}
 
     def d0(i, di, dj):
         return di if i == 0 else dj
@@ -482,17 +482,46 @@ def _l_best(view, need, deepest):
         f.need.ws = [f.need.ws[i]]
         return _fits(view, f.need, f.box)
 
+    def blocked(i, k, di, dj):
+        """True when its box or its aisle is in the way: they grow with the doors, so more doors are too."""
+        f = _l_fit(view, need, *((k, di, MAX_DOORS, dj) if i == 0 else (MAX_DOORS, dj, k, di)))
+        if f is None:
+            return False
+        w = f.need.ws[i]
+        f.need.ws, w.entry = [w], None
+        for _n, r, soft_ok in f.need.zones(f.box):
+            if view.cut_by(r) or any(not (b.soft and soft_ok) and b.z0 < need.top - EPS and _hit(r, b.rect) for b in view.blocks):
+                return True
+        return False
+
+    def top(i, di, dj):
+        """No more doors than this in wing i: what the room's length holds, with the space at its entry door."""
+        key = (i, di, dj)
+        if key not in tops:
+            one = _l_fit(view, need, MAX_DOORS, d0(i, di, dj), MAX_DOORS, d0(1 - i, di, dj)).need.ws[i]
+            spare = span[i] - (one.length - MAX_DOORS * dw) - need.gap - (max(need.gap, need.entry) if one.entry else need.gap)
+            if not need.inside:
+                spare += dj + 2.0 * one.t
+            tops[key] = max(0, min(MAX_DOORS, int((spare + 1e-3) / dw)))
+        return tops[key]
+
     def most(i, di, dj):
         """Most doors of wing i."""
         key = (i, di, dj)
         if key not in found:
             found[key] = 0
-            one = _l_fit(view, need, MAX_DOORS, d0(i, di, dj), MAX_DOORS, d0(1 - i, di, dj)).need.ws[i]
-            spare = span[i] - (one.length - MAX_DOORS * dw) - 2.0 * need.gap
-            if not need.inside:
-                spare += dj + 2.0 * one.t
-            top = int(spare / dw + 1e-6)
-            for k in range(min(MAX_DOORS, top), 0, -1):
+            lo, hi = 0, top(i, di, dj)
+            if hi and fits(i, hi, di, dj):
+                found[key] = hi
+                return hi
+            hi = max(0, hi - 1)
+            while lo < hi:                                  # the most doors whose box and aisle have room
+                k = (lo + hi + 1) // 2
+                if blocked(i, k, di, dj):
+                    hi = k - 1
+                else:
+                    lo = k
+            for k in range(lo, 0, -1):                      # the space at the entry door: one by one
                 ok = fits(i, k, di, dj)
                 if ok is None:
                     break
@@ -500,16 +529,21 @@ def _l_best(view, need, deepest):
                     found[key] = k
                     break
         return found[key]
+
     std = [need.least] + [x for x in (8.0, 9.0, 10.0, 11.0, 12.0) if need.least < x <= deepest]
     best_key, out = None, None
-    for d in std:
-        for d2 in std:
-            n, n2 = most(0, d, d2), most(1, d2, d)
-            f = _l_fit(view, need, n, d, n2, d2) if n and n2 else None
-            # the least only when nothing deeper stands there: the least a wing can be
-            key = (min(d, d2) > need.least, n + n2, SH.area(SH.outline(f.need.ws)), -abs(n - n2)) if f else None
-            if f is not None and (best_key is None or key > best_key) and _fits(view, f.need, f.box):
-                best_key, out = key, f
+    # the least only when nothing deeper stands there: the least a wing can be. The most doors it could have first
+    todo = [(min(d, d2) > need.least, top(0, d, d2) + top(1, d2, d), -j, d, d2)
+            for j, (d, d2) in enumerate((d, d2) for d in std for d2 in std)]
+    for deeper, can, j, d, d2 in sorted(todo, reverse=True):
+        if best_key is not None and (deeper, can) < best_key[:2]:
+            break                                           # none of the rest has as many doors
+        n = most(0, d, d2)
+        n2 = most(1, d2, d) if n else 0
+        f = _l_fit(view, need, n, d, n2, d2) if n and n2 else None
+        key = (deeper, n + n2, SH.area(SH.outline(f.need.ws)), -abs(n - n2), j) if f else None
+        if f is not None and (best_key is None or key > best_key) and _fits(view, f.need, f.box):
+            best_key, out = key, f
     return out
 
 
