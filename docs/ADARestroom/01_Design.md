@@ -68,11 +68,13 @@ for another room only after asking.
   it changes places with its neighbor, goes to the end of the free wall, then round the corner onto the next wall, going
   on the same way round the room. The others make room, in this order:
   1. What takes floor (lavatory, urinal, changing station) never gives way to what hangs on a wall. When one of them
-     moves, the others keep their place if they can, else go to the nearest one.
+     moves, the others keep their place if they can, else go to the nearest one. Where that does not clear a place, what
+     hangs on the walls is let go and placed round it anew, then the fixtures after it in the order WC, lavatory, urinal,
+     changing station (`arrange.levels`), on another wall if they must.
   2. What serves something stays by it and goes along: the mirror over the lavatory, the soap within 12" of its side and
      the receptacle within 30" (round a near corner too), seat covers and napkin disposal by the WC, the switch by the
-     door's latch.
-  3. The rest (towels, dryer, hook, strobe, emergency light) goes to the nearest free place on its wall, else where the
+     door's latch, the emergency light over or beside the door.
+  3. The rest (towels, dryer, hook, strobe) goes to the nearest free place on its wall, else where the
      layout would put it.
 
   The **WC** goes from corner to corner, on either wall of each (eight places), its centerline 16"-18" off the wall beside
@@ -84,8 +86,9 @@ for another room only after asking.
   Only a WC that stood in the room before stays. Selecting the door, the sign, a bar or the paper and pressing an arrow says what moves it.
 
   A place that would make a check fail, or leave an
-  item out, is passed over, and the status line says why and what made room. When no place works in the smallest room, a
-  button offers the smallest larger room in which one does. The wall list under Selection follows the same rules; a typed
+  item out, is passed over, and the status line says why and what made room. When no place works in the smallest room, the
+  room grows by the least that gives it one; within walls that stand, the nearest place where only the mirror's privacy
+  check fails is taken and said. The wall list under Selection follows the same rules; a typed
   offset is exact. In a multi-user room an arrow goes 6" along the wall and what is in the way makes room.
 - **Check** reads a placed restroom (or any toilet room with fixtures in it) back from the model and checks it.
   A single-user room without a recognized water closet or lavatory fails the restroom fixture check; unrecognized
@@ -243,31 +246,40 @@ hot water, exhaust, supply and conduit.
 
 ## 6. Fixture count
 
-`fixturecount.py`, IPC 2021 (**Code**; many states amend these ratios). The occupant load is split evenly between
+`fixturecount.py`, IBC 2024 Table 2902.1 (**Code**; many states amend these ratios; read from a public copy of the IBC, not
+the ICC's own). The occupant load is split evenly between
 men and women (2902.1.1); every count is rounded up, at least one of each where anyone is.
 
 | Occupancy | WC men | WC women | Lavatory | Urinals for | One single-user room up to |
 |---|---|---|---|---|---|
 | B Business | 1 per 25 for the first 50, then 1 per 50 | same | 1 per 40 for the first 80, then 1 per 80 | 50 % | 25 |
 | M Mercantile | 1 per 500 | 1 per 500 | 1 per 750 | 50 % | 100 |
-| A-2 Restaurants | 1 per 75 | 1 per 75 | 1 per 200 | 67 % | 15 |
+| B Ambulatory care, outpatient clinics | as B | as B | 1 per 50 | 50 % | 25 |
+| A-2 Restaurants, banquet halls, event center with food and drink | 1 per 75 | 1 per 75 | 1 per 200 | 67 % | 15 |
 | A-2 Nightclubs, bars | 1 per 40 | 1 per 40 | 1 per 75 | 67 % | 15 |
+| A-2 Casino gaming areas | 1 per 100 for the first 400, then 1 per 250 | 1 per 50 for the first 400, then 1 per 150 | 1 per 250 for the first 750, then 1 per 500 | 67 % | 15 |
 | A-1 Theaters | 1 per 125 | 1 per 65 | 1 per 200 | 67 % | 15 |
-| A-3 Galleries, gyms, libraries | 1 per 125 | 1 per 65 | 1 per 200 | 67 % | 15 |
+| A-3 Galleries, gyms, libraries, community and exhibition halls, event center | 1 per 125 | 1 per 65 | 1 per 200 | 67 % | 15 |
 | A-3 Worship | 1 per 150 | 1 per 75 | 1 per 200 | 67 % | 15 |
 | A-3 Terminals | 1 per 500 | 1 per 500 | 1 per 750 | 67 % | 15 |
+| A-4 Arenas, A-5 Stadiums | 1 per 75 for the first 1,500, then 1 per 120 | 1 per 40 for the first 1,520, then 1 per 60 | men 1 per 200, women 1 per 150 | 67 % | 15 |
 | E Educational | 1 per 50 | 1 per 50 | 1 per 50 | 67 % | 15 |
 | F Factory, S Storage | 1 per 100 | 1 per 100 | 1 per 100 | 50 % | 15 |
 
-Urinals stand for at most that part of the men's water closets (IPC 419.2), and one WC always stays. A room with 6 or
+Urinals stand for at most that part of the men's water closets (IPC 424.2; the two shares are from the IPC edition
+before, not confirmed in 2024), and one WC always stays. "Event center" is not a group of its own in the IBC: the building
+official decides between A-2 and A-3. Under 50 occupants an assembly space is Group B (IBC 303.1.1). Institutional and
+residential rows count by bed or unit and are left out. A room with 6 or
 more WCs and urinals gets an ambulatory stall as well as the accessible one (ADA 213.3.1).
 
 ## 7. Multi-stall rooms
 
 `multistall.py` lays out a men's or women's room from the fixture count (section 6). Along the back wall: the
 accessible stall in the corner, an ambulatory stall where the room has 6 or more WCs and urinals, the other stalls,
-then the urinals with screens between them. The lavatories stand on the front wall, the entry door at its right
-end; they are set along the row at least 15" from any WC's or urinal's drain, so the wyes on the drain main fit. The size follows from what is in it, or a given size is checked.
+then the urinals with screens. The lavatories stand on the front wall, or a side wall, the entry door at either
+end of the front wall. `multistall.arrange` tries the stalls from either end, the door at either end and the lavatories
+where they fit, and takes the one with the fewest failing checks, then the fewest warnings. With no occupant load typed it
+starts from 2 WCs, 1 urinal and 2 lavatories (women: 3 WCs), or fewer when the room holds fewer. Lavatories are set along the row at least 15" from any WC's or urinal's drain, so the wyes on the drain main fit. The size follows from what is in it, or a given size is checked.
 
 | Part | Rule | Source |
 |---|---|---|
@@ -276,11 +288,24 @@ end; they are set along the row at least 15" from any WC's or urinal's drain, so
 | Toe clearance | partitions 12" off the floor (9" needed) | ADA 604.8.1.4 |
 | Ambulatory stall | 35"-37" wide, 60" deep, door out, grab bars both sides; WC 17"-19" from a side | ADA 604.8.2, 604.2 |
 | Other stalls | 36" x 60", 24" door swinging in (30" x 60" minimum) | IPC 405.3.3 |
-| Urinals | 15" to the partition or wall, 30" apart, screens 18" from the wall; one at 17" rim | IPC 405.3.1, 405.3.4; ADA 213.3.3 |
-| Lavatories | one at 34" rim with knee clearance; clear of the entry door's latch side | ADA 213.3.4, 404.2.4 |
+| Urinals | 15" to the partition or wall, 30" apart, a partition each side, 18" from the wall or 6" past the urinal, 12" to 60" off the floor; one at 17" rim | IPC 405.3.1, 405.3.5; ADA 213.3.3 |
+| Urinal privacy | no urinal in view from the corridor with the entry door open (warning) | practice |
+| Lavatories | one at 34" rim with knee clearance; clear of the entry door's maneuvering clearance (60" deep, 18" past the latch when it swings in) | ADA 213.3.4, 404.2.4 |
 | Turning space | a 60" circle clear of everything (knee space under the lavatories counts) | ADA 304.3 |
 | Clearances | nothing stands in a clear floor space, the entry door's maneuvering clearance or the accessible stall door's pull side; nothing overlaps | ADA 305, 404.2.4 |
-| Fixture count | as many WCs, urinals and lavatories as the count asks | IPC 2902.1 |
+| Fixture count | as many WCs, urinals and lavatories as the count asks, once an occupant load is typed | IBC 2902.1 |
+
+**Stall setup** sets any of it by hand: stalls, urinals, lavatories, ambulatory stall, stall width and depth. A changed
+setup arranges the room again (Undo brings yours back).
+
+**In a room that is there** the stalls take the size between its walls and go round its door, its columns and whatever else
+stands in it (`multibuild.build_in_room`). The door never moves. A room with plumbing fixtures in it already is not built in.
+
+**A mirrored pair** (`multipair.py`): men's and women's rooms back to back (same width, two walls with the pipe space
+between) or sharing the left or right wall (same depth, one wall). The other room is this one's mirror image, its stalls and
+door at the same ends where it passes so, until you arrange it by hand; only the shared size follows then. Pipe space back
+to back: 18" with wall-hung WCs, 12" with urinals, 8" with floor WCs. That is practice, not code: the plumbing design
+confirms it, and another size can be typed. Each room has its own restroom ID and is updated by itself.
 
 ### Arranging by hand
 
@@ -346,7 +371,7 @@ emergency light over the door.
 - `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
   `roughmath.py` (the rough-in planner), `pipegraph.py`, `elecmath.py`, `systemaudit.py` (pure Python); `builder.py`,
   `roughread.py`, `roughin.py`, `vents.py`, `systems.py`, `elec.py`, `tiein.py`, `powercheck.py`, `pipetypes.py`, `roomscene.py`,
-  `edit.py` (Revit); `app.py`, `createtab.py`, `multitab.py`, `settings.py`, `planview.py` (window); `prepare.py`
+  `edit.py` (Revit); `app.py`, `createtab.py`, `multitab.py`, `multipair.py` (the mirrored pair's geometry), `settings.py`, `planview.py` (window); `prepare.py`
   (Prepare Family).
 - The networks drawn before `roughin.py` (`dwvmath.py`, `supplymath.py`, `hvacmath.py`, `piperoute.py`, and the build
   parts of `dwv.py`, `supply.py`, `hvac.py`, `elec.py`) are no longer called by the window. Some of their readers still are.

@@ -6,7 +6,22 @@
 - **Items move to the next place, and the others make room.** The arrows over the plan take the selected item past its
   neighbor, to the end of the wall and round the corner; a fixture never gives way to an accessory, and the soap, mirror,
   receptacle, switch, napkin disposal and seat covers stay by what they serve and go along with it. The status line says
-  what made room, or why nothing moved; in the smallest room a button offers the size that makes room. Shift: 1".
+  what made room, or why nothing moved. Shift: 1".
+- **Fixtures push in order: WC, lavatory, urinal, changing station.** The one you move gets the nearest place that can be
+  cleared: what hangs on the walls goes round it, then the fixtures after it move too, to another wall if they must. The
+  smallest room grows by the least that makes the move work. The emergency light stays with the door.
+- **Multi-user rooms show at once and fit the selected room.** Stalls, urinals and lavatories are drawn as soon as
+  Multi-user is picked, with no occupant load typed yet, within the walls of the selected room, round its own door and
+  what stands there. Place builds in that room and Update leaves its door alone.
+- **Stall setup**: how many stalls, urinals and lavatories, an ambulatory stall, the stall width and depth. What is left
+  open follows the fixture count.
+- **Occupancies by IBC 2024 group** (A-1 to A-5, B, E, F, M, S), with the event center by name: under A-3 as a community or
+  exhibition hall, under A-2 with food and drink.
+- **Urinal privacy**: a partition at each side of every urinal, 18" from the wall or 6" past the urinal, and a warning when
+  a urinal is in view from the corridor with the entry door open. New arrangements keep it out of view where they can.
+- **Men's and women's rooms as a mirrored pair**: back to back on one wet wall, or side by side at the left or right wall.
+  The plan shows both, a click goes to the other one, and Place builds both. The wet wall's pipe space follows the fixtures
+  on it, or what you type.
 
 - **The WC moves from corner to corner.** With the WC selected, the arrows take it to each corner that works, on either
   wall, and lay the room out again round it. What cannot move says why instead of doing nothing. In a restroom the tool
