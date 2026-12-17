@@ -311,6 +311,7 @@ def arrange(cfg, room, turn=None, moves=None, free=False, stop=None, frame=None)
     """The best arrangement in the room: every wall the hood can go on, or wall `turn`. frame(q): where it stands in the
     model, for the sewer."""
     best = None
+    ties = []
     for q in ([turn] if turn is not None else turns(room)):
         v = room.view(q, moves)
         if v.why is not None:
@@ -322,14 +323,43 @@ def arrange(cfg, room, turn=None, moves=None, free=False, stop=None, frame=None)
         rank = (len(sc.failures), L.by_hood(sc.cfg, sc.W, sc.D), -sc.W)
         if best is None or rank < best[0]:
             best = (rank, Plan(sc, info, q, c))
+            ties = []
+        elif rank == best[0]:
+            ties.append(Plan(sc, info, q, c))
         if stop is not None and stop():
             break
     if best is None:
         return None
     p = best[1]
+    p.ties = [] if room.scenes else ties              # hood walls that serve as well: piped() chooses by the piping
     if room.scenes:
         p.sc = _on_what_stands(p.sc, room.view(p.turn, moves))
         p.info = dict(p.info, ok=not p.sc.failures)
+    return p
+
+
+def piped(p, room, t_wall=None, stop=None):
+    """The arrangement to build, after arrange(): p, or another hood wall that serves as well when the piping of p runs
+    into itself or into something and its own does less so. Kept apart from arrange(), which stays quick: the piping is
+    the window's next step anyway, and stays with the plan chosen. t_wall: of the walls it stands in."""
+    from commkitchen import mep as M
+    others = getattr(p, "ties", None)
+    if not others or p.sc.failures:
+        return p
+    t = t_wall or room.t_wall
+
+    def trouble(o):
+        o.sc.t_wall = t
+        return M.problems(M.get(o.sc, t))
+    bad = trouble(p)
+    for o in others:
+        if not bad or (stop is not None and stop()):
+            break
+        if len(M.first_pipe_problems(o.sc, t)) >= len(bad):
+            continue                                # its first routing is no better: not worth its search
+        b2 = trouble(o)
+        if len(b2) < len(bad):
+            p, bad = o, b2
     return p
 
 

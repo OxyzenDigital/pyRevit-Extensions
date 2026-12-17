@@ -794,6 +794,18 @@ class CreateTab(object):
         if gen != self._gen:
             return
         from commkitchen import mep as M
+        if room is not None and not AR.active(asked) and getattr(p, "ties", None):
+            p2 = RF.piped(p, room, t_wall, stop)          # another hood wall as good, when the piping of this one clashes
+            if gen != self._gen:
+                return
+            if p2 is not p:
+                sc, info, q, cfg = p2.sc, p2.info, p2.turn, p2.cfg
+                cfg._stop = stop
+                sc.t_wall = t_wall
+                sc.moved = RF.moved_lines(room, q, moves)
+                self._post(gen, self._show_plan, sc, info, q)
+                if gen != self._gen:
+                    return
         M.get(sc)
         if gen != self._gen:
             return

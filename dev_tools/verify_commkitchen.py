@@ -1017,6 +1017,34 @@ def test_duct_notes():
     check([x for x in M.problems(mp) if u"clash" in x], "ducts: a main over the neck of its own diffuser is a clash")
 
 
+def test_door_positions():
+    """Rooms whose door position left a clash: risers past one ring corner tee off each other, the drain choices are
+    also tried together, and Arrange takes another hood wall that serves as well when the piping of the first clashes."""
+    from commkitchen import mep as M
+    from commkitchen import roomfit as RF
+    for W, D, door, how in DOOR_ROOMS:
+        room = RF.rectangle(float(W), float(D), [(0, door, 36.0, "in")])
+        p = RF.piped(RF.arrange(L.Config(hood_pos="auto"), room), room, 4.875)
+        mp = M.get(p.sc, 4.875)
+        bad = M.problems(mp)
+        check(not p.sc.failures and not bad, "%dx%d, door at %g: clean (%s) %s" % (W, D, door, how, bad[:2]))
+    # two risers past one corner: the farther tees off the nearer one's line point, the piece between carries both
+    r, a, b = (4.0, 26.0, 183.0), (4.0, 22.0, 183.0), (4.0, 13.0, 183.0)
+    got = M._chain_legs([[(100.0, 26.0, 183.0)], [r, a, (-2.4, 22.0, 183.0)], [r, b, (-2.4, 13.0, 183.0)]],
+                        [(1.0, "main"), (0.5, "branch"), (0.75, "branch")])
+    check(got[0] is None and got[1] == (r, 0.75, "branch") and got[2] == (a, 0.75, "branch"),
+          "risers past one corner chain %s" % (got,))
+    c = M.drain_combos()
+    check(len(c) > 1000 and c[:2] == [{"spine": 6, "san": 0, "exit": 1, "gi": 3}, {"spine": 8, "san": 4, "exit": 0, "gi": 3}],
+          "the drain choices tried together come in the same order on every engine %s" % c[:2])
+
+
+DOOR_ROOMS = [(190, 204, 128.0, "two water risers past one ring corner"), (192, 192, 130.0, "the same"),
+              (168, 180, 110.0, "drain choices together"), (240, 204, 112.0, "drain choices together"),
+              (252, 204, 22.0, "a building drain long enough for its fittings"),
+              (252, 192, 184.0, "the other hood wall, as good")]
+
+
 def test_fitting_room():
     """No pipe is shorter than the fittings at its ends take, as measured in Revit (fittings.py), over a grid of rooms: gas,
     water and drains; and a joint nobody measured is told, not assumed."""
@@ -1430,6 +1458,7 @@ if __name__ == "__main__":
     test_drainage()
     test_duct_notes()
     test_fitting_room()
+    test_door_positions()
     test_replan()
     test_replan_shapes()
     test_sparse()

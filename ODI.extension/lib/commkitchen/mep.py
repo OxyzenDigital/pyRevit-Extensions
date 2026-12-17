@@ -287,16 +287,50 @@ def ring_net(net, sc, sys_key, z, source_pts, source_wall, source_a, drops, main
             pts.append(start)
         return s, pts
     s0, lead = link(source_wall, source_a, source_pts[-1])
-    net.path(source_pts + list(reversed(lead)), main_dia, "main")
     gap = max([2.0 * fit_len(main_dia)] + [FT.link(sys_key, main_dia, d[3]) + 0.5 for d in drops])
     links = _spread_links(rg, s0, [link(d[0], d[1], d[2][0]) for d in drops], z, gap,
                           drops, slots)
+    roles = [d[4] if len(d) > 4 else "branch" for d in drops]
+    chain = _chain_legs([lead] + [pts for _s, pts in links], [(main_dia, "main")] + [(d[3], r) for d, r in zip(drops, roles)])
+    if chain[0] is None:
+        net.path(source_pts + list(reversed(lead)), main_dia, "main")
+    else:
+        net.path(source_pts + list(reversed(lead[1:])) + [chain[0][0]], chain[0][1], "main")
     for sign, stops in rg.tree(s0, [s for s, _p in links]):
         pts = [rg.pt(s0 + sign * d) for d in stops]
         net.path([(p[0], p[1], z) for p in pts], main_dia, "main")
-    for d, (s, pts) in zip(drops, links):
-        net.path(pts + d[2][1:], d[3], d[4] if len(d) > 4 else "branch")
+    for d, (s, pts), role, c in zip(drops, links, roles, chain[1:]):
+        if c is None or (_dist(c[0], pts[0]) < TOL and c[1] == d[3] and c[2] == role):
+            net.path(pts + d[2][1:], d[3], role)
+        else:
+            net.path([c[0], pts[1]], c[1], c[2])
+            net.path(pts[1:] + d[2][1:], d[3], role)
     return rg
+
+
+def _chain_legs(legs, kinds):
+    """legs: [ring point, its line point, ...] of the source and each riser; kinds: (size, role). Two leaving one ring
+    point the same way (risers past the same corner, or the source and a riser) would lie over each other: the farther
+    one tees off the nearer one's line point. Per leg: (where its piece to its line point starts, that piece's size
+    - it carries the legs beyond too -, its role), or None for a leg with no such piece."""
+    line = [len(p) > 1 and _dist(p[0], p[1]) > TOL for p in legs]
+
+    def on(j, i):                                   # leg j's line point on leg i's piece, nearer the ring
+        if j == i or not line[i] or not line[j] or _dist(legs[j][0], legs[i][0]) > TOL:
+            return False
+        r = legs[i][0]
+        return _dist(r, legs[j][1]) < _dist(r, legs[i][1]) - TOL and _seg_dist(legs[j][1], legs[j][1], r, legs[i][1]) < TOL
+    out = []
+    for i, leg in enumerate(legs):
+        if not line[i]:
+            out.append(None)
+            continue
+        near = [j for j in range(len(legs)) if on(j, i)]
+        frm = legs[max(near, key=lambda j: _dist(leg[0], legs[j][1]))][1] if near else leg[0]
+        beyond = [j for j in range(len(legs)) if on(i, j)]
+        out.append((frm, max([kinds[i][0]] + [kinds[j][0] for j in beyond]),
+                    "main" if i == 0 or 0 in beyond else kinds[i][1]))
+    return out
 
 
 def _spread_links(rg, s0, links, z, gap, drops=(), slots=None):
@@ -497,12 +531,38 @@ def plan(sc, cfg, t_wall=6.0, specs=None):
 def _search(sc, cfg, t_wall, specs, best, tw, late):
     """(plan, its problems, its choices, tries): `best`, or one with fewer pipe problems."""
     bad = pipe_problems(best)
-    tries = 0
+    best, bad, tw, tries = _one_at_a_time(sc, cfg, t_wall, specs, best, bad, tw, 0, MAX_TRIES, late)
+    real = u" ".join(problems(best, kinds=(PIPE,))) if bad else u""
+    if u"grease" in real or u"san " in real:
+        # one choice at a time did not clear the drains: a few changed together, spread over the ways they can go
+        # (always all of them: a slow computer gets the same kitchen)
+        n = len(bad)
+        for combo in drain_combos()[:COMBOS]:
+            if not bad or late():
+                break
+            t2 = dict(tw)
+            t2.update(combo)
+            tries += 1
+            mp = _plan_once(sc, cfg, t_wall, specs, t2, ducts=False)
+            b2 = pipe_problems(mp, len(bad))
+            if len(b2) < len(bad):
+                best, bad, tw = mp, b2, t2
+        if bad and len(bad) < n:                     # what is left of other kinds, one choice at a time again
+            best, bad, tw, tries = _one_at_a_time(sc, cfg, t_wall, specs, best, bad, tw, tries, tries + AGAIN,
+                                                  lambda n_: late())
+    return best, bad, tw, tries
+
+
+COMBOS = 24
+AGAIN = 24
+
+
+def _one_at_a_time(sc, cfg, t_wall, specs, best, bad, tw, tries, cap, late):
     for _round in range(3):
         improved = False
         for knob in _knobs(bad):
             for val in KNOBS[knob]:
-                if not bad or tries >= MAX_TRIES or late(tries):
+                if not bad or tries >= cap or late(tries):
                     break
                 if tw.get(knob, 0) == val:
                     continue
@@ -513,9 +573,35 @@ def _search(sc, cfg, t_wall, specs, best, tw, late):
                 b2 = pipe_problems(mp, len(bad))
                 if len(b2) < len(bad):
                     best, bad, tw, improved = mp, b2, t2, True
-        if not bad or not improved or tries >= MAX_TRIES:
+        if not bad or not improved or tries >= cap:
             break
     return best, bad, tw, tries
+
+
+_COMBOS = []
+
+
+def drain_combos():
+    """The drain choices changed together (two or more of them), in an order spread over them all: the same on every
+    computer."""
+    if not _COMBOS:
+        ks = ("spine", "san", "exit", "gi")
+        got = [{}]
+        for k in ks:
+            got = [dict(g, **{k: v}) for g in got for v in (0,) + KNOBS[k]]
+        got = [g for g in got if len([v for v in g.values() if v]) >= 2]
+        x = 12345                                   # a fixed shuffle (its own numbers: random's differ by engine)
+        for i in range(len(got) - 1, 0, -1):
+            x = (x * 1103515245 + 12345) % 2147483648
+            j = (x >> 8) % (i + 1)
+            got[i], got[j] = got[j], got[i]
+        _COMBOS.extend(got)
+    return _COMBOS
+
+
+def first_pipe_problems(sc, t_wall):
+    """The pipe problems of the first routing, before any search: a quick look at how a layout's piping will go."""
+    return problems(_plan_once(sc, sc.cfg, t_wall, None, {}, ducts=False), kinds=(PIPE,))
 
 
 def sizes(sc, cfg):
