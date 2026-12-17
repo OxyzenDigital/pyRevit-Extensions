@@ -1372,7 +1372,7 @@ class CreateTab(object):
 
     def _walls_question(self, room):
         """Which walls go out, how far, and what that does to what is next to them."""
-        t = [u"Place first moves {0} out. The other walls stay. One Undo in Revit puts everything back.".format(
+        t = [u"Place first moves {0} out. Walls joined to it follow; no exterior wall moves. One Undo in Revit puts everything back.".format(
             RF.move_text(room, self.moves))]
         for i in sorted(self.moves):
             more = room.sides[i].ref.effects()
