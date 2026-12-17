@@ -2546,6 +2546,19 @@ class CreateTab(MT.MultiMixin):
         self._done(what + u" The details are in the Systems tab.", SV.FAIL)
         self._dispatch(lambda: self.app._show_error(what, tb))
 
+    def _read_back(self, res, what, edit):
+        """After the build stands in the model (what: "Placed" / "Updated"): Check reads its room, and Create goes on
+        editing it (edit). An error here is not one of the build, and is not reported as one."""
+        try:
+            self.app.after_build(res)
+            if edit:
+                self.start_edit(res["restrooms"][0])
+        except Exception:
+            tb = traceback.format_exc()
+            text = u"{0}, but the window could not read it back. Select the room and click ADA Restroom again.".format(what)
+            self._done(text, SV.WARN)
+            self._dispatch(lambda: self.app._show_error(text, tb))
+
     def _show_placed(self, lines, show=True):
         """The result of the last Place / Update in the window (Systems tab, Placed last), not in a dialog.
         show: bring that tab forward."""
@@ -2629,7 +2642,7 @@ class CreateTab(MT.MultiMixin):
             else:
                 self._done(u"Placed {0}. It is open in the Check tab when you want to review it.".format(
                     res["name"]) + more, SV.OK if lay.passed else SV.WARN)
-            self.app.after_build(res)
+            self._read_back(res, u"Placed", False)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
 
@@ -2696,8 +2709,7 @@ class CreateTab(MT.MultiMixin):
             else:
                 self._done(u"Placed in {0}. It is open in the Check tab when you want to review it.".format(
                     sp["name"]) + more, SV.OK if lay.passed else SV.WARN)
-            self.app.after_build(res)
-            self.start_edit(res["restrooms"][0])          # the room holds it now: Create goes on from what stands there
+            self._read_back(res, u"Placed", True)         # the room holds it now: Create goes on from what stands there
         except Exception:
             self._failed(u"Not placed: something went wrong.")
 
@@ -2730,8 +2742,7 @@ class CreateTab(MT.MultiMixin):
             else:
                 self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(
                     res["name"]) + more, SV.OK if lay.passed else SV.WARN)
-            self.app.after_build(res)
-            self.start_edit(res["restrooms"][0])          # keep editing what stands there now
+            self._read_back(res, u"Updated", True)        # keep editing what stands there now
         except Exception:
             self._failed(u"Not updated: something went wrong.")
 

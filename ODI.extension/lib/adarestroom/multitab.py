@@ -524,7 +524,7 @@ class MultiMixin(object):
                 self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Systems.", SV.WARN)
             else:
                 self._done(u"Placed {0}.".format(res["rid"]), SV.OK if lay.passed else SV.WARN)
-            self.app.after_build(res)
+            self._read_back(res, u"Placed", False)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
 
@@ -584,7 +584,6 @@ class MultiMixin(object):
             else:
                 self._done(u"Updated {0}. It is open in the Check tab when you want to review it.".format(res["rid"]),
                            SV.OK if lay.passed else SV.WARN)
-            self.app.after_build(res)
-            self.start_edit(res["restrooms"][0])          # keep editing what stands there now
+            self._read_back(res, u"Updated", True)        # keep editing what stands there now
         except Exception:
             self._failed(u"Not updated: something went wrong.")

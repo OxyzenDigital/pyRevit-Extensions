@@ -1132,8 +1132,9 @@ def test_existing_room():
             self.space = self.fresh
             return True
 
-        def start_edit(self, element):
-            self.editing = element
+        def _read_back(self, res, what, edit):
+            self.app.after_build(res)
+            self.editing = edit
 
         def _plan_now(self):
             self.planned = True
@@ -1372,6 +1373,41 @@ def test_selection_routing():
               "selected {0}: Check and Create both take it".format(what))
         check(window.tabs.SelectedItem is (window.tabCheck if found else window.tabCreate),
               "selected {0}: opens on {1}".format(what, "Check" if found else "Create"))
+
+
+def test_read_back():
+    """A build that stands is never reported as not placed because reading it back failed."""
+    import types
+    folder = os.path.join(LIB_DIR, "adarestroom")
+    src = io.open(os.path.join(folder, "createtab.py"), encoding="utf-8").read()
+    cls = next(n for n in ast.parse(src).body if isinstance(n, ast.ClassDef) and n.name == "CreateTab")
+    fn = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_read_back")
+    import traceback
+    scope = {"traceback": traceback, "SV": types.SimpleNamespace(WARN="warn")}
+    exec(compile(ast.Module(body=[fn], type_ignores=[]), "createtab.py", "exec"), scope)
+
+    def run(edit, after=None, start=None):
+        said, errors, calls = [], [], []
+
+        def step(name, ex):
+            def go(x):
+                calls.append(name)
+                if ex:
+                    raise ex
+            return go
+        tab = types.SimpleNamespace(
+            app=types.SimpleNamespace(after_build=step("check", after), _show_error=lambda t, d: errors.append(d)),
+            start_edit=step("edit", start), _done=lambda t, sev=None: said.append((t, sev)), _dispatch=lambda g: g())
+        scope["_read_back"](tab, {"restrooms": [1]}, u"Placed", edit)
+        return said, errors, calls
+    check(run(True) == ([], [], ["check", "edit"]) and run(False)[2] == ["check"], "read back: Check, then Create to edit")
+    for kw in ({"after": ValueError("x")}, {"start": ValueError("x")}):
+        said, errors, _c = run(True, **kw)
+        check(len(said) == 1 and said[0][0].startswith("Placed, but") and said[0][1] == "warn" and "ValueError" in errors[0],
+              "read back fails: says it is placed, with the details")
+    both = src + io.open(os.path.join(folder, "multitab.py"), encoding="utf-8").read()
+    check(both.count("self._read_back(") == 5 and both.count("app.after_build(") == 1,
+          "every Place and Update reads back apart from the build")
 
 
 def test_button_files():
@@ -4013,6 +4049,7 @@ if __name__ == "__main__":
     test_fixture_connectors()
     test_standards()
     test_selection_routing()
+    test_read_back()
     test_button_files()
     test_window()
     test_toolbar()
