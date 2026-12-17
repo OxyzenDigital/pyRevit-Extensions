@@ -25,14 +25,32 @@ SPEC = [
                                  ("rbWomen", u"Women", False, None)], None),
         ("radio", u"Users", [("rbSingle", u"Single-user", True, u"One person at a time: a room of its own"),
                              ("rbMulti", u"Multi-user (stalls)", False,
-                              u"Stalls, urinals and lavatories for the fixture count (men or women)")], None),
+                              u"Stalls, urinals and lavatories for the fixture count, a men's or a women's room")], None),
+        ("combo", "cbMPair", u"Other room", u"Men's and women's rooms together, one the mirror image of the other. Pick the "
+                                            u"mirror axis: the back wall (back to back on one wet wall, both rooms' WCs and "
+                                            u"urinals on it) or a side wall (side by side on one corridor, the back walls in "
+                                            u"one line). Room type picks the one you arrange."),
         ("info", "txtSub", u""),
     ]),
     ("count", u"Fixture count", False, [
-        ("combo", "cbOccupancy", u"Occupancy", u"IBC occupancy group of the building or tenant space: IPC Table 2902.1."),
+        ("combo", "cbOccupancy", u"Occupancy", u"The group on the code summary (IBC 2024 chapter 3), with its row of IBC Table 2902.1."),
         ("text", "tbOccLoad", u"Occupant load", u"",
-         u"The occupant load the restrooms serve (IBC 1004), split evenly between men and women (IPC 2902.1.1)."),
+         u"The occupant load the restrooms serve (IBC 1004), split evenly between men and women (IBC 2902.1.1)."),
         ("info", "txtCount", u"Type the occupant load to see how many fixtures the code asks for."),
+    ]),
+    ("stalls", u"Stall setup", False, [
+        ("hint", u"Multi-user rooms. From the count: as many as the occupant load asks for."),
+        ("combo", "cbMWc", u"Stalls", u"All stalls together, the accessible one included."),
+        ("combo", "cbMAmb", u"Ambulatory stall", u"ADA 213.3.1: one where there are 6 or more WCs and urinals together."),
+        ("combo", "cbMUr", u"Urinals", u"Men's rooms."),
+        ("combo", "cbMLav", u"Lavatories", None),
+        ("combo", "cbMStdW", u"Standard stall width", u"30 in at least (IPC 405.3.3). The accessible stall is 60 in, the "
+                                                       u"ambulatory one 36 in."),
+        ("combo", "cbMDepth", u"Stall depth", u"60 in at least for the ambulatory and standard stalls."),
+        ("text", "tbMWet", u"Wet wall pipe space (in)", u"", u"Clear, between the back walls of a pair back to back. Blank: by "
+                                                             u"the fixtures on them (wall-hung WCs 18, urinals 12, floor "
+                                                             u"WCs 8). Practice, not code: the plumbing design confirms it."),
+        ("info", "txtMSetup", u""),
     ]),
     ("size", u"Size", True, [
         ("check", "chkFitSpace", u"Hold a given size (else the smallest that passes)", False, None),

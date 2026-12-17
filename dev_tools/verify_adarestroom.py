@@ -2180,7 +2180,7 @@ def test_multiedit():
     st5, k = E.add(st, "lav")
     check(k == "lav3" and M.realize(st5).passed, "a lavatory added where it is clear")
     st6 = E.remove(st, "stall2")
-    check(len(st6["stalls"]) == 2 and any(c.ref == "IPC 2902.1" for c in M.realize(st6).failures),
+    check(len(st6["stalls"]) == 2 and any(c.ref == "IBC 2902.1" for c in M.realize(st6).failures),
           "a stall taken out: fewer fixtures than the count asks fails")
     check(E.remove(st, "stall1") == st and not E.can_remove(st, "stall1_wc"), "the accessible stall stays")
     st7, done = E.make_room(st2, "lav1")
@@ -2190,7 +2190,7 @@ def test_multiedit():
     r, k, why = E.place_new(full, "urinal")
     check(k is None and why and r == full, "add: no room for a second urinal in the tight room (%r)" % (why,))
     r, k, why = E.place_new(E.resize(full, full["W"] + 30.0, full["D"]), "urinal")
-    check(k is not None and not [c for c in M.realize(r).failures if c.ref != "IPC 2902.1"],
+    check(k is not None and not [c for c in M.realize(r).failures if c.ref != "IBC 2902.1"],
           "add: a second urinal 30\" on, 15\" from the wall, where it just fits")
     r, k, why = E.place_new(full, "lav")
     check(k is not None and not M.realize(r).failures, "add: a lavatory where it passes")

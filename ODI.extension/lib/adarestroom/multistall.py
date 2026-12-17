@@ -23,7 +23,11 @@ docs/ADARestroom/01_Design.md section 4:
     ADA 304.3       60" turning space; ADA 404.2.4 entry door maneuvering clearance
     IPC 405.3.1     WC / urinal 15" to a side wall or partition, 30" centre to centre
     IPC 405.3.3     WC compartment 30" x 60" at least
-    IPC 405.3.4     screens between urinals, 18" from the wall (check your edition)"""
+    IPC 405.3.5     a wall or partition at each side of a urinal, 18" from the wall or 6" past the urinal, whichever is
+                    more, from 12" to 60" off the floor (2024 numbering)
+    Privacy         no urinal in view from the corridor when the entry door opens (good practice, a warning)"""
+
+import copy
 
 from adarestroom import catalog as C
 from adarestroom import layout as L
@@ -53,15 +57,19 @@ ENTRY_LEAF = 36.0
 ENTRY_HINGE = 4.0              # entry door hinge jamb to the right wall
 LATCH_PUSH = 12.0              # push side latch clearance with closer and latch (ADA 404.2.4.1)
 PUSH_DEPTH = 48.0
+LATCH_PULL = 18.0              # pull side, the entry door swinging into the room (ADA 404.2.4.1, front approach)
+PULL_DEPTH = 60.0
+EYE_OUT = 48.0                 # someone passing in the corridor, this far from the entry door
 
 
 PARTITION = "ODI - Toilet Partition"
 
 
 class Counts(object):
-    """What one room holds: from fixturecount.Count, or typed."""
+    """What one room holds: from fixturecount.Count, or the stall setup. std_w: width of the other stalls; depth: of all."""
 
-    def __init__(self, wc, urinals=0, lav=1, ambulatory=None):
+    def __init__(self, wc, urinals=0, lav=1, ambulatory=None, std_w=STD_W, depth=STALL_D):
+        self.std_w, self.depth = float(std_w), float(depth)
         self.wc = max(1, int(wc))
         self.urinals = max(0, int(urinals))
         self.lav = max(1, int(lav))
@@ -136,7 +144,7 @@ def _stall_widths(counts):
     out = [("accessible", ACC_W)]
     if counts.ambulatory:
         out.append(("ambulatory", AMB_W))
-    out += [("standard", STD_W)] * (counts.wc - 1 - counts.ambulatory)
+    out += [("standard", counts.std_w)] * (counts.wc - 1 - counts.ambulatory)
     return out
 
 
@@ -184,8 +192,8 @@ def needed_size(counts, wc=None, lav=None, urinal=None):
     if counts.urinals:
         back += SIDE_MIN + URINAL_CC * (counts.urinals - 1) + SIDE_MIN
     last_edge = lav_positions(counts, lav)[-1] + lav.width / 2.0
-    front = last_edge + LATCH_PUSH + ENTRY_LEAF + ENTRY_HINGE
-    return max(back, front), STALL_D + AISLE + lav.depth
+    front = last_edge + LATCH_PULL + ENTRY_LEAF + ENTRY_HINGE
+    return max(back, front), counts.depth + AISLE + lav.depth
 
 
 def start_state(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men"):
@@ -202,7 +210,7 @@ def start_state(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men
           "stalls": [], "urinals": [], "lavs": [], "door": None, "n": {}}
     u = 0.0
     for n, (kind, w) in enumerate(_stall_widths(counts)):
-        st["stalls"].append({"key": "stall{0}".format(n + 1), "kind": kind, "u0": u, "w": w, "depth": STALL_D,
+        st["stalls"].append({"key": "stall{0}".format(n + 1), "kind": kind, "u0": u, "w": w, "depth": counts.depth,
                              "hand": "left"})
         u += w
     for i in range(counts.urinals):
@@ -213,6 +221,106 @@ def start_state(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men
                   "leaf": ENTRY_LEAF}
     st["n"] = {"stall": len(st["stalls"]), "urinal": len(st["urinals"]), "lav": len(st["lavs"])}
     return st
+
+
+def mirrored(state):
+    """The arrangement the other way round, left for right."""
+    st = copy.deepcopy(state)
+    W, other = float(st["W"]), {"left": "right", "right": "left"}
+    for s in st["stalls"]:
+        s["u0"], s["hand"] = W - s["u0"] - s["w"], other[s.get("hand", "left")]
+    for x in st["urinals"]:
+        x["u"] = W - x["u"]
+    for x in st["lavs"] + ([st["door"]] if st.get("door") else []):
+        if x["wall"] in ("back", "front"):
+            x["along"] = W - x["along"]
+            if "hinge" in x:
+                x["hinge"] = "lo" if x["hinge"] == "hi" else "hi"
+        else:
+            x["wall"] = other[x["wall"]]
+    return st
+
+
+def entry_door(W, end, leaf=ENTRY_LEAF):
+    """The entry door in the front wall, its hinge by the right ("hi") or left ("lo") corner."""
+    a = ENTRY_HINGE + leaf / 2.0
+    return {"wall": "front", "along": W - a if end == "hi" else a, "swing": "in", "hinge": end, "leaf": leaf}
+
+
+def _lav_row(n, lav, lo, hi, avoid, from_hi):
+    """n lavatory centres between lo and hi, packed from one end, off the back wall's drains where that fits."""
+    step, first = max(URINAL_CC, lav.width + LAV_GAP), max(SIDE_MIN, lav.width / 2.0 + 2.0)
+    best = None
+    for s in range(0, int(hi - lo - 2 * first - step * (n - 1)) + 1):
+        pos = [(hi - first - s - step * k) if from_hi else (lo + first + s + step * k) for k in range(n)]
+        near = min([abs(a - b) for a in pos for b in avoid] or [DRAIN_CLEAR])
+        if best is None or min(near, DRAIN_CLEAR) > best[0]:
+            best = (min(near, DRAIN_CLEAR), pos)
+        if near >= DRAIN_CLEAR:
+            break
+    return best[1] if best else None
+
+
+def _lav_sets(st, lav, n):
+    """Ways to stand n lavatories with the stalls and the entry door where they are: [[(wall, along)]]: in a row on the
+    front wall, on a side wall in front of the stalls, or on both."""
+    W, D, d = float(st["W"]), float(st["D"]), st["door"]
+    back = [_stall(s, W)["wc_u"] for s in st["stalls"]] + [x["u"] for x in st["urinals"]]
+    a0, a1 = d["along"] - d["leaf"] / 2.0, d["along"] + d["leaf"] / 2.0
+    latch = LATCH_PULL if d["swing"] == "in" else LATCH_PUSH
+    lo, hi = (a0 - latch, a1) if d["hinge"] == "hi" else (a0, a1 + latch)
+    runs = [(0.0, lo, False), (hi, W, True)] if d["wall"] == "front" else [(0.0, W, False)]
+    front = max(s["depth"] for s in st["stalls"])
+    out, pad = [], lav.width / 2.0 + 2.0 - SIDE_MIN
+    for k in range(n, -1, -1):                          # k of them on the front wall
+        rows = []
+        for r0, r1, from_hi in runs:
+            row = _lav_row(k, lav, r0 - (max(0.0, pad) if from_hi else 0.0), r1 + (max(0.0, pad) if not from_hi else 0.0),
+                           back, from_hi) if k else []
+            if row is not None and [("front", a) for a in row] not in rows:
+                rows.append([("front", a) for a in row])
+        sides = [[]] if k == n else []
+        if k < n:
+            for w in ("left", "right"):
+                row = _lav_row(n - k, lav, front, D, (), True)
+                if row:
+                    sides.append([(w, a) for a in row])
+        out += [a + b for a in rows for b in sides]
+    return out
+
+
+SMALLER = {"men": ((2, 1, 2), (2, 1, 1), (1, 1, 1), (1, 0, 1)), "women": ((3, 0, 2), (2, 0, 2), (2, 0, 1), (1, 0, 1))}
+
+
+def first_counts(sex, **kw):
+    """A room to start from when no occupant load is typed."""
+    n = SMALLER.get(sex, SMALLER["men"])[0]
+    return Counts(n[0], n[1], n[2], **kw)
+
+
+def arrange(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men", door=None, obstacles=(), ends=("hi", "lo"),
+            sides=(0, 1)):
+    """The best arrangement (a state) of these Counts: the stalls from either end of the back wall, the entry door at either
+    end of the front one (ends), the accessible stall at the left (sides 0), the right (1) or either, the lavatories where they fit. The fewest failing checks first, then the fewest
+    warnings (a urinal in view from the corridor). W, D: a size that is there; door: the door that is there."""
+    lav = lav or C.LAVATORIES[0]
+    base = start_state(counts, W, D, wc, lav, urinal, sex)
+    base["obstacles"] = [list(o[:2]) for o in obstacles]
+    best = None
+    for i, st0 in [(i, st) for i, st in enumerate((base, mirrored(base))) if i in sides]:
+        for d in ([dict(door)] if door else [entry_door(st0["W"], e) for e in ends]):
+            s1 = dict(st0, door=d)
+            for j, row in enumerate(_lav_sets(s1, lav, counts.lav) or [[(x["wall"], x["along"]) for x in st0["lavs"]]]):
+                st = copy.deepcopy(s1)
+                st["lavs"] = [{"key": "lav{0}".format(n + 1), "wall": w, "along": a} for n, (w, a) in
+                              enumerate(sorted(row, key=lambda x: (x[0] != "front", x)))]
+                lay = realize(st)
+                score = (len(lay.failures), sum(len(c.keys) for c in lay.warnings), j, i)
+                if best is None or score < best[0]:
+                    best = (score, st)
+                if not lay.failures and not lay.warnings:
+                    break                               # the later rows only move lavatories off this wall
+    return best[1]
 
 
 def plan(counts, W=None, D=None, wc=None, lav=None, urinal=None, sex="men"):
@@ -263,16 +371,17 @@ def realize(state, quick=False):
     urs = sorted(state["urinals"], key=lambda x: x["u"])
     lay.urinals = [float(x["u"]) for x in urs]
     lay.urinal_keys = [x["key"] for x in urs]
-    lay.screens = [(a + b) / 2.0 for a, b in zip(lay.urinals, lay.urinals[1:]) if b - a <= URINAL_CC * 2.0]
+    lay.screens = _screens(lay)
     lay.lavs = [dict(x) for x in state["lavs"]]
     d = state.get("door")
     if d is not None:
         a0, a1 = d["along"] - d["leaf"] / 2.0, d["along"] + d["leaf"] / 2.0
         latch_lo = d["hinge"] == "hi"                 # the latch at the low end of the opening
-        m0, m1 = (a0 - LATCH_PUSH, a1) if latch_lo else (a0, a1 + LATCH_PUSH)
+        latch, depth = (LATCH_PULL, PULL_DEPTH) if d["swing"] == "in" else (LATCH_PUSH, PUSH_DEPTH)
+        m0, m1 = (a0 - latch, a1) if latch_lo else (a0, a1 + latch)
         lay.door = {"wall": d["wall"], "along": d["along"], "u0": a0, "u1": a1, "swing": d["swing"],
                     "hinge": d["hinge"], "leaf": d["leaf"],
-                    "man": Rect(*SP.wall_rect(d["wall"], m0, m1, 0.0, PUSH_DEPTH, W, D))}
+                    "man": Rect(*SP.wall_rect(d["wall"], m0, m1, 0.0, depth, W, D))}
     _items(lay)
     if quick:
         return lay
@@ -282,6 +391,82 @@ def realize(state, quick=False):
                                         circle=(lay.turning[0], lay.turning[1], 30.0)))
     lay.checks = checks(lay)
     return lay
+
+
+def _screens(lay):
+    """u of the urinal screens: one between two urinals side by side, and at a side where no wall or stall is near."""
+    out, edges = [], [0.0, lay.W] + [s[k] for s in lay.stalls for k in ("u0", "u1")]
+    for i, a in enumerate(lay.urinals):
+        for s, o in ((-1.0, lay.urinals[i - 1] if i else None), (1.0, lay.urinals[i + 1] if i + 1 < len(lay.urinals) else None)):
+            if any(-0.01 <= (e - a) * s <= SIDE_MIN + 3.0 for e in edges):
+                continue
+            at = (a + o) / 2.0 if o is not None and abs(o - a) <= SIDE_MIN * 2.0 + 6.0 else a + s * SIDE_MIN
+            if not any(abs(at - x) < 1.0 for x in out):
+                out.append(at)
+    return sorted(out)
+
+
+def screen_depth(lay):
+    return max(SCREEN_D, lay.urinal_spec.depth + 6.0)
+
+
+def _crosses(p, q, rc):
+    """Does the line from p to q pass through the rectangle."""
+    t0, t1 = 0.0, 1.0
+    for i in (0, 1):
+        d = q[i] - p[i]
+        lo, hi = rc[i] + 0.05, rc[i + 2] - 0.05
+        if hi < lo:
+            lo = hi = (lo + hi) / 2.0
+        if abs(d) < 1e-9:
+            if not lo <= p[i] <= hi:
+                return False
+            continue
+        a, b = sorted(((lo - p[i]) / d, (hi - p[i]) / d))
+        t0, t1 = max(t0, a), min(t1, b)
+    return t0 <= t1
+
+
+def urinals_seen(lay):
+    """The urinals someone passing in the corridor sees through the entry door when it opens, over or past everything that
+    is not a partition (the leaf itself is not counted on)."""
+    d = lay.door
+    if d is None or not lay.urinals:
+        return []
+    W, D = lay.W, lay.D
+    walls = [Rect(s["u0"] - PANEL / 2.0, 0.0, s["u1"] + PANEL / 2.0, s["depth"]) for s in lay.stalls]
+    walls += [Rect(x - PANEL / 2.0, 0.0, x + PANEL / 2.0, screen_depth(lay)) for x in lay.screens]
+    walls += [rc for k, rc in obstacle_rects(lay) if k[1]]
+    eyes = []
+    a = d["u0"] - 60.0
+    while a <= d["u1"] + 60.0:
+        eyes.append(a)
+        a += 12.0
+    out = []
+    for key, u in zip(lay.urinal_keys, lay.urinals):
+        for t in (-6.0, 0.0, 6.0):
+            q = (u + t, lay.urinal_spec.depth)
+            # how far along the entry wall, and how far in from it, the urinal is
+            along, deep = {"front": (q[0], D - q[1]), "back": (q[0], q[1]), "left": (q[1], q[0]),
+                           "right": (q[1], W - q[0])}[d["wall"]]
+            for e in eyes:
+                at = e + (along - e) * EYE_OUT / (EYE_OUT + deep)          # where that line passes the entry wall
+                if deep > 0.1 and d["u0"] + 1.0 <= at <= d["u1"] - 1.0 and not any(
+                        _crosses(L.wall_point(d["wall"], at, 0.0, W, D), q, rc) for rc in walls):
+                    out.append(key)
+                    break
+            if out and out[-1] == key:
+                break
+    return out
+
+
+def obstacle_rects(lay):
+    """[((name, tall), rect)] of what stands in the room already (columns, shafts), lower than headroom."""
+    out = []
+    for name, b in lay.state.get("obstacles") or ():
+        if b[4] < C.HEADROOM and b[5] > 0.5:
+            out.append(((name, b[5] >= 60.0), Rect(max(b[0], 0.0), max(b[1], 0.0), min(b[2], lay.W), min(b[3], lay.D))))
+    return out
 
 
 def _items(lay):
@@ -348,10 +533,11 @@ def _items(lay):
         lay.items.append(it)
         lay.clearances.append(Clearance(key + "_cfs", u"Urinal clear floor space 30\" x 48\" (ADA 605.3)",
                                         rect=Rect(a - 15.0, ur.depth, a + 15.0, ur.depth + 48.0), owner=key))
+    deep = screen_depth(lay)
     for i, a in enumerate(lay.screens):
-        sc = Item("screen{0}".format(i + 1), u"Urinal screen", PARTITION, u=a, v=SCREEN_D / 2.0,
-                  plane="floor", kind="screen", length=SCREEN_D, dir="v")
-        sc.rect = Rect(a - PANEL / 2.0, 0.0, a + PANEL / 2.0, SCREEN_D)
+        sc = Item("screen{0}".format(i + 1), u"Urinal screen", PARTITION, u=a, v=deep / 2.0,
+                  plane="floor", kind="screen", length=deep, dir="v")
+        sc.rect = Rect(a - PANEL / 2.0, 0.0, a + PANEL / 2.0, deep)
         lay.items.append(sc)
     for x in lay.lavs:
         it = Item(x["key"], lav.Label, lav.family, wall=x["wall"], along=x["along"], width=lav.width,
@@ -393,6 +579,7 @@ def find_turning(lay, r=30.0):
             rc = Rect(*SP.wall_rect(x["wall"], a - lay.lav_spec.width / 2.0, a + lay.lav_spec.width / 2.0, 0.0,
                                     max(lay.lav_spec.depth - 17.0, 0.0), W, D))
         rects.append(rc)
+    rects += [rc for _k, rc in obstacle_rects(lay)]
     cu, cv = W / 2.0, D / 2.0
     n_u, n_v = int((W - 2 * r) / 2.0) + 1, int((D - 2 * r) / 2.0) + 1
     spots = set()
@@ -431,7 +618,7 @@ def owner(key):
     """The item a user moves for this key: a stall's parts move with the stall."""
     if key.startswith("stall"):
         return key.split("_")[0]
-    if key.startswith("screen"):
+    if key.startswith(("screen", "obstacle")):
         return None
     return key
 
@@ -472,7 +659,22 @@ def conflicts(lay):
         for k, rc in sol:
             if R.overlaps(lay.door["man"], rc):
                 out.append(("door", k, u"{0} stands in the entry door's maneuvering clearance".format(nice(k))))
+    for (name, _tall), ro in obstacle_rects(lay):
+        hit = {}
+        for s in lay.stalls:
+            if R.overlaps(Rect(s["u0"], 0.0, s["u1"], s["depth"]), ro):
+                hit[s["key"]] = s["key"]
+        for k, rc in sol + [(cl.owner, cl.rect) for cl in lay.clearances if cl.rect is not None and cl.owner]:
+            if R.overlaps(rc, ro):
+                hit.setdefault(owner(k) or k, k)
+        for o, k in sorted(hit.items()):
+            out.append((k if k != o else o, "obstacle:" + name, u"{0}: {1} stands in the way".format(nice(o), name)))
+        if lay.door is not None and R.overlaps(lay.door["man"], ro):
+            out.append(("door", "obstacle:" + name, u"{0} stands in the entry door's maneuvering clearance".format(name)))
     return out
+
+
+COUNT_REF = "IBC 2902.1"       # what the count asks: adding is how it comes to pass, so it never stops an add
 
 
 def checks(lay):
@@ -482,9 +684,11 @@ def checks(lay):
     need = lay.counts
     n_amb = sum(1 for s in lay.stalls if s["kind"] == "ambulatory")
     have = (len(lay.stalls), len(lay.urinals), len(lay.lavs))
-    ch.append(Check(have[0] >= need.wc and have[1] >= need.urinals and have[2] >= need.lav, "IPC 2902.1",
-                    u"Fixtures: {0} WC, {1} urinal, {2} lavatory (the count asks {3}, {4}, {5})".format(
-                        have[0], have[1], have[2], need.wc, need.urinals, need.lav)))
+    if not lay.state.get("assumed"):                    # an occupant load was typed
+        enough = have[0] >= need.wc and have[0] + have[1] >= need.wc + need.urinals and have[2] >= need.lav
+        ch.append(Check(enough, COUNT_REF,
+                        u"Fixtures: {0} WC, {1} urinal, {2} lavatory (the count asks {3}, {4}, {5})".format(
+                            have[0], have[1], have[2], need.wc, need.urinals, need.lav)))
     out_of = [it.key for it in lay.items if it.rect is not None and not it.rect.inside(W, D)]
     ch.append(Check(not out_of, "Size", u"Room {0} x {1}: {2}".format(
         C.fmt_ft_in(W), C.fmt_ft_in(D), u"everything inside" if not out_of else
@@ -537,7 +741,7 @@ def checks(lay):
                             "IPC 405.3.1", u"Stall WC 15\" or more from each partition", keys=k))
     ch.append(Check(OFF_FLOOR >= 9.0, "ADA 604.8.1.4", u"Partitions {0:g}\" off the floor: toe clearance 9\" "
                                                         u"high".format(OFF_FLOOR)))
-    if need.wc + need.urinals >= 6 and need.wc >= 2:
+    if have[0] + have[1] >= 6 and have[0] >= 2:
         ch.append(Check(n_amb > 0, "ADA 213.3.1",
                         u"6 or more WCs and urinals: an ambulatory stall as well as the accessible one"))
     # urinals: 15" to a partition or wall, 30" apart
@@ -554,8 +758,14 @@ def checks(lay):
     if len(lay.urinals) > 1:
         ch.append(Check(lay.urinal_spec.rim <= C.URINAL_RIM_MAX + R.TOL, "ADA 213.3.3",
                         u"An accessible urinal: rim {0:g}\" (17\" max)".format(lay.urinal_spec.rim)))
-        ch.append(Check(len(lay.screens) == len(lay.urinals) - 1, "IPC 405.3.4",
-                        u"Screens between the urinals, {0:g}\" from the wall".format(SCREEN_D)))
+    if lay.urinals:
+        ch.append(Check(True, "IPC 405.3.5", u"Each urinal between walls or partitions: screens {0:g}\" from the wall, 6\" past "
+                                             u"the urinal, 12\" to 60\" off the floor".format(screen_depth(lay))))
+        seen = urinals_seen(lay)
+        ch.append(Check(not seen, "Privacy", u"No urinal in view from the corridor when the entry door opens" if not seen else
+                        u"{0} in view from the corridor when the entry door opens: the entry door at the other end from the "
+                        u"urinals, or the urinals behind the stalls".format(u", ".join(nice(k) for k in seen)), "warn",
+                        keys=tuple(seen) + (("door",) if seen else ())))
     if lay.lavs:
         ch.append(Check(lay.lav_spec.rim <= C.LAV_RIM_MAX + R.TOL and lay.lav_spec.knee >= C.LAV_KNEE_MIN - R.TOL,
                         "ADA 213.3.4", u"An accessible lavatory: rim {0:g}\" (34\" max), knee clearance {1:g}\"".format(

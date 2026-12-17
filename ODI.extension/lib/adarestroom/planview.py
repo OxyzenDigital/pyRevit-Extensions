@@ -61,6 +61,9 @@ def failing(checks):
     return items, zones
 
 
+BESIDE = "beside"                   # selection id of the next room's outline
+
+
 class PlanData(object):
     """What one drawing needs.
 
@@ -77,11 +80,13 @@ class PlanData(object):
     ghosts     sprite insts of items left out, drawn grey and dashed where they would go (clickable)
     walls      True: the four walls are clickable (selection id "wall:<front|back|left|right>")
     drain      None or {"runs": [[(u, v), ...]] in the direction of flow, "out": [(u, v), ...] the leg to the sewer}
+    beside     [([outline (u, v)], [[item outline]], label)] of the next room, drawn faint; a click gives BESIDE
     moved      [((u, v), (u, v), text)] where walls stand now that the plan has moved out
     view_note  a line saying how the plan is turned (as in the Revit view, or seen from the corridor)"""
 
     def __init__(self, scene, f, boundary=None, wall_t=4.0, corridor=None, checks=(), ceiling=(), ids=None,
-                 note=None, unknown=(), ghosts=(), walls=False, drain=None, view_note=None, moved=()):
+                 note=None, unknown=(), ghosts=(), walls=False, drain=None, view_note=None, moved=(),
+                 beside=()):
         self.scene, self.f = scene, f
         W, D = scene.W, scene.D
         self.boundary = list(boundary) if boundary else [(0.0, 0.0), (W, 0.0), (W, D), (0.0, D)]
@@ -97,6 +102,7 @@ class PlanData(object):
         self.drain = drain
         self.view_note = view_note
         self.moved = list(moved or ())
+        self.beside = list(beside or ())
 
     def sel_id(self, inst):
         return self.ids.get(id(inst), inst.key)
@@ -298,6 +304,8 @@ class PlanCanvas(object):
                 pts += [f(*L.wall_point(door["wall"], a, -wt - cdep, sc.W, sc.D)) for a in (0.0, Lw)]
         if d.drain:
             pts += [f(u, v) for u, v in d.drain.get("out") or ()]
+        for outline, _items, _t in d.beside:
+            pts += [f(u, v) for u, v in outline]
         xs, ys = [p[0] for p in pts], [p[1] for p in pts]
         x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
         bottom = y0 - wt - 6.0
@@ -414,6 +422,16 @@ class PlanCanvas(object):
                     line(Point(q.X - 3, q.Y - 3), Point(q.X + 3, q.Y + 3), RED if not ok else (22, 163, 74), 1.2)
             mid = P(*L.wall_point(dw, Lw / 2.0, -wt - cdep / 2.0, sc.W, sc.D))
             text(co.get("label") or u"CORRIDOR", mid, 9.5, (3, 105, 161), center=True)
+
+        # -- the next room (a mirrored pair) -----------------------------------------------------------
+        for outline, items, label in d.beside:
+            pts_b = [P(u, v) for u, v in outline]
+            shape(pts_b, None, (148, 163, 184), max(2.0 * min(wt, 6.0) * s, 3.0), alpha=90)
+            shape(pts_b, (248, 250, 252), (148, 163, 184), 1.0, tag=BESIDE)
+            for it in items:
+                shape([P(u, v) for u, v in it], (226, 232, 240), (148, 163, 184), 0.8, tag=BESIDE, fill_alpha=160)
+            text(label, Point(sum(q.X for q in pts_b) / len(pts_b), sum(q.Y for q in pts_b) / len(pts_b)), 10.5,
+                 (100, 116, 139), bold=True, center=True, bg=True)
 
         # -- walls + room ----------------------------------------------------------------------------
         room_pts = [P(u, v) for u, v in d.boundary]

@@ -20,7 +20,7 @@ BUILT_ONLY = ("chkMirror", "cbWallFinish", "cbFloorFinish", "cbCeiling", "cbCeil
 # these answer only when the layout runs into them
 MAY_HOLD = ("chkMirrorPrivacy", "rbSwingIn", "rbSwingAuto", "chkTarget", "tbTarget", "chkFitSpace")
 TYPED = {"tbAlong": u"9'-0\"", "tbDeep": u"9'-0\"", "tbHingeOff": u"0'-9\"", "tbCorridorW": u"3'-0\"", "tbCount": u"2",
-         "tbOccLoad": u"600"}
+         "tbOccLoad": u"900", "tbMWet": u"20"}
 
 
 def wait(c, h):
@@ -379,7 +379,7 @@ def create(win, h):
     wait(c, h)
 
     # within walls, the Revit view showing them turned half round
-    c.space = dict(room=1, wall=1, level=None, along=111.0, deep=111.0, wall_t=5.0, a=XYZ(), R=XYZ(-1, 0, 0),
+    c.space = dict(room=ElementId(1), wall=ElementId(1), level=None, along=111.0, deep=111.0, wall_t=5.0, a=XYZ(), R=XYZ(-1, 0, 0),
                    Y=XYZ(0, -1, 0), door=None, door_id=None, name=u"101", found=[], obstacles=(), wc=None)
     c._sync_enabled()
     c.recompute()
@@ -397,7 +397,7 @@ def create(win, h):
     wait(c, h)
     # a room as small as 7'-4" x 6'-4", its door 14" off the corner: nothing passes, and each corner is still shown
     was = c.space
-    c.space = dict(was, room=2, along=88.0 + 1.0, deep=76.0 + 1.0, name=u"102",
+    c.space = dict(was, room=ElementId(2), along=88.0 + 1.0, deep=76.0 + 1.0, name=u"102",
                    door=dict(leaf=36.0, left=True, hinge=14.0, swing="in"))
     c._sync_enabled()
     c.recompute()
@@ -430,18 +430,76 @@ def create(win, h):
     h.click(win.btnSmallest)
     h.check(c.space is not None and not c.user_pins, u"Arrange for me works within the walls")
 
-    # several users
+    several_users(c, h)
+
+
+def several_users(c, h):
+    """Stalls: at once, within the room that is there, by the count or the stall setup, and a mirrored pair."""
     c.select("lav")
     c.c["rbMen"].IsChecked = True
     c.c["rbMulti"].IsChecked = True
     wait(c, h)
-    h.check(c.layout is None and c.plan.data is None and c.space is None,
-            u"a multi-user room without a load shows nothing of the room before")
+    def within():
+        return c.layout is not None and c.space is not None and abs(c.layout.W - c.space["along"]) < 0.01 and \
+            abs(c.layout.D - c.space["deep"]) < 0.01
+    h.check(within() and c.layout.stalls and c.plan.data is not None and c.plan.cv.Children.Count > 20,
+            u"several users, no load typed: stalls are drawn at once, within the room")
+    h.check(c.layout.door["wall"] == "front" and c.mstate["door_fixed"] == (c.space["door"] is not None),
+            u"the room's own door is the entry door")
+    if c.mstate["door_fixed"]:
+        at = c.layout.door["along"]
+        c.select("door")
+        c.m_step(1)
+        c.m_flip()
+        h.check(c.layout.door["along"] == at and not c.c["btnMLeft"].IsEnabled, u"a door that stands does not move")
+    c.select(None)
+    c.space = None
+    c.c["rbUnisex"].IsEnabled = True
+    c.c["rbUnisex"].IsChecked = True
+    c._sync_enabled()
+    c.recompute()
+    wait(c, h)
+    h.check(c.m_sex() == "men" and c.layout.passed and not c.c["rbUnisex"].IsEnabled,
+            u"Unisex with stalls: a men's room, and it passes")
     for t in (u"3", u"30", u"300"):
         c.c["tbOccLoad"].Text = t
         wait(c, h)
     h.check(c.layout is not None and len(c.layout.stalls) == c.m_counts().wc, u"typing the occupant load arranges the room")
     h.check(c.layout.passed and c.sel_key is None, u"the arrangement passes, nothing selected")
+    c.select("lav1")
+    x0 = c.layout.lavs[0]["along"]
+    c.m_step(-1 if c._on_screen("front") > 0 else 1, True)
+    moved = c.layout.lavs[0]["along"] != x0
+    n = len(c.layout.stalls)
+    c.c["cbMWc"].SelectedIndex = n + 1
+    wait(c, h)
+    h.check(len(c.layout.stalls) == n + 1 and c.layout.passed, u"stall setup: one more stall")
+    c.undo()
+    h.check(not moved or (len(c.layout.stalls) == n and c.c["cbMWc"].SelectedIndex == 0), u"Undo brings the setup back too")
+    c.c["cbMWc"].SelectedIndex = 0
+    wait(c, h)
+    c.c["tbOccLoad"].Text = u"200"
+    wait(c, h)
+    for i, axis in ((1, "back"), (2, "left"), (3, "right")):
+        c.c["cbMPair"].SelectedIndex = i
+        wait(c, h)
+        d = c.plan.data
+        h.check(c.m_pair() == axis and len(d.beside) == 1 and c.mother["sex"] == "women", u"mirrored " + axis + u": both rooms")
+        h.check(abs(c.mother["W"] - c.mstate["W"]) < 0.01 if axis == "back" else abs(c.mother["D"] - c.mstate["D"]) < 0.01,
+                u"mirrored " + axis + u": one size at the shared wall")
+        h.shot(u"create-pair-" + axis)
+    c._plan_clicked("beside")
+    wait(c, h)
+    h.check(c.m_sex() == "women" and c.mother["sex"] == "men", u"a click on the other room arranges that one")
+    c.c["cbMPair"].SelectedIndex = 1
+    wait(c, h)
+    h.check(change(c, h, "tbMWet", "text"), u"the pipe space typed shows")
+    c.c["cbMPair"].SelectedIndex = 0
+    c.c["rbMen"].IsChecked = True
+    c.c["tbOccLoad"].Text = u"1200"
+    wait(c, h)
+    c.m_arrange()
+    c.select(None)
     was = (c.layout.W, c.layout.D)
     c.c["chkFitSpace"].IsChecked = True
     wait(c, h)

@@ -23,8 +23,10 @@ from pyrevit import HOST_APP, forms
 from adarestroom import builder as B
 from adarestroom import catalog as C
 from adarestroom import families as F
+from adarestroom import layout as L
 from adarestroom import multibuild as MB
 from adarestroom import multiedit as ME
+from adarestroom import multipair as MP
 from adarestroom import multiread as MR
 from adarestroom import multistall as M
 from adarestroom import multiview as MV
@@ -40,6 +42,24 @@ MULTI_CONTROLS = ("pnlMulti", "btnMLeft", "btnMRight", "btnMFlip", "btnMSwing", 
 WALL_OPTS = [C.Option("back", u"Back wall (the stalls)"), C.Option("front", u"Entry wall (corridor)"),
              C.Option("left", u"Left wall"), C.Option("right", u"Right wall")]
 UNDO_MAX = 50
+
+
+def _numbers(first, lo, hi):
+    return [C.Option("auto", first)] + [C.Option(str(n), str(n)) for n in range(lo, hi + 1)]
+
+
+def _inches(*values):
+    return [C.Option(str(v), u"{0}\"".format(v)) for v in values]
+
+
+SETUP = (("cbMWc", _numbers(u"From the count", 1, 20)),
+         ("cbMAmb", [C.Option("auto", u"When the code asks"), C.Option("yes", u"Yes"), C.Option("no", u"No")]),
+         ("cbMUr", _numbers(u"From the count", 0, 12)), ("cbMLav", _numbers(u"From the count", 1, 12)),
+         ("cbMStdW", _inches(36, 34, 32, 30, 42)), ("cbMDepth", _inches(60, 62, 66, 72)))
+SETUP_KEYS = {"cbMWc": "m_wc", "cbMAmb": "m_amb", "cbMUr": "m_urinals", "cbMLav": "m_lavs", "cbMStdW": "m_std_w",
+              "cbMDepth": "m_depth", "cbMPair": "m_pair"}          # as saved (createtab.STORE_KEYS)
+PAIRS = [C.Option("none", u"One room only"), C.Option("back", u"Mirrored back to back"),
+         C.Option("left", u"Mirrored at the left wall"), C.Option("right", u"Mirrored at the right wall")]
 
 
 def shift_down():
@@ -58,12 +78,18 @@ class MultiMixin(object):
         c = self.c
         for n in MULTI_CONTROLS:
             c[n] = self.w.FindName(n)
+        self.mother = None              # the other room of a mirrored pair (its arrangement), multipair.py
+        self.mother_fresh = True
+        filling, self._filling = self._filling, True
+        for n, opts in SETUP + (("cbMPair", PAIRS),):
+            c[n].ItemsSource = opts
+            c[n].SelectedIndex = 0
+        self._filling = filling
         c["cbMWall"].ItemsSource = WALL_OPTS
         c["btnMLeft"].Click += lambda s, e: self.step_item(-1)
         c["btnMRight"].Click += lambda s, e: self.step_item(1)
         c["btnMFlip"].Click += lambda s, e: self.m_flip()
-        c["btnMSwing"].Click += lambda s, e: self.m_apply(ME.swing_door(self.mstate), u"Entry door swing changed.",
-                                                          "door")
+        c["btnMSwing"].Click += lambda s, e: self.m_swing()
         c["btnMRemove"].Click += lambda s, e: self.take_out()
         c["cbMWall"].SelectionChanged += self._m_wall_picked
         c["btnMAddLav"].Click += lambda s, e: self.m_add("lav")
@@ -81,71 +107,217 @@ class MultiMixin(object):
         k = self.room_type().Key
         return k if k in ("men", "women") else None
 
-    def m_counts(self):
-        res, sex = self.fixture_count(), self.m_sex()
-        if res is None or sex is None:
-            return None
-        return M.Counts.of(res[sex])
+    def m_pair(self):
+        """The mirror axis of the men's and women's rooms (multipair.AXES), or None: one room. Not within a room that is
+        there, nor for a placed one: each of the two is edited by itself."""
+        o = self.sel("cbMPair")
+        return o.Key if o is not None and o.Key in MP.AXES and self.space is None and self.edit is None else None
+
+    def m_setup(self):
+        """The stall setup as chosen, in the order of SETUP."""
+        return [self.sel(n).Key if self.sel(n) is not None else "auto" for n, _o in SETUP]
+
+    def _m_set_setup(self, setup):
+        filling, self._filling = self._filling, True
+        try:
+            for (n, opts), v in zip(SETUP, setup or ()):
+                keys = [o.Key for o in opts]
+                self.c[n].SelectedIndex = keys.index(v) if v in keys else 0
+        finally:
+            self._filling = filling
+
+    def m_asked(self, sex=None):
+        """(Counts, typed): what the count asks for; with no occupant load a room to start from, typed False."""
+        res, sex = self.fixture_count(), sex or self.m_sex()
+        return (M.Counts.of(res[sex]), True) if res is not None else (M.first_counts(sex), False)
+
+    def m_counts(self, setup=None, sex=None, base=None):
+        """What the room is to hold: the stall setup, and what it leaves open from the count."""
+        n = base or self.m_asked(sex)[0]
+        wc, amb, ur, lav, std, deep = setup or self.m_setup()
+
+        def pick(v, d):
+            return d if v == "auto" else int(v)
+        return M.Counts(pick(wc, n.wc), pick(ur, n.urinals) if (sex or self.m_sex()) == "men" else 0, pick(lav, n.lav),
+                        None if amb == "auto" else amb == "yes", float(std), float(deep))
 
     def _m_specs(self):
         return self.sel("cbWC"), self.sel("cbLav"), self.sel("cbUrinal")
 
     def _m_size(self):
+        """(W, D) the room has to have, or (None, None): the size it needs."""
+        if self.space is not None:
+            return float(self.space["along"]), float(self.space["deep"])
+        if self.edit is not None and self.mstate is not None:      # editing: the walls stand, the size holds
+            return self.mstate["W"], self.mstate["D"]
         if self.chk("chkFitSpace"):
             return self.length_in("tbAlong"), self.length_in("tbDeep")
         return None, None
 
+    def _m_room(self):
+        """What the arrangement was made for of the room that is there: its size, its door, what stands in it."""
+        sp = self.space
+        if sp is None:
+            return None
+        d = sp["door"]
+        return [B.eid_val(sp["room"]), round(sp["along"], 1), round(sp["deep"], 1),
+                [round(d["hinge"], 1), bool(d["left"]), d["leaf"], d["swing"]] if d else None, len(sp["obstacles"])]
+
+    def _m_standing(self):
+        """(entry door, obstacles) of the room that is there, in the stalls' frame (v from the back wall)."""
+        sp = self.space
+        if sp is None:
+            return None, ()
+        d, deep = sp["door"], float(sp["deep"])
+        door = None
+        if d is not None:
+            door = {"wall": "front", "along": d["hinge"] + d["leaf"] / 2.0 * (1.0 if d["left"] else -1.0),
+                    "swing": d["swing"], "hinge": "lo" if d["left"] else "hi", "leaf": d["leaf"]}
+        obs = list(sp["obstacles"]) + ([sp["wc"]] if sp["wc"] else [])
+        return door, [(o[0], [o[1][0], deep - o[1][3], o[1][2], deep - o[1][1], o[1][4], o[1][5]]) for o in obs]
+
     # -- the arrangement follows the settings without being re-planned ---------------------------------------------
     def m_recompute(self):
         """Settings changed (debounced): keep the arrangement, take only what the settings say (fixture choices,
-        what the count asks for, a held size). A new one only when there is none yet or the room's sex changed."""
-        c = self.c
-        sex = self.m_sex()
+        what the count asks for, a held size). A new one when there is none yet, when the room's sex, the stall setup or
+        the room it stands in changed, and while nothing was moved by hand."""
+        c, said = self.c, None
+        self._gen += 1                          # a single-user layout still being worked out is not shown any more
+        self._computing = False
+        self._offer_larger(None)
         self._m_panels(True)
-        if self.space is not None:          # a multi-user room is placed along a line, not within a room
-            self.space = None
-            self._clear_audit()
-        if self.chk("rbPlaceWall"):
-            self._filling = True
-            c["rbPlaceRoom"].IsChecked = True
+        self._filling = True
+        try:
+            if self.chk("rbPlaceWall"):
+                c["rbPlaceRoom"].IsChecked = True
+            if self.m_sex() is None:            # stalls are in a men's or a women's room
+                c["rbWomen" if (self.mstate or {}).get("sex") == "women" else "rbMen"].IsChecked = True
+                said = u"Stalls go in a men's or a women's room: {0} is set. Change it under Room type.".format(
+                    u"Women" if self.m_sex() == "women" else u"Men")
+        finally:
             self._filling = False
         self._sync_enabled()
-        if sex is None:
-            return self._m_message(u"A multi-user room is a men's or a women's room: pick Men or Women in Room type.")
-        cnt = self.m_counts()
-        if self.edit is not None and self.mstate is not None and self.mstate.get("sex") != sex:
+        if self.blocked is not None:
+            self._no_layout(*self.blocked)
+            c["btnPlace"].IsEnabled = not self._busy
+            return self.app.say(self.blocked[1], SV.WARN)
+        sex, was = self.m_sex(), self.mstate
+        if self.edit is not None and was is not None and was.get("sex") != sex:
             return self._m_message(u"This is a {0}'s room: Update keeps it one. Pick {1} again, or place a new "
-                                   u"room.".format(self.mstate.get("sex"), self.mstate.get("sex", u"").title()))
-        if self.mstate is None or self.mstate.get("sex") != sex:
-            if cnt is None:
-                return self._m_message(u"Type the occupancy and occupant load under Fixture count: the room holds what "
-                                       u"the code asks for (IPC Table 2902.1).")
-            self.mstate = self._m_start(cnt)
-            self.mundo, self.mfresh = [], True
-        elif self.mfresh and self.edit is None and cnt is not None and \
-                self.mstate["need"] != [cnt.wc, cnt.urinals, cnt.lav, cnt.ambulatory]:
-            self.mstate = self._m_start(cnt)        # still typing the load: nothing of yours in it to keep
+                                   u"room.".format(was.get("sex"), was.get("sex", u"").title()))
+        if was is not None and was.get("sex") != sex and self.m_pair() and (self.mother or {}).get("sex") == sex:
+            self._m_swap()
+            was = self.mstate
+            said = u"The {0}'s room; the other one stays beside it as it is arranged.".format(sex)
+        asked, typed = self.m_asked()
+        setup, room = self.m_setup(), self._m_room()
+        same = was is not None and was.get("sex") == sex and (self.edit is not None or was.get("room") == room)
+        new_setup = same and was.get("setup", setup) != setup
+        if not same or new_setup or (self.mfresh and self.edit is None):
+            if new_setup and not self.mfresh:
+                self.mundo.append(was)
+                said = u"Arranged again for the stall setup. Undo brings yours back."
+            elif not same:
+                self.mundo = []
+            self.mstate, self.mfresh = self._m_start(), True
         else:
-            st = copy.deepcopy(self.mstate)
+            st = copy.deepcopy(was)
             wc, lav, ur = self._m_specs()
             st["wc"] = wc.Key if wc is not None else st["wc"]
             st["lav"] = lav.Key if lav is not None else st["lav"]
             if ur is not None and st.get("urinals"):
                 st["urinal"] = ur.Key
-            if cnt is not None:
-                st["need"] = [cnt.wc, cnt.urinals, cnt.lav, cnt.ambulatory]
+            st["setup"] = setup
+            if typed:
+                st["need"], st["assumed"] = [asked.wc, asked.urinals, asked.lav, asked.ambulatory], False
             W, D = self._m_size()
-            if W and D and (abs(W - st["W"]) > 0.01 or abs(D - st["D"]) > 0.01):
+            if self.space is None and W and D and (abs(W - st["W"]) > 0.01 or abs(D - st["D"]) > 0.01):
                 st = ME.resize(st, W, D)
             self.mstate = st
-        self.m_show()
+        self._m_other()
+        self.m_show(said)
 
-    def _m_start(self, cnt):
+    def _m_start(self):
+        """A new arrangement for the count, the stall setup and the room."""
         wc, lav, ur = self._m_specs()
         W, D = self._m_size()
-        if self.edit is not None and self.mstate is not None:      # editing: the walls stand, the size holds
-            W, D = self.mstate["W"], self.mstate["D"]
-        return M.start_state(cnt, W, D, wc, lav, ur if cnt.urinals else None, self.m_sex())
+        sex, setup = self.m_sex(), self.m_setup()
+        (asked, typed), cnt = self.m_asked(), self.m_counts()
+        pair = self.m_pair()
+        if pair and not (W and D):              # room for the other one to match
+            W, D = MP.sizes(pair, cnt, self.m_counts(self._m_other_setup(), MP.OTHER[sex]), lav)
+        door, obstacles = self._m_standing()
+        old = self.mstate if self.edit is not None else None
+        if old is not None:
+            obstacles = [tuple(o) for o in old.get("obstacles") or ()]
+            door = copy.deepcopy(old.get("door")) if ME.door_held(old) else None
+        st = M.arrange(cnt, W, D, wc, lav, ur, sex, door, obstacles)
+        if not typed and W and D and M.realize(st).failures:    # nothing typed: what the room holds
+            for n in M.SMALLER[sex][1:]:
+                less = self.m_counts(setup, sex, M.Counts(*n))
+                st2 = M.arrange(less, W, D, wc, lav, ur, sex, door, obstacles)
+                if not M.realize(st2).failures:
+                    st, cnt = st2, less
+                    break
+        need = asked if typed else cnt
+        st["need"] = [need.wc, need.urinals, need.lav, need.ambulatory]
+        st.update(assumed=not typed, setup=setup, room=self._m_room(), door_fixed=door is not None,
+                  in_room=self.space is not None)
+        if old is not None:
+            st.update((k, old.get(k)) for k in ("room", "door_fixed", "in_room"))
+        return st
+
+    # -- the other room of a mirrored pair ---------------------------------------------------------------------------
+    def _m_other_setup(self):
+        """The other room's stall setup: its own when it has one, else from the count; in the same stall size."""
+        mine = (self.mother or {}).get("setup") or ["auto"] * 4
+        return list(mine[:4]) + self.m_setup()[4:]
+
+    def _m_other(self):
+        """Bring the other room along: this one's mirror image until you arrange it yourself; after that only the size
+        they share follows."""
+        pair, st = self.m_pair(), self.mstate
+        if pair is None:
+            self.mother, self.mother_fresh = None, True
+            return
+        sex = MP.OTHER[self.m_sex()]
+        if self.mother is not None and self.mother.get("sex") != sex:
+            self.mother, self.mother_fresh = None, True
+        (asked, typed), setup = self.m_asked(sex), self._m_other_setup()
+        if self.mother is None or self.mother_fresh:
+            wc, lav, _ur = self._m_specs()
+            cnt = self.m_counts(setup, sex)
+            o = MP.other(st, pair, cnt, sex, wc, lav, C.URINALS[0] if cnt.urinals else None)
+            need = asked if typed else cnt
+            o["need"] = [need.wc, need.urinals, need.lav, need.ambulatory]
+            o.update(assumed=not typed, setup=setup, room=None)
+        else:
+            o = self.mother
+            W, D = (st["W"], o["D"]) if pair == "back" else (o["W"], st["D"])
+            if abs(W - o["W"]) > 0.01 or abs(D - o["D"]) > 0.01:
+                o = ME.resize(o, W, D)
+            if typed:
+                o = dict(o, need=[asked.wc, asked.urinals, asked.lav, asked.ambulatory], assumed=False)
+        self.mother = o
+
+    def _m_swap(self):
+        """The other room of the pair is the one to arrange now; both stay as they are."""
+        self.mstate, self.mother = self.mother, self.mstate
+        self.mfresh = self.mother_fresh = self.mfresh and self.mother_fresh
+        self.mundo, self.mmoved, self.sel_key = [], None, None
+        self._m_set_setup(self.mstate.get("setup"))
+
+    def m_gap(self, lay, other, axis):
+        """(inches between the two rooms' finish faces, pipe space, why) of the pair."""
+        ft = self.sel("cbWallFinish").thickness if self.sel("cbWallFinish") is not None else 0.0
+        bw = self.sel("cbBaseWall")
+        wt = getattr(bw, "wall_type", None) if self.chk("chkBaseWalls") and bw is not None else None
+        space, why = MP.chase(lay, other)
+        try:
+            space, why = max(0.0, float(self.c["tbMWet"].Text.strip().strip(u'"'))), u"as you typed"
+        except ValueError:
+            pass
+        return MP.gap(axis, ft, wt.Width * 12.0 if wt is not None else B.DEFAULT_PARTITION_IN, space), space, why
 
     def _m_message(self, text):
         c = self.c
@@ -158,6 +330,9 @@ class MultiMixin(object):
         c = self.c
         if self.sel_key is not None and self._multi_shown not in (None, multi):
             self.select(None)               # the other kind of room has other items
+        if multi and not self._multi_shown:
+            for k in ("count", "stalls"):       # what a multi-user room starts from
+                self.cats[k].IsExpanded = True
         self._multi_shown = multi
         for n, on in (("pnlRibbon", not multi), ("btnSmallest", not multi), ("pnlMTools", multi), ("btnMArrange", multi)):
             c[n].Visibility = Visibility.Visible if on else Visibility.Collapsed
@@ -180,16 +355,24 @@ class MultiMixin(object):
         dark = UT.is_dark(self.w)
         c["txtHeadline"].Text = u"{0} along the corridor x {1} deep  ·  {2:.1f} sf".format(
             C.fmt_ft_in(lay.W), C.fmt_ft_in(lay.D), lay.area_sf)
-        c["txtSub"].Text = lay.describe() + u".  Arranged by hand: what you move stays where you put it. Settings shown grey are for single-user rooms."
+        c["txtSub"].Text = lay.describe() + u".  What you move stays where you put it. Settings shown grey are for " \
+                                            u"single-user rooms."
         c["txtRoomName"].Text = u"Restroom: {0}, multi-user".format(lay.sex.capitalize())
-        need = lay.counts
-        c["txtRoomHead"].Text = u"The count asks for {0} WC, {1} urinal, {2} lavatory{3}".format(
-            need.wc, need.urinals, need.lav, u" (one stall ambulatory)" if need.ambulatory else u"")
+        need, have = lay.counts, (len(lay.stalls), len(lay.urinals), len(lay.lavs))
+        asks = u"{0} WC, {1} urinal, {2} lavatory".format(need.wc, need.urinals, need.lav)
+        free = bool(self.mstate.get("assumed"))
+        c["txtRoomHead"].Text = (u"No occupant load typed: a room to start from. Pick the occupancy and type the load, or set "
+                                 u"the stalls yourself.") if free else (
+            u"The count asks for " + asks + (u" (one stall ambulatory)" if need.ambulatory else u""))
+        c["txtMSetup"].Text = u"Here: {0} WC, {1} urinal, {2} lavatory.".format(*have) + (
+            u"" if free else u" The count asks for {0}.".format(asks))
         fails = lay.failures
         c["txtChecks"].Text = SV.headline(lay.checks) + (u"  " + fails[0].text if fails else u"")
         c["txtChecks"].Foreground = UT.sev_brush(SV.worst(lay.checks), dark)
         UC.fill(self.w, c["pnlChecks"], lay.checks, on_pick=lambda ch: self.select((ch.keys or (None,))[0]))
         c["lbWhy"].Items.Clear()
+        for s in self._m_about(lay):
+            c["lbWhy"].Items.Add(self._line(u"• " + s, None))
         c["lbWhy"].Items.Add(self._line(u"• Click a stall, urinal, lavatory or the entry door to move it.", "grey"))
         self.show_size(lay.W, lay.D)
         self._m_fixes()
@@ -199,11 +382,57 @@ class MultiMixin(object):
         c["btnMUndo"].IsEnabled = bool(self.mundo)
         c["btnMMakeRoom"].IsEnabled = not lay.passed
         if status:
-            self.app.say(status, sev)
+            self.app.say(status + (u"" if lay.passed or sev is not None else
+                                   u" {0} to fix - see How to pass.".format(len(fails))),
+                         sev if lay.passed or sev is not None else SV.FAIL)
         elif lay.passed:
             self.app.say(u"Ready. Click an item in the plan to move it; Place when you are done.")
         else:
             self.app.say(u"{0} to fix - see How to pass.".format(len(fails)), SV.FAIL)
+
+    def _m_about(self, lay):
+        """What the room goes by: the room that is there, its size, the pair."""
+        out, st = [], self.mstate
+        if self.space is not None:
+            out.append(u"Within the walls of {0}; {1}.".format(
+                self.space.get("name") or u"the room", u"its door stays" if self.space["door"] is not None else
+                u"it has no door yet: one is added"))
+        elif self.edit is None and not self.chk("chkFitSpace"):
+            out.append(u"The smallest room these fixtures pass in. Pick a room to lay them out within its walls.")
+        if self.space is not None or self.chk("chkFitSpace"):
+            W, D = M.needed_size(self.m_counts(), lav=lay.lav_spec)
+            if not lay.passed and (W > st["W"] + 0.5 or D > st["D"] + 0.5):
+                out.append(u"These fixtures take about {0} x {1}.".format(C.fmt_ft_in(W), C.fmt_ft_in(D)))
+        pair = self.m_pair()
+        if pair and self.mother is not None:
+            o = M.realize(self.mother)
+            _g, space, why = self.m_gap(lay, o, pair)
+            out.append(u"{0}: {1}. {2}".format(MP.NAMES[pair], o.describe(), u"It passes." if o.passed else
+                                               u"{0} to fix: click it in the plan to arrange it.".format(len(o.failures))))
+            out.append(u"Wet wall: {0:g}\" of pipe space between the two back walls ({1}); the plumbing design confirms "
+                       u"it.".format(space, why) if pair == "back" else
+                       u"Wet walls: both back walls in one line, all the WCs and urinals on them.")
+        return out
+
+    def _m_beside(self, lay):
+        """The other room of the pair for planview: [(outline, fixture outlines, label)] in this room's (u, v)."""
+        pair = self.m_pair()
+        if pair is None or self.mother is None:
+            return ()
+        o = M.realize(self.mother)
+        to = MP.to_first(pair, self.m_gap(lay, o, pair)[0], lay.W, o.W)
+
+        def rect(r):
+            return [to(r[0], r[1]), to(r[2], r[1]), to(r[2], r[3]), to(r[0], r[3])]
+        items = [rect(i.body) for i in MV.insts(o) if i.body is not None]
+        d = MV.entry_door(o)
+        if d is not None:
+            a, b = [L.wall_point(d["wall"], d[k], 0.0, o.W, o.D) for k in ("hinge_a", "latch_a")]
+            nu, nv = L.wall_normal(d["wall"])
+            k = d["leaf"] * (1.0 if d["swing"] == "in" else -1.0)
+            items.append([to(*a), to(a[0] + nu * k, a[1] + nv * k), to(*b)])
+        return [(rect((0.0, 0.0, o.W, o.D)), items, u"{0}'S ROOM{1}".format(
+            o.sex.upper(), u"" if o.passed else u" ({0} TO FIX)".format(len(o.failures))))]
 
     def m_plan_data(self):
         lay = self.layout
@@ -217,7 +446,8 @@ class MultiMixin(object):
         self.compass.note(how)
         return PV.PlanData(sc, f, wall_t=ft + B.DEFAULT_PARTITION_IN, checks=lay.checks,
                            corridor={"depth": None, "rays": (), "label": u"CORRIDOR"}, walls=False,
-                           drain=drain, view_note=u"As in the Revit view" if g is not None else
+                           unknown=[((r.u0, r.v0, r.u1, r.v1), None) for _k, r in M.obstacle_rects(lay)],
+                           beside=self._m_beside(lay), drain=drain, view_note=u"As in the Revit view" if g is not None else
                            u"Seen from the corridor (the entry wall at the bottom)")
 
     def m_mates(self, key):
@@ -253,14 +483,17 @@ class MultiMixin(object):
                 extra = u", swings {0}".format(d["swing"])
             c["txtSelKind"].Text = u"On the {0} wall at {1}{2}".format(wall, C.fmt_ft_in(pos), extra)
             c["txtBarSel"].Text = u"{0}, {1} along the {2} wall".format(c["txtSelName"].Text, C.fmt_ft_in(pos), wall)
+        held = kind == "door" and ME.door_held(st)
+        if held:
+            c["txtSelKind"].Text += u". It stands in the room: it stays."
         for n in ("btnMLeft", "btnMRight"):
-            c[n].IsEnabled = kind is not None
-        c["btnMFlip"].IsEnabled = kind in ("stall", "door")
-        c["btnMSwing"].IsEnabled = kind == "door"
+            c[n].IsEnabled = kind is not None and not held
+        c["btnMFlip"].IsEnabled = kind in ("stall", "door") and not held
+        c["btnMSwing"].IsEnabled = kind == "door" and not held
         c["btnMRemove"].IsEnabled = bool(key) and ME.can_remove(st, key)
         self._filling = True
         try:
-            c["cbMWall"].IsEnabled = kind in ("lav", "door")
+            c["cbMWall"].IsEnabled = kind == "lav" or (kind == "door" and not held and not st.get("in_room"))
             w = ME.wall_of(st, key) if kind else None
             c["cbMWall"].SelectedIndex = [o.Key for o in WALL_OPTS].index(w) if w in ("back", "front", "left", "right") \
                 else -1
@@ -328,6 +561,8 @@ class MultiMixin(object):
         """Take a new arrangement (undo keeps the one before)."""
         if state is None or state == self.mstate:
             return
+        if key == "door" and ME.door_held(self.mstate):
+            return self.app.say(u"The entry door stands in the room: it stays. Move it in Revit.", SV.WARN)
         self.mundo.append(self.mstate)
         del self.mundo[:-UNDO_MAX]
         self.mfresh = False
@@ -336,11 +571,12 @@ class MultiMixin(object):
             self.mmoved = M.owner(key)
         if key:
             self.sel_key = M.owner(key)
+        self._m_other()
         self.m_show(status, None)
 
     def m_step(self, sign, small=None):
         key = M.owner(self.sel_key) if self.sel_key else None
-        if not key or ME.kind_of(key) is None or self.mstate is None:
+        if not key or ME.kind_of(key) is None or self.mstate is None or not self.c["btnMLeft"].IsEnabled:
             return
         if small is None:
             small = shift_down()
@@ -390,6 +626,9 @@ class MultiMixin(object):
             b.Click += lambda s, e: self.m_apply(s.Tag[0].state, s.Tag[0].label + u".", s.Tag[1])
             sp.Children.Add(b)
 
+    def m_swing(self):
+        self.m_apply(ME.swing_door(self.mstate), u"Entry door swing changed.", "door")
+
     def m_flip(self):
         key = M.owner(self.sel_key) if self.sel_key else None
         k = ME.kind_of(key) if key else None
@@ -432,6 +671,8 @@ class MultiMixin(object):
         if not self.mundo:
             return
         self.mstate, self.mfresh = self.mundo.pop(), False
+        self._m_set_setup(self.mstate.get("setup"))             # the stall setup it was made with
+        self._m_other()
         self.m_show(u"Undone.")
 
     def m_make_room(self):
@@ -442,12 +683,11 @@ class MultiMixin(object):
         self.m_apply(st, u"Made room: " + u"; ".join(labels) + u".", None, moved=False)
 
     def m_arrange(self):
-        cnt = self.m_counts()
-        if cnt is None:
-            return self.app.say(u"Type the occupancy and occupant load under Fixture count first.", SV.WARN)
         self.sel_key = None
-        self.m_apply(self._m_start(cnt), u"A new arrangement from the fixture count (Undo brings yours back).", None,
+        hand = not self.mfresh
+        self.m_apply(self._m_start(), u"A new arrangement{0}.".format(u" (Undo brings yours back)" if hand else u""), None,
                      moved=False)
+        self.mfresh = True
 
     def _m_key(self, sender, e):
         """Arrow keys step, Delete takes out, Esc clears, Ctrl+Z undoes: on the Create tab, not while typing."""
@@ -487,9 +727,27 @@ class MultiMixin(object):
             lay = self.layout
             if lay is None:
                 return self._done(u"Not placed: there is no arrangement yet.")
+            pair = self.m_pair()
+            other = M.realize(self.mother) if pair and self.mother is not None else None
+            sp = self.space
+            if sp is not None:
+                room, wall = doc.GetElement(sp["room"]), doc.GetElement(sp["wall"])
+                was, self._space_why = self._m_room(), None
+                if room is None or wall is None or not self._read_space(room, wall):
+                    return self._done(u"Not placed: " + (self._space_why or u"pick the room again."), SV.FAIL)
+                sp = self.space
+                if self._m_room() != was:
+                    self._dispatch(self.recompute)
+                    return self._done(u"The room changed in Revit: look at the new arrangement, then Place.", SV.WARN)
+                from adarestroom import roommodel as RM
+                there = RM.existing_item_conflicts(sp["found"], ("wc", "lav", "urinal", "grab_back"))
+                if there:
+                    return self._done(u"Not placed: the room has fixtures already ({0}). Take them out, or pick another "
+                                      u"room.".format(u", ".join(f.name for f in there[:5])), SV.FAIL)
             self._save_last()
-            if lay.failures and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nPlace it anyway, for study?".format(
-                    len(lay.failures), u"\n".join(u"- " + x.text for x in lay.failures[:8])), yes=True, no=True):
+            bad = lay.failures + (other.failures if other is not None else [])
+            if bad and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nPlace it anyway, for study?".format(
+                    len(bad), u"\n".join(u"- " + x.text for x in bad[:8])), yes=True, no=True):
                 return self._done(u"Not placed.")
             from adarestroom.createtab import get_level, _options, _apply_layout_and_networks, _plumbing_failed
             level = get_level(doc)
@@ -497,26 +755,43 @@ class MultiMixin(object):
                 return self._done(u"Not placed: there is no Level in the project.", SV.FAIL)
             opts = _options(self, 1)
             t_in = opts.wall_finish.thickness
-            try:
-                b = self.line_base or placing.pick_base(uidoc, u"restroom", u"corridor wall")
-                self.line_base = None
-                frame = MV.frame_from(b.origin, b.origin + b.along, b.origin + b.into, lay, t_in, XYZ, B.IN)
-            except OperationCanceledException:
-                return self._done(u"Placing cancelled.")
-            if frame is None:
-                return self._done(u"Not placed.")
-            names = MB.needed_families(lay)
+            frame = None
+            if sp is None:
+                try:
+                    b = self.line_base or placing.pick_base(uidoc, u"restroom", u"corridor wall")
+                    self.line_base = None
+                    frame = MV.frame_from(b.origin, b.origin + b.along, b.origin + b.into, lay, t_in, XYZ, B.IN)
+                except OperationCanceledException:
+                    return self._done(u"Placing cancelled.")
+                if frame is None:
+                    return self._done(u"Not placed.")
+            names = list(MB.needed_families(lay))
+            names += [n for n in (MB.needed_families(other) if other is not None else ()) if n not in names]
             with forms.ProgressBar(title="Loading ODI restroom families ({value} of {max_value})") as pb:
                 def prog(i, n, name):
                     pb.update_progress(i, n)
                 fams, how = F.ensure_families(doc, HOST_APP.app, self.resources_dir, names, prog)
+            store = dict(self.save_store(), multi_other=None, m_pair="none")
+
+            def build():
+                if sp is not None:
+                    return MB.build_in_room(doc, lay, sp, opts, fams, store)
+                if other is None:
+                    return MB.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams, settings=store)
+                st2 = dict(store, room_type=other.sex, multi_state=copy.deepcopy(self.mother))
+                st2.update(zip([SETUP_KEYS[n] for n, _o in SETUP], self.mother.get("setup") or ()))
+                return MB.build_pair(doc, lay, other, pair, self.m_gap(lay, other, pair)[0], frame, level, opts, fams,
+                                     store, st2)
             try:
-                res, pipe_lines = _apply_layout_and_networks(
-                    doc, self, lambda: MB.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams,
-                                                settings=self.save_store()))
+                res, pipe_lines = _apply_layout_and_networks(doc, self, build)
             except Exception:
                 return self._failed(u"Not placed: the restroom layout failed.")
             lines = [u"Placed a multi-user restroom: ODI Restroom ID {0}".format(res["rid"]), lay.describe()]
+            if other is not None:
+                lines += [u"{0}: ODI Restroom ID {1}".format(MP.NAMES[pair], res["rid2"]), other.describe()]
+            if sp is not None:
+                self.space = None
+                self._dispatch(self._sync_enabled)
             lines += [u"  " + n for n in res["notes"]]
             lines += pipe_lines
             self._dispatch(lambda: self._show_placed(lines))
@@ -524,7 +799,7 @@ class MultiMixin(object):
                 self._done(u"Placed. Pipes, ducts or circuits leave something to fix: see Systems.", SV.WARN)
             else:
                 self._done(u"Placed {0}.".format(res["rid"]), SV.OK if lay.passed else SV.WARN)
-            self._read_back(res, u"Placed", False)
+            self._read_back(res, u"Placed", sp is not None)
         except Exception:
             self._failed(u"Not placed: something went wrong.")
 
@@ -539,6 +814,9 @@ class MultiMixin(object):
         st = dict(info.settings or {})
         st["users"] = "multi"
         st["multi_state"] = state
+        st["multi_other"], st["m_pair"] = None, "none"
+        if state.get("in_room"):                # its door is the room's own
+            state["door_fixed"] = state.get("door") is not None
         st["tbCount"] = "1"
         self.edit, self.space, self.line_base = info, None, None
         self.edit_alike, self.edit_in_row = 1, False

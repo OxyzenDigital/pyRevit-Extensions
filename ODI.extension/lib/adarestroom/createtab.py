@@ -276,7 +276,7 @@ def build_settings(win, panel):
         form.cat(key, title, open_)
         for r in rows:
             add(r)
-    return ctl
+    return ctl, dict(form.cats)
 
 
 class CreateTab(MT.MultiMixin):
@@ -329,7 +329,7 @@ class CreateTab(MT.MultiMixin):
         except Exception:
             self.units = None
 
-        built = build_settings(app, app.pnlForm)     # the settings column (settings.py, odishared.ui.form)
+        built, self.cats = build_settings(app, app.pnlForm)     # the settings column (settings.py, odishared.ui.form)
         f = lambda n: built[n] if n in built else app.FindName(n)
         self.c = dict((n, f(n)) for n in tuple(built) + (
             "rbUnisex", "rbMen", "rbWomen", "tbCorridorW", "tbHingeOff", "txtHingeNote", "cbDoorLeaf", "tbCount", "chkMirror",
@@ -506,6 +506,8 @@ class CreateTab(MT.MultiMixin):
             c["rbMen" if rt == "men" else ("rbWomen" if rt == "women" else "rbUnisex")].IsChecked = True
             c["rbMulti" if st.get("users") == "multi" else "rbSingle"].IsChecked = True
             self.mstate = copy.deepcopy(st.get("multi_state")) or None
+            self.mother, self.mother_fresh = copy.deepcopy(st.get("multi_other")) or None, bool(st.get("other_fresh", True))
+            self.mfresh = bool(st.get("multi_fresh", False))
             self.mundo, self.mmoved = [], None
             self.sundo, self._now = [], None
             self._sewer_held = None
@@ -912,7 +914,13 @@ class CreateTab(MT.MultiMixin):
         multi = self.is_multi()
         for k in SINGLE_ONLY:                   # the ones with a rule of their own are set again below
             c[k].IsEnabled = not multi and not (self.edit is not None and k in EDIT_LOCKED)
+        for k in MULTI_ONLY:
+            c[k].IsEnabled = multi
+        c["rbUnisex"].IsEnabled = not multi
+        c["cbMPair"].IsEnabled = multi and self.space is None and self.edit is None
+        c["tbMWet"].IsEnabled = multi and self.m_pair() == "back"
         men = self.room_type().urinal
+        c["cbMUr"].IsEnabled = multi and men
         c["cbStepUrinal"].IsEnabled = men
         c["cbStepUrinal"].ToolTip = None if men else u"Men's rooms only (Room type, under Restroom)."
         c["cbUrinal"].IsEnabled = men and (multi or self.step_key("urinal") != "none")
@@ -960,7 +968,8 @@ class CreateTab(MT.MultiMixin):
         row = self.in_row() or multi
         c["txtPickRoom"].Text = space_text(sp) if sp is not None else (
             u"Along the line you drew: Place builds there." if self.line_base is not None else
-            (u"A multi-user room" if multi else u"A row") + u": Place asks for a line along the corridor wall and the side the rooms are on. Pick it now to see "
+            (u"No room picked: pick one to lay the stalls out within its walls. Else Place asks" if multi else
+             u"A row: Place asks") + u" for a line along the corridor wall and the side the rooms are on. Pick it now to see "
             u"the plan as in Revit." if row else
             u"No room picked yet: Place takes the one selected, or asks. Esc there: draw a line along the corridor wall and "
             u"pick the side instead.")
@@ -1139,7 +1148,8 @@ class CreateTab(MT.MultiMixin):
         ok, line = False, False
         self._space_why = None
         try:
-            room, wall = (None, None) if (self.in_row() or self.is_multi()) else pick_space(HOST_APP.uidoc)
+            room, wall = (None, None) if (
+                self.in_row() or (self.is_multi() and self.m_pair())) else pick_space(HOST_APP.uidoc)
             if room is None:
                 self.line_base = placing.pick_base(HOST_APP.uidoc, u"restroom", u"corridor wall")
                 ok = line = self.line_base is not None
@@ -1228,9 +1238,7 @@ class CreateTab(MT.MultiMixin):
             return None
         R, Y = ax
         if getattr(lay, "multi", False):            # its frame runs with the line, not with the viewer's right
-            a = self.line_base.along if self.line_base is not None else None
-            if a is None:
-                return None
+            a = self.line_base.along if self.line_base is not None else self.space["R"]
             return lambda u, v: (u * a.X + (lay.D - v) * Y[0], u * a.Y + (lay.D - v) * Y[1])
         f, _w, _d = L.view(lay, self.hand())
 
@@ -1292,8 +1300,9 @@ class CreateTab(MT.MultiMixin):
         else:
             self.select(None)
         self._filling = True
-        try:                                    # last used: but only a single-user room is laid out within walls
-            self.c["rbSingle"].IsChecked = True
+        try:                                    # opened on a room: for one person at a time, until you set stalls
+            if fresh:
+                self.c["rbSingle"].IsChecked = True
             self.c["rbPlaceRoom"].IsChecked = True
         finally:
             self._filling = False
@@ -1331,10 +1340,6 @@ class CreateTab(MT.MultiMixin):
         if self._busy or self.at_room == rid:
             return
         name = room.Number or u"the selected room"
-        if self.is_multi() and self.edit is None and mine is None:
-            self.at_room = rid
-            return self.app.say(u"A multi-user room is placed along a line. Set Users to Single-user and select the room "
-                                u"again to lay out within its walls.")
         if self.has_work():
             if not ask:
                 return self.app.say(u"Room {0} is selected. What you arranged here stays: click ADA Restroom in the "
@@ -1360,7 +1365,7 @@ class CreateTab(MT.MultiMixin):
     def room_changed(self, room):
         """The room Create works in changed in Revit (API context): its walls, its door or what stands in it. Laid out
         again when that moved anything."""
-        if self._busy or self.edit is not None or self.at_room != B.eid_val(room.Id) or self.is_multi():
+        if self._busy or self.edit is not None or self.at_room != B.eid_val(room.Id):
             return
         if self.blocked is not None:
             self.start_in_room(room, False)
@@ -2302,6 +2307,9 @@ class CreateTab(MT.MultiMixin):
         self.show_selected(self.plan.data)
 
     def _plan_clicked(self, sel_id):
+        if sel_id == PV.BESIDE:                  # the other room of a mirrored pair: arrange that one
+            self.c["rbWomen" if self.m_sex() == "men" else "rbMen"].IsChecked = True
+            return
         if getattr(self.layout, "multi", False):
             o = MS_.owner(sel_id) if sel_id else None
             return self.select(None if o == self.sel_key else o)
@@ -3215,7 +3223,8 @@ class CreateTab(MT.MultiMixin):
         st["flow_world"] = self.flow_world
         st["users"] = "multi" if self.is_multi() else "single"
         if self.is_multi():
-            st["multi_state"] = copy.deepcopy(self.mstate)
+            st["multi_state"], st["multi_fresh"] = copy.deepcopy(self.mstate), self.mfresh
+            st["multi_other"], st["other_fresh"] = copy.deepcopy(self.mother), self.mother_fresh
         elif self.layout is not None and hasattr(self.layout, "tpl"):
             st["tpl"] = list(self.layout.tpl)
         return st
@@ -3230,10 +3239,12 @@ STORE_KEYS = {
     "cbDuctType": "duct_type", "cbElecPanel": "elec_panel",
     "cbConduitType": "conduit_type", "cbOccupancy": "occupancy",
 }
+STORE_KEYS.update(MT.SETUP_KEYS)
 COMBO_KEYS = tuple(STORE_KEYS)
 SYSTEM_DEFAULT_KEYS = ("cw_pipe_type", "hw_pipe_type", "dwv_pipe_type", "duct_type", "elec_panel", "conduit_type")
 TEXT_KEYS = ("tbCorridorW", "tbHingeOff", "tbCount", "tbPartition", "tbPsi", "tbElev", "tbLoss", "tbInvert",
-             "tbTarget", "tbAlong", "tbDeep", "tbOffAlong", "tbOffDepth", "tbOccLoad")
+             "tbTarget", "tbAlong", "tbDeep", "tbOffAlong", "tbOffDepth", "tbOccLoad", "tbMWet")
+MULTI_ONLY = tuple(MT.SETUP_KEYS) + ("tbMWet",)
 # What a multi-user room does not take from the settings: it has one entry door set over the plan, no accessories, ceiling
 # or devices of its own yet, and is placed along a line.
 SINGLE_ONLY = ("cbDoorLeaf", "rbSwingAuto", "rbSwingIn", "rbSwingOut", "tbHingeOff", "tbCorridorW", "tbCount", "chkMirror",

@@ -184,7 +184,7 @@ def _next_key(st, kind):
             return key
 
 
-COUNT_REF = "IPC 2902.1"      # what the count asks: adding is how it comes to pass, so it never stops an add
+COUNT_REF = M.COUNT_REF
 
 
 def _fail_ids(lay):
@@ -234,8 +234,10 @@ def place_new(state, kind, stall_kind="standard", step=6.0, tries=4, rooms=1):
     st = copy.deepcopy(state)
     key = _next_key(st, kind)
     if kind == "stall":
-        w = {"ambulatory": M.AMB_W, "accessible": M.ACC_W}.get(stall_kind, M.STD_W)
-        st["stalls"].append({"key": key, "kind": stall_kind, "u0": 0.0, "w": w, "depth": M.STALL_D, "hand": "left"})
+        w = {"ambulatory": M.AMB_W, "accessible": M.ACC_W}.get(
+            stall_kind, ([s["w"] for s in state["stalls"] if s["kind"] == "standard"] or [M.STD_W])[0])
+        st["stalls"].append({"key": key, "kind": stall_kind, "u0": 0.0, "w": w, "hand": "left",
+                             "depth": max([s["depth"] for s in state["stalls"]] or [M.STALL_D])})
         mates = [x["u0"] + x["w"] for x in state["stalls"]] + [x["u0"] - w for x in state["stalls"]]
     elif kind == "urinal":
         st["urinals"].append({"key": key, "u": 0.0})
@@ -339,7 +341,14 @@ def _conflicts_of(state, key):
     return sum(1 for a, b, _t in _conflicts(state) if M.owner(a) == o or M.owner(b) == o)
 
 
+def door_held(state):
+    """The entry door stands in the room already: nothing moves it."""
+    return bool(state.get("door_fixed"))
+
+
 def _rect_of(lay, key):
+    if key.startswith("obstacle:"):
+        return ([rc for (n, _t), rc in M.obstacle_rects(lay) if "obstacle:" + n == key] or [None])[0]
     if key == "door":
         return lay.door["man"] if lay.door else None
     it = lay.item(key)
@@ -444,7 +453,7 @@ def fixes(state, moved=None, limit=5, keep=None):
     ko = M.owner(keep) if keep else None
     best = {}
     for om, d, st in cands:
-        if om == ko:
+        if om == ko or (om == "door" and door_held(state)):
             continue
         n = _bad(st)
         if n >= n0:
@@ -466,7 +475,7 @@ def fixes(state, moved=None, limit=5, keep=None):
             if kind_of(k) in ("lav", "door"):
                 keys.add(M.owner(k))
     for k in sorted(keys):
-        if k == ko:
+        if k == ko or (k == "door" and (door_held(state) or state.get("in_room"))):
             continue
         cur = wall_of(state, k)
         for w in WALLS:

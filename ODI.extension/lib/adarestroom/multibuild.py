@@ -125,8 +125,34 @@ def _settings(settings, lay, t_in, rid):
     return st
 
 
-def build(doc, lay, origin, u_vec, v_vec, level, opts, fams, settings=None):
-    """Own transaction. opts: builder.BuildOptions (base_walls, base_wall_type, door_symbol, rooms, wall_finish).
+def build_in_room(doc, lay, sp, opts, fams, settings=None):
+    """Build in an existing room (roomscene.read_space): its walls and door stay, and they and the Room get the restroom's
+    ID; a door is added when there is none. On the wall faces that are there: no finish walls are added."""
+    import copy
+    opts = copy.copy(opts)
+    opts.base_walls, opts.rooms, opts.wall_finish = False, False, None
+    R, Y, a = sp["R"], sp["Y"], sp["a"]
+    origin = XYZ(a.X, a.Y, 0.0) + Y.Multiply(lay.D * IN)
+    return build(doc, lay, origin, R, Y.Negate(), sp["level"], opts, fams, settings, sp)
+
+
+def build_pair(doc, lay, other, axis, gap, frame, level, opts, fams, settings=None, settings2=None):
+    """Two rooms, the second the first one's mirror neighbour (multipair). Returns build()'s dict for both, rid2 the
+    second one's ID."""
+    from adarestroom import multipair as MP
+    o, U, V = frame
+    t_in = opts.wall_finish.thickness if opts.wall_finish is not None else 0.0
+    one = build(doc, lay, o, U, V, level, opts, fams, settings)
+    du, dv, su, sv = MP.frame(axis, gap, lay.W, other.W, t_in)
+    two = build(doc, other, o + U.Multiply(du * IN) + V.Multiply(dv * IN), U.Multiply(su), V.Multiply(sv), level, opts, fams,
+                settings2, shared=() if axis == "back" else (axis,))
+    out = dict((k, one[k] + two[k]) for k in ("ids", "restrooms", "notes", "rooms"))
+    out.update(rid=one["rid"], rid2=two["rid"])
+    return out
+
+
+def build(doc, lay, origin, u_vec, v_vec, level, opts, fams, settings=None, sp=None, shared=()):
+    """Own transaction. sp: see build_in_room. shared: base walls another room has built already. opts: builder.BuildOptions (base_walls, base_wall_type, door_symbol, rooms, wall_finish).
     Returns {rid, ids, restrooms: [marker id], notes}."""
     notes = []
     t_in = opts.wall_finish.thickness if opts.wall_finish is not None else 0.0
@@ -156,12 +182,23 @@ def build(doc, lay, origin, u_vec, v_vec, level, opts, fams, settings=None):
                  (W + t + bt / 2.0, D + t + bt / 2.0), (-t - bt / 2.0, D + t + bt / 2.0)]
             walls = {}
             for name, (a, b) in zip(("back", "right", "front", "left"), zip(c, c[1:] + c[:1])):
+                if name in shared:
+                    continue
                 walls[name] = keep(B.make_wall(doc, fr, fr.pt(*a), fr.pt(*b), opts.base_wall_type.Id, h),
                                    "base_wall_" + name)
             _place_door(doc, fr, lay, walls, bt, keep, notes, opts.door_symbol)
+        rooms = []
+        if sp is not None:
+            door, room = doc.GetElement(sp["door_id"]) if sp["door_id"] is not None else None, doc.GetElement(sp["room"])
+            if door is not None:
+                keep(door, "door")
+            else:
+                wall = doc.GetElement(sp["wall"])
+                _place_door(doc, fr, lay, {"front": wall}, wall.Width / IN, keep, notes, opts.door_symbol)
+            keep(room, "room")
+            rooms.append(room.Id)
         doc.Regenerate()
         _place_items(doc, fr, lay, opts, fams, keep, notes)
-        rooms = []
         if opts.rooms:
             doc.Regenerate()
             from Autodesk.Revit.DB import UV
@@ -239,6 +276,8 @@ def update(doc, info, lay, opts, fams, settings=None, door_symbol=None):
                 else:
                     walls[role[len("base_wall_"):]] = e
                 ids.append(e.Id)
+            elif role == "door" and lay.state.get("in_room"):
+                ids.append(e.Id)                    # the room's own door, or the one hung in its wall: it stays
             elif isinstance(e, (FamilyInstance, ReferencePlane)):
                 if role == "door":
                     door_sym = e.Symbol
@@ -252,7 +291,8 @@ def update(doc, info, lay, opts, fams, settings=None, door_symbol=None):
         marks = B.add_frame_markers(doc, fr, rid)
         ids += [m.Id for m in marks]
         bt = walls["back"].Width / IN if "back" in walls else 0.0
-        _place_door(doc, fr, lay, walls, bt, keep, notes, door_symbol or door_sym)
+        if not lay.state.get("in_room"):
+            _place_door(doc, fr, lay, walls, bt, keep, notes, door_symbol or door_sym)
         doc.Regenerate()
         _place_items(doc, fr, lay, opts, fams, keep, notes)
         st = _settings(settings, lay, t_in, rid)

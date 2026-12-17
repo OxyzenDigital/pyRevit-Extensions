@@ -1,11 +1,15 @@
 # -*- coding: utf-8 -*-
-"""How many plumbing fixtures a building needs, from its occupancy and occupant load: IPC Table 2902.1 (2021), with
-2902.1.1 (occupants split evenly between the sexes), 419.2 (urinals for part of the water closets) and 2902.2
-(when separate facilities are needed). Pure Python.
+"""How many plumbing fixtures a building needs, from its occupancy and occupant load: IBC 2024 Table 2902.1 (the IPC has
+the same table), with 2902.1.1 (occupants split evenly between the sexes), IPC 424.2 (urinals for part of the water
+closets) and 2902.2 (when separate facilities are needed). The groups and what is in them follow IBC 2024 chapter 3 (303:
+assembly). Pure Python.
 
 Check the edition and amendments your jurisdiction adopted: the ratios below are the model code's, and many states
 change them. Values are per sex unless the row says otherwise; a count is always rounded up, and an occupancy with
-anyone in it needs at least one of each."""
+anyone in it needs at least one of each.
+
+"Event center" is not a group of its own in the IBC: a hall for exhibitions, meetings and community events is A-3, one for
+banquets (food and drink) A-2, one for indoor sports with spectators A-4. The list has it under the first two by name."""
 
 import math
 
@@ -25,27 +29,41 @@ def _tiered(n, first, per_first, per_rest):
     return _ratio(first, per_first) + _ratio(n - first, per_rest)
 
 
-# Table 2902.1. wc / lav: (men, women) as "1 per N", or a function of the occupants of one sex.
-# urinal_share: the part of the men's water closets urinals may stand for (IPC 419.2: 67 % assembly and educational,
-# 50 % other). single_upto: the occupant load up to which one single-user room for everyone may do (IPC 2902.2,
-# exceptions; 15 for every occupancy).
+def _past(first, per_first, per_rest):
+    return lambda n: _tiered(n, first, per_first, per_rest)
+
+
+_HALL = dict(wc=(125, 65), lav=(200, 200), urinal_share=0.67, single_upto=15)
+_DINE = dict(wc=(75, 75), lav=(200, 200), urinal_share=0.67, single_upto=15)
+_SPORT = dict(wc=(_past(1500, 75, 120), _past(1520, 40, 60)), lav=(200, 150), urinal_share=0.67, single_upto=15)
+_BUSINESS = _past(50, 25, 50)
+
+# Table 2902.1. wc / lav: (men, women), each "1 per N" or a function of the occupants of that sex; or one function.
+# urinal_share: the part of the men's water closets urinals may stand for (IPC 424.2: 67 % assembly and educational,
+# 50 % other). single_upto: the occupant load up to which one single-user room for everyone may do (2902.2, exceptions).
 OCCUPANCIES = [
-    Option("b", u"B - Business (offices, banks, clinics, labs)",
-           wc=lambda n: _tiered(n, 50, 25, 50), lav=lambda n: _tiered(n, 80, 40, 80),
-           urinal_share=0.5, single_upto=25),
-    Option("m", u"M - Mercantile (stores, convenience stores)", wc=(500, 500), lav=(750, 750),
-           urinal_share=0.5, single_upto=100),
-    Option("a2r", u"A-2 - Restaurants, cafeterias, food courts", wc=(75, 75), lav=(200, 200),
+    Option("a1", u"A-1 - Theaters, concert halls, studios with an audience", **_HALL),
+    Option("a2e", u"A-2 - Event center with food and drink, banquet hall", **_DINE),
+    Option("a2r", u"A-2 - Restaurants, cafeterias, food courts", **_DINE),
+    Option("a2n", u"A-2 - Nightclubs, bars, taverns, dance halls", wc=(40, 40), lav=(75, 75), urinal_share=0.67,
+           single_upto=15),
+    Option("a2c", u"A-2 - Casino gaming areas", wc=(_past(400, 100, 250), _past(400, 50, 150)), lav=_past(750, 250, 500),
            urinal_share=0.67, single_upto=15),
-    Option("a2n", u"A-2 - Nightclubs, bars, taverns", wc=(40, 40), lav=(75, 75), urinal_share=0.67, single_upto=15),
-    Option("a1", u"A-1 - Theaters, concert halls", wc=(125, 65), lav=(200, 200), urinal_share=0.67, single_upto=15),
-    Option("a3", u"A-3 - Galleries, museums, gyms, libraries, lecture halls", wc=(125, 65), lav=(200, 200),
-           urinal_share=0.67, single_upto=15),
+    Option("a3e", u"A-3 - Event center, community hall, exhibition hall, convention", **_HALL),
+    Option("a3", u"A-3 - Museums, galleries, libraries, lecture halls, gyms, arcades", **_HALL),
     Option("a3w", u"A-3 - Places of worship", wc=(150, 75), lav=(200, 200), urinal_share=0.67, single_upto=15),
     Option("a3t", u"A-3 - Passenger terminals", wc=(500, 500), lav=(750, 750), urinal_share=0.67, single_upto=15),
+    Option("a4", u"A-4 - Arenas, indoor sports with spectators", **_SPORT),
+    Option("a5", u"A-5 - Stadiums, grandstands, amusement parks (outdoor)", **_SPORT),
+    Option("b", u"B - Business (offices, banks, light industrial)", wc=_BUSINESS, lav=_past(80, 40, 80),
+           urinal_share=0.5, single_upto=25),
+    Option("bm", u"B - Ambulatory care, outpatient clinics", wc=_BUSINESS, lav=(50, 50), urinal_share=0.5,
+           single_upto=25),
     Option("e", u"E - Educational", wc=(50, 50), lav=(50, 50), urinal_share=0.67, single_upto=15),
     Option("f", u"F-1 / F-2 - Factory and industrial", wc=(100, 100), lav=(100, 100), urinal_share=0.5,
            single_upto=15),
+    Option("m", u"M - Mercantile (stores, shopping centers)", wc=(500, 500), lav=(750, 750),
+           urinal_share=0.5, single_upto=100),
     Option("s", u"S-1 / S-2 - Storage", wc=(100, 100), lav=(100, 100), urinal_share=0.5, single_upto=15),
 ]
 BY_KEY = dict((o.Key, o) for o in OCCUPANCIES)
@@ -53,9 +71,8 @@ AMBULATORY_FROM = 6          # ADA 213.3.1: 6 or more WCs and urinals in a toile
 
 
 def _need(rule, n, sex):
-    if callable(rule):
-        return rule(n)
-    return _ratio(n, rule[0 if sex == "men" else 1])
+    r = rule if callable(rule) else rule[0 if sex == "men" else 1]
+    return r(n) if callable(r) else _ratio(n, r)
 
 
 class Count(object):
@@ -88,7 +105,7 @@ class Count(object):
 
 def count(occupancy, load, men_share=0.5, urinals=True):
     """{men: Count, women: Count, single: bool (one single-user room for everyone may do), lines: [str]} for an
-    occupant load. urinals: use urinals for as many of the men's WCs as 419.2 allows (at least one WC stays)."""
+    occupant load. urinals: use urinals for as many of the men's WCs as IPC 424.2 allows (at least one WC stays)."""
     occ = BY_KEY[occupancy] if not isinstance(occupancy, Option) else occupancy
     load = max(0, int(math.ceil(load or 0)))
     men = int(math.ceil(load * men_share)) if load else 0
@@ -102,13 +119,15 @@ def count(occupancy, load, men_share=0.5, urinals=True):
             ur = min(int(math.floor(wc * occ.urinal_share)), wc - 1)
         out[sex] = Count(sex, n, wc - ur, ur, lav)
     single = load <= occ.single_upto
-    lines = [u"{0}: occupant load {1} ({2} men, {3} women; IPC 2902.1.1).".format(occ.Label.split(u" (")[0], load,
+    lines = [u"{0}: occupant load {1} ({2} men, {3} women; IBC 2902.1.1).".format(occ.Label.split(u" (")[0], load,
                                                                                   men, women)]
+    if occ.Key.startswith("a") and 0 < load < 50:
+        lines.append(u"Under 50 occupants an assembly space is classed as Group B (IBC 303.1.1): pick Business.")
     if single:
-        lines.append(u"Up to {0} occupants: one single-user restroom for everyone may do (IPC 2902.2).".format(
+        lines.append(u"Up to {0} occupants: one single-user restroom for everyone may do (IBC 2902.2).".format(
             occ.single_upto))
-    lines.append(u"Men: {0}. Women: {1} (IPC Table 2902.1{2}).".format(
-        out["men"].describe(), out["women"].describe(), u"; urinals for part of the WCs, IPC 419.2"
+    lines.append(u"Men: {0}. Women: {1} (IBC 2024 Table 2902.1{2}).".format(
+        out["men"].describe(), out["women"].describe(), u"; urinals for part of the WCs, IPC 424.2"
         if out["men"].urinals else u""))
     for sex in ("men", "women"):
         if out[sex].ambulatory:
