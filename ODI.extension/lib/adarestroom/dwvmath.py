@@ -521,8 +521,8 @@ def _plan(fixtures, opt):
             groups.append([fx])
     items = []
     for grp in groups:
-        a_s = sum(x["stack"][0] for x in grp) / len(grp)
-        p_s = sum(x["stack"][1] for x in grp) / len(grp)
+        a_s = sum(x["stack"][0] for x in grp) / float(len(grp))
+        p_s = sum(x["stack"][1] for x in grp) / float(len(grp))
         nd = max(x["drain"] for x in grp)
         arms = []
         for fx in grp:
@@ -716,7 +716,7 @@ def _plan(fixtures, opt):
     res["out_end"] = (a_out, opt.p_main, zc(a_out))
 
     # ---- vents ------------------------------------------------------------------------------------
-    rim = max(x.get("rim", 34.0) for x in fixtures)
+    rim = float(max(x.get("rim", 34.0) for x in fixtures))      # IronPython refuses {0:.0f} for a whole number
     hz0 = max(opt.ceiling_h + opt.header_above, rim + 6.0)
     vas = [it["stack"][0] for it in items]
     a_r = (max(vas) + 12.0) if f > 0 else (min(vas) - 12.0)

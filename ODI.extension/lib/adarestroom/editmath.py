@@ -22,7 +22,7 @@ ROLE_TO_ACC = {
 
 
 def dumps(d):
-    return json.dumps(d, sort_keys=True)
+    return json.dumps(d, sort_keys=True, ensure_ascii=False)     # IronPython fails to escape é, ½, °
 
 
 def loads(s):

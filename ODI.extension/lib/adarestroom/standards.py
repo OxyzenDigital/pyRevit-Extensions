@@ -85,7 +85,7 @@ def save(resources_dir, data):
     d = folder(resources_dir)
     if not os.path.isdir(d):
         os.makedirs(d)
-    text = json.dumps(data, indent=1, sort_keys=True)
+    text = json.dumps(data, indent=1, sort_keys=True, ensure_ascii=False)      # escaping fails in IronPython: see editmath.dumps
     if isinstance(text, bytes):
         text = text.decode("utf-8")
     with io.open(_path(resources_dir), "w", encoding="utf-8") as f:

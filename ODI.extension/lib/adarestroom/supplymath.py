@@ -111,7 +111,7 @@ class Plan(object):
         self.sizes = sizes if sizes is not None else dict((k, P.AQUAPEX) for k in KEYS)
 
     def run(self, key, a, b, dia, role):
-        self.runs.append((key, a, b, dia, role))
+        self.runs.append((key, tuple(float(v) for v in a), tuple(float(v) for v in b), dia, role))
         return len(self.runs) - 1
 
     def joint(self, kind, key, at, role, pieces):

@@ -58,7 +58,7 @@ class DuctPlan(object):
         self.problems = []
 
     def run(self, kind, p0, p1, dia, role):
-        self.runs.append((kind, tuple(p0), tuple(p1), float(dia), role))
+        self.runs.append((kind, tuple(float(v) for v in p0), tuple(float(v) for v in p1), float(dia), role))
         return len(self.runs) - 1
 
     def joint(self, kind, duct_kind, at, role, pieces):

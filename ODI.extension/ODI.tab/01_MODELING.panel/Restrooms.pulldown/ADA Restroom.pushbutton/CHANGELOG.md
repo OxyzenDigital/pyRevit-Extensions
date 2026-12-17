@@ -50,6 +50,8 @@
   one would cost the WC a corner.
 
 ### Fixed
+- A pipe, duct or family name with a letter like é, ½ or ° in it no longer stops Place, Update or Prepare Family when the
+  restroom's settings are saved.
 - With a door in the middle of the wall, the corner beside its hinge was never tried for the WC.
 - The smallest men's rooms were missed: 47.7 sf instead of 60.7, and 60.7 with a baby changing station.
 - **Create stays with the room you select.** A room selected while the window was open reached only Check, and Create
