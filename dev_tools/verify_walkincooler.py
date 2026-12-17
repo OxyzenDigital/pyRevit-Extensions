@@ -1114,6 +1114,10 @@ def test_smallest():
     check(vm.Smallest and vm.ClearDepthFt != "11", "Arrange for me: the smallest again")
     w.arr_undo_one()
     check(not vm.Smallest and vm.ClearDepthFt == "11", "and Undo the typed one")
+    w._bad_room = u"The room is not enclosed."
+    w.recompute()
+    check(w.nofit and w.fit is None and w.small is None, "a room that cannot be used: the reason, and no cooler of another size")
+    w._bad_room = None
     vm.Smallest = True
     w.edit_ids = [1]
     w.recompute()
@@ -1151,7 +1155,7 @@ class _Win(object):
         if space is not None:
             self.room = type("Rd", (), {})()
             self.room.space = space
-        self.small, self._sized = None, (None, None, None)
+        self.small, self._sized, self._bad_room = None, (None, None, None), None
         self._auto = self._stepped = self.nofit = self.fit = None
         self._places, self._placing, self.arr_undo, self.said = {}, False, [], []
         self._moves, self._offers = {}, (None, [])

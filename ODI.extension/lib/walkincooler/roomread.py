@@ -67,7 +67,8 @@ class _Only(ISelectionFilter):
 def pick(second=False):
     """(Room, reference wall, wall of wing 2 or None) picked in the model; a Room (or its tag) already selected is taken as it is.
     second: the cooler is an L, ask for the wall of wing 2 too. None: Esc at the room, to pick the line of the back
-    wall instead (Esc at a wall raises OperationCanceledException)."""
+    wall instead. Esc at the reference wall: wall None, the tool tries every wall (Esc at the wall of wing 2 raises
+    OperationCanceledException)."""
     doc, sel, n = B.doc, B.uidoc.Selection, "3" if second else "2"
     room = placing.selected_room(B.uidoc)
     if room is None:
@@ -79,8 +80,11 @@ def pick(second=False):
                 return None
         if isinstance(room, RoomTag):
             room = room.Room
-    with forms.WarningBar(title="2/" + n + "  Pick the REFERENCE WALL: it stays, and the cooler's back stands against it"):
-        wall = doc.GetElement(sel.PickObject(ObjectType.Element, _Only(Wall), "Pick the reference wall").ElementId)
+    with forms.WarningBar(title="2/" + n + "  Pick the wall for the cooler's BACK  -  Esc: the tool tries every wall and takes the best"):
+        try:
+            wall = doc.GetElement(sel.PickObject(ObjectType.Element, _Only(Wall), "Pick the wall for the cooler's back").ElementId)
+        except OperationCanceledException:
+            return room, None, None
     if not second:
         return room, wall, None
     with forms.WarningBar(title="3/3  Pick the WALL OF WING 2: it meets the reference wall in the corner the L goes round"):
@@ -89,11 +93,13 @@ def pick(second=False):
 
 
 def selected():
-    """Read of the Room that is selected, its longest wall as the reference; None: no room is selected."""
+    """Read of the Room that is selected; None: no room is selected."""
     room = placing.selected_room(B.uidoc)
-    if room is None:
-        return None
-    rd = read(room)
+    return any_wall(read(room)) if room is not None else None
+
+
+def any_wall(rd):
+    """rd with its longest wall as the reference, to start from: the tool tries the others."""
     sp = rd.space
     on = [i for i, e in enumerate(sp.edges) if e.solid]
     if not on:

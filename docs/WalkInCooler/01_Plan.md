@@ -72,6 +72,8 @@ lib/walkincooler/
   loadcalc.py     pure  refrigeration box load (Btu/24h → Btu/h), equipment selection
   electrical.py   pure  per-item loads, MCA/MOCP, breaker, conductor, circuit grouping
   rules.py        pure  food-storage, energy, mechanical, NEC checks → list of findings + fixes
+  roomfit.py      pure  a box in a room: the spaces people need, what is in the way
+  standing.py     pure  which wall and end; offers.py: what makes it fit; smallest.py: the least floor without a room
   layout.py       pure  box geometry, door bank, shelving, evaporator + light positions (from today's script.py math)
   families.py     Revit generated families (Camshelving moves here; evaporator, condensing unit, thermometer)
   builder.py      Revit places/updates the cooler group (today's script.py steps 0–12, split up)
@@ -220,21 +222,35 @@ Table per item: voltage/phase, VA, FLA/RLA, MCA, MOCP, breaker, conductor (310.1
 
 Each phase is its own commit; phase 2 must not change what gets modelled.
 
-### Fit to a picked room
-- Pick a Room and its **reference wall**. That wall stays; the cooler's back stands against it, the glass doors face away.
+### Fit to a picked room (the seven steps of `docs/LAYOUT_STANDARD.md`)
+- **The box is the lead item** (`standing.py`): every wall of the room, and both ends for the entry door, are tried; an L
+  goes in every corner. The first place that also passes the cooler's own checks (aisle, unit coolers, lights) is taken.
+  A back wall or an entry door end the user sets stays (*Back wall*: Auto gives it back), and a placed cooler stays at
+  its wall. *Next place* steps through the places that fit; *Arrange for me* goes back to the best one.
 - Rooms with square corners, rectangular or L-shaped, at any angle. The cooler is a rectangle or an L (below).
-- *Largest that fits*: most doors, then greatest depth (up to 12 ft). Typing a size turns it off.
+- *Largest that fits*: most doors, then greatest depth (up to 12 ft). Typing a size turns it off: that size is fitted, and
+  the largest is offered beside it. What "best" means is `standing.aim`, in one place.
+- A room that cannot be used, or where not even one door fits, shows the reason and no cooler. The least depth the tool
+  takes by itself leaves the 36" aisle between the shelving (7'-7" with both shelvings).
 - Always kept: the aisle at the glass doors (door width + 36", code minimum 44"), the space at the entry door (60", minimum
   44") and a path between them. Columns, equipment and the room's own doors are kept clear.
-- *Move walls when needed* moves walls outward only, after a confirmation, in one undo. Exterior, structural, pinned,
-  grouped, curtain and linked walls stay, and a room behind the wall keeps 44".
-- Larger sizes within code (minimum clearances, other reference wall, one more door) are offered, never applied unasked.
+- **When it does not fit (`offers.py`)**, the least change that makes it fit is a button, each one tried: another place in
+  the same walls, the wall that moves least (one before two, 48" each at most, whole inches: an inch less fails), the
+  code-minimum clearances, fewer doors, less depth, the largest that fits; leaving out the back shelving last. When
+  nothing does, each wall says why. The plan shows the wall's new place; Place asks, naming the wall, how far it goes and
+  what that does next door, and moves it in the same undo (`odishared/roomwalls.py`). Exterior, pinned, grouped and linked
+  walls stay; a structural wall can move, and the question says to check with the engineer.
+- A larger cooler (the minimum clearances, another wall when one is set, one more door) is offered, never applied unasked.
 - The window follows the model; the placed cooler changes only on Update. Its walls are not room bounding.
 
 ### Where the cooler goes (same steps as the other ODI layout tools, `odishared/placing.py`)
-- **A room** selected when the window opens is used at once, with its longest wall as the reference. *Pick room or
-  line…* asks for both.
-- **No room:** in a floor plan, pick the **reference plane, wall or line** of the back wall (Esc: two points instead, kept
+- **A room** selected when the window opens is used at once. *Pick room or line…* asks for the room and its
+  back wall (Esc at the wall: the tool tries them all).
+- **No room, the size (`smallest.py`):** the user gives the number of glass doors or the *Storage area* (clear floor
+  inside); *Smallest that works* finds the depth, and for an area the doors, with the least floor, counting the aisle and
+  the entry door space, every check met. For an area, the most doors and not over 12 ft deep within 5 % of the least; a
+  deeper one comes with the 12 ft one beside it. Typing a depth turns it off, Arrange for me on.
+- **No room, the place:** in a floor plan, pick the **reference plane, wall or line** of the back wall (Esc: two points instead, kept
   as a reference plane "ODI walk-in cooler line"), then the side the cooler is on. The glass doors face away from the
   line. *Pick room or line…* takes the line before Place when Esc is pressed at the room; without it, Place asks for it.
   *Reference plane* opens Revit's own tool to draw the line first, with every snap.

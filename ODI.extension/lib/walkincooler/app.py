@@ -4,7 +4,7 @@
 The window follows docs/UI_STANDARD.md and is built with odishared.ui: theme (no styles or colours of its own),
 form (the settings, from the list in formview.py), severity and checks, review markers, and window (one window per
 tool, the busy state). Results are said in the window: the status bar, the Checks list and Numbers; a dialog only
-asks a question (place with checks that fail, move walls, doors that were moved, panels to share).
+asks a question (place with checks that fail, move a wall, doors that were moved, panels to share).
 
   Tabs       Create lays out a new cooler or changes the placed one that is selected; Check reads a placed one.
   Chips      box type, display-door count, clear depth, product: one click re-plans the cooler.
@@ -15,8 +15,10 @@ asks a question (place with checks that fail, move walls, doors that were moved,
              (refrigeration, load calculation, panel order, electrical; for a placed cooler what is installed).
   Check      the placed cooler read back from the model (reader.py): its items where they stand, the equipment
              installed, code checks, pipes and clearances; it follows the selection and every change in Revit.
-  Room       a picked Room and its reference wall (roomread.py, roomfit.py): the cooler is fitted to it with the space
-             people need, again after every change in the model; room walls move only when allowed, on Place.
+  Room       docs/LAYOUT_STANDARD.md: in a Room every wall and end is tried (standing.py) and the largest cooler shown, or
+             the size the user typed; again after every change in the model. What does not fit gets offers, the least
+             change first (offers.py); a room wall moves only on Place, after a question. No room: the smallest cooler
+             for the doors or the storage area (smallest.py).
   Units      a placed cooler is never a Revit group: its parts carry ODI Unit ID (Select unit selects them all), a
              copy becomes a unit of its own, parts the user moved stay on Update and deleted ones are made again.
              While a placed cooler is edited, changes that leave its size alone go to the model at once.
@@ -226,6 +228,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         self.nofit = None             # why no cooler at all fits the room, or None
         self._places = {}             # {what they were worked out for: standing.places}
         self._placing = False         # the tool is choosing the place: not the user's choice
+        self._bad_room = None         # why the selected room cannot be used
         self.small = None             # smallest.find() without a room
         self._sized = (None, None, None)     # (what it was worked out for, smallest.find, the size it set)
         self._moves = {}              # {room side: inches} of the wall moves the user took as an offer
@@ -258,8 +261,8 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         self._arr_init()
 
     # -- view model ---------------------------------------------------------------------------------
-    def set_vm(self, vm, edit_ids=None, edit_name=None, room=None, room_note=None):
-        self.vm = vm
+    def set_vm(self, vm, edit_ids=None, edit_name=None, room=None, room_note=None, bad_room=None):
+        self.vm, self._bad_room = vm, bad_room
         self.arr_undo = []
         self.room, self.fit, self._auto, self.line_base, self._stepped = room, None, None, None, None
         self._moves = {}
@@ -543,9 +546,13 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
             self.sel = self.design = self.elec = None
             self.findings = []
             if self.nofit is not None:                         # the room, why, and nothing of another size
-                plan.message, plan.room = self.nofit, RO.room_picture(self.room.space.view())
-                self.findings = [R.Finding("room_fit", R.FAIL, u"No cooler fits {0}".format(self.room.space.name), self.nofit)]
-                self.findings = RO.with_offers(self.findings, self._room_offers())
+                plan.message = self.nofit
+                if self.room is None:
+                    self.findings = [R.Finding("room_fit", R.FAIL, u"The room cannot be used", self.nofit)]
+                else:
+                    plan.room = RO.room_picture(self.room.space.view())
+                    self.findings = RO.with_offers([R.Finding("room_fit", R.FAIL, u"No cooler fits {0}".format(
+                        self.room.space.name), self.nofit)], self._room_offers())
             if plan.ok:
                 self.design = LY.box_design(vm, plan)
                 self.sel = LC.design(self.design)
@@ -569,8 +576,9 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         vm = self.vm
         self.nofit = None
         if self.room is None:
-            self.fit = None
-            self._fit_free()
+            self.fit, self.nofit = None, self._bad_room
+            if self._bad_room is None:
+                self._fit_free()
             return
         self.small = None
         if vm.FitRoom and self._auto is not None and self._auto[0] == vm.IsL and self._auto != self._typed():
@@ -758,6 +766,8 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         try:
             show = Visibility.Visible if rd is not None else Visibility.Collapsed
             self.spRoom.Visibility = self.btnClearRoom.Visibility = show
+            if self._bad_room is not None:
+                self.btnClearRoom.Visibility = Visibility.Visible
             if rd is None:
                 self.txtRoom.Text = note or NO_ROOM
                 return
@@ -792,6 +802,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
     def set_room(self, rd, note=None):
         """Design in this room (None: in no room)."""
         self.room, self._auto, self.line_base, self._stepped = rd, None, None, None
+        self._bad_room = None
         self._moves = {}
         if rd is None or self.vm.room_ref is None:
             self.vm.FitRoom = True
@@ -882,6 +893,8 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
                     return
                 room, wall, other = got
                 rd = RR.read(room, wall, self._own_ids())
+                if wall is None:
+                    RR.any_wall(rd)
                 corner = None
                 if other is not None:
                     corner = RO.corner_at(rd.space.view(), B.get_id_val(other.Id))
@@ -899,7 +912,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
                 if corner is not None:
                     self.vm.select_key("Turn", corner[0])
                     self.vm.select_key("DoorsFace", corner[1])
-                self.vm.FixWall = True                  # the wall the user picked
+                self.vm.FixWall = wall is not None      # the wall the user picked stays
                 self.set_room(rd)
             self.dispatch(use)
             self.vm.room_ref = RR.reference(rd)
@@ -1910,7 +1923,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         except Exception:
             ctx = None
         vm, _notes = B.new_viewmodel(ctx)
-        edit_ids, name, room, note = None, None, None, shared
+        edit_ids, name, room, note, bad = None, None, None, shared, None
         if ctx is not None:
             if vm.room_ref:
                 try:
@@ -1935,11 +1948,11 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
                     vm.room_ref = RR.reference(room)
                     note = u"The tool takes the wall that gives the largest cooler; pick another one below."
             except ValueError as ex:
-                note = u"{0}".format(ex)
+                note = bad = u"{0}".format(ex)
         self.real = None
         if edit_ids:
             self.read_real(edit_ids)
-        self.dispatch(lambda: self.set_vm(vm, edit_ids, name, room, note))
+        self.dispatch(lambda: self.set_vm(vm, edit_ids, name, room, note, bad))
 
     def _offer_share(self, doc):
         """Two panels of two units selected, standing against each other: offer to make them one. Returns what was
@@ -2133,6 +2146,9 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
             vm, self._moves = self.vm, {}
             fit = RO.solve(rd.space.view(), RO.need_for(vm), fit.n, fit.depth, vm.SelectedKeepTo.key,
                            n2=fit.n2, depth2=fit.depth2)
+            if not fit.ok:                                             # the wall goes back with the undo
+                self.say(u"Not placed: {0} after the wall moved.".format(fit.why), SV.FAIL)
+                return None
             self.room, self.fit = rd, fit
         self.vm.room_ref = RR.reference(rd)
         return rd.frame(fit) + (rd.level,)

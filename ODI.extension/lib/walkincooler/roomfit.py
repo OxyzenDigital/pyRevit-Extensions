@@ -1,16 +1,16 @@
 # -*- coding: utf-8 -*-
-"""Fit a walk-in cooler into a room: where the box stands, the space people need around it, which room walls would
-have to move, and what would give a larger cooler.
+"""Fit a walk-in cooler into a room: where the box stands, the space people need around it, and why a
+size does not fit. Which place to take: standing.py; what makes it fit: offers.py.
 
 The room is any closed outline with square corners (rectangular, L-shaped, with columns or pilasters). One of its
-walls is the REFERENCE: it never moves, the back of the cooler stands against it and the glass doors face away from it.
+walls is the REFERENCE: the back of the cooler stands against it and the glass doors face away from it.
 
 Kept clear, always inside the room:
   the air gap between the box and the walls,
   the aisle in front of the glass doors (unless the front is open to the next space),
   the space at the entry door and a path from there to the front,
   the space in front of the room's own doors.
-Each has a preferred size and a code minimum; only the user switches to the minimum or allows walls to move.
+Each has a preferred size and a code minimum; only the user switches to the minimum.
 
 An L-shaped cooler wraps a corner at one end of the reference wall: wing 1 along the reference wall, wing 2 along the next
 one. A corner of the room takes its back (glass doors on the inside of the L), a corner that sticks into the room has the

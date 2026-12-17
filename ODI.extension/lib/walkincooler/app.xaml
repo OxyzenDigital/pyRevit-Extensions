@@ -119,7 +119,7 @@
                                                     <ColumnDefinition Width="*"/>
                                                     <ColumnDefinition Width="170"/>
                                                 </Grid.ColumnDefinitions>
-                                                <TextBlock Text="Reference wall" Style="{DynamicResource RowLabel}"/>
+                                                <TextBlock Text="Back wall" Style="{DynamicResource RowLabel}"/>
                                                 <ComboBox Grid.Column="1" x:Name="cbRef" ToolTip="The back of the cooler stands against this wall and the glass doors face away from it. Auto: the tool tries every wall. Pick one here, or click it in the plan, and it stays."/>
                                             </Grid>
                                         </Border>

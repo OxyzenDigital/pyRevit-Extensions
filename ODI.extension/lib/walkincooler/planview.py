@@ -51,8 +51,8 @@ STYLE = {   # kind: (fill, stroke, stroke width, dashed)
 }
 SELECT = "#F28C28"
 ROOM_SIDES = {   # style: (color, width, dashed, tip)
-    "ref": ("KitText", 6.0, False, u"Reference wall: it stays"),
-    "wall": ("#6B7280", 4.0, False, u"Room wall. Click it to make it the reference."),
+    "ref": ("KitText", 6.0, False, u"The wall the cooler's back stands against"),
+    "wall": ("#6B7280", 4.0, False, u"Room wall. Click it to stand the cooler's back there."),
     "open": ("#6B7280", 1.5, True, u"Open side (room separation line)"),
     "moved": ("#B45309", 4.0, True, u"Where this wall goes when the cooler is placed"),
 }
