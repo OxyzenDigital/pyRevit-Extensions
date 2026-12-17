@@ -18,6 +18,7 @@ from adarestroom import catalog as C
 from adarestroom import plumbing as P
 from adarestroom import rules as R
 from adarestroom import sprites as SP
+from odishared import leastmoves as LM
 
 WALLS = ("back", "front", "left", "right")
 CORNER_GAP = 2.0
@@ -1772,7 +1773,7 @@ def room_passes(cfg, space, allow):
 MOVE_SIDES = ("back", "right", "left", "front")     # walls that may move, seen from the corridor ("front": its own
                                             # wall, the door going with it: only when limits say how far)
 MOVE_MAX = 48                               # inches one wall is moved at most
-MOVE_STEP = 4
+MOVE_PAIRS = (("right", "back"), ("left", "back"), ("left", "right"))      # two walls, when no single one does it
 
 
 def moved_space(space, moves):
@@ -1818,48 +1819,14 @@ def least_moves(cfg, space, allow, limits=None):
             c.hinge_off = float(sp["door"]["off"])
         return room_passes(c, sp, allow) is not None
 
-    def down(moves, side):
-        """As little of `side` as passes, the other held."""
-        while moves[side] > 1 and ok(dict(moves, **{side: moves[side] - 1})):
-            moves = dict(moves, **{side: moves[side] - 1})
-        return moves
-
-    def smallest(sizes, passes):
-        """The least of `sizes` that passes, or None: the largest first, then by halving."""
-        if not sizes or not passes(sizes[-1]):
-            return None
-        lo, hi = -1, len(sizes) - 1
-        while hi - lo > 1:
-            mid = (lo + hi) // 2
-            if passes(sizes[mid]):
-                hi = mid
-            else:
-                lo = mid
-        return sizes[hi]
-
-    def one(side):
-        sizes = list(range(1, top(side) + 1))
-        if side == "front" and cfg.corridor_w:          # only as far as the corridor stays wide enough for the door
-            ways = ("in", "out") if cfg.swing == "auto" else (cfg.swing,)
-            sizes = [n for n in sizes if not all(
-                corridor_blocks(_relaxed(cfg, corridor_w=cfg.corridor_w - n), s) for s in ways)]
-        i = smallest(sizes, lambda n: ok({side: n}))
-        return None if i is None else down({side: i}, side)
-
-    def two(a, b, i):
-        j = smallest(list(range(MOVE_STEP, top(b) + 1, MOVE_STEP)), lambda n: ok({a: i, b: n}))
-        return None if j is None else (i + j, abs(i - j), a, i, b, j)
-    out = [m for m in pmap(one, [s for s in MOVE_SIDES if top(s) > 0]) if m is not None]
-    if not out:
-        pairs = []
-        for a, b in (("right", "back"), ("left", "back"), ("left", "right")):
-            if min(top(a), top(b)) >= MOVE_STEP and ok({a: top(a), b: top(b)}):
-                pairs += [(a, b, i) for i in range(MOVE_STEP, top(a) + 1, MOVE_STEP)]
-        got = [p for p in pmap(lambda p: two(*p), pairs) if p is not None]
-        if got:
-            _n, _s, a, i, b, j = min(got)
-            out.append(down(down({a: i, b: j}, a), b))
-    out.sort(key=lambda m: (len(m), sum(m.values())))
+    def sizes(side):
+        n = range(1, top(side) + 1)
+        if side != "front" or not cfg.corridor_w:
+            return list(n)
+        ways = ("in", "out") if cfg.swing == "auto" else (cfg.swing,)   # the corridor stays wide enough for the door
+        return [i for i in n if not all(corridor_blocks(_relaxed(cfg, corridor_w=cfg.corridor_w - i), s) for s in ways)]
+    out = LM.find(ok, dict((s, top(s)) for s in MOVE_SIDES), MOVE_PAIRS, sizes=sizes, pmap=pmap)
+    out.sort(key=lambda m: (len(m), sum(m.values()), min(MOVE_SIDES.index(s) for s in m)))
     return out
 
 

@@ -1839,6 +1839,11 @@ def test_wall_moves():
     check(L.least_moves(cfg, sp, None, {"back": 0.0, "right": 0.0, "left": 0.0}) == [], "wall moves: all fixed, no offer")
     got = L.least_moves(cfg, sp, None, {"back": 0.0, "right": 0.0, "left": 0.0, "front": 40.0})
     check([list(m) for m in got] == [["front"]], "wall moves: the corridor wall can go when it may, its door with it")
+    tight = L._relaxed(cfg, corridor_w=60.0, swing="in")
+    far = L.least_moves(tight, sp, None, {"back": 0.0, "right": 0.0, "left": 0.0, "front": 40.0})
+    check(far == got and L.least_moves(L._relaxed(cfg, corridor_w=44.0, swing="in"), sp, None,
+                                       {"back": 0.0, "right": 0.0, "left": 0.0, "front": 40.0}) == [],
+          "wall moves: the corridor wall only goes as far as the corridor stays wide enough {0}".format(far))
     sp = dict(sp, obstacles=((u"Column", (70.0, 60.0, 80.0, 76.0, 0.0, 96.0), 1),), wc=(u"WC", (8.0, 48.0, 28.0, 76.0, 0.0, 30.0), 2))
     s2 = L.moved_space(sp, {"left": 10, "front": 6, "back": 3, "right": 2})
     check((s2["along"], s2["deep"]) == (100.0, 85.0) and s2["obstacles"][0][1][:4] == (80.0, 66.0, 90.0, 82.0) and
