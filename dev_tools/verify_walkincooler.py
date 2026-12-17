@@ -8,7 +8,9 @@ import ast
 import io
 import os
 import re
+import shutil
 import sys
+import tempfile
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LIB_DIR = os.path.join(REPO_ROOT, "ODI.extension", "lib")
@@ -841,6 +843,9 @@ def test_room():
     check(len(sq) == 4 and RO.square_outline([(0, 0), (10, 0), (12, 10), (0, 10)]) is None, "outline: joins straight runs, refuses slanted walls")
 
 
+SLOW = 4.0 if sys.platform == "cli" else 1.0       # time limits: IronPython is slower, and the computer may be busy
+
+
 def _grid(sizes, step_door=True):
     """(w, d, door, Space) of rooms w x d ft, each without a door and with one at either end and in the middle."""
     for w in sizes:
@@ -892,7 +897,7 @@ def test_standing():
         check(not bad, "%s: %d rooms, each an arrangement that passes or a reason, %d with none (%s)" % (shape, len(got), n_none, bad[:3]))
         check(not lost, "%s: no room fails when a smaller one passes (%s)" % (shape, lost[:3]))
         check(not held, "%s: a wall and an entry door end that are set stay (%s)" % (shape, held[:3]))
-        check(slow < 1.0, "%s: a room is arranged in under a second (%.3f s)" % (shape, slow))
+        check(slow < 1.0 * SLOW, "%s: a room is arranged in under %g s (%.3f s)" % (shape, SLOW, slow))
 
     # every corner and wall is tried; the settings are only borrowed
     vm = VM.CoolerAppViewModel()
@@ -986,7 +991,7 @@ def test_offers():
                                 bad.append((w, d, door, "less on", i))
         check(not bad, "%s %s: %d rooms that fail, %d with a reason only, each offer passes and is the least %s (%s)" % (
             shape, asked or "any size", n, none, sorted(kinds.items()), bad[:3]))
-        check(slow < 5.0, "%s %s: offers found in %.2f s at most" % (shape, asked or "any size", slow))
+        check(slow < 5.0 * SLOW, "%s %s: offers found in %.2f s at most" % (shape, asked or "any size", slow))
 
     # which walls may move
     vm = VM.CoolerAppViewModel()
@@ -1086,7 +1091,7 @@ def test_smallest():
         check(not area or take.clear >= float(area) - 0.1, name + ": the storage area is there (%.0f sq ft)" % take.clear)
         check(take.deep <= 12.01 or beside is not None, name + ": deeper than 12 ft: the one that is not, beside it (%s)" % (
             beside and beside.text()))
-        check(t < 5.0, name + ": found in %.2f s" % t)
+        check(t < 5.0 * SLOW, name + ": found in %.2f s" % t)
 
     # in the window
     vm = VM.CoolerAppViewModel()
@@ -1156,6 +1161,7 @@ class _Win(object):
             self.room = type("Rd", (), {})()
             self.room.space = space
         self.small, self._sized, self._bad_room = None, (None, None, None), None
+        self._area = ""
         self._auto = self._stepped = self.nofit = self.fit = None
         self._places, self._placing, self.arr_undo, self.said = {}, False, [], []
         self._moves, self._offers = {}, (None, [])
@@ -1664,7 +1670,17 @@ def test_calcsheet():
     for doors, depth, box in (("11", "10", "cooler"), ("3", "8", "freezer")):
         d, sel, el, fs, tabs = calc_example(doors, depth, box)
         head = CS.heading(u'Job "A", 1', u"Basis", u"2026-12-06")
-        rows = list(csv.reader(io.StringIO(CS.to_csv(tabs, head), newline="")))
+        path = os.path.join(tempfile.mkdtemp(prefix="odi_cooler_"), "calc.csv")
+        with io.open(path, "w", encoding="utf-8-sig", newline="") as fh:         # as app._save_csv writes it
+            fh.write(CS.to_csv(tabs, head))
+        with io.open(path, "rb") as fh:
+            raw = fh.read()
+        shutil.rmtree(os.path.dirname(path))
+        check(raw.startswith(b"\xef\xbb\xbf") and raw.decode("utf-8-sig") == CS.to_csv(tabs, head), box + " csv: the file holds every sign")
+        if sys.version_info[0] > 2:
+            rows = list(csv.reader(io.StringIO(raw.decode("utf-8-sig"), newline="")))
+        else:                                                                   # Python 2's csv takes bytes
+            rows = [[c.decode("utf-8") for c in r] for r in csv.reader(raw.decode("utf-8-sig").encode("utf-8").splitlines(True))]
         check(rows[1] == [u'Job "A", 1'], box + " csv: quotes and commas survive")
 
         def num(title, item, col):

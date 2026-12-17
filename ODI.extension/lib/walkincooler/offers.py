@@ -246,8 +246,17 @@ def _no_back_shelving(s, space, size, held):
 
 def why_no_offer(space, stands=False):
     """Why nothing makes it fit: each wall in a few words."""
-    return u"No single change makes it fit. " + u" ".join(u"{0}: {1}.".format(e.label, top(space, i, stands)[1] or
-                                                                            u"not enough") for i, e in enumerate(space.edges))
+    out, free = [], []
+    for i, e in enumerate(space.edges):
+        n, why = top(space, i, stands)
+        if n == MOVE_MAX:
+            free.append(e.label)
+        else:
+            out.append(u"{0}: {1}.".format(e.label, why or u"not enough"))
+    if free:
+        out.append(u"{0}: not enough even {1}\" out, the most a wall is moved.".format(
+            u"Any wall" if len(free) == len(space.edges) else u", ".join(free), MOVE_MAX))
+    return u"No single change makes it fit. " + u" ".join(out)
 
 
 def more(s, space, fit, held=(False, False), stands=False):

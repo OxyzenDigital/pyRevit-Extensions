@@ -10,7 +10,7 @@ clr.AddReference("PresentationCore")
 clr.AddReference("PresentationFramework")
 clr.AddReference("WindowsBase")
 
-from System.Windows import TextWrapping, Thickness
+from System.Windows import Size, TextWrapping, Thickness
 from System.Windows.Controls import Canvas, TextBlock
 from System.Windows.Media import DoubleCollection
 from System.Windows.Shapes import Line, Rectangle, Shape
@@ -74,12 +74,15 @@ class PlanCanvas(object):
         canvas.MouseLeftButtonDown += self._clicked
 
     # -- frame ------------------------------------------------------------------------------------
-    def _fit(self):
+    def _fit(self, top=0.0):
+        """top: height a message takes above the plan."""
         p = self.plan
         m = MARGIN_L if p.is_l else MARGIN
         mx = m if not p.is_l or p.wings[0].inside else 2 * m    # wing 2's label is beside the box
         w = max(50.0, self.cv.ActualWidth - 2 * mx)
-        h = max(50.0, self.cv.ActualHeight - 2 * m)
+        low = m if p.is_l or not p.ok else max(m, 48.0)         # the length and "Display doors" under a rectangle
+        top = max(m, top)
+        h = max(50.0, self.cv.ActualHeight - top - low)
         u0, v0, u1, v1 = p.room["extent"] if p.room else p.extent()
         for it in p.items:                                  # what stands round the box is on the plan too
             if it.kind in ("sink", "beside"):
@@ -87,7 +90,7 @@ class PlanCanvas(object):
                 u1, v1 = max(u1, it.rect.u1), max(v1, it.rect.v1)
         self.s = min(w / (u1 - u0), h / (v1 - v0))
         self.x0 = mx + (w - (u1 - u0) * self.s) / 2.0 - u0 * self.s
-        self.y0 = m + (h - (v1 - v0) * self.s) / 2.0 - (p.ext_d - v1) * self.s
+        self.y0 = top + (h - (v1 - v0) * self.s) / 2.0 - (p.ext_d - v1) * self.s
 
     def _xy(self, u, v):
         return self.x0 + u * self.s, self.y0 + (self.plan.ext_d - v) * self.s
@@ -111,12 +114,15 @@ class PlanCanvas(object):
         cv.Children.Clear()
         p = self.plan
         if p is None or not p.ok or cv.ActualWidth < 20:
-            if p is not None and p.room and cv.ActualWidth >= 20:       # no cooler fits it
-                self._fit()
-                self._room(p.room)
+            high = 0.0
             if p is not None and p.message:
                 t = self._text(p.message, 12, 12, "KitText" if p.room else "KitTextLight", 12)
                 t.TextWrapping, t.MaxWidth = TextWrapping.Wrap, max(60.0, cv.ActualWidth - 24)
+                t.Measure(Size(t.MaxWidth, 1e4))
+                high = t.DesiredSize.Height + 24.0
+            if p is not None and p.room and cv.ActualWidth >= 20:       # no cooler fits it
+                self._fit(high)
+                self._room(p.room)
             return
         self._fit()
         if p.room:
@@ -294,7 +300,7 @@ class PlanCanvas(object):
                 self._dim(a, b, (yb + 14) if top else (ya - 14), 1 if top else -1, fmt(w.depth))
             mid = 0.5 * (w.bank0 + w.bank1)
             x, y = self._xy(*w.to_uv(mid, 0.0))
-            t = self._text(u"Wing {0}: {1} doors".format(w.i + 1, w.door_n), 0, 0, "#2F5F8A")
+            t = self._text(u"Wing {0}: {1} doors".format(w.i + 1, w.door_n), 0, 0, "KitPrimaryLine")
             out = (-w.B[0], -w.B[1])                            # toward the customers
             past = 0 if w.inside else 12                        # doors outside: past the dimension line
             Canvas.SetLeft(t, x - 45 if not out[0] else (x + 8 + past if out[0] > 0 else x - 98 - past))
@@ -320,7 +326,7 @@ class PlanCanvas(object):
         self._line(x - 4, yb, x + 4, yb)
         tb = self._text(format_feet_inches(p.ext_d), max(2, x - 46), (ya + yb) / 2.0 - 8, "KitText")
         tb.Margin = Thickness(0)
-        self._text(u"Display doors (sales floor)", xa, yb + 30, "#2F5F8A", 11)
+        self._text(u"Display doors (sales floor)", xa, yb + 30, "KitPrimaryLine", 11)
 
     # -- input ------------------------------------------------------------------------------------
     def _clicked(self, sender, args):

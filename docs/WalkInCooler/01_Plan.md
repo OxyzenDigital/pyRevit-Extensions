@@ -237,7 +237,8 @@ Each phase is its own commit; phase 2 must not change what gets modelled.
 - **When it does not fit (`offers.py`)**, the least change that makes it fit is a button, each one tried: another place in
   the same walls, the wall that moves least (one before two, 48" each at most, whole inches: an inch less fails), the
   code-minimum clearances, fewer doors, less depth, the largest that fits; leaving out the back shelving last. When
-  nothing does, each wall says why. The plan shows the wall's new place; Place asks, naming the wall, how far it goes and
+  nothing does, each wall says why. The line under the headline says
+  which wall Place moves, the plan shows its new place, and Undo takes the offer back; Place asks, naming the wall, how far it goes and
   what that does next door, and moves it in the same undo (`odishared/roomwalls.py`). Exterior, pinned, grouped and linked
   walls stay; a structural wall can move, and the question says to check with the engineer.
 - A larger cooler (the minimum clearances, another wall when one is set, one more door) is offered, never applied unasked.

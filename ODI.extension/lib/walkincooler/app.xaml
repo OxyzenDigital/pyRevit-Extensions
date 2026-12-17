@@ -124,8 +124,8 @@
                                             </Grid>
                                         </Border>
                                         <StackPanel x:Name="pnlRoomForm"/>
-                                        <StackPanel x:Name="spOptions" Margin="6,4,6,6"/>
                                     </StackPanel>
+                                    <StackPanel x:Name="spOptions" Margin="6,4,6,6"/>
                                 </StackPanel>
                             </Expander>
                             <StackPanel x:Name="pnlForm"/>
@@ -147,8 +147,8 @@
                         </DockPanel>
                     </Border>
                     <Border x:Name="bdArrange" DockPanel.Dock="Top" Background="{DynamicResource KitChrome}" BorderBrush="{DynamicResource KitCatLine}" BorderThickness="0,0,0,1" Padding="6,3">
-                        <DockPanel>
-                            <WrapPanel DockPanel.Dock="Left" VerticalAlignment="Center">
+                        <StackPanel>
+                            <WrapPanel>
                                 <Button x:Name="btnArrLeft" Content="&#x25C0;" MinWidth="28" Margin="0,0,4,0" Style="{DynamicResource Tool}"
                                         ToolTip="Move the selected item one step along its wall (6&quot;; Shift: 1&quot;). The arrow keys too."/>
                                 <Button x:Name="btnArrRight" Content="&#x25B6;" MinWidth="28" Margin="0,0,4,0" Style="{DynamicResource Tool}"
@@ -166,10 +166,10 @@
                                 <Button x:Name="btnArrAuto" Content="Arrange for me" Padding="6,0" Style="{DynamicResource Tool}"
                                         ToolTip="Everything back where the tool puts it: the cooler at its best wall (one you set stays), the unit coolers, shelving, lights and entry door (Undo brings yours back)"/>
                             </WrapPanel>
-                            <TextBlock x:Name="txtArrHint" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap"
+                            <TextBlock x:Name="txtArrHint" Margin="0,3,0,0" TextWrapping="Wrap"
                                        Foreground="{DynamicResource KitTextLight}"
                                        Text="Click a unit cooler, shelving unit, ceiling light or the entry door to move it."/>
-                        </DockPanel>
+                        </StackPanel>
                     </Border>
                     <Border ClipToBounds="True" Background="{DynamicResource KitCanvas}">
                         <Canvas x:Name="cvPlan" Background="Transparent"/>

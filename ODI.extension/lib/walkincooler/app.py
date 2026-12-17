@@ -43,8 +43,7 @@ import System
 from System import Action, TimeSpan
 from System.Collections.Generic import List
 from System.Windows import FontWeights, TextWrapping, Thickness, Visibility
-from System.Windows.Controls import Button, Grid, ColumnDefinition, StackPanel, TextBlock
-from System.Windows.Controls import Orientation
+from System.Windows.Controls import Button, Grid, ColumnDefinition, StackPanel, TextBlock, WrapPanel
 from System.Windows import GridLength, GridUnitType
 from System.Windows.Input import Key, Keyboard, ModifierKeys
 from System.Windows.Threading import DispatcherTimer
@@ -231,6 +230,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         self._bad_room = None         # why the selected room cannot be used
         self.small = None             # smallest.find() without a room
         self._sized = (None, None, None)     # (what it was worked out for, smallest.find, the size it set)
+        self._area = ""               # the storage area last looked at
         self._moves = {}              # {room side: inches} of the wall moves the user took as an offer
         self._stepped = None          # (FixWall, FixEntry, place key) before the first Next place
         self._auto = None             # (doors, depth) last set by "Largest that fits"
@@ -263,6 +263,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
     # -- view model ---------------------------------------------------------------------------------
     def set_vm(self, vm, edit_ids=None, edit_name=None, room=None, room_note=None, bad_room=None):
         self.vm, self._bad_room = vm, bad_room
+        self._sized, self._area, self.small = (None, None, None), vm.StorageArea, None       # nothing of the design before
         self.arr_undo = []
         self.room, self.fit, self._auto, self.line_base, self._stepped = room, None, None, None, None
         self._moves = {}
@@ -381,7 +382,6 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         """Check tab: one button per part of the design, to make that part again as designed and nothing else."""
         self.spBuilt.Children.Add(_tb(u"Make again as designed, one part at a time:", "KitTextLight", size=11,
                                       margin=(0, 8, 0, 0)))
-        from System.Windows.Controls import WrapPanel
         wp = WrapPanel()
         for key, text, roles in B.CATEGORIES + (("all", u"Everything", B.ALL_REDO),):
             btn = Button()
@@ -574,13 +574,12 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
     def _fit_room(self):
         """Fit the design into the room: the size follows the room until the user types one."""
         vm = self.vm
-        self.nofit = None
+        self.nofit = self.small = None
         if self.room is None:
             self.fit, self.nofit = None, self._bad_room
             if self._bad_room is None:
                 self._fit_free()
             return
-        self.small = None
         if vm.FitRoom and self._auto is not None and self._auto[0] == vm.IsL and self._auto != self._typed():
             vm.FitRoom = False
         space, size = self.room.space, None if vm.FitRoom else ST.size_of(vm)
@@ -611,9 +610,12 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         vm, self.small = self.vm, None
         doors, deep = self._typed()[1::2], self._typed()[2::2]
         key, _got, was = self._sized
+        area, self._area = self._area, vm.StorageArea
+        if vm.StorageArea and vm.StorageArea != area and not vm.Smallest:
+            vm.Smallest, was = True, None                      # an area was typed: the tool finds its size
         if vm.Smallest and was is not None and was[0] == vm.IsL:
             if deep != was[2]:
-                vm.Smallest = False                            # a depth was typed
+                vm.Smallest, vm.StorageArea = False, ""        # a depth was typed
             elif doors != was[1] and vm.StorageArea:
                 vm.StorageArea = ""                            # doors were typed: they are what is asked for now
         if not vm.Smallest or self.edit_ids:
@@ -644,15 +646,19 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         out = [R.Finding("floor", R.INFO, u"Takes {0} × {1}, {2:.0f} sq ft of floor".format(
             RO.ft_in(z.along), RO.ft_in(z.out), z.floor), u"With the space at the doors. {0:.0f} sq ft of storage inside.{1}".format(
                 z.clear, u" The smallest that works." if self.small is not None else u""))]
-        more = self.small[1] if self.small is not None else None
-        if more is not None:
-            n, d, n2, d2 = more.size
-            fix = {"doors": n, "depth": d}
-            if n2:
-                fix.update(doors2=n2, depth2=d2)
-            out.append(R.Finding("opt_floor", R.INFO, u"Not so deep: " + more.text(), u"{0:.0f} sq ft more floor.".format(
-                more.floor - z.floor), None, (u"Use this", fix)))
         return out
+
+    def _beside_smallest(self):
+        """No room: the cooler that is not so deep, offered beside the smallest; a Finding or None."""
+        take, more = self.small[:2] if self.small is not None else (None, None)
+        if more is None:
+            return None
+        n, d, n2, d2 = more.size
+        fix = {"doors": n, "depth": d}
+        if n2:
+            fix.update(doors2=n2, depth2=d2)
+        return R.Finding("opt_floor", R.INFO, u"Not so deep: " + more.text(), u"{0:.0f} sq ft more floor.".format(
+            more.floor - take.floor), None, (u"Use this", fix))
 
     def _held(self):
         """(the wall, the entry door's end) stay as set: the user's choice, or a cooler that stands there."""
@@ -670,7 +676,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
 
     def _take_offer(self, o):
         """An offer the user clicked (offers.Offer): its place, size, clearances and wall moves."""
-        vm = self.vm
+        vm, was = self.vm, self._stood()
         if o.minimum:
             vm.UseMinimums = True
         if not o.shelving:
@@ -678,6 +684,8 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         self._moves = dict(o.walls)
         self._take(o.place, True)
         vm.FitRoom, self._auto = o.free, None
+        self._arr_done(AR.copy_state(vm), None, u"Taken: {0}. Undo takes it back.".format(o.label))
+        self.arr_undo[-1] = self.arr_undo[-1][:2] + (was,)
 
     def _take(self, p, size=True):
         """Stand the cooler at place p (standing.Place); size: with its doors and depth."""
@@ -731,8 +739,16 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         return self.nofit is not None or (self.fit is not None and not self.fit.ok)
 
     def _render_room(self):
+        self._fill_options()
+        self.spOptions.Visibility = Visibility.Visible if self.spOptions.Children.Count else Visibility.Collapsed
+
+    def _fill_options(self):
+        """Under the room: what makes it fit, or ways to a larger cooler; without a room, the one beside the smallest."""
         self.spOptions.Children.Clear()
         if self.room is None:
+            f = self._beside_smallest()
+            if f is not None:
+                self.spOptions.Children.Add(self._finding_row(f))
             return
         if self.vm.IsL and not self._fails() and self._offers[0] != self._offers_key():      # takes seconds for an L: only when asked
             btn = Button()
@@ -1031,12 +1047,19 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         self._render_checks()
         self._render_selection()
         self._render_room()
+        self._arr_buttons()
 
     def _render_summary(self, findings, valid=u""):
         """The line under the headline: what is left to do (odishared.ui.severity), in the colour of the worst."""
         left = len([f for f in findings if getattr(f, "left", False)])
         parts = [valid] if valid else []
+        if not self.checking and self.fit is not None and self.fit.moves:
+            parts.append(u"Place moves {0} out, after a question.".format(OF.walls_text(
+                self.room.space, dict((i, d * 12.0) for i, d in self.fit.moves.items()))))
         parts.append(SV.headline(findings))
+        for f in findings if not self.checking else ():
+            if f.key == "floor":
+                parts.append(f.title + (u": the smallest that works." if self.small is not None else u"."))
         if left:
             parts.append(u"{0} left by choice.".format(left))
         self.txtChecks.Text = u" ".join(parts)
@@ -1127,8 +1150,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         """One check as the kit draws it (mark, text, detail, reference), and under it the buttons of its fixes:
         the standard's "How to pass". with_fix: True, or the fix keys allowed (Check: those that change the model)."""
         b = UC.line(self, f, self._check_picked)
-        row = StackPanel()
-        row.Orientation = Orientation.Horizontal
+        row = WrapPanel()
         row.Margin = Thickness(16, 0, 0, 2)
         allowed = FIX_KEYS if with_fix is True else (with_fix or ())
         for choice in (f.fix, getattr(f, "alt", None), getattr(f, "show", None)):
@@ -1328,6 +1350,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
     # -- fixes ----------------------------------------------------------------------------------------
     def apply_fix(self, fix):
         vm = self.vm
+        was = ("size", ST.size_of(vm), vm.StorageArea, vm.Smallest) if self.room is None and not self.edit_ids and "depth" in fix else None
         if "add_missing" in fix:
             self._restore_missing()
             return
@@ -1390,6 +1413,10 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         if fix.get("fit_room"):
             self._auto = None
             vm.FitRoom = True
+        if was is not None:                         # a size without a room: Undo brings the one before back
+            self._arr_done(AR.copy_state(vm), None, u"Taken. Undo takes it back.")
+            self.arr_undo[-1] = self.arr_undo[-1][:2] + (was,)
+            return
         self.recompute()
 
     # -- plan -----------------------------------------------------------------------------------------
@@ -1501,7 +1528,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         if stood is not None and stood[0] == "size" and self.room is None:
             if stood[1] is not None:
                 SM.put(self.vm, SM.Size(stood[1], self.vm.SelectedEntryEnd.key, 0, 0, 0))
-            self.vm.Smallest, self.vm.StorageArea = False, stood[2]
+            self.vm.Smallest, self.vm.StorageArea, self._sized = stood[3], stood[2], (None, None, None)
         elif stood is not None and stood[0] != "size" and self.room is not None:
             self._stand_back(stood)
         self.vm.Arrangement = arr
@@ -1523,7 +1550,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
             self.arr_undo[-1] = self.arr_undo[-1][:2] + (now,)
             return
         if self.room is None and not self.edit_ids and not self.vm.Smallest:
-            was = ("size", ST.size_of(self.vm), self.vm.StorageArea)
+            was = ("size", ST.size_of(self.vm), self.vm.StorageArea, False)
             self.vm.Smallest, self._sized = True, (None, None, None)
             self._arr_done(arr, at, u"The smallest cooler that works (Undo brings yours back).")
             self.arr_undo[-1] = self.arr_undo[-1][:2] + (was,)
@@ -1534,11 +1561,11 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
         """Where the cooler stands and what of it is held, to come back to."""
         vm = self.vm
         return (ST.now(vm, self.room.space), vm.SelectedDoorsFace.key, vm.FixWall, vm.FixEntry, vm.FitRoom, ST.size_of(vm),
-                self._stepped)
+                self._stepped, dict(self._moves), vm.UseMinimums, vm.AddBackShelving)
 
     def _stand_back(self, was):
         """Back to what _stood() gave."""
-        (k, entry, turn, end), face, wall, door, largest, size, stepped = was
+        (k, entry, turn, end), face, wall, door, largest, size, stepped, moves, minimum, shelving = was
         vm = self.vm
         if k >= len(self.room.space.edges):             # the room changed since
             return
@@ -1548,6 +1575,7 @@ class CoolerWindow(forms.WPFWindow, UW.Bridge):
             p.fit.n2, p.fit.depth2 = size[2], size[3]
         self._take(p, size is not None)
         vm.FixWall, vm.FixEntry, vm.FitRoom, self._stepped, self._auto = wall, door, largest, stepped, None
+        self._moves, vm.UseMinimums, vm.AddBackShelving = dict(moves), minimum, shelving
         vm.room_ref = RR.reference(self.room)
 
     def arr_next(self):
