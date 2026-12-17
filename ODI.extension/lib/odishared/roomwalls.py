@@ -8,8 +8,10 @@ move()  moves sides out in a transaction of its own, then reads the room again: 
         walls and what is placed are one undo step.
 
 An exterior wall never moves: the one limit by rule (the user's). Others stay because Revit or someone holds them: linked,
-pinned, in a group, part of another ODI unit, taken by someone else in a shared model. A structural wall or one that
-exists from an earlier phase can move, and Side.ask says so for the question. Feet. Call in Revit's API context."""
+pinned, in a group, part of another ODI unit, taken by someone else in a shared model. Revit takes along the wall that is
+joined end to end in the same line (Side.along), so what holds that one holds the side too; an exterior wall there stays
+where it is. A structural wall or one that exists from an earlier phase can move, and Side.ask says so for the question.
+Feet. Call in Revit's API context."""
 
 from Autodesk.Revit.DB import (
     BoundingBoxIntersectsFilter,
@@ -53,8 +55,8 @@ WAYS = ((1.0, 0.0, u"East"), (0.0, 1.0, u"North"), (-1.0, 0.0, u"West"), (0.0, -
 
 class Side(object):
     """One side of a room. a, b: its ends at the finish face (x, y); out: unit vector out of the room; ids: the walls on
-    it; fixed: why it cannot move, or None; limit: how far it can, or None when nothing was found behind it; why: what
-    sets the limit; next: the rooms behind it, which get smaller; grows: other rooms on this side of the same wall, which
+    it; along: the walls beyond the room in line with them, which Revit moves too; fixed: why it cannot move, or None;
+    limit: how far it can, or None when nothing was found behind it; why: what sets the limit; next: the rooms behind it, which get smaller; grows: other rooms on this side of the same wall, which
     get larger; left: what stands in the wall and does not go with it (pipes, devices that are not hosted); ask: what the
     user has to know about the wall itself (structural, existing)."""
 
@@ -63,7 +65,7 @@ class Side(object):
         self.out = RO.outward(a, b)
         self.label = max(WAYS, key=lambda w: w[0] * self.out[0] + w[1] * self.out[1])[2] + u" wall"
         self.fixed, self.limit, self.why = None, None, u""
-        self.next, self.grows, self.left, self.ask = [], [], [], []
+        self.next, self.grows, self.left, self.ask, self.along = [], [], [], [], []
 
     def can(self, feet):
         return self.fixed is None and (self.limit is None or feet <= self.limit + 1e-6)
@@ -71,10 +73,12 @@ class Side(object):
     def effects(self):
         """What else its move does, for the question to the user."""
         out = list(self.ask)
+        if self.along:
+            out.append(u"the wall in line with it, beyond this room, moves too")
         if self.next:
             out.append(u"{0} gets smaller".format(u", ".join(self.next)))
         if self.grows:
-            out.append(u"{0} gets larger too: it is the same wall".format(u", ".join(self.grows)))
+            out.append(u"{0} gets larger too".format(u", ".join(self.grows)))
         if self.left:
             out.append(u"in the wall, and not moved with it: {0}".format(u", ".join(self.left)))
         return u"; ".join(out)
@@ -135,6 +139,42 @@ def _outline(room):
     if got is None:
         raise ValueError(u"The room's corners are not all square.")
     return got
+
+
+def _line(w):
+    """((x, y), (x, y)): the ends of a straight wall's location line, or None."""
+    c = getattr(w.Location, "Curve", None)
+    if c is None or c.GetType().Name != "Line":
+        return None
+    return tuple((c.GetEndPoint(k).X, c.GetEndPoint(k).Y) for k in (0, 1))
+
+
+def _sideways(line, p):
+    """How far p is from the endless line."""
+    (x0, y0), (x1, y1) = line
+    return abs((p[0] - x0) * (y1 - y0) - (p[1] - y0) * (x1 - x0)) / max(((x1 - x0) ** 2 + (y1 - y0) ** 2) ** 0.5, 1e-9)
+
+
+def _in_line(doc, ids):
+    """The walls joined end to end to these in the same line, and to those in turn: Revit moves them along, but
+    for an exterior one (tried in Revit 2027; move() undoes it when any other wall moves)."""
+    seen, todo, out = set(_val(i) for i in ids), [doc.GetElement(i) for i in ids], []
+    while todo:
+        w = todo.pop()
+        line = _line(w) if isinstance(w, Wall) else None
+        if line is None:
+            continue
+        for k in (0, 1):
+            for e in w.Location.ElementsAtJoin[k] or []:
+                if not isinstance(e, Wall) or _val(e.Id) in seen or e.WallType.Function == WallFunction.Exterior:
+                    continue
+                other = _line(e)
+                if other is None or max(_sideways(line, q) for q in other) > (w.Width + e.Width) / 2.0:
+                    continue
+                seen.add(_val(e.Id))
+                out.append(e.Id)
+                todo.append(e)
+    return out
 
 
 def _fixed(doc, ids, own):
@@ -202,8 +242,9 @@ def _behind(doc, room, side, phase, things, z, keep):
     """Fills in limit, why, next, grows and left: what is behind the side's walls, along all their length."""
     ph = doc.GetElement(phase) if phase is not None else None
     a, o, along = side.a, side.out, (-side.out[1], side.out[0])
-    mine = set(_val(i) for i in side.ids)
-    for i in side.ids:
+    ids = list(side.ids) + side.along
+    mine = set(_val(i) for i in ids)
+    for i in ids:
         w = doc.GetElement(i)
         th, c = w.Width, w.Location.Curve
         _f, (s0, s1) = RO.span([(c.GetEndPoint(k).X, c.GetEndPoint(k).Y) for k in (0, 1)], a, o)
@@ -259,7 +300,12 @@ def read(doc, room, keep=KEEP_IN, own=()):
     for s in sides:
         s.fixed = _fixed(doc, s.ids, own)
         if s.fixed is None:
-            s.ask = _ask(doc, s.ids, phase)
+            s.along = _in_line(doc, s.ids)
+            why = _fixed(doc, s.along, own)
+            if why is not None:
+                s.fixed = u"the wall in line with it would move too, and {0}".format(why)
+        if s.fixed is None:
+            s.ask = _ask(doc, list(s.ids) + s.along, phase)
             _behind(doc, room, s, phase, things, z, keep)
     for s in sides:                                          # two sides may be one wall, or face the same way
         alike = [x for x in sides if x is not s and x.out == s.out]
@@ -305,6 +351,8 @@ def move(doc, room, moves, keep=KEEP_IN, own=(), name=u"Move room walls"):
             if _val(eid) in vec:
                 raise ValueError(u"The walls were not moved: one wall is on two sides of the room.")
             vec[_val(eid)] = (eid, XYZ(o[0] * feet, o[1] * feet, 0.0))
+    ours = set(vec) | set(_val(x) for i in by for x in now[i].along)
+    rest = [(w, _line(w)) for w in FilteredElementCollector(doc).OfClass(Wall) if _val(w.Id) not in ours]
     why = None
     with Transaction(doc, name) as t:
         t.Start()
@@ -318,6 +366,9 @@ def move(doc, room, moves, keep=KEEP_IN, own=(), name=u"Move room walls"):
             doc.Regenerate()
             if not RO.same(want, _outline(room)[0]):
                 why = u"the other walls did not follow as planned"
+            elif [w for w, was in rest if was is not None and (_line(w) is None or max(
+                    _sideways(was, q) for q in _line(w)) > 0.01)]:
+                why = u"a wall that is not part of it would move too"      # longer or shorter is fine, sideways is not
         except Exception as ex:
             why = u"{0}".format(getattr(ex, "Message", None) or ex)
         if why is not None:
