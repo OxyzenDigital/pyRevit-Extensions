@@ -47,6 +47,13 @@ the results on the right: **Checks** (open first, How to pass on top), **Selecti
 The **ADA Restroom** ribbon entry opens this unified window (with **Prepare Family** alongside it in the Restrooms pulldown). With nothing selected, the
 window starts a new smallest-room search using the current fixture and accessory choices.
 
+**A room selected, both tabs work on it** (`app.route`, `createtab.open_room`, `follow_room`), whether it was selected
+before the window opened or after. It opens on Check when something stands in the room, on Create when it is empty.
+Create opens the restroom the tool placed there as it stands; in any other room it lays out within the walls, around the
+door, a WC that stands and whatever else is there, and lays out again when the walls or the door change in Revit. A room
+it cannot use is named with the reason, and no layout of another size is shown for it. What was arranged by hand is let go
+for another room only after asking.
+
 - **Create** lays out a new restroom or edits a placed one. The Properties column is in the order you decide:
   Restroom, Fixture count, Size, Door and corridor, Fixtures, Accessories, Walls and finishes, Plumbing, Ventilation
   (HVAC), Electrical & lighting, Placement in the model, In the model. The **placement steps** row sets door, WC,

@@ -495,7 +495,7 @@
                                                 </Border>
                                                 <Border Style="{DynamicResource Row}">
                                                     <CheckBox x:Name="chkFollow" Content="Follow selection" IsChecked="True"
-                                                              ToolTip="Switch to the room of whatever you select in Revit"/>
+                                                              ToolTip="Both tabs switch to the room of whatever you select in Revit"/>
                                                 </Border>
                                                 <Border Style="{DynamicResource Row}">
                                                     <CheckBox x:Name="chkInView" Content="Clearances in Revit view" IsChecked="True"

@@ -1132,6 +1132,9 @@ def test_existing_room():
             self.space = self.fresh
             return True
 
+        def start_edit(self, element):
+            self.editing = element
+
         def _plan_now(self):
             self.planned = True
 
@@ -1320,8 +1323,8 @@ def test_selection_routing():
         def _smallest(self, sender, args):
             self.calls.append("smallest")
 
-        def start_in_room(self, room):
-            self.calls.append("room")
+        def open_room(self, room, mine, fresh=True):
+            self.calls.append(("open", room, mine, fresh))
             return True
 
         def start_edit(self, element):
@@ -1336,7 +1339,10 @@ def test_selection_routing():
 
         def load(self, room):
             self.loaded = room
+            self.rr, self.restroom = Box(), standing["restroom"]
+            self.rr.ok, self.rr.found = True, standing["found"]
 
+    standing = {"found": [], "restroom": None}
     host, room_reader, edit, builder = Box(), Box(), Box(), Box()
     host.doc, host.uidoc = object(), Box()
     host.uidoc.Selection = Box()
@@ -1354,12 +1360,18 @@ def test_selection_routing():
         check(window.create.calls == ["new", "smallest"] and window.tabs.SelectedItem is window.tabCreate,
               "empty selection starts smallest new layout (first={0})".format(first))
     host.uidoc.Selection.GetElementIds = lambda: [1]
-    for placed in (False, True):
-        edit.belongs = lambda doc, ids: 1 if placed else None
+    for what, found, inside, picked, first in (
+            ("empty room", [], None, None, True), ("room with fixtures of others", ["wc"], None, None, True),
+            ("room with a restroom of the tool, the Room itself selected", ["wc"], 7, None, True),
+            ("room with a restroom of the tool, a part selected", ["wc"], 7, 1, False)):
+        edit.belongs = lambda doc, ids: picked
+        standing.update(found=found, restroom=inside)
         window = Window()
-        scope["route"](window, first=True)
-        check(window.loaded == "room" and window.tabs.SelectedItem is window.tabCheck,
-              "selected {0} room shows as-built check".format("placed" if placed else "existing"))
+        scope["route"](window, first=first)
+        check(window.loaded == "room" and window.create.calls == [("open", "room", picked or inside, first)],
+              "selected {0}: Check and Create both take it".format(what))
+        check(window.tabs.SelectedItem is (window.tabCheck if found else window.tabCreate),
+              "selected {0}: opens on {1}".format(what, "Check" if found else "Create"))
 
 
 def test_button_files():
@@ -1435,8 +1447,8 @@ def test_window():
     pv = io.open(os.path.join(lib, "planview.py"), encoding="utf-8").read()
     check("RV.marker(" in pv and "RV.show(" in src and "chkMarks" in xaml and "chkCkMarks" in xaml,
           "review markers on both plans; Check zooms to the item in Revit")
-    check("TaskDialog" not in src and src.count("forms.alert(") == 4,
-          "results in the window; dialogs confirm placement and repair actions")
+    check("TaskDialog" not in src and src.count("forms.alert(") == 5,
+          "results in the window; dialogs confirm placement, repair actions and letting hand work go")
     for name in ("btnUpdateSystems", "pnlCkSystems", "expSystems", "txtSysResult"):
         check('x:Name="{0}"'.format(name) in xaml, "app.xaml has " + name)
     check("pnlSystemAudit" in xaml, "app.xaml has pnlSystemAudit")
@@ -2355,8 +2367,8 @@ def test_vent_tee_rebuild_and_odishared():
 
     app_src = io.open(os.path.join(ada_dir, "app.py"), encoding="utf-8").read()
     create_src = io.open(os.path.join(ada_dir, "createtab.py"), encoding="utf-8").read()
-    check((app_src + create_src).count("forms.alert(") == 4,
-          "forms.alert( count across app.py + createtab.py is 4")
+    check((app_src + create_src).count("forms.alert(") == 5,
+          "forms.alert( count across app.py + createtab.py is 5")
 
     def _method_calls_show_error(src_text, fn_name):
         tree = ast.parse(src_text)

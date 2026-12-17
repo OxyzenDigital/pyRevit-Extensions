@@ -3,6 +3,10 @@
 ## Unreleased
 
 ### Fixed
+- **Create stays with the room you select.** A room selected while the window was open reached only Check, and Create
+  showed a layout of its own. Now Create lays out within that room's walls, around its door and what stands there, and
+  follows when the walls move. A room it cannot use says why instead of showing another layout. An empty room opens on
+  Create. After Place in a room, Create goes on with the restroom placed there.
 - **The waste-water compass lays the room out.** It only turned the drain's arrow, and showed nothing before a room was
   picked. Now the WC's wall goes to the sewer's side where a layout passes, at once, and Undo takes it back. On a placed
   room Update moves the cut-offs to the other end; before, they stayed where they were.

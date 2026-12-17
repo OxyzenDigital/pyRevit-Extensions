@@ -3,11 +3,14 @@
 nothing: the layout, the plan or a text in the window must answer, unless the setting only says what is built
 (BUILT_ONLY). For a new single-user room, one within walls and a multi-user room. (IronPython 2.7.)"""
 
-from Autodesk.Revit.DB import XYZ
+from Autodesk.Revit.DB import XYZ, ElementId
 from System.Windows.Controls import Canvas
 
 from adarestroom import layout as L
+from adarestroom import roomscene as RS
 from adarestroom import settings as SET
+from adarestroom import app as APP
+from adarestroom import createtab as CT
 
 # what these change is drawn in Revit: the plan has nothing of it to show
 BUILT_ONLY = ("chkMirror", "cbWallFinish", "cbFloorFinish", "cbCeiling", "cbCeilingH", "chkPipes", "cbDwvSlope",
@@ -132,7 +135,109 @@ def arrows(c, h, what, key):
     wait(c, h)
 
 
+class Room(object):
+    """A Room in the stand-in model: along x deep inside its walls (why: the reason it cannot be used)."""
+    Area, IsValidObject = 50.0, True
+
+    def __init__(self, n, along, deep, why=None):
+        self.Id, self.Number, self.along, self.deep, self.why = ElementId(n), u"{0}".format(n), along, deep, why
+
+    def space(self):
+        if self.why:
+            raise ValueError(self.why)
+        return dict(room=self.Id, wall=ElementId(1), level=None, along=self.along, deep=self.deep, wall_t=8.0, a=XYZ(),
+                    R=XYZ(0, -1, 0), Y=XYZ(1, 0, 0), door=dict(leaf=36.0, left=True, hinge=14.0, swing="in"),
+                    door_id=ElementId(3), name=self.Number, found=[], obstacles=(), wc=None)
+
+
+def follows_the_room(win, h):
+    """Whatever way a room is selected, Create lays out in that room, and never shows another layout for it."""
+    c, rooms = win.create, {}
+    for r in (Room(100, 88.0, 76.0), Room(101, 110.0, 110.0), Room(102, 90.0, 90.0, u"The room is not a rectangle.")):
+        rooms[r.Id] = r
+    kept = (RS.corridor_walls, RS.read_space, win.load, win._doc_key, CT.HOST_APP)
+
+    class Doc(object):
+        def GetElement(self, i):
+            return rooms.get(i, i)
+
+    class Host(object):
+        doc = Doc()
+
+        def __getattr__(self, name):
+            return getattr(kept[4], name)
+
+    def load(room):
+        win.room_id, win.restroom = room.Id.Value, None
+    RS.corridor_walls, RS.read_space = lambda d, r: [ElementId(1)], lambda d, r, w: r.space()
+    win.load, win._doc_key = load, lambda d: win.doc_key
+    CT.HOST_APP = APP.HOST_APP = Host()
+
+    def on_screen(n):
+        r, lay = rooms[ElementId(n)], c.layout
+        t = 2.0 * c.sel("cbWallFinish").thickness
+        return lay is not None and c.c["txtHeadline"].Text.startswith(u"Room {0}: ".format(n)) and \
+            sorted((lay.W, lay.D)) == sorted((r.along - t, r.deep - t))
+    try:
+        c.start_new()
+        wait(c, h)
+        h.check(c.layout is not None and c.space is None, u"nothing selected: a layout of its own size")
+        c.c["rbWomen"].IsChecked = True
+        wait(c, h)
+        win.tabs.SelectedItem = win.tabCheck
+        wait(c, h)
+        load(rooms[ElementId(100)])                     # selected in Revit while Check is open
+        win.tabs.SelectedItem = win.tabCreate
+        wait(c, h)
+        h.check(on_screen(100), u"a room selected in Check: Create lays out within it")
+        h.check(c.room_type().Key == "women", u"with the settings that were in the window")
+        h.shot(u"create-in-room")
+        c.c["cbLav"].SelectedIndex = 1 - min(c.c["cbLav"].SelectedIndex, 1)
+        wait(c, h)
+        h.check(on_screen(100), u"a setting changed: still within the room")
+        load(rooms[ElementId(101)])                     # another room selected while Create is open
+        win._create_follows(False)
+        wait(c, h)
+        h.check(on_screen(101), u"another room selected in Create: laid out within that one")
+        rooms[ElementId(101)].along = 130.0
+        c.room_changed(rooms[ElementId(101)])
+        wait(c, h)
+        h.check(on_screen(101), u"a wall of the room moved: laid out again to it")
+        c.select("mirror")
+        c.step_item(1)
+        wait(c, h)
+        load(rooms[ElementId(100)])
+        win._create_follows(False)
+        wait(c, h)
+        h.check(on_screen(101) and u"stays" in win.statusLabel.Text, u"items placed by hand are not let go by a selection")
+        c.user_pins, c.sundo = {}, []
+        load(rooms[ElementId(102)])
+        win._create_follows(False)
+        wait(c, h)
+        c.c["rbMen"].IsChecked = True
+        wait(c, h)
+        h.check(c.layout is None and u"not a rectangle" in c.c["txtSub"].Text,
+                u"a room that cannot be used: says why, and shows no other layout")
+        rooms[ElementId(102)].why = None
+        c.room_changed(rooms[ElementId(102)])
+        wait(c, h)
+        h.check(on_screen(102), u"put right in Revit: laid out within it")
+        rooms[ElementId(102)].why = u"The room is not a rectangle."
+        c.room_changed(rooms[ElementId(102)])
+        wait(c, h)
+        h.click(win.btnSmallest)
+        wait(c, h)
+        h.check(c.layout is not None and c.space is None, u"Arrange for me then makes a new one of its own size")
+    finally:
+        RS.corridor_walls, RS.read_space, win.load, win._doc_key, CT.HOST_APP = kept
+        APP.HOST_APP = kept[4]
+        win.room_id = None
+    c.start_new()
+    wait(c, h)
+
+
 def create(win, h):
+    follows_the_room(win, h)
     c = win.create
     every_setting(c, h, u"New room")
     compass(c, h, u"New room", True)

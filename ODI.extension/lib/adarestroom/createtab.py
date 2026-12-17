@@ -419,6 +419,8 @@ class CreateTab(MT.MultiMixin):
         self.fam_sel = {}
         self.space = None             # an existing room to place in (roomscene.read_space)
         self._space_why = None        # why the room picked cannot be used
+        self.blocked = None           # (headline, why) of the selected room when it cannot be used: no other layout instead
+        self.at_room = None           # the Room (id) Create was last opened on, or let go of (follow_room)
         self._fam_rows_key = None
         self.fam_combos = {}
 
@@ -539,7 +541,8 @@ class CreateTab(MT.MultiMixin):
     def start_new(self):
         """Create mode: a new restroom with the last-used settings."""
         self.edit, self.reading, self.review, self.edit_in_row = None, None, None, False
-        self.space, self.line_base = None, None
+        self.space, self.line_base, self.blocked = None, None, None
+        self.at_room = self.app.room_id         # asked for a new one: the room in Check is not taken until selected again
         try:
             last = dict(getattr(self.cfg_store, "last", {}) or {})
         except Exception:
@@ -569,6 +572,7 @@ class CreateTab(MT.MultiMixin):
                 u"The position of this restroom can't be read back: its frame markers and its back / side finish walls "
                 u"are gone. The Check tab still checks it.", SV.WARN))
             return False
+        self.blocked, self.at_room = None, self.app.room_id
         if (info.settings or {}).get("multi"):
             return self.m_start_edit(doc, info)
         shared = E.shared_wall_doors(doc, info, infos)
@@ -1011,8 +1015,8 @@ class CreateTab(MT.MultiMixin):
                     wc=shift(sp["wc"]) if sp.get("wc") else None)
 
     def _place_mode(self, sender, args):
-        if not self._filling and not self.chk("rbPlaceRoom") and (self.space or self.line_base) is not None:
-            self.space = self.line_base = None
+        if not self._filling and not self.chk("rbPlaceRoom") and (self.space or self.line_base or self.blocked) is not None:
+            self.space = self.line_base = self.blocked = None
             self.pick = None
             self.recompute()
         self._sync_enabled()
@@ -1094,6 +1098,8 @@ class CreateTab(MT.MultiMixin):
             if room is None:
                 self.line_base = placing.pick_base(HOST_APP.uidoc, u"restroom", u"corridor wall")
                 ok = line = self.line_base is not None
+                if ok:
+                    self.blocked = None
                 if ok and self.space is not None:
                     self.space = None
                     self.pick, self.user_pins = None, {}
@@ -1101,6 +1107,7 @@ class CreateTab(MT.MultiMixin):
                 ok = self._read_space(room, wall)
                 if ok:
                     self.line_base = None
+                    self.app.load(room)         # Check shows the same room
         except OperationCanceledException:
             ok = False
         except Exception as ex:
@@ -1231,19 +1238,26 @@ class CreateTab(MT.MultiMixin):
             t += u" Pick the room or line to see it as it will stand."
         return t
 
-    def start_in_room(self, room):
+    def start_in_room(self, room, fresh=True):
         """Create mode laid out in the selected Room, within its walls (Revit API context): the corridor wall is
-        the one its door stands in, else its longest wall. False: the room cannot be used (the user is told)."""
-        self.start_new()
-        if self.is_multi():                     # last used: but only a single-user room is laid out within walls
-            self._filling = True
+        the one its door stands in, else its longest wall. fresh: with the last-used settings, else with those in the
+        window. False: the room cannot be used; the window says why and shows no other layout in its place."""
+        if fresh or self.edit is not None:
+            self.start_new()
+        else:
+            self.select(None)
+        self._filling = True
+        try:                                    # last used: but only a single-user room is laid out within walls
             self.c["rbSingle"].IsChecked = True
+            self.c["rbPlaceRoom"].IsChecked = True
+        finally:
             self._filling = False
+        self.space, self.line_base, self.pick, self.user_pins = None, None, None, {}
+        self.at_room = B.eid_val(room.Id)
         why = None
         for wall in RS.corridor_walls(HOST_APP.doc, room):
             self._space_why = None
             if self._read_space(room, wall):
-                self.line_base = None
                 self.recompute()
                 self.app.say(u"Laid out in {0}, along the wall {1}: Pick room or line... to take another "
                              u"wall.".format(self.space.get("name") or u"the room",
@@ -1251,9 +1265,76 @@ class CreateTab(MT.MultiMixin):
                 return True
             why = why or self._space_why
         self._space_why = None
-        self.app.say(u"This room cannot hold a new layout: {0}".format(why or u"no straight wall to work from."),
-                     SV.WARN)
+        self.block(why or u"No straight wall to work from.")
         return False
+
+    def block(self, why):
+        """The selected room cannot be used: say why, and do not show a layout that has nothing to do with it."""
+        self.space = None
+        self.blocked = (u"No layout in the selected room", u"{0}  Select another room, or Arrange for me for a new "
+                        u"restroom of its own size.".format(why))
+        self.recompute()
+
+    def has_work(self):
+        """Something arranged here by hand that another room would let go."""
+        return bool(self.mundo if self.is_multi() else self.user_pins or self.sundo)
+
+    def follow_room(self, room, mine, ask):
+        """Take the room selected in Revit (API context): the restroom the tool placed there to edit, else a layout
+        within its walls. ask: the user came to Create for it, so ask before letting hand work go; else only say so."""
+        rid = B.eid_val(room.Id)
+        if self._busy or self.at_room == rid:
+            return
+        name = room.Number or u"the selected room"
+        if self.is_multi() and self.edit is None and mine is None:
+            self.at_room = rid
+            return self.app.say(u"A multi-user room is placed along a line. Set Users to Single-user and select the room "
+                                u"again to lay out within its walls.")
+        if self.has_work():
+            if not ask:
+                return self.app.say(u"Room {0} is selected. What you arranged here stays: click ADA Restroom in the "
+                                    u"ribbon to lay out in that room.".format(name))
+            self.at_room = rid
+            if not forms.alert(u"Room {0} is selected. Open it here?\n\nWhat you arranged by hand in this tab is let "
+                               u"go.".format(name), yes=True, no=True, title="ADA Restroom"):
+                return
+        self.open_room(room, mine, False)
+
+    def open_room(self, room, mine, fresh=True):
+        """The room as the model has it: a placed restroom (mine) to edit, else its walls to lay out in."""
+        if mine is None:
+            return self.start_in_room(room, fresh)
+        if self.start_edit(mine):
+            return True
+        self.start_new()
+        self.at_room = B.eid_val(room.Id)
+        self.block(u"The position of the restroom in it can't be read back: its frame markers and finish walls are gone. "
+                   u"The Check tab still checks it.")
+        return False
+
+    def room_changed(self, room):
+        """The room Create works in changed in Revit (API context): its walls, its door or what stands in it. Laid out
+        again when that moved anything."""
+        if self._busy or self.edit is not None or self.at_room != B.eid_val(room.Id) or self.is_multi():
+            return
+        if self.blocked is not None:
+            self.start_in_room(room, False)
+            return
+        was = self.space
+        if was is None or B.eid_val(was["room"]) != B.eid_val(room.Id):
+            return
+        first = HOST_APP.doc.GetElement(was["wall"])
+        walls = ([first] if first is not None else []) + list(RS.corridor_walls(HOST_APP.doc, room))
+        for wall in walls:
+            self._space_why = None
+            if self._read_space(room, wall):
+                if same_space(was, self.space):
+                    self.space = was
+                else:
+                    self.recompute()
+                return
+        why, self._space_why = self._space_why, None
+        self.block(why or u"No straight wall to work from.")
 
     def _read_space(self, room, wall):
         """Take the room as it is now (Revit API context). False: it cannot be used (the user has been told)."""
@@ -1267,7 +1348,7 @@ class CreateTab(MT.MultiMixin):
         same_room = self.space is not None and self.space["room"] == sp["room"]
         if not same_room:
             self.pick, self.user_pins = None, {}
-        self.space = sp
+        self.space, self.blocked, self.at_room = sp, None, B.eid_val(room.Id)
         try:
             self._audit_room(HOST_APP.doc, room, reset_combos=not same_room)
         except Exception:
@@ -1439,6 +1520,13 @@ class CreateTab(MT.MultiMixin):
         if self.is_multi():
             return self.m_recompute()
         self._m_panels(False)
+        if self.blocked is not None:            # the room selected cannot be used: nothing else in its place
+            self._gen += 1
+            self._computing = False
+            self._no_layout(*self.blocked)
+            self._sync_enabled()
+            self.c["btnPlace"].IsEnabled = not self._busy
+            return self.app.say(self.blocked[1], SV.WARN)
         self._note_change()
         try:
             inp = self._inputs()
@@ -1692,7 +1780,9 @@ class CreateTab(MT.MultiMixin):
         grey = self.w.FindResource("KitTextLight")
         along, deep = L.user_dims(lay)
         c["txtHeadline"].Text = u"{0}{1} along the corridor x {2} deep  ·  {3:.1f} sf".format(
-            u"Edit: " if self.edit is not None else u"", C.fmt_ft_in(along), C.fmt_ft_in(deep), lay.area_sf)
+            u"Edit: " if self.edit is not None else (
+                u"Room {0}: ".format(self.space["name"]) if self.space is not None and self.space.get("name") else u""),
+            C.fmt_ft_in(along), C.fmt_ft_in(deep), lay.area_sf)
         t = self.sel("cbWallFinish").thickness
         c["txtSub"].Text = u"{0}.  Clear inside the finishes; with {1:g}\" finish walls the base-wall box is {2} x {3}.".format(
             lay.short()[:1].upper() + lay.short()[1:], t, C.fmt_ft_in(along + 2 * t), C.fmt_ft_in(deep + 2 * t))
@@ -1852,8 +1942,11 @@ class CreateTab(MT.MultiMixin):
         for x in lay.failures[:3]:
             sp.Children.Add(self._line(SV.mark(SV.FAIL) + u" " + x.text, SV.FAIL))
         if not fixes:
-            sp.Children.Add(self._line(u"No single change makes it pass here: free the size (Size), pick "
-                                       u"another layout above, or leave something out.", "grey"))
+            sp.Children.Add(self._line(
+                u"No single change makes it pass within these walls: make the room larger or move its door in Revit (the "
+                u"layout follows), or leave something out." if self.space is not None else
+                u"No single change makes it pass here: free the size (Size), pick another layout above, or leave "
+                u"something out.", "grey"))
             return
         sp.Children.Add(self._line(u"Tested fixes (click to apply):", None, True))
         for f in fixes:
@@ -2372,7 +2465,9 @@ class CreateTab(MT.MultiMixin):
             self.c["chkFitSpace"].IsChecked = False
         finally:
             self._filling = False
-        self.app.say(u"Finding the smallest room that passes…")
+        self.blocked = None
+        self.app.say(u"Finding the smallest room that passes…" if self.space is None else
+                     u"Finding the best fit within the room's walls…")
         self._changed(sender, args)             # clears _try_off: set it after
         off = C.ACC["baby"].proj + C.LEAF_HANDLE_GAP
         if self.acc_boxes["baby"].IsChecked and self.swing() != "out" and \
@@ -2602,6 +2697,7 @@ class CreateTab(MT.MultiMixin):
                 self._done(u"Placed in {0}. It is open in the Check tab when you want to review it.".format(
                     sp["name"]) + more, SV.OK if lay.passed else SV.WARN)
             self.app.after_build(res)
+            self.start_edit(res["restrooms"][0])          # the room holds it now: Create goes on from what stands there
         except Exception:
             self._failed(u"Not placed: something went wrong.")
 

@@ -6,8 +6,10 @@
           clearances, the ADA checks; follows every change you make in Revit. Select an item (here or in
           Revit) to see it and its clearances highlighted, its checks, and swap its family / type.
 
-The ADA Restroom ribbon button opens this window; what is selected decides the tab: a room
-(or anything in one) opens Check, a placed restroom with no room opens Create to edit it, nothing opens Create. The model is the only state of the Check tab: Revit events mark the room dirty and it is read
+The ADA Restroom ribbon button opens this window; what is selected decides the tab: a room (or anything in one) opens
+Check when something stands in it and Create when it is empty, a placed restroom with no room opens Create to edit it,
+nothing opens Create. Both tabs work on the room selected, also when it is selected later: Create never shows a layout of
+its own for it. The model is the only state of the Check tab: Revit events mark the room dirty and it is read
 again in Revit's API context (execute_in_revit_context). (Revit / IronPython.)"""
 
 import os
@@ -157,10 +159,10 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
     def route(self, first=False, prefer=None):
         """Open the tab that fits what is selected in Revit (call in Revit API context).
 
-        Part of a placed restroom selected: Create opens it for editing as it stands in the model (walls, door,
-        fixtures as built), and Check reads its room. A room the tool did not place: Check reads it and Create
-        lays a new restroom out within its walls. Show Check when a room is available so the existing layout is
-        visible first. With nothing selected, start a new optimized layout."""
+        A room (or anything in it) selected: both tabs take it. Check reads it; Create opens the restroom the tool
+        placed there as it stands, else lays out within its walls around its door and what stands there. Check is shown
+        when something stands in the room, Create when it is empty. A placed restroom without a Room: Create edits it.
+        Nothing selected: a new optimized layout."""
         doc, uidoc = HOST_APP.doc, HOST_APP.uidoc
         ids = list(uidoc.Selection.GetElementIds())
         if not ids:
@@ -168,19 +170,17 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             self.create._smallest(None, None)
             self.tabs.SelectedItem = self.tabCreate
             return
-        room = RS.selected_room(doc, uidoc) if ids else None
-        mine = E.belongs(doc, ids) if ids else None
-        if mine is not None and self.create.start_edit(mine):
-            if room is not None:
-                self.selected = set(B.eid_val(i) for i in ids)
-                self.load(room)
-            self.tabs.SelectedItem = self.tabCheck if room is not None else self.tabCreate
-            return
-        if room is not None:                    # a room the tool did not place: both tabs work within its walls
+        room = RS.selected_room(doc, uidoc)
+        mine = E.belongs(doc, ids)
+        if room is not None:
             self.selected = set(B.eid_val(i) for i in ids)
             self.load(room)
-            self.create.start_in_room(room)
-            self.tabs.SelectedItem = self.tabCheck
+            self.create.open_room(room, mine or self.restroom, first)
+            empty = self.rr is not None and self.rr.ok and not self.rr.found
+            self.tabs.SelectedItem = self.tabCreate if empty else self.tabCheck
+            return
+        if mine is not None and self.create.start_edit(mine):
+            self.tabs.SelectedItem = self.tabCreate
             return
         if first:
             self.create.start_new()
@@ -209,6 +209,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             return
         self.selected = set()
         self.load(rooms[0])                 # ready in Check; the window stays on this tab
+        self.create.at_room = self.room_id  # and Create stays as it is, to place another
 
     # -- Revit side ------------------------------------------------------------------------------
     def cfg_kw(self):
@@ -226,7 +227,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         try:
             self.rr = MR.read_room(doc, room) or RS.read_room(doc, room, self.cfg_kw())     # a multi-user room, else
         except Exception:
-            self.rr = None
+            self.rr, self.restroom, self.room_id = None, None, B.eid_val(room.Id)
             err = traceback.format_exc()
             self._dispatch(lambda: self._set_status(u"Could not read the room:\n" + err))
             return
@@ -280,6 +281,21 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             self._dispatch(lambda: self._set_status(u"The room was deleted. Select another room."))
             return
         self.load(room)
+        self.create.room_changed(room)
+
+    def _create_follows(self, ask):
+        """Create takes the room Check shows (API context)."""
+        doc = HOST_APP.doc
+        if self._closing or self.room_id is None or doc is None or self._doc_key(doc) != self.doc_key:
+            return
+        room = doc.GetElement(_eid(self.room_id))
+        if room is not None and room.IsValidObject:
+            self.create.follow_room(room, self.restroom, ask)
+
+    def _tab_shown(self):
+        self._show_in_view()
+        if self.tabs.SelectedItem is self.tabCreate:
+            self._create_follows(True)
 
     def _show_in_view(self):
         try:
@@ -320,9 +336,11 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             if self.focus not in self.selected:
                 self.focus = B.eid_val(ids[0]) if ids else None
             on_check = self.tabs.SelectedItem is self.tabCheck
-            room = RS.selected_room(doc, uidoc) if (self.chkFollow.IsChecked and on_check and ids) else None
+            room = RS.selected_room(doc, uidoc) if (self.chkFollow.IsChecked and ids and not self.create._busy) else None
             if room is not None and (B.eid_val(room.Id) != self.room_id or self._doc_key(doc) != self.doc_key):
                 self.load(room)
+                if not on_check:
+                    self._create_follows(False)
             else:
                 self._show_in_view()
                 self._dispatch(self.show_selected)
@@ -378,7 +396,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         if args.OriginalSource is not self.tabs:
             return
         self._remember_tab()
-        events.execute_in_revit_context(self._show_in_view)
+        events.execute_in_revit_context(self._tab_shown)
 
     def _corridor_key(self, sender, args):
         if str(args.Key) == "Return":
