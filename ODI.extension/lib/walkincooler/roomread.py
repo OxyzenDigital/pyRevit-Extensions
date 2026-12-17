@@ -5,7 +5,7 @@ pick()   the Room and the wall that stays (the reference).
 read()   the outline between the wall faces, what stands in the room, its doors, the ceiling, and for every wall
          whether it can move and how far (exterior, bearing, pinned and grouped walls stay; the next room keeps its
          least width; nothing is pushed into).
-move()   moves the walls of a roomfit.Fit, then reads the room again: anything but the planned size undoes it.
+move()   moves the walls of a roomfit.Fit (odishared.roomwalls), then reads the room again.
 
 Call in Revit's API context after builder.bind(). (Revit / IronPython.)"""
 
@@ -21,32 +21,25 @@ from Autodesk.Revit.DB import (
     DirectShape,
     ElementId,
     ElementOnPhaseStatus,
-    ElementTransformUtils,
-    FailureProcessingResult,
-    FailureSeverity,
     FamilyInstance,
     FilteredElementCollector,
-    IFailuresPreprocessor,
     MEPCurve,
     Outline,
     RevitLinkInstance,
     SpatialElementBoundaryLocation,
     SpatialElementBoundaryOptions,
-    Transaction,
-    TransactionStatus,
     Wall,
-    WallFunction,
-    WallKind,
     XYZ,
 )
 from Autodesk.Revit.DB.Architecture import Railing, Room, RoomTag, Stairs
-from Autodesk.Revit.DB.Structure import StructuralWallUsage
 from Autodesk.Revit.UI.Selection import ISelectionFilter, ObjectType
 
 from pyrevit import forms
 
 from odishared import clearance as CL
 from odishared import placing
+from odishared import roomoutline as OL
+from odishared import roomwalls as RW
 
 from walkincooler import builder as B
 from walkincooler import catalog as C
@@ -58,19 +51,6 @@ SOLID = (FamilyInstance, Wall, MEPCurve, DirectShape, Stairs, Railing)
 SKIP = (BuiltInCategory.OST_Windows, BuiltInCategory.OST_CurtainWallPanels, BuiltInCategory.OST_CurtainWallMullions,
         BuiltInCategory.OST_StructuralFoundation)
 ROUND = ((1.0, 0.0, u"East"), (0.0, 1.0, u"North"), (-1.0, 0.0, u"West"), (0.0, -1.0, u"South"))
-
-
-class _AllOrNothing(IFailuresPreprocessor):
-    """Warnings are dismissed; an error undoes the move instead of deleting what fails."""
-
-    def PreprocessFailures(self, fa):
-        bad = False
-        for f in list(fa.GetFailureMessages()):
-            if f.GetSeverity() == FailureSeverity.Warning:
-                fa.DeleteWarning(f)
-            else:
-                bad = True
-        return FailureProcessingResult.ProceedWithRollBack if bad else FailureProcessingResult.Continue
 
 
 class _Only(ISelectionFilter):
@@ -221,103 +201,6 @@ def _rect_of(rd, e):
     return (q.u0, q.v0, q.u1, q.v1), z0, z1
 
 
-def _stays(doc, ids):
-    """Why the elements of one side cannot be moved, or None."""
-    for i in ids:
-        e = doc.GetElement(i)
-        if e is None or isinstance(e, RevitLinkInstance):
-            return u"it is in a linked model"
-        if e.Pinned:
-            return u"it is pinned"
-        if e.GroupId != ElementId.InvalidElementId:
-            return u"it is in a group"
-        if isinstance(e, Wall):
-            if B._parse_cooler_tag(e)[0]:
-                return u"it is part of a cooler"
-            if e.WallType.Function == WallFunction.Exterior:
-                return u"it is an exterior wall"
-            if e.StructuralUsage != StructuralWallUsage.NonBearing:
-                return u"it is a structural wall"
-            if e.WallType.Kind == WallKind.Curtain:
-                return u"it is a curtain wall"
-        elif e.Category is None or e.Category.Id != ElementId(BuiltInCategory.OST_RoomSeparationLines):
-            return u"it is not a wall"
-    return None
-
-
-def _ray(pts, x, y, dx, dy):
-    """Distance from (x, y) along (dx, dy) to the nearest side of the closed outline pts, or None."""
-    best = None
-    for a, b in zip(pts, pts[1:] + pts[:1]):
-        ex, ey = b[0] - a[0], b[1] - a[1]
-        det = ex * dy - ey * dx
-        if abs(det) < 1e-9:
-            continue
-        ax, ay = a[0] - x, a[1] - y
-        t = (ex * ay - ey * ax) / det
-        s = (dx * ay - dy * ax) / det
-        if t > 0 and -1e-6 <= s <= 1 + 1e-6 and (best is None or t < best):
-            best = t
-    return best
-
-
-def _behind(doc, rd, phase, a, b, out, ids, things):
-    """(how far the side a-b can move out, why) from the rooms and things behind its walls."""
-    z = rd.level.Elevation + 3.0
-    limit, why = None, u""
-    ph = doc.GetElement(phase) if phase is not None else None
-    spans = []
-    for i in ids:
-        e = doc.GetElement(i)
-        th = e.Width if isinstance(e, Wall) else 0.0
-        p, q = a, b
-        if isinstance(e, Wall) and hasattr(e.Location, "Curve"):                         # the whole wall moves
-            p, q = [rd.base(c.X, c.Y) for c in (e.Location.Curve.GetEndPoint(0), e.Location.Curve.GetEndPoint(1))]
-            k = 0 if abs(out[0]) > 0.5 else 1
-            p = tuple(a[j] if j == k else p[j] for j in (0, 1))
-            q = tuple(a[j] if j == k else q[j] for j in (0, 1))
-        spans.append((p, q, th))
-    for p, q, th in spans:
-        ln = math.hypot(q[0] - p[0], q[1] - p[1])
-        n = max(3, int(ln / 2.0))
-        for j in range(n):
-            f = (j + 0.5) / n
-            s = (p[0] + (q[0] - p[0]) * f + out[0] * (th + 0.1), p[1] + (q[1] - p[1]) * f + out[1] * (th + 0.1))
-            w = rd.to_world(s, z)
-            try:
-                nb = doc.GetRoomAtPoint(w, ph) if ph is not None else doc.GetRoomAtPoint(w)
-            except Exception:
-                nb = None
-            if nb is None or nb.Id == rd.room.Id:
-                continue
-            rd.watch.add(B.get_id_val(nb.Id))
-            loops = _loops(nb)
-            d = rd.vec(out)
-            free = min([x for x in (_ray([c for c, _i in l], w.X, w.Y, d.X, d.Y) for l in loops or []) if x is not None] or [1e9])
-            if free < 1e8:
-                can = max(0.0, free + 0.1 - C.NEIGHBOR_MIN_IN * IN)
-                if limit is None or can < limit:
-                    limit, why = can, u"{0} behind it is {1} wide and must keep {2:.0f}\"".format(
-                        name_of(nb), RO.ft_in(free + 0.1), C.NEIGHBOR_MIN_IN)
-        k = 0 if abs(out[0]) > 0.5 else 1
-        lo, hi = sorted((p[1 - k], q[1 - k]))
-        sgn = out[k]
-        face = a[k] + sgn * th
-        for name, r in things:
-            if min(hi, r[3 - k]) - max(lo, r[1 - k]) < 0.05:
-                continue
-            near_, far_ = (r[k], r[k + 2]) if sgn > 0 else (-r[k + 2], -r[k])
-            if far_ <= sgn * a[k] + 0.02:                                                # on our side of the wall
-                continue
-            can = near_ - sgn * face
-            if -th - 0.05 < can < 0.15:                                                  # on or in the wall: goes with it
-                continue
-            can = max(0.0, can)
-            if limit is None or can < limit:
-                limit, why = can, u"{0} behind it is {1} away".format(name, RO.ft_in(can))
-    return limit, why
-
-
 def read(room, wall=None, skip=(), direction=None):
     """Read of the room with `wall` as the reference (direction: its outward (x, y) when the room has the wall on two
     sides). skip: ids (ints) of the cooler's own elements. Raises ValueError with a message for the user."""
@@ -399,9 +282,11 @@ def read(room, wall=None, skip=(), direction=None):
     solid = []
     for ids in sides:
         solid.append(any(isinstance(doc.GetElement(i), (Wall, RevitLinkInstance, FamilyInstance)) for i in ids))
-    beh = [(u"{0} ({1})".format(e.Category.Name, B.get_element_name(doc.GetElement(e.GetTypeId())) or B.get_id_val(e.Id)), r)
-           for e, r, z_a, z_b in things if not isinstance(e, Wall) and z_a < 8.0]
-
+    walls = RW.read(doc, room)                           # which can move out, how far, and what that does next door
+    seen = {}
+    for m, ids in enumerate(sides):
+        for i in ids:
+            seen.setdefault(B.get_id_val(i), set()).add(m)
     edges = []
     for m, ids in enumerate(sides):
         p, q = base[m], base[(m + 1) % len(base)]
@@ -409,9 +294,13 @@ def read(room, wall=None, skip=(), direction=None):
         out = ((q[1] - p[1]) / l2, -(q[0] - p[0]) / l2)
         w = rd.vec(out)
         label = max(ROUND, key=lambda c: c[0] * w.X + c[1] * w.Y)[2] + (u" wall" if solid[m] else u" side")
-        fixed = _stays(doc, ids)
-        limit, why = (None, u"") if fixed else _behind(doc, rd, phase, p, q, out, ids, beh)
-        edges.append(RO.Edge([B.get_id_val(i) for i in ids], label, fixed, limit, why, solid[m]))
+        ends = [(w.X, w.Y) for w in (rd.to_world(p), rd.to_world(q))]
+        side = next((x for x in walls if OL.same([x.a, x.b], ends)), None)
+        fixed = side.fixed if side is not None else u"its wall could not be read"
+        if not fixed and any(len(seen[B.get_id_val(i)]) > 1 for i in ids):
+            fixed = u"the same wall is on two sides of the room"
+        edges.append(RO.Edge([B.get_id_val(i) for i in ids], label, fixed, side.limit if side is not None else None,
+                             side.why if side is not None else u"", solid[m], side))
     for e in edges:                                                                      # two north walls: say which
         if len([x for x in edges if x.label.split(u",")[0] == e.label.split(u",")[0]]) > 1:
             m = edges.index(e)
@@ -490,7 +379,7 @@ def _door_space(doc, rd, d, base, edges):
         r = [0.0] * 4
         r[k], r[k + 2] = sorted((p[k], p[k] + deep))
         r[1 - k], r[3 - k] = at[1 - k] - 0.5 * wid, at[1 - k] + 0.5 * wid
-        return RO.Block(u"The space at the room's door ({0})".format(e.label), tuple(r), 0.0, 7.0, B.get_id_val(d.Id), True)
+        return RO.Block(u"The space at the room's door ({0})".format(e.label), tuple(r), 0.0, 7.0, B.get_id_val(d.Id), True, m)
     return None
 
 
@@ -519,42 +408,9 @@ def find(ref, skip=()):
 
 
 def move(rd, fit, skip=()):
-    """Move the walls of fit (its own transaction). Returns the room read again; on any surprise nothing is moved and
-    ValueError says why."""
-    doc = B.doc
+    """Move the walls of fit (its own transaction, odishared.roomwalls). Returns the room read again; on any surprise
+    nothing is moved and ValueError says why."""
     ref = reference(rd)
-    by = {}
-    for i, d in fit.moves.items():
-        _ax, _c, _lo, _hi, out = fit.view.side(i)
-        vec = (fit.view.X if _ax == 0 else fit.view.Y)
-        w = rd.vec((vec[0] * out * d, vec[1] * out * d))
-        for eid in rd.space.edges[i].ids:
-            old = by.get(eid)
-            by[eid] = w if old is None or w.GetLength() > old.GetLength() else old
-    want = sorted(_lengths(fit.after.pts))
-    with Transaction(doc, "Walk-In Cooler: move room walls") as t:
-        t.Start()
-        opts = t.GetFailureHandlingOptions()
-        opts.SetFailuresPreprocessor(_AllOrNothing())
-        opts.SetClearAfterRollback(True)
-        t.SetFailureHandlingOptions(opts)
-        for eid, w in by.items():
-            ElementTransformUtils.MoveElement(doc, _eid(eid), w)
-        doc.Regenerate()
-        try:
-            new = find(ref, skip)
-        except ValueError as ex:
-            t.RollBack()
-            raise ValueError(u"The walls were not moved: {0}".format(ex))
-        got = sorted(_lengths(new.space.view().pts))
-        if len(got) != len(want) or any(abs(a - b) > 0.02 for a, b in zip(got, want)):
-            t.RollBack()
-            raise ValueError(u"The walls were not moved: the other walls did not follow as planned. Move them by hand; "
-                             u"the window follows.")
-        if t.Commit() != TransactionStatus.Committed:
-            raise ValueError(u"The walls were not moved: Revit reported an error. Move them by hand; the window follows.")
+    RW.move(B.doc, rd.room, [(rd.space.edges[i].side, d) for i, d in sorted(fit.moves.items())],
+            name=u"Walk-In Cooler: move room walls")
     return find(ref, skip)
-
-
-def _lengths(pts):
-    return [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(pts, pts[1:] + pts[:1])]

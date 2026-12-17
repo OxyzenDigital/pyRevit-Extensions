@@ -24,6 +24,7 @@ from walkincooler import layout as LY  # noqa: E402
 from walkincooler import viewmodel as VM  # noqa: E402
 from walkincooler import asbuilt as AB  # noqa: E402
 from walkincooler import refrigerant as RF  # noqa: E402
+from walkincooler import offers as OF  # noqa: E402
 from walkincooler import roomfit as RO  # noqa: E402
 from walkincooler import shape as SH  # noqa: E402
 from walkincooler import panels as PN  # noqa: E402
@@ -285,7 +286,7 @@ def test_layout():
 def test_sources():
     for mod in ("__init__.py", "catalog.py", "loadcalc.py", "electrical.py", "rules.py", "layout.py", "viewmodel.py",
                 "builder.py", "app.py", "planview.py", "refrigerant.py", "roomfit.py", "asbuilt.py", "reader.py", "shape.py", "roomread.py", "camshelving_family.py", "doorlight_family.py",
-                "equipment_family.py", "calcsheet.py", "calcview.py", "formview.py", "clash.py", "arrange.py", "standing.py"):
+                "equipment_family.py", "calcsheet.py", "calcview.py", "formview.py", "clash.py", "arrange.py", "standing.py", "offers.py"):
         path = os.path.join(LIB_DIR, "walkincooler", mod)
         src = io.open(path, encoding="utf-8").read()
         ast.parse(src)
@@ -769,27 +770,11 @@ def test_room():
                 got[k] = "bad"
     check("bad" not in got.values() and got[0][0] > got[4][0] >= 1, "L-shaped room: fits against either leg (%s)" % got)
 
-    # walls move only outward, never the reference, not more than is free behind them
-    sp.ref = 2
-    big = RO.solve(v, nl, f.n + 2, 12.0, "left", move=True)
-    check(big.ok and list(big.moves) == [1] and not RO.problems(big.after, nl, big.box), "two more doors: the far wall moves")
-    no = RO.solve(v, nl, f.n + 2, 12.0, "left", move=False)
-    check(not no.ok and not no.moves and no.can_move and "East wall" in no.why, "walls stay until allowed (%s)" % no.why)
-    deep = RO.solve(v, nl, 5, 17.0, "left", move=True)
-    check(deep.ok and list(deep.moves) == [0], "deeper box: the wall facing the doors moves, the aisle is kept")
-    for kw, word in ((dict(fixed=u"it is an exterior wall"), "exterior"), (dict(limit=0.5, limit_why=u"CORRIDOR would be 38\" wide"), "CORRIDOR")):
-        s2 = _space(rect, e1=kw, e3=dict(fixed=u"it is pinned"))
-        s2.ref = 2
-        r = RO.solve(s2.view(), nl, f.n + 2, 12.0, "left", move=True)
-        check(not r.ok and not r.moves and word in r.why, "wall that must stay: " + r.why)
-        s2 = _space(rect, e1=kw)
-        s2.ref = 2
-        r = RO.solve(s2.view(), nl, f.n + 2, 12.0, "left", move=True)
-        check(r.ok and list(r.moves) == [3] and not RO.problems(r.after, nl, r.box), "the other end's wall moves instead")
-    both = RO.Space(ell.pts, [RO.Edge(ids=(7,) if i in (1,) else (i,), label=e.label) for i, e in enumerate(ell.edges)], (), u"L")
-    both.ref = 0
-    m = RO.solve(both.view(), nl, got[0][0] + 1, got[0][1], "left", move=True)
-    check(m.ok and not RO.problems(m.after, nl, m.box), "L-shaped room: moves too (%s)" % RO.moves_text(m))
+    # a typed size that does not fit says why
+    no = RO.solve(v, nl, f.n + 2, 12.0, "left")
+    check(not no.ok and not no.moves and "East wall" in no.why, "too long: the reason names the wall (%s)" % no.why)
+    deep = RO.solve(v, nl, 5, 17.0, "left")
+    check(not deep.ok and "South wall" in deep.why, "too deep: the reason names the wall (%s)" % deep.why)
 
     # things in the room
     col = RO.Block(u"Column", (14.0, 12.0, 15.0, 13.0))
@@ -819,14 +804,8 @@ def test_room():
     vm.select_key("DrainDrop", "out_left")
     check(near(RO.need_for(vm).back_gap * 12, 6, 1e-6), "outside drain: 6 in behind the box")
     vm.select_key("DrainDrop", "auto")
-    vm.MoveWalls, vm.FitRoom, vm.DoorCount, vm.ClearDepthFt = True, False, str(f.n + 1), "12"
-    more = [o.fix[1]["doors"] for o in RO.options(vm, sp) if o.key == "opt_move"]
-    check(f.n + 1 not in more, "doors already set are not offered again (%s)" % more)
-    vm.MoveWalls, vm.FitRoom = False, True
     tight = _space([(0, 0), (19.5, 0), (19.5, 15), (0, 15)])
     tight.ref = 2
-    offers = RO.options(vm, tight)
-    check(offers and all(o.status == R.INFO and o.fix for o in offers), "offers: %s" % [o.title for o in offers])
     vm.select_key("FrontMode", "open")
     tight.edges[0].solid = False
     o = RO.best(tight.view(), RO.need_for(vm))
@@ -840,7 +819,7 @@ def test_room():
     vm.room_ref = {"room": "x", "wall": "y"}
     vm2 = VM.CoolerAppViewModel()
     vm2.apply_settings(vm.settings())
-    check(vm2.room_ref == vm.room_ref and vm2.FitRoom and not vm2.MoveWalls, "room kept in the settings, walls stay by default")
+    check(vm2.room_ref == vm.room_ref and vm2.FitRoom, "room kept in the settings, walls stay by default")
 
     # random L rooms: what is chosen never breaks a rule
     rnd, bad = random.Random(4), []
@@ -854,9 +833,9 @@ def test_room():
         g = RO.best(q.view(), nl, keep)
         if g is not None and RO.problems(q.view(), nl, g.box):
             bad.append(("best", _i))
-        h = RO.solve(q.view(), nl, 6, 8.0, keep, True)
-        if h.ok and (RO.problems(h.after, nl, h.box) or q.ref in h.moves or any(x <= 0 for x in h.moves.values())):
-            bad.append(("move", _i))
+        h = RO.solve(q.view(), nl, 6, 8.0, keep)
+        if h.ok and RO.problems(q.view(), nl, h.box) or not h.ok and not h.why:
+            bad.append(("solve", _i))
     check(not bad, "60 random L-shaped rooms keep every clearance (%s)" % bad[:4])
     sq = RO.square_outline([(0, 0), (10, 0), (20, 0), (20, 10), (0, 10)])
     check(len(sq) == 4 and RO.square_outline([(0, 0), (10, 0), (12, 10), (0, 10)]) is None, "outline: joins straight runs, refuses slanted walls")
@@ -945,8 +924,11 @@ def test_standing():
     for e in sp.edges:
         e.fixed = u"it is pinned"
     f = RO.solve(sp.view(), RO.need_for(vm), 40, 7.5)
-    fs = dict((x.key, x) for x in RO.findings(vm, f, top))
-    check(fs["room_fit"].fix and fs["room_fit"].fix[0] == u"Use " + RO._size(top.fit), "and the largest that fits is offered (%s)" % fs["room_fit"].fix[0])
+    got = OF.find(vm, sp, ST.size_of(vm))
+    check(got and not [o for o in got if o.walls] and RO._size(top.fit) in [RO._size(o.place.fit) for o in got],
+          "walls that stay: smaller ones are offered, the largest that fits too (%s)" % [o.label for o in got])
+    fs = dict((x.key, x) for x in RO.findings(vm, f, [o.finding() for o in got]))
+    check(fs["room_fit"].fix[0] == got[0].label and fs["room_fit"].alt is not None, "the two least changes are the buttons")
     r = RO.room_picture(sp.view())
     check(len(r["sides"]) == 4 and r["extent"] == (0.0, -14.0, 30.0, 0.0), "the room alone can be drawn (%s)" % (r["extent"],))
 
@@ -958,6 +940,85 @@ def test_standing():
     check(p.k == 2 and not p.bad, "open front: the doors face the open side (%s)" % sp.edges[p.k].label)
 
 
+def test_offers():
+    """Step 5: every room that fails gets an offer that passes when it is taken, or says why there is none."""
+    import time
+    from walkincooler import standing as ST
+    for shape, sizes, asked in (("rect", range(8, 33, 4), None), ("rect", range(8, 33, 4), ("6", "9")), ("L", range(12, 33, 6), None)):
+        vm = VM.CoolerAppViewModel()
+        vm.select_key("Shape", shape)
+        if asked:
+            vm.FitRoom, vm.DoorCount, vm.ClearDepthFt = False, asked[0], asked[1]
+        size, n, none, bad, slow, kinds = ST.size_of(vm) if asked else None, 0, 0, [], 0.0, {}
+        for w, d, door, sp in _grid(sizes):
+            if door:
+                sp.blocks[0].side = 0
+            if ST.places(vm, sp, size):
+                continue
+            n += 1
+            t = time.time()
+            got = OF.find(vm, sp, size)
+            slow = max(slow, time.time() - t)
+            if not got:
+                none += 1
+                if len(OF.why_no_offer(sp)) < 60:
+                    bad.append((w, d, door, "no reason"))
+            for o in got:
+                kinds[o.kind] = kinds.get(o.kind, 0) + 1
+                f = o.place.fit
+                if RO.problems(f.after, f.need, f.box):
+                    bad.append((w, d, door, o.kind, "does not pass"))
+                if bool(f.moves) != bool(o.walls) or max([0] + list(o.walls.values())) > OF.MOVE_MAX:
+                    bad.append((w, d, door, o.kind, o.walls))
+                if o.walls and not o.minimum:                        # an inch less of any wall fails
+                    want = size or OF.smallest(vm)
+                    for i, x in o.walls.items():
+                        less = dict(o.walls)
+                        less[i] = x - 1
+                        if ST.places(vm, sp.moved(dict((a, b / 12.0) for a, b in less.items())), want):
+                            bad.append((w, d, door, "an inch less of", i, o.walls))
+                    if len(o.walls) == 1 and not bad:                # and no other single wall does it with less
+                        for i in range(4):
+                            x = list(o.walls.values())[0] - 1
+                            if o is [y for y in got if y.walls][0] and x > 0 and ST.places(vm, sp.moved({i: x / 12.0}), want):
+                                bad.append((w, d, door, "less on", i))
+        check(not bad, "%s %s: %d rooms that fail, %d with a reason only, each offer passes and is the least %s (%s)" % (
+            shape, asked or "any size", n, none, sorted(kinds.items()), bad[:3]))
+        check(slow < 5.0, "%s %s: offers found in %.2f s at most" % (shape, asked or "any size", slow))
+
+    # which walls may move
+    vm = VM.CoolerAppViewModel()
+    vm.FitRoom, vm.DoorCount, vm.ClearDepthFt = False, "6", "8"
+    rect = [(0, 0), (22, 0), (22, 15), (0, 15)]
+    size = ST.size_of(vm)
+    sp = _space(rect)
+    first = OF.least(vm, sp, size)
+    check(first and len(first[0]) == 1, "one wall before two (%s)" % OF.walls_text(sp, first[0]))
+    i, x = list(first[0].items())[0]
+    for kw in (dict(fixed=u"its type is an exterior wall"), dict(limit=(x - 1) / 12.0, limit_why=u"HALL behind it"), dict(solid=False)):
+        s2 = _space(rect, **{"e%d" % i: kw})
+        check(all(i not in m for m in OF.least(vm, s2, size)), "a wall that cannot go that far is not offered (%s)" % sorted(kw))
+    s2 = _space(rect, **dict(("e%d" % k, dict(fixed=u"it is pinned")) for k in range(4)))
+    check(not OF.least(vm, s2, size) and OF.why_no_offer(s2).count("pinned") == 4, "no wall can move: each says why")
+    sp.ref = 2
+    check(OF.top(sp, 2, True)[0] == 0 and OF.top(sp, 2)[0] == 48, "a placed cooler keeps its wall, a new one need not")
+    check(all(2 not in m for m in OF.least(vm, sp, size, True, True, stands=True)), "and its wall is not moved")
+
+    # typed clearances stay; the smaller ones are offered for the rest
+    vm = VM.CoolerAppViewModel()
+    vm.FrontClearIn = "70"
+    with OF._Minimum(vm):
+        nd = RO.need_for(vm)
+        text = OF._named(vm)
+    check(near(nd.front * 12, 70, 1e-6) and near(nd.entry * 12, 44, 1e-6) and not vm.UseMinimums and "70" in text,
+          "typed clearances stay as typed (%s)" % text)
+    sp = _space([(0, 0), (19.5, 0), (19.5, 15), (0, 15)])
+    vm = VM.CoolerAppViewModel()
+    f = ST.pick(vm, sp, ST.places(vm, sp)).fit
+    got = OF.larger(vm, sp, f)
+    check([o for o in got if o.kind == "move"] and all(ST.aim(o.place.fit) > ST.aim(f) for o in got), "larger ones: %s" % [o.label for o in got])
+
+
 class _Win(object):
     """The window's own methods for the place in a room, without the window."""
 
@@ -966,8 +1027,8 @@ class _Win(object):
         path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "ODI.extension", "lib", "walkincooler", "app.py")
         with io.open(path, encoding="utf-8") as fh:
             tree = ast.parse(fh.read())
-        names = ("_fit_room", "_typed", "_held", "_all_places", "_largest", "_take", "_user_set", "_stood", "_stand_back",
-                 "arr_next", "arr_auto", "arr_undo_one", "_arr_done", "set_ref", "_suit_corner", "_offers_key")
+        names = ("_fit_room", "_typed", "_held", "_all_places", "_take", "_user_set", "_stood", "_stand_back",
+                 "_take_offer", "_fails", "_room_offers", "arr_next", "arr_auto", "arr_undo_one", "_arr_done", "set_ref", "_suit_corner", "_offers_key")
         cls = [c for c in tree.body if isinstance(c, ast.ClassDef) and c.name == "CoolerWindow"][0]
         cls.body, cls.bases = [f for f in cls.body if isinstance(f, ast.FunctionDef) and f.name in names], []
         from walkincooler import arrange as AR, standing as ST
@@ -979,7 +1040,7 @@ class _Win(object):
 
         class SV(object):
             WARN = OK = FAIL = None
-        ns = dict(RO=RO, ST=ST, AR=AR, RR=RR, SV=SV)
+        ns = dict(RO=RO, ST=ST, OF=OF, AR=AR, RR=RR, SV=SV)
         exec(compile(ast.Module([cls], []), "app.py", "exec"), ns)
         for n in names:
             setattr(type(self), n, ns["CoolerWindow"].__dict__[n])
@@ -988,6 +1049,7 @@ class _Win(object):
         self.room.space = space
         self._auto = self._stepped = self.nofit = self.fit = None
         self._places, self._placing, self.arr_undo, self.said = {}, False, [], []
+        self._moves, self._offers = {}, (None, [])
         vm.add_PropertyChanged(lambda s, n: self._user_set(getattr(n, "PropertyName", n)))
         self.recompute()
 
@@ -1018,7 +1080,8 @@ def test_window_place():
     vm.DoorCount = "2"
     w.recompute()
     check(not vm.FitRoom and w.fit.ok and w.fit.n == 2 and vm.DoorCount == "2", "a typed door count is fitted")
-    check(w._largest().fit.n == top, "with the largest beside it")
+    offs = [x.fix[1]["offer"] for x in w._room_offers()]
+    check(offs[0].kind == "largest" and offs[0].place.fit.n == top, "with the largest beside it")
     vm.FitRoom = True
     w.recompute()
     check(w.fit.n == top and ST.now(vm, sp)[0] in (1, 3), "Largest that fits brings it back")
@@ -1053,6 +1116,18 @@ def test_window_place():
     check(vm.FixEntry and vm.SelectedSideDoor is other, "an entry door end the user picks stays")
     w2 = _Win(VM.CoolerAppViewModel(), _space([(0, 0), (9, 0), (9, 9), (0, 9)]))
     check(w2.fit is None and w2.nofit and u"9'-0\"" in w2.nofit, "a room too small: the reason, no cooler (%s)" % w2.nofit)
+    offs = [x.fix[1]["offer"] for x in w2._room_offers()]
+    o = [x for x in offs if x.walls][0]
+    w2._take_offer(o)
+    w2.recompute()
+    check(w2.fit.ok and w2.fit.n == 1 and dict((i, int(round(d * 12))) for i, d in w2.fit.moves.items()) == o.walls
+          and w2.nofit is None, "the wall move taken: the cooler stands, the plan shows the wall's new place (%s)" % o.label)
+    w2.recompute()
+    check(w2.fit.ok and w2.fit.moves, "and it stays taken")
+    w2.vm.DoorCount = "9"
+    w2.recompute()
+    check(not w2.fit.ok, "9 doors there do not fit with it")
+    w2 = _Win(VM.CoolerAppViewModel(), _space([(0, 0), (9, 0), (9, 9), (0, 9)]))
     w2.edit_ids = [1]
     w2.recompute()
     check(w2.nofit is None and w2.fit is not None and not w2.fit.ok, "a cooler that stands there is still shown")
@@ -1425,10 +1500,7 @@ def test_l_room():
         s1 = RO.solve(v, need, f.n, f.depth, n2=f.n2, depth2=f.depth2)
         check(s1.ok and s1.box == f.box, "the same size typed stands at the same place")
         more = [RO.solve(v, need, f.n + a, f.depth, n2=f.n2 + b, depth2=f.depth2) for a, b in ((1, 0), (0, 1))]
-        check(not any(m.ok for m in more) and all(m.can_move for m in more), "one more door needs a wall moved")
-        moved = [RO.solve(v, need, f.n + a, f.depth, move=True, n2=f.n2 + b, depth2=f.depth2) for a, b in ((1, 0), (0, 1))]
-        check(all(m.ok and v.k not in m.moves and not RO.problems(m.after, m.need, m.box) for m in moved), "and then fits: " + "; ".join(
-            RO.moves_text(m) for m in moved))
+        check(not any(m.ok for m in more) and all(m.why for m in more), "one more door does not fit: " + more[0].why)
         pic = RO.picture(f)
         check(len(pic["zones"]) == 4 and all(z[2] for z in pic["zones"]), "both aisles, the entry space and its path are kept")
         fs = RO.findings(vm, f)
@@ -1454,8 +1526,6 @@ def test_l_room():
     f = RO.best(v, RO.need_for(vm))
     check(f is not None and not RO.problems(v, f.need, f.box), "L round the corner: %s" % (f and RO._size(f)))
     ell.ref = 0
-    keys = [x.key for x in RO.options(_l_vm("left", FitRoom=True), ell)]
-    check(isinstance(keys, list), "offers for an L: %s" % keys)
     side = RO.corner_side(v, turn)
     check(RO.corner_at(v, v.edges[side].ids[0]) == (turn, "outside") and RO.corner_at(v, 999) is None, "corner from the two picked walls")
     vm = _l_vm("left")
@@ -1548,6 +1618,7 @@ if __name__ == "__main__":
     test_drain()
     test_room()
     test_standing()
+    test_offers()
     test_window_place()
     test_asbuilt()
     test_l_shape()

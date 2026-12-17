@@ -21,6 +21,8 @@ wall into the room. Pure Python (IronPython 2.7 / CPython 3)."""
 
 import math
 
+from odishared import roomoutline as OL
+
 from walkincooler import catalog as C
 from walkincooler import refrigerant as RF
 from walkincooler import rules as R
@@ -31,7 +33,6 @@ EPS = 1e-4
 MIN_DEPTH_FT = 7.5
 AUTO_DEPTH_FT = 12.0            # deepest clear depth chosen automatically; type more for a deeper box
 MAX_DOORS = 50
-NEAR_FT = 3.0                   # longest wall move suggested
 
 
 def ft_in(x):
@@ -49,8 +50,9 @@ def ft_in(x):
 class Edge(object):
     """One side of the room outline, from its corner i to the next. ids: the walls (or separation lines) on it."""
 
-    def __init__(self, ids=(), label=u"", fixed=None, limit=None, limit_why=u"", solid=True):
-        self.ids, self.label = tuple(ids), label
+    def __init__(self, ids=(), label=u"", fixed=None, limit=None, limit_why=u"", solid=True,
+                 side=None):
+        self.ids, self.label, self.side = tuple(ids), label, side      # side: the odishared.roomwalls.Side, to move it
         self.fixed = fixed              # why it cannot move, or None
         self.limit = limit              # how far out it can go, ft; None: nothing found behind it
         self.limit_why = limit_why
@@ -58,10 +60,15 @@ class Edge(object):
 
 
 class Block(object):
-    """Something in the room. soft: only the box must stay off it (the space in front of a door)."""
+    """Something in the room. soft: only the box must stay off it (the space in front of a door). side: the side of the
+    room the door is in, with which it moves."""
 
-    def __init__(self, name, rect, z0=0.0, z1=99.0, eid=None, soft=False):
-        self.name, self.rect, self.z0, self.z1, self.id, self.soft = name, rect, z0, z1, eid, soft
+    def __init__(self, name, rect, z0=0.0, z1=99.0, eid=None, soft=False, side=None):
+        self.name, self.rect, self.z0, self.z1, self.id, self.soft, self.side = name, rect, z0, z1, eid, soft, side
+
+    def moved(self, dx, dy):
+        r = self.rect
+        return Block(self.name, (r[0] + dx, r[1] + dy, r[2] + dx, r[3] + dy), self.z0, self.z1, self.id, self.soft, self.side)
 
 
 class Space(object):
@@ -74,6 +81,20 @@ class Space(object):
 
     def view(self, k=None):
         return View(self, self.ref if k is None else k)
+
+    def moved(self, by):
+        """The room with side i out by by[i] feet; the doors in it go along."""
+        if not by:
+            return self
+        n, blocks = len(self.pts), []
+        for b in self.blocks:
+            if b.side in by:
+                o = OL.outward(self.pts[b.side], self.pts[(b.side + 1) % n])
+                b = b.moved(o[0] * by[b.side], o[1] * by[b.side])
+            blocks.append(b)
+        out = Space([tuple(p) for p in OL.moved(self.pts, by)], self.edges, blocks, self.name, self.ceiling_z)
+        out.ref = self.ref
+        return out
 
 
 def square_outline(pts, tol_deg=0.5):
@@ -115,7 +136,7 @@ class View(object):
         self.edges, self.name, self.ceiling_z = space.edges, space.name, space.ceiling_z
         self.pts = [self._in(a) for a in space.pts]
         self._sides = None
-        self.blocks = [Block(b.name, self._rect(b.rect), b.z0, b.z1, b.id, b.soft) for b in space.blocks]
+        self.blocks = [Block(b.name, self._rect(b.rect), b.z0, b.z1, b.id, b.soft, b.side) for b in space.blocks]
 
     def _in(self, a):
         v = (a[0] - self.o[0], a[1] - self.o[1])
@@ -167,6 +188,13 @@ class View(object):
             ax, c, _lo, _hi, out = self.side(i)
             for j in (i, (i + 1) % len(pts)):
                 pts[j][ax] = c + out * d
+        v.blocks = []
+        for b in self.blocks:
+            if b.side in moves:
+                ax, _c, _lo, _hi, out = self.side(b.side)
+                d = out * moves[b.side]
+                b = b.moved(d if ax == 0 else 0.0, 0.0 if ax == 0 else d)
+            v.blocks.append(b)
         v.pts, v._sides = [tuple(p) for p in pts], None
         return v
 
@@ -391,60 +419,6 @@ def _why(view, bad):
     return u"no room for {0}".format(name) + (u" at the {0}".format(view.edges[i].label) if i is not None else u"")
 
 
-def _move_for(view, need, n, depth, box):
-    """Fit of the box where it is, with room walls moved outward just enough; .why when that cannot be done."""
-    moves, v, stuck = {}, view, None
-    for _k in range(8):
-        more = {}
-        for _name, r, _s in need.zones(box):
-            for i in v.cut_by(r):
-                ax, c, _lo, _hi, out = v.side(i)
-                d = (r[ax + 2] - c) if out > 0 else (c - r[ax])
-                more[i] = max(more.get(i, 0.0), d)
-        if not more:
-            break
-        for i, d in more.items():
-            d = math.ceil((moves.get(i, 0.0) + d) * 96.0 - 1e-3) / 96.0               # to 1/8"
-            ax = v.side(i)[0]
-            for j in range(len(v.pts)):                                             # one wall on several sides
-                if j == i or (set(view.edges[j].ids) & set(view.edges[i].ids) and v.side(j)[0] == ax
-                              and v.side(j)[4] == v.side(i)[4]):
-                    moves[j] = max(moves.get(j, 0.0), d)
-        v = view.moved(moves)
-    for i, d in sorted(moves.items()):
-        e = view.edges[i]
-        if i == view.k:
-            stuck = u"the reference wall would have to move"
-        elif e.fixed:
-            stuck = u"the {0} would have to move {1}, but {2}".format(e.label, ft_in(d), e.fixed)
-        elif e.limit is not None and d > e.limit + EPS:
-            stuck = u"the {0} would have to move {1}; {2}".format(e.label, ft_in(d), e.limit_why or
-                                                                  u"only {0} is free behind it".format(ft_in(e.limit)))
-        if stuck:
-            break
-    if not stuck:
-        bad = problems(v, need, box)
-        if bad:
-            stuck = _why(v, bad)
-    return Fit(view, need, n, depth, box, moves, stuck or u"")
-
-
-def with_moves(view, need, n, depth, keep="left"):
-    """A Fit with room walls moved outward just enough for the box and its clearances; .why when that cannot be done."""
-    w, y0 = need.width(n), need.back_gap
-    y1 = y0 + depth + 2 * need.t
-    tries = []
-    for end in (("right", "left") if keep == "right" else ("left", "right")):
-        side = "Left" if end == "left" else "Right"
-        off = need.gap if need.entry_side != side else max(need.gap, need.entry, C.PATH_MIN_IN * IN)
-        x0 = off if end == "left" else view.length - off - w
-        box = (x0, y0, x0 + w, y1)
-        tries.append(_move_for(view, need, n, depth, box))
-    if keep != "center":                                         # the other end only when this end's walls cannot move
-        return tries[0] if tries[0].ok or not tries[1].ok else tries[1]
-    return min(tries, key=lambda f: (not f.ok, sum(f.moves.values())))
-
-
 def corner_kind(view, turn):
     """What is at the turn's end of the reference wall: "inside" a corner of the room, "outside" one that sticks into it."""
     n = len(view.pts)
@@ -538,33 +512,37 @@ def _l_best(view, need, deepest):
     return out
 
 
-def solve(view, need, n, depth, keep="left", move=False, n2=None, depth2=None):
-    """The Fit for a typed size: where it fits, else with walls moved (when allowed), else the reason it does not.
-    None for an L of a size that does not exist."""
+def stand(view, need, size, keep="left"):
+    """The Fit of a size, (doors, depth, wing 2 doors, its depth), in the room as it is, or None."""
+    n, depth, n2, depth2 = size
     if isinstance(need, LNeed):
-        at = _l_fit(view, need, n, depth, n2, depth2)
-        if at is None:
+        if _l_why(view, need):
             return None
-        why = _l_why(view, need)
-        if why:
-            at.why, at.ok = why, False
-            return at
-        if _fits(view, at.need, at.box):
-            return at
-        f = _move_for(view, at.need, n, depth, at.box)
-        f.n2, f.depth2 = n2, depth2
+        f = _l_fit(view, need, n, depth, n2, depth2)
+        return f if f is not None and _fits(view, f.need, f.box) else None
+    box = place(view, need, n, depth, keep)
+    return Fit(view, need, n, depth, box) if box is not None else None
+
+
+def solve(view, need, n, depth, keep="left", n2=None, depth2=None):
+    """The Fit for a typed size: where it fits, else in the corner with the reason it does not. None for an L of a size
+    that does not exist."""
+    f = stand(view, need, (n, depth, n2, depth2), keep)
+    if f is not None:
+        return f
+    if isinstance(need, LNeed):
+        f = _l_fit(view, need, n, depth, n2, depth2)
+        if f is None:
+            return None
+        why = _l_why(view, need) or _why(view, problems(view, f.need, f.box))
     else:
-        box = place(view, need, n, depth, keep)
-        if box is not None:
-            return Fit(view, need, n, depth, box)
-        f = with_moves(view, need, n, depth, keep)
-    if f.ok and not move:
-        f.why = u"{0} needed: {1}".format(u"Wall move" if len(f.moves) == 1 else u"Wall moves", moves_text(f))
-        f.ok = False
-        f.can_move = True
-        f.moves = {}
-    elif not f.ok:
-        f.moves = {}
+        w, y0, end = need.width(n), need.back_gap, "right" if keep == "right" else "left"
+        off = need.gap if need.entry_side != end.capitalize() else max(need.gap, need.entry, C.PATH_MIN_IN * IN)
+        x0 = off if end == "left" else view.length - off - w
+        f = Fit(view, need, n, depth, (x0, y0, x0 + w, y0 + depth + 2 * need.t))
+        bad = problems(view, need, f.box)
+        why = _why(view, bad) if bad else u"the {0} is too short for it".format(view.edges[view.k].label)
+    f.why, f.ok = why, False
     return f
 
 
@@ -591,17 +569,16 @@ def _inches(text, default):
 
 def clear_in(s, what, minimum=None):
     """Inches kept clear: "front" (glass doors) or "entry". What is typed, else the preferred size or code minimum."""
-    use_min = s.UseMinimums if minimum is None else minimum
+    use_min = minimum or s.UseMinimums
     if what == "front":
         auto = C.FRONT_MIN_IN if use_min else max(C.FRONT_MIN_IN, s.SelectedDoorSize.width_in + C.PATH_MIN_IN)
-        return _inches(s.FrontClearIn, auto) if minimum is None else auto
+        return _inches(s.FrontClearIn, auto)
     auto = C.ENTRY_MIN_IN if use_min else C.ENTRY_PREF_IN
-    return _inches(s.EntryClearIn, auto) if minimum is None else auto
+    return _inches(s.EntryClearIn, auto)
 
 
 def need_for(s, minimum=None, entry=None):
-    """Need from view model s (LNeed for an L). minimum True / False: the code minimum / preferred clearances whatever is
-    typed. entry: the entry door on this side ("Left", "Right") in place of the one set."""
+    """Need from view model s (LNeed for an L). minimum: the code minimum where nothing is typed. entry: the entry door on this side ("Left", "Right") in place of the one set."""
     t = s.SelectedPanelThickness.thickness_ft
     jambs = s.SelectedHingeSide.left_ft + s.SelectedHingeSide.right_ft
     dw, fe = s.SelectedDoorSize.width_ft, s.FrameExtraFt
@@ -617,27 +594,33 @@ def need_for(s, minimum=None, entry=None):
                 s.SelectedCeilingHeight.height_ft + t)
 
 
-def findings(s, f, largest=None):
-    """Checks of the Fit f for settings s. largest: the standing.Place of the largest cooler the room takes, to offer."""
+def with_offers(fs, offers):
+    """The findings fs, the first with the two least changes as its buttons."""
+    if fs and offers:
+        fixes = [(o.title, o.fix[1]) for o in offers[:2]] + [None]
+        fs[0].fix, fs[0].alt = fixes[:2]
+    return fs
+
+
+def findings(s, f, offers=()):
+    """Checks of the Fit f for settings s. offers: findings of what makes it fit (offers.find), the least change first."""
     out, v, need = [], f.view, f.need
     add = out.append
     if f.ok:
         add(R.Finding("room_fit", R.PASS, u"Fits {0}".format(v.name), u"{0}, {1} to the walls".format(
             _size(f), ft_in(need.gap)), None))
     else:
-        fix = (u"Allow walls to move", {"move_walls": True}) if getattr(f, "can_move", False) else None
-        if fix is None:
-            b = largest.fit if largest is not None else best(v, need, s.SelectedKeepTo.key)
-            fix = (u"Use " + _size(b), {"fit_room": True}) if b is not None else None
-            if b is None and isinstance(need, LNeed):
-                fix = next(((u"Wing 2 on the {0}, doors {1}".format(t, k), {"turn": t, "face": k, "fit_room": True})
+        fixes = [(o.title, o.fix[1]) for o in offers[:2]]
+        if not fixes and isinstance(need, LNeed):
+            fixes = [next(((u"Wing 2 on the {0}, doors {1}".format(t, k), {"turn": t, "face": k, "fit_room": True})
                             for t in (need.turn, "left", "right") for k in (corner_kind(v, t),)
                             if (t, k) != (need.turn, "inside" if need.inside else "outside")
-                            and v.edges[corner_side(v, t)].solid), None)
-        add(R.Finding("room_fit", R.FAIL, u"Does not fit {0}".format(v.name), f.why[:1].upper() + f.why[1:] + u".", None, fix))
+                            and v.edges[corner_side(v, t)].solid), None)]
+        fix, alt = (fixes + [None, None])[:2]
+        add(R.Finding("room_fit", R.FAIL, u"Does not fit {0}".format(v.name), f.why[:1].upper() + f.why[1:] + u".", None, fix, alt))
     if f.moves:
         add(R.Finding("room_moves", R.WARN, u"Place moves: " + moves_text(f),
-                      u"The reference wall stays. You are asked before anything moves.", None))
+                      u"You are asked before anything moves.", None))
     if need.front is not None:
         a = need.front * 12.0
         ok = a >= C.FRONT_MIN_IN - 0.01
@@ -694,104 +677,6 @@ def _worth(f):
     if f is None:
         return (0, 0.0)
     return (f.n + f.n2, SH.area(SH.outline(f.need.ws))) if f.n2 else (f.n, f.depth)
-
-
-def options(s, space):
-    """Findings that offer a larger cooler within code; nothing is applied until the user picks one."""
-    keep, view, need = s.SelectedKeepTo.key, space.view(), need_for(s)
-    now = best(view, need, keep)
-    have, an_l = _worth(now), isinstance(need, LNeed)
-    out = []
-
-    def offer(key, title, detail, fix):
-        out.append(R.Finding("opt_" + key, R.INFO, title, detail, None, (u"Use this", fix)))
-    low = need_for(s, True)
-    if not s.UseMinimums and (low.entry < need.entry - EPS or (need.front or 0.0) > (low.front or 0.0) + EPS):
-        b = best(view, low, keep)
-        if _worth(b) > have:
-            offer("min", u"Code-minimum clearances: " + _size(b),
-                  (u"{0:.0f}\" in front of the glass doors".format(C.FRONT_MIN_IN) if need.front is not None else u"") +
-                  (u", " if need.front is not None and need.entry_side else u"") +
-                  (u"{0:.0f}\" at the entry door".format(C.ENTRY_MIN_IN) if need.entry_side else u""),
-                  {"minimums": True, "fit_room": True})
-    if need.entry_side:
-        turned = need_for(s)
-        if an_l:
-            turned.entry_end = 1 - need.entry_end
-        else:
-            turned.entry_side = "Left" if need.entry_side == "Right" else "Right"
-        b = best(view, turned, keep)
-        if _worth(b) > have and an_l:
-            offer("entry", u"Entry door at the end of wing {0}: {1}".format(turned.entry_end + 1, _size(b)), u"",
-                  {"entry_end": str(turned.entry_end + 1), "fit_room": True})
-        elif _worth(b) > have:
-            offer("entry", u"Entry door on the {0}: {1}".format(turned.entry_side.lower(), _size(b)), u"",
-                  {"entry_side": turned.entry_side, "fit_room": True})
-    if an_l:
-        _l_corners(s, space, need, have, offer)
-        _l_more(s, view, need, now, offer)
-        return out
-    for k in range(len(space.edges)):
-        if k == view.k or not space.edges[k].solid:
-            continue
-        b = best(space.view(k), need, keep)
-        if b is not None and b.n > have[0]:
-            offer("ref{0}".format(k), u"Against the {0}: {1}".format(space.edges[k].label, _size(b)),
-                  u"That wall becomes the reference.", {"ref": k, "fit_room": True})
-    if now is None or now.n < MAX_DOORS:
-        more = have
-        if s.MoveWalls and not s.FitRoom:                                                # count on from what is set
-            more = max(have, (s.get_parsed_door_count() or 0, s.get_parsed_clear_depth_ft() or 0.0))
-        m = with_moves(view, need, more[0] + 1, more[1] or MIN_DEPTH_FT, keep)
-        if m.ok and m.moves and max(m.moves.values()) <= NEAR_FT:
-            offer("move", u"One more door ({0}): {1}".format(m.n, moves_text(m)), u"The reference wall stays.",
-                  {"move_walls": True, "doors": m.n, "depth": m.depth})
-    return out
-
-
-def _l_corners(s, space, need, have, offer):
-    """Offer the best other corner of the room."""
-    top = None
-    for k in range(len(space.edges)):
-        v = space.view(k)
-        if not space.edges[k].solid:
-            continue
-        for turn in ("left", "right"):
-            kind = corner_kind(v, turn)
-            if (k, turn) == (space.ref, need.turn) and (kind == "inside") == need.inside:
-                continue
-            at = need.like()
-            at.turn, at.inside = turn, kind == "inside"
-            b = best(v, at)
-            if b is not None and b.n + b.n2 > have[0] and (top is None or _worth(b) > _worth(top[0])):
-                top = (b, k, turn, kind)
-    if top is not None:
-        b, k, turn, kind = top
-        offer("corner", u"Corner of the {0} and the {1}: {2}".format(
-            space.edges[k].label, space.edges[corner_side(space.view(k), turn)].label, _size(b)),
-            u"Wing 1 stands against the {0}, which becomes the reference.".format(space.edges[k].label),
-            {"ref": k, "turn": turn, "face": kind, "fit_room": True})
-
-
-def _l_more(s, view, need, now, offer):
-    """Offer one more door in either wing by moving a wall."""
-    size = (now.n, now.depth, now.n2, now.depth2) if now is not None else None
-    if s.MoveWalls and not s.FitRoom:
-        n, d, n2 = s.get_parsed_door_count(), s.get_parsed_clear_depth_ft(), s.get_parsed_door_count_2()
-        if n and d and n2 and (now is None or n + n2 > now.n + now.n2):
-            size = (n, d, n2, s.get_parsed_clear_depth_2_ft() or d)
-    if size is None or _l_why(view, need):
-        return
-    tries = []
-    for add in ((1, 0), (0, 1)):
-        n, d, n2, d2 = size[0] + add[0], size[1], size[2] + add[1], size[3]
-        f = solve(view, need, n, d, move=True, n2=n2, depth2=d2)
-        if f is not None and f.ok and f.moves and max(f.moves.values()) <= NEAR_FT:
-            tries.append(f)
-    if tries:
-        f = min(tries, key=lambda x: sum(x.moves.values()))
-        offer("move", u"One more door ({0} + {1}): {2}".format(f.n, f.n2, moves_text(f)), u"The reference wall stays.",
-              {"move_walls": True, "doors": f.n, "depth": f.depth, "doors2": f.n2, "depth2": f.depth2})
 
 
 def room_picture(view):

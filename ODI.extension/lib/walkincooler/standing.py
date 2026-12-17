@@ -57,7 +57,7 @@ def size_of(s):
     return (n, d, n2, s.get_parsed_clear_depth_2_ft() or d) if n2 else None
 
 
-def needs(s, space, wall=False, entry=False, both=False, minimum=None):
+def needs(s, space, wall=False, entry=False, both=False):
     """[(k, Need, Place without a fit)] of every wall (or corner) and entry door end to try. wall, entry: held as set.
     both: an L's two wings are of a set size, so each corner is tried with either wing along either wall."""
     here, out = now(s, space), []
@@ -65,7 +65,7 @@ def needs(s, space, wall=False, entry=False, both=False, minimum=None):
     if RO.SH.is_l(s):
         ends = [here[3]] if entry or here[3] == "none" else ["1", "2"]
         turns = ("left", "right") if both and not wall else (here[2],)
-        base = RO.need_for(s, minimum)
+        base = RO.need_for(s)
         for k in walls:
             for turn in turns:
                 face = RO.corner_kind(space.view(k), turn) if not wall else s.SelectedDoorsFace.key
@@ -77,21 +77,21 @@ def needs(s, space, wall=False, entry=False, both=False, minimum=None):
                     out.append((k, need, Place(k, None, None, turn, face, end)))
         return out
     sides = [here[1]] if entry or here[1] is None else [here[1], OTHER[here[1]]]
-    by = dict((x, RO.need_for(s, minimum, x)) for x in sides)
+    by = dict((x, RO.need_for(s, None, x)) for x in sides)
     return [(k, by[x], Place(k, None, x)) for k in walls for x in sides]
 
 
-def places(s, space, size=None, wall=False, entry=False, minimum=None):
+def places(s, space, size=None, wall=False, entry=False):
     """[Place] that fit in the room as it stands, the best first. size: size_of() of a typed size, then that one only, and
     the place the cooler has now first."""
     out, keep, here = [], s.SelectedKeepTo.key, now(s, space)
-    for k, need, p in needs(s, space, wall, entry, size is not None, minimum):
+    for k, need, p in needs(s, space, wall, entry, size is not None):
         v = space.view(k)
         if size is None:
             p.fit = RO.best(v, need, keep)
         else:
-            p.fit = RO.solve(v, need, size[0], size[1], keep, False, size[2], size[3])
-        if p.fit is not None and p.fit.ok:
+            p.fit = RO.stand(v, need, size, keep)
+        if p.fit is not None:
             out.append(p)
 
     def order(p):

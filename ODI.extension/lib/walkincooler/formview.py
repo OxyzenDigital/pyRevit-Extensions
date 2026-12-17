@@ -39,8 +39,6 @@ SPEC = (
          u'Air space between the box and the room walls', None),
         ('check', 'UseMinimums', u'', u'Use code-minimum clearances',
          u'44 in. in front of the glass doors and at the entry door instead of the preferred sizes', None),
-        ('check', 'MoveWalls', u'Room walls', u'Move walls when needed',
-         u'When the cooler and its clearances need more room, Place moves walls outward after asking. The reference wall, exterior, structural, pinned and grouped walls stay, and the next room keeps at least 44 in.', None),
     )),
     ('box', u'Box', True, (
         ('combo', 'Shape', u'Shape', None,
