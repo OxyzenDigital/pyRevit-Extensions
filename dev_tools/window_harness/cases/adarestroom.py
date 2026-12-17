@@ -432,6 +432,57 @@ def create(win, h):
     several_users(c, h)
 
 
+def too_small(c, h):
+    """More stalls than the room holds: the wall that moves least, or a fixture less, each from its button."""
+    was = c.space
+    c.space = dict(was, room=ElementId(3), deep=140.0)
+    c.recompute()
+    wait(c, h)
+    size, setup = (c.layout.W, c.layout.D), [(n, c.c[n].SelectedIndex) for n in ("cbMWc", "cbMUr", "cbMLav")]
+
+    class Sender(object):
+        pass
+
+    def offers():
+        for _i in range(60):
+            if isinstance(c._m_offers, list):
+                return c._m_offers
+            h.pump(0.5)
+        return []
+
+    def take(f):
+        s = Sender()
+        s.Tag = f
+        c._m_offer_clicked(s, None)
+        h.pump(0.5)
+    c.c["cbMWc"].SelectedIndex, c.c["cbMUr"].SelectedIndex, c.c["cbMLav"].SelectedIndex = 2, 2, 1     # 2 WC, 1 urinal, 1 lav
+    wait(c, h)
+    walls = [] if c.layout.passed else [f for f in offers() if f["action"] == "walls"]
+    h.check(walls and c.c["spFixes"].Children.Count > 1, u"stalls that do not fit the room: a wall is offered")
+    if walls:
+        take(walls[0])
+        h.check(c.layout.passed and c.wall_moves == walls[0]["payload"][0] and (c.layout.W, c.layout.D) != size,
+                u"the wall moved in the plan: the stalls pass ({0})".format(walls[0]["label"]))
+        h.check(len(c.plan.data.moved) == len(c.wall_moves), u"the plan shows where the wall stands")
+        h.shot(u"create-multi-walls")
+        wait(c, h)
+        h.check(c.layout.passed and c.wall_moves, u"the wall stays moved when the settings are read again")
+        c.undo()
+        h.check(not c.wall_moves and (c.layout.W, c.layout.D) == size, u"Undo puts the wall back")
+        less = [f for f in offers() if f["action"] == "m_less"]
+        h.shot(u"create-multi-offers")
+        h.check(less, u"a fixture less is offered")
+        if less:
+            take(less[0])
+            h.check(c.layout.passed and not c.wall_moves and (c.layout.W, c.layout.D) == size,
+                    u"a fixture less: it passes within the walls ({0})".format(less[0]["label"]))
+    for n, i in setup:
+        c.c[n].SelectedIndex = i
+    c.space = was
+    c.recompute()
+    wait(c, h)
+
+
 def several_users(c, h):
     """Stalls: at once, within the room that is there, by the count or the stall setup, and a mirrored pair."""
     c.select("lav")
@@ -452,6 +503,7 @@ def several_users(c, h):
         c.m_flip()
         h.check(c.layout.door["along"] == at and not c.c["btnMLeft"].IsEnabled, u"a door that stands does not move")
     c.select(None)
+    too_small(c, h)
     c.space = None
     c.c["rbUnisex"].IsEnabled = True
     c.c["rbUnisex"].IsChecked = True

@@ -9,10 +9,14 @@
   what made room, or why nothing moved. Shift: 1".
 - **Fixtures push in order: WC, lavatory, urinal, changing station.** The one you move gets the nearest place that can be
   cleared: what hangs on the walls goes round it, then the fixtures after it move too, to another wall if they must. The
-  smallest room grows by the least that makes the move work. The emergency light stays with the door.
+  smallest room grows by the least that makes the move work; in a room that stands, a fixture with no other place goes along
+  its own wall. The status line names any check a move costs. The emergency light stays with the door.
 - **Multi-user rooms show at once and fit the selected room.** Stalls, urinals and lavatories are drawn as soon as
   Multi-user is picked, with no occupant load typed yet, within the walls of the selected room, round its own door and
   what stands there. Place builds in that room and Update leaves its door alone.
+- **Stalls in a room that is too small get offers**: the wall that has to move least (two when one is not enough), or a
+  fixture less, each tried first. The plan shows where the wall stands now, Undo takes it back, and Place asks before it
+  moves a wall.
 - **Stall setup**: how many stalls, urinals and lavatories, an ambulatory stall, the stall width and depth. What is left
   open follows the fixture count.
 - **Occupancies by IBC 2024 group** (A-1 to A-5, B, E, F, M, S), with the event center by name: under A-3 as a community or

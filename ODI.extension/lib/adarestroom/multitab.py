@@ -11,8 +11,10 @@ import copy
 import traceback
 
 import System
-from System.Windows import FontWeights, TextWrapping, Thickness, Visibility
-from System.Windows.Controls import Button, StackPanel, TextBlock
+from System import Action
+from System.Threading import Thread, ThreadStart
+from System.Windows import Thickness, Visibility
+from System.Windows.Controls import Button
 from System.Windows.Input import Key, Keyboard, ModifierKeys
 
 from Autodesk.Revit.DB import XYZ
@@ -26,6 +28,7 @@ from adarestroom import families as F
 from adarestroom import layout as L
 from adarestroom import multibuild as MB
 from adarestroom import multiedit as ME
+from adarestroom import multifix as MX
 from adarestroom import multipair as MP
 from adarestroom import multiread as MR
 from adarestroom import multistall as M
@@ -71,6 +74,7 @@ class MultiMixin(object):
     # -- set up ---------------------------------------------------------------------------------------------------
     def multi_init(self):
         self.mstate = None              # the arrangement (multistall state)
+        self._m_offers = None           # what makes the stalls fit the room that is there (multifix); "…": being worked out
         self.mundo = []                 # earlier arrangements, newest last
         self.mmoved = None              # what the user moved last (fixes move the others first)
         self._multi_shown = None
@@ -144,10 +148,15 @@ class MultiMixin(object):
     def _m_specs(self):
         return self.sel("cbWC"), self.sel("cbLav"), self.sel("cbUrinal")
 
+    def _m_space(self):
+        """The room that is there with its walls where the plan has them, or None."""
+        return L.moved_space(self.space, self.wall_moves) if self.space is not None else None
+
     def _m_size(self):
         """(W, D) the room has to have, or (None, None): the size it needs."""
-        if self.space is not None:
-            return float(self.space["along"]), float(self.space["deep"])
+        sp = self._m_space()
+        if sp is not None:
+            return float(sp["along"]), float(sp["deep"])
         if self.edit is not None and self.mstate is not None:      # editing: the walls stand, the size holds
             return self.mstate["W"], self.mstate["D"]
         if self.chk("chkFitSpace"):
@@ -156,7 +165,7 @@ class MultiMixin(object):
 
     def _m_room(self):
         """What the arrangement was made for of the room that is there: its size, its door, what stands in it."""
-        sp = self.space
+        sp = self._m_space()
         if sp is None:
             return None
         d = sp["door"]
@@ -165,16 +174,7 @@ class MultiMixin(object):
 
     def _m_standing(self):
         """(entry door, obstacles) of the room that is there, in the stalls' frame (v from the back wall)."""
-        sp = self.space
-        if sp is None:
-            return None, ()
-        d, deep = sp["door"], float(sp["deep"])
-        door = None
-        if d is not None:
-            door = {"wall": "front", "along": d["hinge"] + d["leaf"] / 2.0 * (1.0 if d["left"] else -1.0),
-                    "swing": d["swing"], "hinge": "lo" if d["left"] else "hi", "leaf": d["leaf"]}
-        obs = list(sp["obstacles"]) + ([sp["wc"]] if sp["wc"] else [])
-        return door, [(o[0], [o[1][0], deep - o[1][3], o[1][2], deep - o[1][1], o[1][4], o[1][5]]) for o in obs]
+        return MX.standing(self._m_space())
 
     # -- the arrangement follows the settings without being re-planned ---------------------------------------------
     def m_recompute(self):
@@ -260,7 +260,7 @@ class MultiMixin(object):
                     break
         need = asked if typed else cnt
         st["need"] = [need.wc, need.urinals, need.lav, need.ambulatory]
-        st.update(assumed=not typed, setup=setup, room=self._m_room(), door_fixed=door is not None,
+        st.update(assumed=not typed, setup=setup, room=self._m_room(), walls=dict(self.wall_moves), door_fixed=door is not None,
                   in_room=self.space is not None)
         if old is not None:
             st.update((k, old.get(k)) for k in ("room", "door_fixed", "in_room"))
@@ -354,6 +354,8 @@ class MultiMixin(object):
         dark = UT.is_dark(self.w)
         c["txtHeadline"].Text = u"{0} along the corridor x {1} deep  ·  {2:.1f} sf".format(
             C.fmt_ft_in(lay.W), C.fmt_ft_in(lay.D), lay.area_sf)
+        if self.space is not None and self.wall_moves:
+            c["txtHeadline"].Text += u"  ·  " + self.moves_text(self.wall_moves) + u" out"
         c["txtSub"].Text = lay.describe() + u".  What you move stays where you put it. Settings shown grey are for " \
                                             u"single-user rooms."
         c["txtRoomName"].Text = u"Restroom: {0}, multi-user".format(lay.sex.capitalize())
@@ -374,6 +376,7 @@ class MultiMixin(object):
             c["lbWhy"].Items.Add(self._line(u"• " + s, None))
         c["lbWhy"].Items.Add(self._line(u"• Click a stall, urinal, lavatory or the entry door to move it.", "grey"))
         self.show_size(lay.W, lay.D)
+        self._m_look()
         self._m_fixes()
         self._m_selected()
         self._draw()
@@ -433,6 +436,13 @@ class MultiMixin(object):
         return [(rect((0.0, 0.0, o.W, o.D)), items, u"{0}'S ROOM{1}".format(
             o.sex.upper(), u"" if o.passed else u" ({0} TO FIX)".format(len(o.failures))))]
 
+    def _m_moved_walls(self, lay):
+        """As createtab._moved_walls: where the walls the plan has moved out stand now."""
+        if self.space is None:
+            return []
+        return [(L.wall_point(w, 0.0, i, lay.W, lay.D), L.wall_point(w, M.wall_len(w, lay.W, lay.D), i, lay.W, lay.D),
+                 u"stands here: out " + C.fmt_ft_in(i)) for w, i in self.wall_moves.items() if i]
+
     def m_plan_data(self):
         lay = self.layout
         if lay is None or not getattr(lay, "multi", False):
@@ -446,7 +456,7 @@ class MultiMixin(object):
         return PV.PlanData(sc, f, wall_t=ft + B.DEFAULT_PARTITION_IN, checks=lay.checks,
                            corridor={"depth": None, "rays": (), "label": u"CORRIDOR"}, walls=False,
                            unknown=[((r.u0, r.v0, r.u1, r.v1), None) for _k, r in M.obstacle_rects(lay)],
-                           beside=self._m_beside(lay), drain=drain, view_note=u"As in the Revit view" if g is not None else
+                           beside=self._m_beside(lay), moved=self._m_moved_walls(lay), drain=drain, view_note=u"As in the Revit view" if g is not None else
                            u"Seen from the corridor (the entry wall at the bottom)")
 
     def m_mates(self, key):
@@ -522,34 +532,81 @@ class MultiMixin(object):
             fixes = ME.fixes(self.mstate, self.mmoved)
         except Exception:
             fixes = []
-        if not fixes:
+        there, offers = self.space is not None and self.edit is None, self._m_offers
+        if fixes:
+            sp.Children.Add(self._line(u"Moves that clear it (click to apply):", None, True))
+        elif not there:
             sp.Children.Add(self._line(u"No single move clears it: make the room bigger (Size), take something out, or "
                                        u"Arrange for me.", "grey"))
-            return
-        sp.Children.Add(self._line(u"Moves that clear it (click to apply):", None, True))
-        dark = UT.is_dark(self.w)
         for f in fixes:
-            b = Button()
-            b.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Stretch
-            b.Margin = Thickness(0, 2, 0, 0)
-            b.Padding = Thickness(6, 3, 6, 3)
-            b.SetResourceReference(Button.BackgroundProperty, "KitPanel")
-            tb = TextBlock()
-            tb.TextWrapping = TextWrapping.Wrap
-            tb.Text = f.label
-            tb.FontWeight = FontWeights.SemiBold
             left = len(M.realize(f.state).failures)
-            sub = TextBlock()
-            sub.FontSize = 11
-            sub.Text = u"then it passes" if left == 0 else u"then {0} still fail{1}".format(left, u"s" if left == 1 else u"")
-            sub.Foreground = UT.sev_brush(SV.OK if left == 0 else SV.WARN, dark)
-            box = StackPanel()
-            box.Children.Add(tb)
-            box.Children.Add(sub)
-            b.Content = box
-            b.Tag = f
-            b.Click += self._m_fix_clicked
-            sp.Children.Add(b)
+            sp.Children.Add(self._fix_button(f.label, u"then it passes" if left == 0 else u"then {0} still fail{1}".format(
+                left, u"s" if left == 1 else u""), left, f, self._m_fix_clicked))
+        if not there or offers is None:
+            return
+        if not isinstance(offers, list):
+            sp.Children.Add(self._line(u"Looking for the least change that makes it pass…", "grey"))
+            return
+        self._held_walls(sp, offers)
+        if not offers:
+            sp.Children.Add(self._line(u"Nothing tried makes these stalls fit here: not walls moved up to {0} each, not one or "
+                                       u"two fixtures less.".format(C.fmt_ft_in(L.MOVE_MAX)), "grey"))
+            return
+        sp.Children.Add(self._line(u"To fit this room (tested; click to apply):", None, True))
+        for f in offers:
+            if f["action"] == "walls":          # named as the model has them
+                f["label"] = u"Move {0} out".format(self.moves_text(f["payload"][0]))
+            sp.Children.Add(self._fix_button(f["label"], f["detail"], f["left"], f, self._m_offer_clicked))
+
+    def _m_wall_limits(self):
+        """createtab.wall_limits, the corridor wall only as far as the corridor stays wide enough for the entry door."""
+        out, cfg, sp = self.wall_limits(), self.config(), self.space
+        if out.get("front") != 0.0 and "front" in out and cfg.corridor_w:
+            swing, n = (sp["door"] or {}).get("swing", "in"), 0
+            while n < L.MOVE_MAX and not L.corridor_blocks(L._relaxed(cfg, corridor_w=cfg.corridor_w - n - 1), swing):
+                n += 1
+            out["front"] = float(n) if out["front"] is None else min(out["front"], float(n))
+        return out
+
+    def _m_look(self):
+        """In the background: the least change that makes the stalls fit the room that is there (multifix)."""
+        self._m_offers, st = None, self.mstate
+        if self.space is None or self.edit is not None or not [x for x in self.layout.failures if x.ref != M.COUNT_REF]:
+            return
+        asked, typed = self.m_asked()
+        counts = self.m_counts() if typed else self.m_counts(base=M.Counts(*M.SMALLER[self.m_sex()][-1]))
+        sp, specs, sex, limits, hand = self._m_space(), self._m_specs(), self.m_sex(), self._m_wall_limits(), not self.mfresh
+        self._m_offers = u"…"
+
+        def work():
+            try:
+                got = MX.room_fixes(counts, sp, specs, sex, limits, hand, asked if typed else None)
+            except Exception:
+                got = []
+
+            def show():
+                if self.mstate is st:
+                    self._m_offers = got
+                    self._m_fixes()
+            self.w.Dispatcher.BeginInvoke(Action(show))
+        th = Thread(ThreadStart(work))
+        th.IsBackground = True
+        th.Start()
+
+    def _m_offer_clicked(self, sender, args):
+        """Take an offer: the walls move in the plan (Place moves them in Revit), or the stall setup holds one less."""
+        f, was = sender.Tag, self.mstate
+        if f["action"] == "walls":
+            for k, i in f["payload"][0].items():
+                self.wall_moves[k] = self.wall_moves.get(k, 0) + i
+        elif f["action"] == "m_less":
+            setup = self.m_setup()
+            for k, n in f["payload"].items():
+                setup[[name for name, _o in SETUP].index({"urinals": "cbMUr", "lav": "cbMLav", "wc": "cbMWc"}[k])] = str(n)
+            self._m_set_setup(setup)
+        self.sel_key = None
+        self.m_apply(self._m_start(), u"Applied: {0}.".format(f["label"]), None, moved=False)
+        self.mfresh = self.mstate is not was
 
     def _m_fix_clicked(self, sender, args):
         f = sender.Tag
@@ -671,6 +728,8 @@ class MultiMixin(object):
             return
         self.mstate, self.mfresh = self.mundo.pop(), False
         self._m_set_setup(self.mstate.get("setup"))             # the stall setup it was made with
+        if self.space is not None:
+            self.wall_moves = dict(self.mstate.get("walls") or {})
         self._m_other()
         self.m_show(u"Undone.")
 
@@ -683,7 +742,8 @@ class MultiMixin(object):
 
     def m_arrange(self):
         self.sel_key = None
-        hand = not self.mfresh
+        hand = not self.mfresh or bool(self.wall_moves)
+        self.wall_moves = {}                    # within the walls that stand
         self.m_apply(self._m_start(), u"A new arrangement{0}.".format(u" (Undo brings yours back)" if hand else u""), None,
                      moved=False)
         self.mfresh = True
@@ -748,7 +808,10 @@ class MultiMixin(object):
             if bad and not forms.alert(u"{0} check(s) fail:\n\n{1}\n\nPlace it anyway, for study?".format(
                     len(bad), u"\n".join(u"- " + x.text for x in bad[:8])), yes=True, no=True):
                 return self._done(u"Not placed.")
-            from adarestroom.createtab import get_level, _options, _apply_layout_and_networks, _plumbing_failed
+            if sp is not None and self.wall_moves and not forms.alert(u"Place the stalls in {0}?\n\n".format(sp["name"]) +
+                                                                      self._walls_question(), yes=True, no=True):
+                return self._done(u"Not placed.")
+            from adarestroom.createtab import get_level, move_walls, _options, _apply_layout_and_networks, _plumbing_failed
             level = get_level(doc)
             if level is None:
                 return self._done(u"Not placed: there is no Level in the project.", SV.FAIL)
@@ -773,8 +836,9 @@ class MultiMixin(object):
             store = dict(self.save_store(), multi_other=None, m_pair="none")
 
             def build():
-                if sp is not None:
-                    return MB.build_in_room(doc, lay, sp, opts, fams, store)
+                if sp is not None:              # the walls first: one undo, and nothing stays when one fails
+                    at = move_walls(doc, room, wall, sp, self.wall_moves) if self.wall_moves else sp
+                    return MB.build_in_room(doc, lay, at, opts, fams, store)
                 if other is None:
                     return MB.build(doc, lay, frame[0], frame[1], frame[2], level, opts, fams, settings=store)
                 st2 = dict(store, room_type=other.sex, multi_state=copy.deepcopy(self.mother))
@@ -783,8 +847,13 @@ class MultiMixin(object):
                                      store, st2)
             try:
                 res, pipe_lines = _apply_layout_and_networks(doc, self, build)
+            except ValueError as ex:            # a wall did not move: said in its own words, nothing changed
+                if not self.wall_moves:
+                    return self._failed(u"Not placed: the restroom layout failed.")
+                return self._done(u"Not placed: {0}".format(ex), SV.FAIL)
             except Exception:
                 return self._failed(u"Not placed: the restroom layout failed.")
+            self.wall_moves = {}
             lines = [u"Placed a multi-user restroom: ODI Restroom ID {0}".format(res["rid"]), lay.describe()]
             if other is not None:
                 lines += [u"{0}: ODI Restroom ID {1}".format(MP.NAMES[pair], res["rid2"]), other.describe()]

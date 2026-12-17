@@ -2090,12 +2090,7 @@ class CreateTab(MT.MultiMixin):
         if self.res.get("fixes_for") is not None:
             sp.Children.Add(self._line(u"Looking for the least change that makes it pass…", "grey"))
             return
-        if self.space is not None:
-            for side in L.MOVE_SIDES:               # why a wall is not offered
-                s = (self.space.get("sides") or {}).get(side)
-                if s is not None and not any(f["action"] == "walls" and side in f["payload"][0] for f in fixes) and (
-                        s.fixed or (s.why and s.limit is not None and s.limit * 12.0 < L.MOVE_MAX)):
-                    sp.Children.Add(self._line(u"{0}: {1}.".format(s.label, s.fixed or s.why), "grey"))
+        self._held_walls(sp, fixes)
         if not fixes:
             sp.Children.Add(self._line(
                 u"Nothing tried makes it pass here: not another arrangement, not walls moved up to {0} each, not leaving one "
@@ -2108,27 +2103,39 @@ class CreateTab(MT.MultiMixin):
             if f["action"] == "walls":              # named as the model has them
                 f["label"] = u"Move {0} out{1}".format(self.moves_text(f["payload"][0]), u"" if not f["payload"][1] else
                                                        u", steps back to Auto")
-            b = Button()
-            b.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Stretch
-            b.Margin = Thickness(0, 2, 0, 0)
-            b.Padding = Thickness(6, 3, 6, 3)
-            b.SetResourceReference(Button.BackgroundProperty, "KitPanel")
-            tb = TextBlock()
-            tb.TextWrapping = TextWrapping.Wrap
-            tb.Text = f["label"]
-            tb.FontWeight = FontWeights.SemiBold
-            sub = TextBlock()
-            sub.TextWrapping = TextWrapping.Wrap
-            sub.Text = f["detail"]
-            sub.FontSize = 11
-            sub.Foreground = UT.sev_brush(SV.OK if f["left"] == 0 else SV.WARN, UT.is_dark(self.w))
-            st = System.Windows.Controls.StackPanel()
-            st.Children.Add(tb)
-            st.Children.Add(sub)
-            b.Content = st
-            b.Tag = f
-            b.Click += self._fix_clicked
-            sp.Children.Add(b)
+            sp.Children.Add(self._fix_button(f["label"], f["detail"], f["left"], f, self._fix_clicked))
+
+    def _held_walls(self, sp, fixes):
+        """Under How to pass: why a wall of the room is not offered."""
+        for side in L.MOVE_SIDES if self.space is not None else ():
+            s = (self.space.get("sides") or {}).get(side)
+            if s is not None and not any(f["action"] == "walls" and side in f["payload"][0] for f in fixes) and (
+                    s.fixed or (s.why and s.limit is not None and s.limit * 12.0 < L.MOVE_MAX)):
+                sp.Children.Add(self._line(u"{0}: {1}.".format(s.label, s.fixed or s.why), "grey"))
+
+    def _fix_button(self, label, detail, left, tag, click):
+        """One offer under How to pass: what it does, and how many checks then still fail (left)."""
+        b = Button()
+        b.HorizontalContentAlignment = System.Windows.HorizontalAlignment.Stretch
+        b.Margin = Thickness(0, 2, 0, 0)
+        b.Padding = Thickness(6, 3, 6, 3)
+        b.SetResourceReference(Button.BackgroundProperty, "KitPanel")
+        tb = TextBlock()
+        tb.TextWrapping = TextWrapping.Wrap
+        tb.Text = label
+        tb.FontWeight = FontWeights.SemiBold
+        sub = TextBlock()
+        sub.TextWrapping = TextWrapping.Wrap
+        sub.Text = detail
+        sub.FontSize = 11
+        sub.Foreground = UT.sev_brush(SV.OK if left == 0 else SV.WARN, UT.is_dark(self.w))
+        box = System.Windows.Controls.StackPanel()
+        box.Children.Add(tb)
+        box.Children.Add(sub)
+        b.Content = box
+        b.Tag = tag
+        b.Click += click
+        return b
 
     def _fix_clicked(self, sender, args):
         f = sender.Tag
@@ -2688,9 +2695,10 @@ class CreateTab(MT.MultiMixin):
             for head, ks in ((u"Went along", along), (u"Made room", room)):
                 if ks:
                     t += u" {0}: {1}.".format(head, u", ".join(_role_label(k).lower().replace(u"gfci", u"GFCI") for k in ks))
-        if key != "wc" and len(lay.failures) > len(was.failures):
-            old = set(x.text for x in was.failures)
-            t += u" To fix there: {0}.".format(u"; ".join(x.text for x in lay.failures if x.text not in old))
+        old = set(x.text for x in was.failures)
+        new = [x.text for x in lay.failures if x.text not in old]
+        if key != "wc" and new:                 # the checks it costs, by name
+            t += u" To fix there: {0}.".format(u"; ".join(new))
         if over:
             t += u" Passed over a nearer place: {0}.".format(over)
         self.app.say(t, None if lay.passed else SV.WARN)

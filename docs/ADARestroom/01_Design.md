@@ -87,8 +87,9 @@ for another room only after asking.
 
   A place that would make a check fail, or leave an
   item out, is passed over, and the status line says why and what made room. When no place works in the smallest room, the
-  room grows by the least that gives it one; within walls that stand, the nearest place where only the mirror's privacy
-  check fails is taken and said. The wall list under Selection follows the same rules; a typed
+  room grows by the least that gives it one; within walls that stand it goes along its own wall as far as it can (`arrange.slide`),
+  else to the nearest place where only a check on what hangs on the walls fails (the mirror's privacy). The status line names
+  every check a move costs. The wall list under Selection follows the same rules; a typed
   offset is exact. In a multi-user room an arrow goes 6" along the wall and what is in the way makes room.
 - **Check** reads a placed restroom (or any toilet room with fixtures in it) back from the model and checks it.
   A single-user room without a recognized water closet or lavatory fails the restroom fixture check; unrecognized
@@ -301,6 +302,11 @@ setup arranges the room again (Undo brings yours back).
 **In a room that is there** the stalls take the size between its walls and go round its door, its columns and whatever else
 stands in it (`multibuild.build_in_room`). The door never moves. A room with plumbing fixtures in it already is not built in.
 
+**When they do not fit** (`multifix.py`), How to pass offers, each tried: your arrangement let go, the wall that moves least or
+two (`odishared.leastmoves`, within the limits `roomwalls` read; the corridor stays wide enough for the entry door), or one
+fixture less, two when one is not enough. With an occupant load typed, the offer says when the fixture count then fails. A
+wall moves in the plan first; Place asks, moves it, and builds in the room as it is then, in one Undo.
+
 **A mirrored pair** (`multipair.py`): men's and women's rooms back to back (same width, two walls with the pipe space
 between) or sharing the left or right wall (same depth, one wall). The other room is this one's mirror image, its stalls and
 door at the same ends where it passes so, until you arrange it by hand; only the shared size follows then. Pipe space back
@@ -371,7 +377,7 @@ emergency light over the door.
 - `lib/adarestroom`: `catalog.py` (values), `rules.py` / `layout.py` (checks and the layout search), `plumbing.py`,
   `roughmath.py` (the rough-in planner), `pipegraph.py`, `elecmath.py`, `systemaudit.py` (pure Python); `builder.py`,
   `roughread.py`, `roughin.py`, `vents.py`, `systems.py`, `elec.py`, `tiein.py`, `powercheck.py`, `pipetypes.py`, `roomscene.py`,
-  `edit.py` (Revit); `app.py`, `createtab.py`, `multitab.py`, `multipair.py` (the mirrored pair's geometry), `settings.py`, `planview.py` (window); `prepare.py`
+  `edit.py` (Revit); `app.py`, `createtab.py`, `multitab.py`, `multipair.py` (the mirrored pair's geometry), `multifix.py` (stalls in a room too small), `settings.py`, `planview.py` (window); `prepare.py`
   (Prepare Family).
 - The networks drawn before `roughin.py` (`dwvmath.py`, `supplymath.py`, `hvacmath.py`, `piperoute.py`, and the build
   parts of `dwv.py`, `supply.py`, `hvac.py`, `elec.py`) are no longer called by the window. Some of their readers still are.

@@ -255,9 +255,34 @@ def moved(lay, new, but=None):
     return out
 
 
+SLIDE = 2.0              # inches between the places tried along a fixture's own wall
+
+
+def slide(lay, key, way, try_at, keep=()):
+    """As far along its own wall as `key` can go from where it stands, the side `way` goes first: for a fixture with no other
+    place. A Result, or None. The far end of the first stretch that works, so that one press takes it there."""
+    it = lay.item(key)
+    half, L_ = it.width / 2.0, L.wall_length(it.wall, lay.W, lay.D)
+    lo, hi = half + L.CORNER_GAP, L_ - half - L.CORNER_GAP
+    s = dict(ROUND)[it.wall] * way
+    for d in (s, -s):
+        best, a = None, it.along + d * (APART + 0.5)
+        while lo - 0.01 <= a <= hi + 0.01:
+            new, free, why = _take(lay, key, it.wall, a, try_at, keep)
+            if why is None:
+                best = Result(True, u"", new, it.wall, a, free=free)
+            elif best is not None:
+                break
+            a += d * SLIDE
+        if best is not None:
+            return best
+    return None
+
+
 def move(lay, key, way, try_at, keep=(), settle=False):
     """The next place for `key` going `way` round the room. try_at(wall, along, free=()) -> Layout. keep: what
-    you placed yourself, let go last. settle: where no place is clean, take the nearest at a small price."""
+    you placed yourself, let go last. settle (the room's size stands): where no such place is clean, a fixture goes along
+    its own wall, else to the nearest place at a small price."""
     it = lay.item(key)
     first = near = None
     for wall, a in walk(lay, key, way):
@@ -269,6 +294,11 @@ def move(lay, key, way, try_at, keep=(), settle=False):
             new = try_at(wall, a)
             if small_price(lay, new, key):
                 near = Result(True, first, new, wall, a)
+    if settle and key in L.FLOOR:
+        got = slide(lay, key, way, try_at, keep)
+        if got is not None:
+            got.why, got.passed_over = first or u"", first is not None
+            return got
     if near is not None:                        # no place without a check failing: the nearest where the fixtures pass
         return near
     if first is None and key in SERVES:

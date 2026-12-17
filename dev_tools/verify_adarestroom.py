@@ -1772,6 +1772,19 @@ def test_arrange():
                                 stuck.append((key, along, deep, side, len(acc), r.why))
                             elif any(abs(r.lay.item(k).along - lay.item(k).along) > 0.01 for k in ("wc", "grab_side", "grab_rear", "tp")):
                                 wc.append((key, along, deep, side))
+    for along in range(94, 143, 16):                            # nowhere else: along its own wall, as far as it goes
+        for deep in (86, 110, 126):
+            for side in ("left", "right"):
+                cfg, sp = in_room(along, deep, side, ("mirror", "soap", "towel", "hook", "switch", "gfci", "sign", "baby"),
+                                  room_type="men", urinal=C.URINALS[0])
+                lay = L.room_layouts(cfg, sp, None)[0]
+                for way in (1, -1) if lay.item("baby") is not None else ():
+                    n += 1
+                    r = AR.move(lay, "baby", way, trier(lay.cfg, lay, "baby"), settle=True)
+                    if not r.ok:
+                        stuck.append(("baby", along, deep, side, r.why))
+                    elif len(r.lay.failures) > len(lay.failures):
+                        check(AR.small_price(lay, r.lay, "baby"), "moving: the changing station costs a small check only")
     check(n > 200 and not stuck, "moving: {0} of {1} fixture moves in rooms 92 x 84 and up find a place {2}".format(
         n - len(stuck), n, stuck[:3]))
     check(not wc, "moving: the WC with its bars and paper never gives way {0}".format(wc[:3]))
@@ -2342,6 +2355,32 @@ def test_multistall_rooms():
     fixed = dict(M.arrange(M.first_counts("men"), 170.0, 150.0, door=door(170.0, "lo")), door_fixed=True, in_room=True)
     fixed = E.move(fixed, "lav1", -60.0)
     check(all(f.key != "door" for f in E.fixes(fixed)), "the room's own door is never offered to move")
+
+    # a room too small for them: the least change, each tried
+    from adarestroom import multifix as X
+    spec, n = (C.WATER_CLOSETS[0], C.LAVATORIES[0], C.URINALS[0]), 0
+    for al, dp, cnt in ((180.0, 150.0, M.Counts(3, 2, 3)), (150.0, 140.0, M.Counts(2, 2, 2)), (170.0, 124.0, M.Counts(2, 1, 2)),
+                        (110.0, 140.0, M.Counts(2, 0, 1))):
+        for left in (True, False):
+            sp = dict(along=al, deep=dp, obstacles=(), wc=None,
+                      door=dict(hinge=14.0 if left else al - 14.0, left=left, leaf=36.0, swing="in"))
+            if X.passes(cnt, sp, spec, "men"):
+                continue
+            got = X.room_fixes(cnt, sp, spec, "men", {"left": 0.0, "front": 0.0}, asked=cnt)
+            n += 1
+            for f in got:
+                if f["action"] == "walls":
+                    m = f["payload"][0]
+                    less = dict((k, i - 1) for k, i in m.items())
+                    check(X.passes(cnt, L.moved_space(sp, m), spec, "men") and not {"left", "front"} & set(m) and
+                          not (len(m) == 1 and X.passes(cnt, L.moved_space(sp, less), spec, "men")),
+                          "stalls: {0} is the least that fits them in {1:g} x {2:g}".format(m, al, dp))
+                else:
+                    kw = dict(wc=cnt.wc, urinals=cnt.urinals, lav=cnt.lav)
+                    kw.update(f["payload"])
+                    check(X.passes(M.Counts(**kw), sp, spec, "men") and f["left"] == 1, "stalls: " + f["label"])
+            check(got, "stalls: {0:g} x {1:g} has an offer".format(al, dp))
+    check(n >= 4, "stalls: rooms too small tried: {0}".format(n))
 
     # setup
     lay = M.realize(M.arrange(M.Counts(5, 2, 3, True, 32.0, 66.0)))
