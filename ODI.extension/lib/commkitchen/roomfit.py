@@ -331,7 +331,11 @@ def arrange(cfg, room, turn=None, moves=None, free=False, stop=None, frame=None)
                 break
     rest = [n for n in range(len(jobs)) if n not in got]
     if not (stop is not None and stop()):      # ... then the walls with the same settings, only laid out again: together
-        for n, p in zip(rest, _many(lambda n: L.plan(jobs[n][1]), rest)):
+        kept = [n for n in rest if L._plan_key(jobs[n][1]) in L._PLANS]
+        for n in rest:
+            if n not in kept:                  # its search was let go (the store was full): searched again, here
+                got[n] = L.plan(jobs[n][1])
+        for n, p in zip(kept, _many(lambda n: L.plan(jobs[n][1]), kept)):
             got[n] = p
     for n, (q, c) in enumerate(jobs):
         if n not in got:                       # stopped before it
