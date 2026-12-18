@@ -754,6 +754,7 @@ def test_layout_standard():
     from commkitchen import choices as CH
     from commkitchen import roomfit as RF
     door = {"none": lambda W: [], "lo": lambda W: [(0, 24.0, 36.0, "in")], "mid": lambda W: [(0, W / 2.0, 36.0, "in")]}
+    RF.arrange(L.Config(), RF.rectangle(150.0, 150.0, []))     # not timed: the first one loads and compiles (IronPython)
     for who, kw, cases in (("default", {}, ("none", "lo", "mid")), ("small fry", dict(hot=["fryer", "fryer", "griddle36"]), ("none", "mid")),
                            ("no hood", dict(hood_on=False), ("lo",))):
         cfg, worst, odd, n = L.Config(**kw), 0.0, [], 0
@@ -769,7 +770,8 @@ def test_layout_standard():
             odd += [(dn, a) for a, ok in good.items() if not ok and any(
                 [g and b[0] <= a[0] and b[1] <= a[1] for b, g in good.items()])]
         check(not odd, "standard, %s: no room fails where a smaller one passes, %d rooms %s" % (who, n, odd[:3]))
-        check(worst < (2.0 if sys.version_info[0] > 2 else 10.0), "standard, %s: the slowest room takes %.2f s" % (who, worst))
+        check(worst < 2.0, "standard, %s: the slowest room takes %.2f s (under 1 s on a free machine; IronPython spreads the layout "
+              "tries over the cores)" % (who, worst))
     # offers: the least first, every one passes, an inch less does not
     cfg = L.Config()
     for W, D, dn in ((144.0, 144.0, "lo"), (168.0, 156.0, "mid"), (156.0, 156.0, "lo")):

@@ -46,6 +46,11 @@
   value edited in Revit is what the tool sizes from.
 
 ### Changed
+- **A selected room is arranged in under a second.** The ways a kitchen can stand in the room (where the way in and the
+  cleaning sinks go) are laid out on the processor's cores together, a few first and then more each time, and taken in
+  the same order; hood walls that give the same kitchen are laid out together. IronPython, 768 rooms (three kitchens,
+  four door places), every layout the same as before: median 0.84 -> 0.38 s and slowest 10.4 -> 1.1 s on a busy machine;
+  the slowest standard room 0.87 s on a free one.
 - **The plan frames the room**, in Create and in Check, so the kitchen fills the middle of the window. **Fit all**, or a
   double-click on the plan, shows the grease interceptor and the sewer too; **Fit** goes back to the room. Your own zoom
   and pan stay while you change the kitchen; another room, layout or preset is framed again.

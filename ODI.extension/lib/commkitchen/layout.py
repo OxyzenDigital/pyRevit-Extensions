@@ -2490,23 +2490,32 @@ def first_fit(cfg, tries=None, got=None):
     """The first way everything fits in the room given (cfg.W, cfg.D), or None; the 12\" by the cleaning sinks first, then
     with splash guards. The floor items decide: this is the quick answer. got: filled with (items with no place yet, number
     in tries) of each."""
+    from commkitchen.roomfit import _many, cores
     tries = tries or ways(cfg)
     stop = getattr(cfg, "_stop", None)
     gap = cfg.splash_mode == "gap" and cfg.splash_gap
-    for guard, how in [(False, False)] + ([(True, False)] if gap else []) + [(bool(gap), "try")]:
-        later = None
-        for n, c in enumerate(tries):
-            if stop is not None and stop():
-                return None
-            s = _pack(as_guards(c) if guard else c, cfg.W, cfg.D, how)
+    modes = [(False, False)] + ([(True, False)] if gap else []) + [(bool(gap), "try")]
+    seq = [(m, n, c) for m in range(len(modes)) for n, c in enumerate(tries)]     # each way in each mode, in that order
+
+    def lay(job):
+        guard, how = modes[job[0]]
+        return _pack(as_guards(job[2]) if guard else job[2], cfg.W, cfg.D, how)
+    later = None
+    at, step = 0, cores()                      # laid out on the cores a few at a time, then twice as many each time; taken in order
+    while at < len(seq):
+        if stop is not None and stop():
+            return None
+        chunk = seq[at:at + step]
+        for (m, n, c), s in zip(chunk, _many(lay, chunk)):
             if got is not None:
                 got.append((-len(s.insts), n))
             if fits(s):
                 if not by_hood(c, cfg.W, cfg.D):
                     return c
                 later = later or c             # the way in is at the hood: only when no other fits
-        if later is not None:
-            return later
+            if n == len(tries) - 1 and later is not None:
+                return later                   # the last way of this mode: the one at the hood
+        at, step = at + len(chunk), (step * 2 if step > 1 else 1)    # one by one where there is one core (CPython)
     return None
 
 
@@ -2522,7 +2531,8 @@ def _search(cfg):
         for _n, k in sorted(far):
             if k not in near and len(near) < 8:
                 near.append(k)
-        got = [(len(_pack(as_guards(tries[k]), cfg.W, cfg.D, "floor").failures), k) for k in near]
+        from commkitchen.roomfit import _many
+        got = [(len(s.failures), k) for s, k in zip(_many(lambda k: _pack(as_guards(tries[k]), cfg.W, cfg.D, "floor"), near), near)]
         sc = pack(tries[min(got)[1]], cfg.W, cfg.D)
         return sc, {"ok": fits(sc), "evals": 2 * len(got), "why": {}, "door_pos": sc.cfg.door_pos}
     if cfg.hood_pos == "auto":                            # either end, then the middle when it is smaller

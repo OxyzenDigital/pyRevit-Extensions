@@ -312,6 +312,7 @@ def arrange(cfg, room, turn=None, moves=None, free=False, stop=None, frame=None)
     model, for the sewer."""
     best = None
     ties = []
+    jobs = []
     for q in ([turn] if turn is not None else turns(room)):
         v = room.view(q, moves)
         if v.why is not None:
@@ -319,7 +320,23 @@ def arrange(cfg, room, turn=None, moves=None, free=False, stop=None, frame=None)
         c = v.into(cfg, free)
         c.sewer_frame = frame(q) if frame is not None else None
         c._stop = stop
-        sc, info = L.plan(c)
+        jobs.append((q, c))
+    got, known = {}, set(L._PLANS)
+    for n, (q, c) in enumerate(jobs):          # each search one after another (its tries are spread over the cores) ...
+        k = L._plan_key(c)
+        if k not in known:
+            known.add(k)
+            got[n] = L.plan(c)
+            if stop is not None and stop():
+                break
+    rest = [n for n in range(len(jobs)) if n not in got]
+    if not (stop is not None and stop()):      # ... then the walls with the same settings, only laid out again: together
+        for n, p in zip(rest, _many(lambda n: L.plan(jobs[n][1]), rest)):
+            got[n] = p
+    for n, (q, c) in enumerate(jobs):
+        if n not in got:                       # stopped before it
+            continue
+        sc, info = got[n]
         rank = (len(sc.failures), L.by_hood(sc.cfg, sc.W, sc.D), -sc.W)
         if best is None or rank < best[0]:
             best = (rank, Plan(sc, info, q, c))
@@ -462,17 +479,41 @@ def move_text(room, moves):
                           for i, d in sorted(moves.items())])
 
 
-def _many(fn, items):
-    """[fn(x) for x in items], on several cores under IronPython (Revit; it has no global lock), else one by one."""
-    items = list(items)
-    if sys.platform != "cli" or len(items) < 2:
-        return [fn(x) for x in items]
+MAX_CORES = 8                                  # at most this many at once
+LOADED = ("layout", "walk", "rules", "arrange", "elec", "famspecs", "assembly", "mep", "mepcheck", "drainage")    # what a layout imports when needed
+
+
+def cores():
+    """How many to do at once: the cores _many uses under IronPython; 1 elsewhere (one by one)."""
+    if sys.platform != "cli":
+        return 1
+    from System import Environment
+    return max(1, min(MAX_CORES, Environment.ProcessorCount - 1))
+
+
+_READY = []
+
+
+def _ready():
+    """Once, before the first threads: what they use loaded, so no thread sees a module another is still loading."""
+    for m in LOADED:
+        __import__("commkitchen." + m)
     import clr
     try:
         clr.AddReference("System.Threading.Tasks.Parallel")    # Revit 2025 on; before that it is in mscorlib
     except Exception:
         pass
-    from System import Action, Environment
+    _READY.append(True)
+
+
+def _many(fn, items):
+    """[fn(x) for x in items], on several cores under IronPython (Revit; it has no global lock), else one by one."""
+    items = list(items)
+    if sys.platform != "cli" or len(items) < 2:
+        return [fn(x) for x in items]
+    if not _READY:
+        _ready()
+    from System import Action
     from System.Threading.Tasks import Parallel, ParallelOptions
     out, errs = [None] * len(items), []
 
@@ -482,7 +523,7 @@ def _many(fn, items):
         except Exception as ex:
             errs.append(ex)
     opts = ParallelOptions()
-    opts.MaxDegreeOfParallelism = max(1, min(8, Environment.ProcessorCount - 1))
+    opts.MaxDegreeOfParallelism = cores()
     Parallel.For(0, len(items), opts, Action[int](one))
     if errs:
         raise errs[0]
