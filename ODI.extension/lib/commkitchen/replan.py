@@ -130,6 +130,18 @@ def _sink_roles(P, cfg, W, D, sinks):
         f = min(free, key=lambda f: math.hypot(f.centre()[0] - ref[0], f.centre()[1] - ref[1]))
         f.role = "floor drain"
         f.serves = ["floor"]
+    # what each did when the room was built, where all it served still stands: the lines stay as they were
+    have = set([i.key for i in P.insts] + ["floor"])
+    now = dict((id(f), list(f.serves)) for f in sinks)
+    back = [f for f in sinks if getattr(f, "was", None) and f.was[1] and all([k in have for k in f.was[1]])]
+    for f in back:
+        f.role, f.serves = f.was[0], list(f.was[1])
+    taken = set([k for f in sinks for k in f.serves])
+    for f in back:                                      # what none of them serves now: where it was worked out above
+        for k in now[id(f)]:
+            if k not in taken:
+                f.serves.append(k)
+                taken.add(k)
 
 
 def _wall_of(f, it, W, D):
@@ -183,7 +195,7 @@ def _replan(sc, cfg=None, free=(), hold=False):
     P.door = sc.door
     if P.door is not None:
         P.door_keep = [r for _n, r in P.door.zones(W, D, C.AISLE_MIN)]
-    old = list(sc.insts)
+    old = in_order(sc.insts, getattr(sc, "order", None))     # as they were when the room was built, not as Revit lists them
     mine = [i for i in old if getattr(i, "tool", False)]
     freed = [i for i in mine if i.key in free]
     mine = [i for i in mine if i.key not in free]
@@ -325,11 +337,14 @@ def _replan(sc, cfg=None, free=(), hold=False):
                 pool.remove(m)
                 it.elem_id, it.tool, it.kept = m.elem_id, True, True
         out.append(it)
-    res = S.Scene(cfg, W, D, sc.door, out)
+    res = S.Scene(cfg, W, D, sc.door, in_order(out, getattr(sc, "order", None)))
+    res.order = getattr(sc, "order", None)
     res.failures, res.notes = P.failures, P.notes
     res.replan = True
     res.removed = [i.elem_id for i in pool if i.elem_id is not None]
     res.t_wall = getattr(sc, "t_wall", 6.0)
+    res.routes = getattr(sc, "routes", None) or {}    # the routing choices it was built with
+    res.ends_were = getattr(sc, "ends_were", None)   # its open pipe ends as built
     res.strays = []
     gone = {}
     for i in pool:
@@ -350,6 +365,35 @@ def _replan(sc, cfg=None, free=(), hold=False):
             changes.append((u"remove", u"{0}{1} removed".format(lbl, u" x{0}".format(g) if g > 1 else u"")))
     res.changes = changes
     return res
+
+
+def order_of(sc):
+    """[(key, u, v)] of the items in the order the routing took them: stored with the room."""
+    return [[i.key, round(i.centre()[0], 3), round(i.centre()[1], 3)] +
+            ([i.role, list(i.serves)] if i.key == "floor_sink" else []) for i in sc.insts]
+
+
+def in_order(insts, order):
+    """The items in the stored order (each matched by kind and place, within an inch), what is new after them: the
+    routing takes them as it did when the room was built, not in the order Revit lists them."""
+    if not order:
+        return list(insts)
+    left, out = list(insts), []
+    for e in order:
+        key, u, v = e[:3]
+        best = None
+        for i in left:
+            if i.key == key:
+                c = i.centre()
+                d = abs(c[0] - u) + abs(c[1] - v)
+                if d < 1.0 and (best is None or d < best[0]):
+                    best = (d, i)
+        if best is not None:
+            out.append(best[1])
+            left.remove(best[1])
+            if len(e) > 4:
+                best[1].was = (e[3], list(e[4]))     # a floor sink: what it did
+    return out + left
 
 
 SWITCH = {"ansul": "suppression", "pull_station": "pull_station", "k_ext": "k_ext", "horn_strobe": "horn_strobe",

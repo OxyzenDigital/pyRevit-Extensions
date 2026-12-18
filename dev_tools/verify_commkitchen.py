@@ -1039,6 +1039,69 @@ def test_door_positions():
           "the drain choices tried together come in the same order on every engine %s" % c[:2])
 
 
+def test_update_keeps_routes():
+    """Update routes a kitchen as Place did: read back from Revit (float noise in every position and connector, the items
+    in another order, their connectors too) and started from the choices, the order and the floor sinks' roles stored with the room, every
+    pipe and the building connections stay;
+    and the routing counts its tries, never the clock."""
+    import random
+    from commkitchen import mep as M
+    from commkitchen import replan as RP
+    from commkitchen import roomfit as RF
+    check(not hasattr(M, "BUDGET"), "the route search stops by a count of tries, not by the clock")
+
+    def nets(mp):
+        return sorted([(n.key, sorted([(tuple(round(x, 2) for x in n.pts[a]), tuple(round(x, 2) for x in n.pts[b]), d, r)
+                                        for a, b, d, r in n.edges])) for n in mp.nets])
+    rnd = random.Random(7)
+    for W, D, door in ((180, 180, 94.0), (156, 156, 40.0), (190, 204, 128.0), (240, 204, 112.0), (120, 216, 22.0)):
+        room = RF.rectangle(float(W), float(D), [(0, door, 36.0, "in")])
+        sc = RF.piped(RF.arrange(L.Config(hood_pos="auto"), room), room, 4.875).sc
+        mp = M.get(sc, 4.875)
+        for _n in range(2):
+            s = as_model(sc)
+            s.t_wall = 4.875
+            rnd.shuffle(s.insts)
+
+            def nz(x):
+                return x + rnd.choice((-1.0, 1.0)) * 1e-7 * rnd.random()
+            for i in s.insts:
+                i.along, i.y0 = S.snap(nz(i.along)), S.snap(nz(i.y0))
+                i.body = tuple(S.snap(nz(x)) for x in i.body)
+                if i.ports:
+                    i.ports = [(q[0], q[1], tuple(nz(x) for x in q[2]), q[3]) + tuple(q[4:]) for q in i.ports]
+                    rnd.shuffle(i.ports)                 # Revit lists an item's connectors in no fixed order
+            s.routes, s.order = dict(mp.tweak), RP.order_of(sc)
+            m1 = M.get(RP.replan(s), 4.875)
+            check(nets(m1) == nets(mp) and not m1.data["tries"],
+                  "%dx%d, door at %g: Update keeps every route (tries %s)" % (W, D, door, m1.data["tries"]))
+
+    # a kitchen placed before the choices were stored (other routes): the first Update keeps its water, gas, sewer and vent
+    # connections where they add no problem, the second changes nothing
+    from commkitchen import mepcheck as MC
+
+    def opens(mp):
+        return sorted([(n.key, tuple(round(x, 1) for x in n.pts[k])) for n in mp.nets for k, v in n.ends.items() if v == "open"])
+    for W, D, door, old in ((190, 204, 128.0, {"exit": 2}), (264, 144, 40.0, {"vtr": 10, "cw_src": -1})):
+        room = RF.rectangle(float(W), float(D), [(0, door, 36.0, "in")])
+        sc = RF.piped(RF.arrange(L.Config(hood_pos="auto"), room), room, 4.875).sc
+        om = M._plan_once(sc, sc.cfg, 4.875, None, dict(old), ducts=False)
+        s = as_model(sc)
+        s.t_wall = 4.875
+        rnd.shuffle(s.insts)
+        s.ends_were = [(o.cls, o.pt) for o in MC.from_plan(sc, om).opens]
+        s1 = RP.replan(s)
+        m1 = M.get(s1, 4.875)
+        check(opens(m1) == opens(om) and not M.pipe_problems(m1),
+              "%dx%d, door at %g, placed before: Update keeps the building connections %s" % (W, D, door, m1.tweak))
+        s2 = as_model(s1)
+        s2.t_wall = 4.875
+        rnd.shuffle(s2.insts)
+        s2.routes, s2.order = dict(m1.tweak), RP.order_of(s1)
+        m2 = M.get(RP.replan(s2), 4.875)
+        check(nets(m2) == nets(m1) and not m2.data["tries"], "%dx%d, door at %g: the second Update changes nothing" % (W, D, door))
+
+
 DOOR_ROOMS = [(190, 204, 128.0, "two water risers past one ring corner"), (192, 192, 130.0, "the same"),
               (168, 180, 110.0, "drain choices together"), (240, 204, 112.0, "drain choices together"),
               (252, 204, 22.0, "a building drain long enough for its fittings"),
@@ -1460,6 +1523,7 @@ if __name__ == "__main__":
     test_duct_notes()
     test_fitting_room()
     test_door_positions()
+    test_update_keeps_routes()
     test_replan()
     test_replan_shapes()
     test_sparse()

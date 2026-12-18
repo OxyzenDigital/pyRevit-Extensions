@@ -76,6 +76,8 @@ def clone(sc):
         out.append(j)
     r = S.Scene(sc.cfg, sc.W, sc.D, sc.door, out)
     r.t_wall = getattr(sc, "t_wall", 6.0)
+    r.routes, r.order = getattr(sc, "routes", None), getattr(sc, "order", None)    # Update starts from how it was routed
+    r.ends_were = getattr(sc, "ends_were", None)
     return r
 
 

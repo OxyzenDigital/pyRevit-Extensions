@@ -25,7 +25,6 @@ Systems
 """
 
 import math
-import time
 
 from commkitchen import catalog as C
 from commkitchen import famspecs as FS
@@ -131,15 +130,33 @@ def inst_ports(sc, cfg, specs=None, t_wall=6.0, roof=None):
         if sp is None:
             continue
         real = getattr(it, "ports", None)            # read from the model: where its connectors really are
-        if real and not getattr(it, "changed", False) and it.eq.mount != C.BURIED:
-            out[k] = list(real)
-            continue
         base = S.base_of(it, sc.W, sc.D, cfg.ceiling_h, roof, t_wall)
         lst = []
         for ci, (system, dia, pos, nrm) in enumerate(FS.spec_ports(sp)):
-            lst.append((system, dia, S.local_to_room(base, pos[0], pos[1], pos[2]), S.local_dir(base, nrm), ci))
+            lst.append(_on_grid((system, dia, S.local_to_room(base, pos[0], pos[1], pos[2]), S.local_dir(base, nrm), ci)))
+        if real and not getattr(it, "changed", False) and it.eq.mount != C.BURIED:
+            out[k] = _as_planned([_on_grid(p) for p in real], lst)
+            continue
         out[k] = lst
     return out
+
+
+def _as_planned(real, planned):
+    """The connectors read from the model in the family's own order (Revit lists them in no fixed order: a water
+    heater's relief and condensate would swap): each planned one takes the nearest real one of its system."""
+    left, out = list(real), []
+    for q in planned:
+        same = [p for p in left if p[0] == q[0]]
+        if same:
+            p = min(same, key=lambda p: _dist3(p[2], q[2]))
+            out.append(p)
+            left.remove(p)
+    return out + left
+
+
+def _on_grid(p):
+    """A port with its point and direction on the grid: planned and read back from Revit, the same numbers."""
+    return (p[0], p[1], tuple(S.snap(x) for x in p[2]), tuple(S.snap(x) for x in p[3])) + tuple(p[4:])
 
 
 def _wall_xy(wall, u, v, W, D):
@@ -468,9 +485,8 @@ def level(mp, key):
     return mp.ceiling + z * mp.scale
 
 
-MAX_TRIES = 60
-MIN_TRIES = 24
-BUDGET = 20.0                # seconds spent looking for a cleaner route before the best one so far is used
+MAX_TRIES = 60               # tries one choice at a time; then COMBOS and AGAIN. A count, not a clock: the same routes
+                             # on every computer, however busy
 
 
 GAS_FLOOR_Z = -7.5           # gas main below the slab, sleeved and vented (IFGC 404.8, 404.11), above the drains
@@ -483,13 +499,12 @@ def gas_floor(cfg):
 def plan(sc, cfg, t_wall=6.0, specs=None):
     """The networks. The first routing is usually clean; when pipes clash or a piece is too short for its fittings,
     other lines for the drains, risers, mains and services are tried one choice at a time, keeping what helps."""
-    tw = {}
-    t0 = time.time()
+    tw = dict(getattr(sc, "routes", None) or {})     # the choices the room was built with: Update starts from them
     stop = getattr(cfg, "_stop", None)               # the window: a newer change came in
 
     def late(n=0):
-        """Out of time - but the first tries always run: a slow computer gets the same kitchen."""
-        return (n >= MIN_TRIES and time.time() - t0 > BUDGET) or (stop is not None and stop())
+        """A newer change came in (the window). Never the clock: the same kitchen on every computer, however busy."""
+        return stop is not None and stop()
     best = _plan_once(sc, cfg, t_wall, specs, tw)
     tries = 0
     bad = problems(best, kinds=(DUCT,))
@@ -500,7 +515,7 @@ def plan(sc, cfg, t_wall=6.0, specs=None):
         home = (unit.centre(), len(bad))
         keep = home[0]
         for at in getattr(unit, "alts", []):
-            if late(tries + MIN_TRIES - 4):
+            if late():
                 break
             _stand(unit, at, sc)
             tries += 1
@@ -514,6 +529,11 @@ def plan(sc, cfg, t_wall=6.0, specs=None):
         best = _plan_once(sc, cfg, t_wall, specs, tw)
     first = best
     best, bad, tw, tries = _search(sc, cfg, t_wall, specs, best, tw, late)
+    were = getattr(sc, "ends_were", None)
+    if were and not getattr(sc, "routes", None):     # a kitchen built before the choices were stored: its connections stay
+        best, bad, tw, k = _keep_ends(sc, cfg, t_wall, specs, best, bad, tw, were, late)
+        tries += k
+        moved = [KEEP_NAME[key] for key, _ks in KEEP if moved_ends(best, were, key)]
     if tries:                                        # the winner again, with the ducts found above
         air = first
         best = _plan_once(sc, cfg, t_wall, specs, tw, ducts=False)
@@ -522,6 +542,9 @@ def plan(sc, cfg, t_wall=6.0, specs=None):
             best.data["exhaust_len"] = air.data["exhaust_len"]
     best.data["tries"] = tries
     best.t_wall = t_wall
+    if were and not getattr(sc, "routes", None) and moved:
+        best.notes.append(u"Update: the {0} connection to the building moves; where it was built the piping would clash. "
+                          u"Connect it where the plan shows.".format(u", ".join(moved)))
     left = problems(best, kinds=(DUCT,))             # what the checks find, in the same words
     if left:
         best.notes.append(u"Ducts: {0} item(s) to check - {1}".format(len(left), left[0]))
@@ -556,6 +579,60 @@ def _search(sc, cfg, t_wall, specs, best, tw, late):
 
 COMBOS = 24
 AGAIN = 24
+KEEP = (("cw", ("cw_src", "ring_cw")), ("gas", ("gas_src", "ring_gas")), ("grease", ("exit", "gi", "spine", "san")),
+        ("vent", ("vtr", "ring_vent", "exit", "spine")))      # a building connection, the choices that move it
+
+
+KEEP_NAME = {"cw": u"cold water", "gas": u"gas", "grease": u"building sewer", "vent": u"vent"}
+
+
+def moved_ends(mp, were, key):
+    """Is an open end of net `key` (a building connection) away from every open end of its system as built?"""
+    from commkitchen import mepcheck as MC
+    cls = MC.SYSTEMS.get(key)
+    there = [p for c, p in were if c == cls]
+    if not there:
+        return False                                 # nothing built to keep
+    for n in mp.nets:
+        if n.key != key:
+            continue
+        for node, how in n.ends.items():
+            if how == "open" and min([_dist3(n.pts[node], p) for p in there]) > 2.0:
+                return True
+    return False
+
+
+def _dist3(a, b):
+    return ((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5
+
+
+def _keep_ends(sc, cfg, t_wall, specs, best, bad, tw, were, late):
+    """(plan, problems, choices, tries): the water, gas, sewer and vent connections where the kitchen has them as built,
+    each by its own choice, where that adds no problem (a kitchen built before the choices were stored with it)."""
+    tries = 0
+
+    def n_moved(mp):
+        return len([k for k, _ks in KEEP if moved_ends(mp, were, k)])
+    moved = n_moved(best)
+    for _round in range(2):
+        for key, knobs in KEEP:
+            if not moved or not moved_ends(best, were, key):
+                continue
+            for knob in knobs:
+                for val in (0,) + KNOBS[knob]:
+                    if late() or tw.get(knob, 0) == val or not moved_ends(best, were, key):
+                        continue
+                    t2 = dict(tw)
+                    t2[knob] = val
+                    if not val:
+                        del t2[knob]
+                    tries += 1
+                    mp = _plan_once(sc, cfg, t_wall, specs, t2, ducts=False)
+                    b2 = pipe_problems(mp)
+                    m2 = n_moved(mp)
+                    if m2 < moved and len(b2) <= len(bad):
+                        best, bad, tw, moved = mp, b2, t2, m2
+    return best, bad, tw, tries
 
 
 def _one_at_a_time(sc, cfg, t_wall, specs, best, bad, tw, tries, cap, late):

@@ -94,6 +94,14 @@
   sink, the plan adds one, with a note, as it already did for an automatic layout.
 
 ### Fixed
+- **Update keeps the routes.** Update could move the building's water connection (4 ft in a 15'-0" x 15'-0" room) and
+  swap the water heater's relief and condensate lines with nothing in the room changed. The routing now gives the same
+  answer every time: the search for cleaner routes stops after a count of tries, never by the clock (a busy computer
+  cut it short at 20 s); positions and connectors read back from Revit are taken on a fine grid, so they are the
+  numbers Place planned; and the routing choices, the order the items were routed in and what each floor sink takes
+  are stored with the room, so Update starts from them (it gave one sink's lines to two floor sinks, and took the items
+  and their connectors in the order Revit lists them). A kitchen placed before this keeps its water, gas, sewer and vent
+  connections where they are built; where keeping one would make the piping clash, Update says it moves.
 - The line over the plan said the hood wall is at the top; before a room is picked it is drawn at the bottom. The drawing
   was right: the kitchen is placed the way the plan shows it.
 - **The largest cook line as a galley.** "Grill, larger" with both ends open found no room and fell back to

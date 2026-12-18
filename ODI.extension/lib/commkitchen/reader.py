@@ -539,7 +539,7 @@ def read_room(doc, room, cfg, quarter=None):
             if eq.mount == C.BURIED and getattr(f, "origin", None) is not None and f.facing is not None:
                 L.set_buried(it, f.origin, f.facing)  # its own place and turn: the pipes go to it as it stands
             u0, v0, u1, v1 = f.rect
-            it.body = (u0, v0, u1, v1)
+            it.body = (S.snap(u0), S.snap(v0), S.snap(u1), S.snap(v1))
             _own(it, f, fr)
             insts.append(it)
             continue
@@ -600,6 +600,9 @@ def read_room(doc, room, cfg, quarter=None):
                 door = None
     sc = S.Scene(cfg, W, D, door, insts)
     sc.t_wall = rr.t_wall
+    from commkitchen import store as ST
+    st = ST.load(room) or {}                         # how its pipes were routed when built, the items in that order
+    sc.routes, sc.order = st.get("routes") or {}, st.get("order")
     for h in sc.of("hand_sink"):
         h.guard_need = L.splash_needs(h, sc.insts, cfg.splash_trigger)
     for h in sc.of(*C.CLEAN_KEYS):
@@ -610,6 +613,8 @@ def read_room(doc, room, cfg, quarter=None):
             from commkitchen import mepread as MR
             sc.built = MR.read(doc, room, fr, sc)
             rr.notes.extend(sc.built.notes)
+            # the open pipe ends as built: where the building's water, gas, sewer and vent meet the kitchen
+            sc.ends_were = [(o.cls, tuple(o.pt)) for o in sc.built.opens if o.kind in ("pipe", "fitting")]
         except Exception as ex:
             rr.notes.append(u"Piping and ducts not read: {0}".format(ex))
     rr.strays = strays(doc, found)

@@ -10,7 +10,18 @@ Wall-local coordinates: x along the wall from the item centre line (+x toward th
 from the wall face into the room. A zone is a rectangle in those coordinates.
 """
 
+import math
+
 from commkitchen import catalog as C
+
+GRID = 640000.0        # positions are kept on a fine grid that holds every 1/1024" and every 0.0001" exactly: read back
+                       # from Revit (a little float noise) they are the numbers Place planned, so a tie in the routing falls
+                       # the same way after Update
+
+
+def snap(x):
+    """x on the grid (the same in both Pythons)."""
+    return math.floor(float(x) * GRID + 0.5) / GRID
 
 # Zone kinds
 WORK = "work"          # aisle / access in front: at least WORK_WIDTH of it must stay free of other bodies
@@ -181,12 +192,12 @@ class Inst(object):
         self.eq = eq
         self.key = eq.key
         self.wall = wall
-        self.along = float(along)
-        self.y0 = float(y0)
-        self.w = eq.w if w is None else float(w)
-        self.d = eq.d if d is None else float(d)
-        self.z0 = eq.z0 if z0 is None else float(z0)
-        self.z1 = eq.h if z1 is None else float(z1)
+        self.along = snap(along)
+        self.y0 = snap(y0)
+        self.w = eq.w if w is None else snap(w)
+        self.d = eq.d if d is None else snap(d)
+        self.z0 = eq.z0 if z0 is None else snap(z0)
+        self.z1 = eq.h if z1 is None else snap(z1)
         self.source, self.elem_id = source, elem_id
         self.role = role                 # e.g. floor sink: 'indirect' / 'floor drain' / 'relief'
         self.serves = []                 # floor sink: keys of what drains to it
@@ -196,7 +207,8 @@ class Inst(object):
         self.relocate(wall, along, W, D, aisle)
 
     def relocate(self, wall, along, W, D, aisle=C.AISLE_WORK):
-        self.wall, self.along = wall, float(along)
+        self.wall, self.along = wall, snap(along)
+        along = self.along
         self.solid = self.eq.mount in (C.FLOOR, C.WALL)
         a0, a1 = along - self.w / 2.0, along + self.w / 2.0
         if self.eq.mount == C.BURIED:      # outside, its gap beyond the wall face, extending away from it
@@ -256,7 +268,7 @@ class Block(object):
 
     def __init__(self, name, rect, z0=0.0, z1=120.0):
         self.name = self.label = name
-        self.body = tuple(float(x) for x in rect)
+        self.body = tuple(snap(x) for x in rect)
         self.z0, self.z1 = float(z0), float(z1)
 
 
@@ -292,7 +304,7 @@ class Scene(object):
     """What the rules look at: room size, door, placed items, settings."""
 
     def __init__(self, cfg, W, D, door, insts):
-        self.cfg, self.W, self.D, self.door = cfg, float(W), float(D), door
+        self.cfg, self.W, self.D, self.door = cfg, snap(W), snap(D), door
         self.insts = list(insts)
         self.failures = []           # (key, why) the engine found no place for
         self.notes = []

@@ -740,8 +740,12 @@ def _save(doc, room, sc, opts, res):
     t = Transaction(doc, "Kitchen settings")
     t.Start()
     try:
+        from commkitchen import replan as RP
+        mp = getattr(sc, "_mep", None)               # the routing choices and the order of the items: Update takes them
         ST.save(room, CH.as_built(sc.cfg, sc.insts), {"panel": opts.panel_id, "group": bool(opts.group), "mep": bool(opts.duct),
-                               "circuits": bool(opts.circuits)})
+                               "circuits": bool(opts.circuits),
+                               "routes": dict(mp.tweak) if mp is not None else (getattr(sc, "routes", None) or {}),
+                               "order": RP.order_of(sc)})
         t.Commit()
     except Exception as ex:
         t.RollBack()
