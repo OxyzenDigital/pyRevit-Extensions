@@ -32,9 +32,26 @@ class Obj(object):
         self.__dict__.update(k)
 
 
+def working(win, h, where, on):
+    """The moving bar under a status line (odishared.ui.working): on while the tool works, gone once it is done."""
+    from odishared.ui import working as UWK
+    st = win.statusLabel if where == u"status bar" else win.txtStatus
+    w = getattr(st, "Tag", None)
+    shows = isinstance(w, UWK.Working) and w.on and w.bar is not None and w.bar.Visibility.ToString() == "Visible"
+    text = st.Text or u""
+    if on:
+        h.check(shows, u"{0}: the bar moves while it works: \"{1}\"".format(where, text))
+    else:
+        h.check(not shows and not text.endswith(u"\u00a0s") and not text.startswith(u"Laying out"),
+                u"{0}: no bar once done, and it says what to do next: \"{1}\"".format(where, text[:70]))
+
+
 def create(win, h):
     c = win.create
+    from odishared.ui import working as UWK
     h.check(c.ready and win.btnPlace.IsEnabled, u"the default kitchen is laid out, checked and can be placed")
+    working(win, h, u"status bar", False)
+    h.check(not UWK.first_use("commkitchen"), u"the first layout since the start is done: the next ones say what they do")
     names(c.plan, h, u"Fit")
     placed_as_drawn(win, h)
     h.click(win.btnFitAll)
@@ -83,7 +100,12 @@ def rooms(win, h):
     use(room(216.0, 168.0), None, None)
     h.check(c.in_room and c.ready and win.btnPlace.IsEnabled and not c.sc.failures and not c.moves,
             u"a selected room is laid out in its walls")
-    use(room(168.0, 156.0), None, None)
+    c.set_room(room(168.0, 156.0), None, None, True)    # its offers take a while: the bar shows meanwhile
+    h.pump(0.3)
+    working(win, h, u"status bar", True)
+    h.shot(u"working")
+    h.settle(u"the room")
+    working(win, h, u"status bar", False)
     offers = [b for b in win.spFixes.Children if hasattr(getattr(b, "Tag", None), "moves")]
     h.check(c.sc.failures and offers and offers[0].Tag.kind == "walls", u"a small room is shown as it is, with offers {0}".format(
         [b.Tag.label for b in offers]))
@@ -122,6 +144,8 @@ def check(win, h):
     win.render_checks(checks, RP.calc_text(sc.cfg, sc))
     sc.changes = []
     win.render_after(sc, checks, None)
+    working(win, h, u"status bar", False)
+    working(win, h, u"Check", False)
 
 
 def seen(points, right, up):

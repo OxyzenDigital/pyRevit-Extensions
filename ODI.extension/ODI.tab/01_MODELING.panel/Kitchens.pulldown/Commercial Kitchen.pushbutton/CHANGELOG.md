@@ -46,6 +46,10 @@
   value edited in Revit is what the tool sizes from.
 
 ### Changed
+- **The window shows what it is doing.** A moving bar under the status line, what it does (laying out, planning the
+  pipes, ducts and circuits, looking for changes that make it pass, reading the room, checking it, placing or updating
+  in Revit) and the seconds so far. The first time after Revit starts it says why it takes longer: the tool is getting
+  ready. The Check tab's status has the bar too while it checks.
 - **A selected room is arranged in under a second.** The ways a kitchen can stand in the room (where the way in and the
   cleaning sinks go) are laid out on the processor's cores together, a few first and then more each time, and taken in
   the same order; hood walls that give the same kitchen are laid out together. IronPython, 768 rooms (three kitchens,

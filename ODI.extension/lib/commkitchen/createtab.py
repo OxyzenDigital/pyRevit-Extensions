@@ -38,6 +38,7 @@ from odishared.ui import checks as UC
 from odishared.ui import form as FM
 from odishared.ui import severity as SV
 from odishared.ui import theme as UT
+from odishared.ui import working as UWK
 
 CONFIG_SECTION = "ODICommercialKitchen"
 WALLS = [("auto", u"Auto"), ("back", u"Hood wall"), ("left", u"Left wall"), ("right", u"Right wall"),
@@ -58,6 +59,7 @@ GRIDS = [("long", u"2x4, 4 ft side along the room's length"), ("across", u"2x4, 
          ("none", u"None (hard ceiling)")]
 GAS_ROUTES = [("ceiling", u"Above the ceiling"), ("floor", u"Under the floor")]
 FIXES_MAX = 4
+LOOKING = u"Looking for changes that make it pass…"
 
 
 class ModelOpts(object):
@@ -80,7 +82,11 @@ def short(label):
     return label.split(u" (")[0].split(u",")[0]
 
 
+KEY = "commkitchen"                     # odishared.ui.working: the first step after Revit starts says why it is slower
+
+
 class CreateTab(object):
+    _hint = u""                                 # what the status line says once laid out
     def __init__(self, app, doc, resources_dir):
         self.app, self.w, self.resources_dir = app, app, resources_dir
         self.cfg = L.Config()
@@ -772,10 +778,23 @@ class CreateTab(object):
             if gen == self._gen:
                 self._worker = False
                 if gen == self._gen:
+                    self._post(gen, self._idle)
                     return
                 self._worker = True                      # asked for again just now
 
+    def _doing(self, text):
+        """The moving bar under the status line and what it does (any thread); the first time after Revit starts, why it
+        takes longer."""
+        self.app.work(UWK.first_text(u"the kitchen") if UWK.first_use(KEY) else text)
+
+    def _idle(self):
+        """All laid out: the bar stops, and the status line says what to do next, not what it was doing."""
+        self.app.idle()
+        if (self.app.statusLabel.Text or u"").startswith(LOOKING):
+            self.app.say(self._hint)
+
     def _stages(self, gen, cfg, room, q, any_wall, moves, free, t_wall):
+        self._doing(u"Laying out…")
         stop = cfg._stop = lambda: gen != self._gen or self.app._closing
         turn = None if any_wall else q                   # the hood wall that is set
         asked = cfg
@@ -806,7 +825,9 @@ class CreateTab(object):
                 self._post(gen, self._show_plan, sc, info, q)
                 if gen != self._gen:
                     return
+        self._doing(u"Planning the pipes, ducts and circuits…")
         M.get(sc)
+        UWK.ready(KEY)
         if gen != self._gen:
             return
         checks = R.run(sc)
@@ -833,6 +854,7 @@ class CreateTab(object):
         bad = [c for c in checks if c.severity == "fail"]
         if not bad or gen != self._gen:
             return
+        self._doing(LOOKING)
         got = []
         if room is not None:                             # each change that makes it pass, the least first
             def found(o):
@@ -987,8 +1009,9 @@ class CreateTab(object):
                 tip += u"\nThe way in is away from the hood: room for the pull station 10 ft from it"
             self._chip(p, t, tip, key == (self.cfg.shape, L.hood_end(self.sc.cfg)) and not AR.active(self.cfg),
                        self._alt_clicked, (key, c))
-        self.app.say(u"Click an item, then its arrows (or the arrow keys) to change places; Shift moves 1\". "
-                     u"Delete takes it out, Esc lets it go. Wheel zooms, right-drag pans.")
+        self._hint = (u"Click an item, then its arrows (or the arrow keys) to change places; Shift moves 1\". "
+                      u"Delete takes it out, Esc lets it go. Wheel zooms, right-drag pans.")
+        self.app.say(self._hint)
 
     def _take(self, c):
         """Use a Config the engine made (a layout chip, a fix, a preset)."""
@@ -1295,7 +1318,7 @@ class CreateTab(object):
     def _place(self, s, e):
         if self.sc is None or not self.ready or self.app.busy:
             return
-        self.app.run_in_revit(self._place_in_revit, self._done, u"Working in Revit…")
+        self.app.run_in_revit(self._place_in_revit, self._done, u"Placing the kitchen in Revit…")
 
     def _done(self, status, err=None):
         """A job in Revit ended (window thread, ui.window.Bridge): said in the status bar, not in a dialog."""

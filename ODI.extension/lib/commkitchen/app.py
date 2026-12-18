@@ -58,6 +58,7 @@ from odishared.ui import review as UR
 from odishared.ui import severity as SV
 from odishared.ui import theme as UT
 from odishared.ui import window as UW
+from odishared.ui import working as UWK
 
 ENVVAR_KEY = "ODI_COMMERCIAL_KITCHEN_WINDOW"
 MOUNTS = {C.FLOOR: u"on the floor", C.WALL: u"on the wall", C.WALLHIGH: u"on the wall", C.HOOD: u"over the cook line",
@@ -242,6 +243,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         if rid != self.room_id or self._doc_key(doc) != self.doc_key:
             self._load_design(room)
             self.plan.frame_room()
+        self.work(u"Reading the room…")
         try:
             rr = RD.read_room(doc, room, self.ck_cfg)
         except Exception:
@@ -249,6 +251,8 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
             self.rr, self.room_id = None, None
             self.dispatch(lambda: self._status(u"Could not read the room: " + err))
             return
+        self.work(UWK.first_text(u"the kitchen") if UWK.first_use(CT.KEY) else
+                  u"Checking the kitchen and planning what follows from it…")
         self.rr, self.room_id, self.doc_key = rr, rid, self._doc_key(doc)
         self.watch = set([f.elem_id for f in rr.found + rr.unknown] + [rid, rr.door_id] + list(rr.walls))
         self._gen += 1
@@ -314,8 +318,10 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         if self._closing or self._pending or self.room_id is None:
             return
         self._pending = True
+        self.work(u"Reading the room…")
         if not events.execute_in_revit_context(self._refresh_now):
             self._pending = False
+            self.idle()
 
     def _refresh_now(self):
         self._pending = False
@@ -490,6 +496,8 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         tb.SetResourceReference(TextBlock.ForegroundProperty, "KitTextLight")
 
     def _status(self, text):
+        self.idle()
+        UWK.attach(self, self.txtStatus).stop()
         self.txtRoom.Text, self.txtStatus.Text = u"No room", text
         self._grey(self.txtStatus)
         for lb in (self.lbCkItems, self.lbUnknown, self.lbMissing, self.lbChanges, self.lbCkCircuits):
@@ -509,6 +517,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
             rr.room_name or u"Room", C.fmt_ft_in(sc.W), C.fmt_ft_in(sc.D), sc.area_sf(), len(sc.insts))
         self.txtStatus.Text = u"Checking…"
         self._grey(self.txtStatus)
+        UWK.attach(self, self.txtStatus).start()        # the bar under it, and the seconds
         self.btnUpdate.IsEnabled = False
         self.rbAfter.IsEnabled = False
         self.lbChanges.Items.Clear()
@@ -541,6 +550,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
             st = u"Missing: {0}\n{1}".format(u", ".join(sorted(set(CT.short(n.label) for n in code))), st)
         if self.rr.notes:
             st += u"\n" + u"  ".join(self.rr.notes[:3])
+        UWK.attach(self, self.txtStatus).stop()
         self.txtStatus.Text = st
         self.txtStatus.Foreground = self.headline_brush(checks)
         self.txtCkChecks.Text = head
@@ -569,6 +579,9 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
     def render_after(self, r, checks, err):
         """The plan of what follows from the equipment as it stands."""
         from commkitchen import mep as M
+        self.idle()
+        UWK.attach(self, self.txtStatus).stop()       # (also where the checks did not come)
+        UWK.ready(CT.KEY)
         self.after, self.after_checks = r, checks
         lb = self.lbChanges
         lb.Items.Clear()
@@ -697,10 +710,10 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
         self.request_refresh()
 
     # -- changes to the model ---------------------------------------------------------------------------------
-    def _job(self, fn):
+    def _job(self, fn, doing=u"Working in Revit…"):
         if self.rr is None or self.busy:
             return
-        self.run_in_revit(fn, self._job_done, u"Working in Revit…")
+        self.run_in_revit(fn, self._job_done, doing)
 
     def restore_buttons(self, *_a):
         """After a job: the Bridge turned every busy button back on; Place and Update only when they have a plan."""
@@ -721,7 +734,7 @@ class KitchenApp(forms.WPFWindow, UW.Bridge):
 
     def _update(self, s, e):
         if self.after is not None and not self._pending:
-            self._job(self._update_in_revit)
+            self._job(self._update_in_revit, u"Updating the kitchen in Revit…")
 
     def _update_in_revit(self):
         doc = HOST_APP.doc
