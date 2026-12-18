@@ -7,5 +7,6 @@
     checks     the Checks list
     review     markers at the items on the preview; select and zoom in Revit
     window     one modeless window per tool, work sent to Revit, busy state
+    working    the moving bar, what the tool does and the seconds so far; first use since Revit started
     fmt        lengths as 7'-6 1/2"                                                          (pure Python)
 """

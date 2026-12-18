@@ -128,10 +128,18 @@ the run and an offset from the back wall, to the item's centre. The checks still
 | `severity` | `of`, `rank`, `mark`, `word`, `rgb`, `headline`, `worst` (pure Python) |
 | `checks` | `fill(win, panel, checks, on_pick)`: the Checks list |
 | `review` | `marker`, `put`, `show` |
-| `window` | `launch(envvar, make)`; `Bridge`: `run_in_revit(fn, done, status)`, `dispatch`, `say`, `busy` |
+| `window` | `launch(envvar, make)`; `Bridge`: `run_in_revit(fn, done, status)`, `dispatch`, `say`, `busy`, `work(text)`, `idle()` |
+| `working` | the moving bar under the status line, what the tool does and the seconds so far; `first_use(key)`, `ready(key)`, `first_text(what)` |
 | `fmt` | `ft_in`, `parse` (pure Python) |
 
-Offline check: `dev_tools/verify_ui.py`. `commkitchen.form` stays until Commercial Kitchen moves to `ui.form`.
+**Waiting.** A step that can take more than a second (laying out, comparing layouts, piping, anything sent to Revit)
+shows it is working: a moving bar under the status line, what the tool is doing, and the seconds so far
+(`Bridge.work(u"Laying out…")`, then `idle()` and the result; `run_in_revit` does it by itself). The first step after
+Revit starts is slower while the tool's code loads: while `working.first_use(key)`, say why with
+`working.first_text(u"the kitchen")`, then `working.ready(key)` once it has run. No warm-up at Revit start: the user
+decided against background work at every start (17 Dec 2026).
+
+Offline check: `dev_tools/verify_ui.py` (`python dev_tools/ipy_tests.py ui` also runs the bar on a real window). `commkitchen.form` stays until Commercial Kitchen moves to `ui.form`.
 
 ## 8. Adopting it, tool by tool
 

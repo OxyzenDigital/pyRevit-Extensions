@@ -14,7 +14,11 @@ results back on the window's thread, a busy state that disables the buttons that
             self.run_in_revit(self._build, done=self._built, status=u"Placing...")
 
 run_in_revit(fn, done, status): fn() runs in Revit (a transaction is the caller's); done(result, error) runs on
-the window's thread. Only one job at a time: a second call while busy says so in the status line and is dropped."""
+the window's thread. Only one job at a time: a second call while busy says so in the status line and is dropped.
+
+work(text) / idle(): for the tool's own long steps (laying out on a thread): a moving bar under the status line,
+what it does and the seconds so far (ui.working). run_in_revit shows it too. A tool's first step after Revit starts
+says why it is slower: work(working.first_text(u"the kitchen")) while working.first_use(key)."""
 
 import traceback
 
@@ -71,6 +75,41 @@ class Bridge(object):
                 pass
         if text is not None:
             self.say(text)
+        if on:
+            self.work(text)
+        else:
+            self.idle()
+
+    def work(self, text=None):
+        """The moving bar and the seconds under the status line, with what the tool does (any thread)."""
+        if getattr(self, "Dispatcher", None) is not None and not self.Dispatcher.CheckAccess():
+            self.dispatch(self.work, text)
+            return
+        w = self._working()
+        if w is not None:
+            w.start(text)
+
+    def idle(self):
+        """The bar stops; the status line is the tool's again (any thread)."""
+        if getattr(self, "Dispatcher", None) is not None and not self.Dispatcher.CheckAccess():
+            self.dispatch(self.idle)
+            return
+        w = self._working()
+        if w is not None:
+            w.stop()
+
+    def _working(self):
+        st = getattr(self, "_st", None)
+        if st is None:
+            return None
+        from odishared.ui import working
+        w = getattr(st, "Tag", None)
+        if isinstance(w, working.Working):
+            return w
+        try:
+            return working.attach(self, st)
+        except Exception:
+            return None
 
     # -- threads ----------------------------------------------------------------------------------
     def dispatch(self, fn, *args):
