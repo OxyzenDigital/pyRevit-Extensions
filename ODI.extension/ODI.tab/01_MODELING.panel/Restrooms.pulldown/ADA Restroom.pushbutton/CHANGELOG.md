@@ -51,6 +51,9 @@
 - The WC, lavatory and urinal are placed first; outlets, the switch and everything else go round them and then keep their
   places. An outlet or switch no longer stops a lavatory or a urinal.
 - "Hold a given size" says why it cannot be ticked when a room is picked: the room's walls hold the size.
+- How to pass tells the truth about the walls of a picked room: a wall that could not be read stays, and says so; the text
+  names only the walls that were tried; and when a wall that cannot be moved from here would make it pass, it says which
+  and how far, to move it in Revit.
 - A selected room always opens on Create, with its arrangement. Check only checks what stands in the room, and no longer
   asks for a WC or a lavatory in a room the tool did not place.
 - The layout no longer puts the soap dispenser or the receptacle away from the lavatory in a room you pick: an

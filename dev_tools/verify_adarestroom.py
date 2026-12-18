@@ -4584,6 +4584,36 @@ def test_compass_steps_and_baby_station():
     check(any(c.ref == "ODI" for c in lay.failures), "on the stalls' wall it fails")
 
 
+def test_unread_walls_tell_the_truth():
+    print("\n=== a selected room whose walls were not read: How to pass says so ===")
+    path = os.path.join(LIB_DIR, "adarestroom", "createtab.py")
+    tree = ast.parse(io.open(path, encoding="utf-8").read())
+    scope = {"L": L, "C": C, "copy": __import__("copy")}
+    run_defs([n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in
+              ("room_fixes", "nothing_passes", "_role_label")], path, scope)
+    cfg = L.Config(acc=("mirror", "soap", "towel", "hook", "switch", "gfci", "sign"), room_type="women",
+                   door_leaf=36.0, swing="in", door_at=13.5)
+    sp = dict(along=87.0, deep=75.0, obstacles=(), wc=None,
+              door=dict(leaf=36.0, left=True, hinge=13.5, swing="in", off=13.5))      # the window case "create-in-room"
+    lay = L.room_layouts(cfg, sp, None)[0]
+    check(not lay.passed, "the 7'-3\" x 6'-3\" room fails as it is")
+    none = dict((k, 0.0) for k in L.MOVE_SIDES)
+    inp = dict(cfg=cfg, space=sp, allow=None, limits=none, unread=list(L.MOVE_SIDES))
+    got = scope["room_fixes"](lay, inp)
+    walls = [f for f in got if f["action"] == "walls"]
+    hint = [f for f in got if f["action"] == "hint"]
+    check(not walls and hint and L.room_passes(cfg, L.moved_space(sp, hint[0]["payload"]), None) is not None,
+          "no wall offered when none can be moved from here; the move that would pass is said, and it does "
+          "{0}".format(hint[0]["payload"] if hint else None))
+    free = scope["room_fixes"](lay, dict(inp, limits={}, unread=[]))
+    check(any(f["action"] == "walls" for f in free), "with the walls read, a wall move is offered (the search finds it)")
+    name = lambda k: u"the " + k + u" wall"
+    t0, t1 = scope["nothing_passes"](none, name), scope["nothing_passes"]({"back": 0.0, "right": 6.0}, name)
+    check(u"moved out" not in t0 and u"No wall" in t0, "no movable wall: the text does not claim walls were tried")
+    check(u"the right wall" in t1 and u"the back wall" not in t1 and u"the left wall" in t1,
+          "the text names only the walls that could move")
+
+
 if __name__ == "__main__":
     test_formatting()
     test_geometry()
@@ -4651,6 +4681,7 @@ if __name__ == "__main__":
     test_clean_new_build_systemic_fixes()
     test_clean_new_build_conduit()
     test_compass_steps_and_baby_station()
+    test_unread_walls_tell_the_truth()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

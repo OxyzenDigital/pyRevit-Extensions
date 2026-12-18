@@ -1064,6 +1064,14 @@ class CreateTab(MT.MultiMixin):
                 out[side] = None
         return out
 
+    def unread_walls(self):
+        """{side: why} of the room's walls that were not read: they stay, as no move of them can be built."""
+        sp = self.space or {}
+        sides = sp.get("sides")
+        if sides is None:                       # never looked at (as wall_limits: nothing known, nothing held)
+            return {}
+        return dict((k, (sp.get("unread") or {}).get(k) or u"not read") for k in L.MOVE_SIDES if sides.get(k, 1) is None)
+
     def wall_name(self, side):
         s = ((self.space or {}).get("sides") or {}).get(side)
         return u"the " + (s.label if s is not None else VWALL_NAME["door" if side == "front" else side].split(u" (")[0]).lower()
@@ -1405,14 +1413,21 @@ class CreateTab(MT.MultiMixin):
         except ValueError as ex:
             self._space_why = u"{0}".format(ex)             # said in the status bar by the caller
             return False
+        sp["unread"] = {}                       # side: why its wall was not read (it is not offered)
         try:                                    # which of its walls can go out, and how far
             sides = RW.read(HOST_APP.doc, room)
             sp["sides"] = {}
             for side, v, s in (("right", sp["R"], 1), ("left", sp["R"], -1), ("back", sp["Y"], 1), ("front", sp["Y"], -1)):
                 on = RO.facing(sides, v.X * s, v.Y * s)
                 sp["sides"][side] = on[0] if len(on) == 1 else None
-        except Exception:                       # not read: no wall is offered, the rest works
+                if len(on) != 1:
+                    sp["unread"][side] = u"not read: {0} on that side".format(
+                        u"no wall found" if not on else u"more than one wall")
+        except Exception as ex:                 # not read: no wall is offered, the rest works
             sp["sides"] = dict((k, None) for k in L.MOVE_SIDES)
+            why = u"{0}".format(ex).rstrip(u".") if isinstance(ex, ValueError) else u""     # a message for you
+            sp["unread"] = dict((k, u"not read ({0})".format(why) if why else u"they could not be read")
+                                for k in L.MOVE_SIDES)
         same_room = self.space is not None and self.space["room"] == sp["room"]
         if not same_room or not same_space(self.space, sp):     # the walls the plan moved may have been moved in Revit
             self.wall_moves = {}
@@ -1504,7 +1519,7 @@ class CreateTab(MT.MultiMixin):
         cfg.sewer_hands = allow or None
         return {
             "cfg": cfg, "mode": mode, "pick": self.pick, "allow": allow, "no_match": no_match,
-            "limits": self.wall_limits(), "try_off": self._try_off or self._baby_off(), "space": standing or (self.clear_space() if self.space is not None else None),
+            "limits": self.wall_limits(), "unread": sorted(self.unread_walls()), "try_off": self._try_off or self._baby_off(), "space": standing or (self.clear_space() if self.space is not None else None),
             "W": self.edit.W if self.edit is not None else None, "D": self.edit.D if self.edit is not None else None,
             "along": self.length_in("tbAlong"), "deep": self.length_in("tbDeep"),
             "target": _f(self.c["tbTarget"].Text, 0.0) if self.chk("chkTarget") else None,
@@ -2104,11 +2119,14 @@ class CreateTab(MT.MultiMixin):
         if self.res.get("fixes_for") is not None:
             sp.Children.Add(self._line(u"Looking for the least change that makes it pass…", "grey"))
             return
+        hints = [f for f in fixes if f["action"] == "hint"]
+        fixes = [f for f in fixes if f["action"] != "hint"]
         self._held_walls(sp, fixes)
+        for f in hints:                         # what would pass with a wall that cannot be moved from here
+            sp.Children.Add(self._line(u"It passes with {0} out: move it in Revit, then pick the room again.".format(
+                self.moves_text(f["payload"])), "grey"))
         if not fixes:
-            sp.Children.Add(self._line(
-                u"Nothing tried makes it pass here: not another arrangement, not walls moved up to {0} each, not leaving one "
-                u"thing out.".format(C.fmt_ft_in(L.MOVE_MAX)) if self.space is not None else
+            sp.Children.Add(self._line(nothing_passes(self.wall_limits(), self.wall_name) if self.space is not None else
                 u"No single change makes it pass here: free the size (Size), pick another layout above, or leave "
                 u"something out.", "grey"))
             return
@@ -2121,9 +2139,19 @@ class CreateTab(MT.MultiMixin):
 
     def _held_walls(self, sp, fixes):
         """Under How to pass: why a wall of the room is not offered."""
+        unread = self.unread_walls() if self.space is not None else {}
+        if len(unread) == len(L.MOVE_SIDES) and len(set(unread.values())) == 1:
+            sp.Children.Add(self._line(u"The room's walls stay where they are: {0}.".format(list(unread.values())[0]),
+                                       "grey"))
+            unread = dict((k, None) for k in unread)
         for side in L.MOVE_SIDES if self.space is not None else ():
             s = (self.space.get("sides") or {}).get(side)
-            if s is not None and not any(f["action"] == "walls" and side in f["payload"][0] for f in fixes) and (
+            if side in unread:
+                if unread[side] is None:
+                    continue
+                sp.Children.Add(self._line(u"{0}: stays, {1}.".format(self.wall_name(side)[4:].capitalize(), unread[side]),
+                                           "grey"))
+            elif s is not None and not any(f["action"] == "walls" and side in f["payload"][0] for f in fixes) and (
                     s.fixed or (s.why and s.limit is not None and s.limit * 12.0 < L.MOVE_MAX)):
                 sp.Children.Add(self._line(u"{0}: {1}.".format(s.label, s.fixed or s.why), "grey"))
 
@@ -3913,6 +3941,13 @@ def room_fixes(lay, inp):
     if out:
         return out
     walls = L.least_moves(cfg, space, allow, limits)
+    unread = [k for k in inp.get("unread") or () if k != "front"]
+    if not walls and unread:                    # walls not read stay: would moving one in Revit do it?
+        free_limits = dict(limits or {})
+        for k in unread:
+            free_limits[k] = None
+        for m in L.least_moves(cfg, space, allow, free_limits)[:1]:
+            out.append(dict(label=u"", detail=u"", action="hint", payload=m, left=0))
     n = 2 if walls and len(walls[0]) == 1 else 1
     for m in walls[:n]:
         add(u"Move walls", "walls", (m, False), u"one wall, as little as it takes" if len(m) == 1 else
@@ -3930,6 +3965,19 @@ def room_fixes(lay, inp):
         if L.room_passes(c2, space, dict(((l, d, None), h) for (l, d, _u), h in (allow or {}).items()) or None):
             add(u"Leave out the urinal", "drop", "urinal", u"within these walls")
     return out[:7]
+
+
+def nothing_passes(limits, name):
+    """What How to pass says when nothing tried makes a selected room pass: what was tried, the walls named (name(side))
+    only when they could move. limits: wall_limits()."""
+    movable = [k for k in L.MOVE_SIDES if (limits or {}).get(k, 0 if k == "front" else None) != 0]
+    if not movable:
+        return (u"Nothing tried makes it pass here: not another arrangement, not leaving one thing out. No wall of the room "
+                u"can be moved from here.")
+    names = [name(k) for k in movable]
+    walls = names[0] if len(names) == 1 else u", ".join(names[:-1]) + u" or " + names[-1]
+    return (u"Nothing tried makes it pass here: not another arrangement, not {0} moved out as far as {1} (up to {2}), not "
+            u"leaving one thing out.".format(walls, u"it can" if len(names) == 1 else u"each can", C.fmt_ft_in(L.MOVE_MAX)))
 
 
 def space_layouts(cfg, along, depth):
