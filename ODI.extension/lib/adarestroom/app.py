@@ -22,7 +22,7 @@ clr.AddReference("WindowsBase")
 
 import System
 from System.Collections.Generic import List
-from System.Windows import FontWeights, TextWrapping, Thickness, Visibility
+from System.Windows import DependencyProperty, FontWeights, TextWrapping, Thickness, Visibility
 from System.Windows.Controls import Button, StackPanel, TextBlock, WrapPanel
 from System.Windows.Documents import Run
 
@@ -57,6 +57,7 @@ from odishared.ui import review as RV
 from odishared.ui import severity as SV
 from odishared.ui import theme as UT
 from odishared.ui import window as UW
+from odishared.ui import working as WK
 
 ENVVAR_KEY = "ODI_ADA_RESTROOM_WINDOW"
 NAMES = {"wc": u"Water closet", "lav": u"Lavatory", "urinal": u"Urinal", "floor_drain": u"Floor drain"}
@@ -107,6 +108,9 @@ class _CutFilter(ISelectionFilter):
 
     def AllowReference(self, ref, pt):
         return True
+
+
+WORK_KEY = "adarestroom"           # working.first_use: nothing of the tool has run since Revit started
 
 
 class RestroomApp(forms.WPFWindow, UW.Bridge):
@@ -263,10 +267,41 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
         if self._closing or self._pending or self.room_id is None:
             return
         self._pending = True
+        self.working(u"Checking the room again…")
         if not events.execute_in_revit_context(self._refresh_now):
             self._pending = False
+            self.worked()
+
+    def _read_picked(self, rid, follow):
+        """The room picked in Revit is read and checked when Revit is next idle: the bar shows meanwhile (API
+        context)."""
+        self.working(u"Checking the room…")
+
+        def go():
+            try:
+                doc = HOST_APP.doc
+                room = doc.GetElement(rid) if doc is not None else None
+                if self._closing or room is None or not room.IsValidObject:
+                    return
+                self.load(room)
+            finally:
+                self.worked()
+            if follow:                          # Create shows its own bar while it lays the room out
+                self._create_follows(False)
+        if not events.execute_in_revit_context(go):
+            go()
 
     def _refresh_now(self):
+        room = None
+        try:
+            room = self._refresh_room()
+        finally:
+            self.worked()
+        if room is not None:                    # Create shows its own bar while it lays the room out
+            self.create.room_changed(room)
+
+    def _refresh_room(self):
+        """Read the room again; it, when it is still there."""
         self._pending = False
         if self._closing:
             return
@@ -280,7 +315,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             self._dispatch(lambda: self._set_status(u"The room was deleted. Select another room."))
             return
         self.load(room)
-        self.create.room_changed(room)
+        return room
 
     def _create_follows(self, ask):
         """Create takes the room Check shows (API context)."""
@@ -337,9 +372,7 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             on_check = self.tabs.SelectedItem is self.tabCheck
             room = RS.selected_room(doc, uidoc) if (self.chkFollow.IsChecked and ids and not self.create._busy) else None
             if room is not None and (B.eid_val(room.Id) != self.room_id or self._doc_key(doc) != self.doc_key):
-                self.load(room)
-                if not on_check:
-                    self._create_follows(False)
+                self._read_picked(room.Id, not on_check)
             else:
                 self._show_in_view()
                 self._dispatch(self.show_selected)
@@ -379,6 +412,33 @@ class RestroomApp(forms.WPFWindow, UW.Bridge):
             self.plan.show(self.plan_data(), self._plan_ids())
 
     # -- UI events -----------------------------------------------------------------------------
+    # -- waiting (UI standard 7) -------------------------------------------------------------------
+    def working(self, what, keep=False):
+        """The moving bar under the status line while a long step runs, with what it does and the seconds so far. The
+        first step after Revit starts says why it is slower. keep: a step after the result is shown (what would make it
+        pass): when it ends, the status line shows the result again, unless something else was said meanwhile."""
+        if not self.Dispatcher.CheckAccess():
+            return self.dispatch(self.working, what, keep)
+        st = self.statusLabel
+        self._kept = (st.Text, st.ReadLocalValue(TextBlock.ForegroundProperty)) if keep else None
+        self.work(WK.first_text(u"the restroom") if WK.first_use(WORK_KEY) else what)
+
+    def worked(self):
+        """The step is done: the bar stops; the tool's code is ready from now on."""
+        if not self.Dispatcher.CheckAccess():
+            return self.dispatch(self.worked)
+        WK.ready(WORK_KEY)
+        st, kept, self._kept = self.statusLabel, getattr(self, "_kept", None), None
+        w = st.Tag if isinstance(st.Tag, WK.Working) else None
+        ours = w is not None and w.on and st.Text == w.wrote          # nothing else was said while it worked
+        self.idle()
+        if kept is not None and ours:
+            st.Text = kept[0]
+            if kept[1] is DependencyProperty.UnsetValue:
+                st.ClearValue(TextBlock.ForegroundProperty)
+            else:
+                st.SetValue(TextBlock.ForegroundProperty, kept[1])
+
     def _dispatch(self, fn):
         """fn on the window's thread: at once when already there (the bridge's dispatch queues it)."""
         if self._closing:

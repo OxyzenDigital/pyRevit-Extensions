@@ -207,6 +207,7 @@ class MultiMixin(object):
         if self.blocked is not None:
             self._no_layout(*self.blocked)
             c["btnPlace"].IsEnabled = not self._busy
+            self.app.worked()
             return self.app.say(self.blocked[1], SV.WARN)
         sex, was = self.m_sex(), self.mstate
         if self.edit is not None and was is not None and was.get("sex") != sex:
@@ -226,7 +227,7 @@ class MultiMixin(object):
                 said = u"Arranged again for the stall setup. Undo brings yours back."
             elif not same:
                 self.mundo = []
-            self.mstate, self.mfresh = self._m_start(), True
+            return self._m_start(lambda st: self._m_new(st, said))
         else:
             st = copy.deepcopy(was)
             wc, lav, ur = self._m_specs()
@@ -249,11 +250,49 @@ class MultiMixin(object):
                     st["baby"] = None
                 st["baby_on"] = want
             self.mstate = st
+        self.app.worked()
         self._m_other()
         self.m_show(said)
 
-    def _m_start(self):
-        """A new arrangement for the count, the stall setup and the room."""
+    def _m_new(self, st, said):
+        self.mstate, self.mfresh = st, True
+        self._m_other()
+        self.m_show(said)
+
+    def _m_start(self, then):
+        """A new arrangement for the count, the stall setup and the room: worked out in the background (with fewer
+        fixtures, it can take a second or more), then then(it) on the window's thread."""
+        try:
+            job = self._m_job()
+        except Exception:
+            self.app.worked()
+            raise
+        gen = self._gen
+        self._computing = True
+        self.c["btnPlace"].IsEnabled = False
+        self.app.working(u"Arranging the stalls…")
+
+        def work():
+            try:
+                st, err = _m_arrange(job), None
+            except Exception:
+                st, err = None, traceback.format_exc()
+
+            def apply():
+                if gen != self._gen:
+                    return self._stale_done()
+                self._computing = False
+                self.app.worked()
+                if err is not None:
+                    return self._no_layout(u"Layout error", err)
+                then(st)
+            self.w.Dispatcher.BeginInvoke(Action(apply))
+        th = Thread(ThreadStart(work))
+        th.IsBackground = True
+        th.Start()
+
+    def _m_job(self):
+        """What a new arrangement is made from, read from the window (its thread)."""
         wc, lav, ur = self._m_specs()
         W, D = self._m_size()
         sex, setup = self.m_sex(), self.m_setup()
@@ -266,22 +305,11 @@ class MultiMixin(object):
         if old is not None:
             obstacles = [tuple(o) for o in old.get("obstacles") or ()]
             door = copy.deepcopy(old.get("door")) if ME.door_held(old) else None
-        baby = self.m_baby()
-        st = M.arrange(cnt, W, D, wc, lav, ur, sex, door, obstacles, baby=baby)
-        if not typed and W and D and M.realize(st).failures:    # nothing typed: what the room holds
-            for n in M.SMALLER[sex][1:]:
-                less = self.m_counts(setup, sex, M.Counts(*n))
-                st2 = M.arrange(less, W, D, wc, lav, ur, sex, door, obstacles, baby=baby)
-                if not M.realize(st2).failures:
-                    st, cnt = st2, less
-                    break
-        need = asked if typed else cnt
-        st["need"] = [need.wc, need.urinals, need.lav, need.ambulatory]
-        st.update(assumed=not typed, setup=setup, room=self._m_room(), walls=dict(self.wall_moves), door_fixed=door is not None,
-                  in_room=self.space is not None)
-        if old is not None:
-            st.update((k, old.get(k)) for k in ("room", "door_fixed", "in_room"))
-        return st
+        less = [self.m_counts(setup, sex, M.Counts(*n)) for n in M.SMALLER[sex][1:]] if not typed and W and D else []
+        return dict(cnt=cnt, less=less, size=(W, D), specs=(wc, lav, ur), sex=sex, door=door, obstacles=obstacles,
+                    baby=self.m_baby(), asked=asked, typed=typed, old=old,
+                    extra=dict(setup=setup, room=self._m_room(), walls=dict(self.wall_moves), door_fixed=door is not None,
+                               in_room=self.space is not None))
 
     # -- the other room of a mirrored pair ---------------------------------------------------------------------------
     def _m_other_setup(self):
@@ -393,7 +421,7 @@ class MultiMixin(object):
             c["lbWhy"].Items.Add(self._line(u"• " + s, None))
         c["lbWhy"].Items.Add(self._line(u"• Click a stall, urinal, lavatory or the entry door to move it.", "grey"))
         self.show_size(lay.W, lay.D)
-        self._m_look()
+        looking = self._m_look()
         self._m_fixes()
         self._m_selected()
         self._draw()
@@ -408,6 +436,8 @@ class MultiMixin(object):
             self.app.say(u"Ready. Click an item in the plan to move it; Place when you are done.")
         else:
             self.app.say(u"{0} to fix - see How to pass.".format(len(fails)), SV.FAIL)
+        if looking:
+            self.app.working(u"Looking for what would make it pass…", keep=True)
 
     def _m_about(self, lay):
         """What the room goes by: the room that is there, its size, the pair."""
@@ -592,14 +622,16 @@ class MultiMixin(object):
         return out
 
     def _m_look(self):
-        """In the background: the least change that makes the stalls fit the room that is there (multifix)."""
+        """In the background: the least change that makes the stalls fit the room that is there (multifix). True when
+        it was started."""
         self._m_offers, st = None, self.mstate
         if self.space is None or self.edit is not None or not [x for x in self.layout.failures if x.ref != M.COUNT_REF]:
-            return
+            return False
         asked, typed = self.m_asked()
         counts = self.m_counts() if typed else self.m_counts(base=M.Counts(*M.SMALLER[self.m_sex()][-1]))
         sp, specs, sex, limits, hand = self._m_space(), self._m_specs(), self.m_sex(), self._m_wall_limits(), not self.mfresh
         self._m_offers = u"…"
+        self._m_tok = tok = getattr(self, "_m_tok", 0) + 1
 
         def work():
             try:
@@ -608,6 +640,8 @@ class MultiMixin(object):
                 got = []
 
             def show():
+                if tok == self._m_tok and not self._computing:
+                    self.app.worked()
                 if self.mstate is st:
                     self._m_offers = got
                     self._m_fixes()
@@ -615,6 +649,7 @@ class MultiMixin(object):
         th = Thread(ThreadStart(work))
         th.IsBackground = True
         th.Start()
+        return True
 
     def _m_offer_clicked(self, sender, args):
         """Take an offer: the walls move in the plan (Place moves them in Revit), or the stall setup holds one less."""
@@ -628,8 +663,11 @@ class MultiMixin(object):
                 setup[[name for name, _o in SETUP].index({"urinals": "cbMUr", "lav": "cbMLav", "wc": "cbMWc"}[k])] = str(n)
             self._m_set_setup(setup)
         self.sel_key = None
-        self.m_apply(self._m_start(), u"Applied: {0}.".format(f["label"]), None, moved=False)
-        self.mfresh = self.mstate is not was
+
+        def then(st):
+            self.m_apply(st, u"Applied: {0}.".format(f["label"]), None, moved=False)
+            self.mfresh = self.mstate is not was
+        self._m_start(then)
 
     def _m_fix_clicked(self, sender, args):
         f = sender.Tag
@@ -797,9 +835,12 @@ class MultiMixin(object):
         self.sel_key = None
         hand = not self.mfresh or bool(self.wall_moves)
         self.wall_moves = {}                    # within the walls that stand
-        self.m_apply(self._m_start(), u"A new arrangement{0}.".format(u" (Undo brings yours back)" if hand else u""), None,
-                     moved=False)
-        self.mfresh = True
+
+        def then(st):
+            self.m_apply(st, u"A new arrangement{0}.".format(u" (Undo brings yours back)" if hand else u""), None,
+                         moved=False)
+            self.mfresh = True
+        self._m_start(then)
 
     def _m_key(self, sender, e):
         """Arrow keys step, Delete takes out, Esc clears, Ctrl+Z undoes: on the Create tab, not while typing."""
@@ -986,3 +1027,25 @@ class MultiMixin(object):
             self._read_back(res, u"Updated", True)        # keep editing what stands there now
         except Exception:
             self._failed(u"Not updated: something went wrong.")
+
+
+def _m_arrange(job):
+    """The new arrangement (any thread): the count asked for; with nothing typed, the most of the smaller counts that the
+    room holds."""
+    (W, D), (wc, lav, ur), sex, door, obstacles, baby = job["size"], job["specs"], job["sex"], job["door"], \
+        job["obstacles"], job["baby"]
+    cnt = job["cnt"]
+    st = M.arrange(cnt, W, D, wc, lav, ur, sex, door, obstacles, baby=baby)
+    if job["less"] and M.realize(st).failures:          # nothing typed: what the room holds
+        for less in job["less"]:
+            st2 = M.arrange(less, W, D, wc, lav, ur, sex, door, obstacles, baby=baby)
+            if not M.realize(st2).failures:
+                st, cnt = st2, less
+                break
+    need = job["asked"] if job["typed"] else cnt
+    st["need"] = [need.wc, need.urinals, need.lav, need.ambulatory]
+    st.update(job["extra"], assumed=not job["typed"])
+    old = job["old"]
+    if old is not None:
+        st.update((k, old.get(k)) for k in ("room", "door_fixed", "in_room"))
+    return st

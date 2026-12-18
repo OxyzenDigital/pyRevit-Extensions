@@ -1615,6 +1615,11 @@ class CreateTab(MT.MultiMixin):
                 "ghosts": ghosts, "mode": inp["mode"], "fixes": fixes, "fixes_for": inp if later else None, "hand": inp["hand"], "allow": inp["allow"],
                 "no_match": inp.get("no_match"), "new_off": new_off}
 
+    def _stale_done(self):
+        """A step in the background came back after something newer: the bar stops unless that one is still at work."""
+        if not self._computing:
+            self.app.worked()
+
     def recompute(self):
         """Run the layout engine off the UI thread; the newest request wins. A multi-user room is not re-planned:
         its arrangement takes the new settings (multitab.m_recompute)."""
@@ -1627,6 +1632,7 @@ class CreateTab(MT.MultiMixin):
             self._no_layout(*self.blocked)
             self._sync_enabled()
             self.c["btnPlace"].IsEnabled = not self._busy
+            self.app.worked()
             return self.app.say(self.blocked[1], SV.WARN)
         self._note_change()
         try:
@@ -1637,7 +1643,7 @@ class CreateTab(MT.MultiMixin):
         gen = self._gen
         self._computing = True
         self.c["btnPlace"].IsEnabled = False
-        self.app.say(u"Computing layout…")
+        self.app.working(u"Computing layout…")
 
         def work():
             try:
@@ -1647,12 +1653,15 @@ class CreateTab(MT.MultiMixin):
 
             def apply():
                 if gen != self._gen:
-                    return
+                    return self._stale_done()
                 self._computing = False
+                self.app.worked()
                 if err is not None:
                     return self._no_layout(u"Layout error", err)
                 self._take(res)
                 self.c["btnPlace"].IsEnabled = not self._busy and (self.layout is not None or self.chk("rbPlaceRoom"))
+                if res.get("fixes_for") is not None:
+                    self.app.working(u"Looking for what would make it pass…", keep=True)
             self.w.Dispatcher.BeginInvoke(Action(apply))
             later = res.get("fixes_for") if res is not None else None
             if later is None or gen != self._gen:
@@ -1666,7 +1675,10 @@ class CreateTab(MT.MultiMixin):
             def show():
                 if gen == self._gen and self.res is res:
                     res["fixes"], res["fixes_for"] = fixes, None
+                    self.app.worked()
                     self._show_fixes()
+                else:
+                    self._stale_done()
             self.w.Dispatcher.BeginInvoke(Action(show))
         th = Thread(ThreadStart(work))
         th.IsBackground = True
@@ -2641,7 +2653,7 @@ class CreateTab(MT.MultiMixin):
         gen, n0 = self._gen, len(lay.failures)
         self._computing = True
         self.c["btnPlace"].IsEnabled = False
-        self.app.say(u"Looking for the WC's next corner…")
+        self.app.working(u"Looking for the WC's next corner…")
 
         def work():
             got, first, err = None, None, None
@@ -2663,9 +2675,10 @@ class CreateTab(MT.MultiMixin):
 
             def apply():
                 if gen != self._gen:
-                    return
+                    return self._stale_done()
                 self._computing = False
                 self.c["btnPlace"].IsEnabled = not self._busy
+                self.app.worked()
                 why = None if first is None or (got is not None and got[0] == first[0]) else \
                     u"{0}: {1}".format(AR.spot_name(first[0]), first[1])
                 if got is None:
@@ -2770,6 +2783,7 @@ class CreateTab(MT.MultiMixin):
         it = lay.item(key)
         held = with_user_pins(base, lay, hand, dict((k, dict(p, soft=True)) for k, p in
                                                     self._pins_in(lay, key, it.wall, it.along, hand).items()))
+        self.app.working(u"Looking for room for the {0} in a larger room…".format(_role_label(key).lower()))
 
         def work():
             try:
@@ -2777,14 +2791,16 @@ class CreateTab(MT.MultiMixin):
             except Exception:
                 got = None
             def apply():
-                if gen == self._gen and self.layout is lay and self.sel_key == key:
-                    if got is None:
-                        return self.app.say(u"{0} not moved: {1}, also in a room 5' larger.".format(
-                            _role_label(key), why), SV.WARN)
-                    g, r = got
-                    self._move_note = (key, lay, None)
-                    self.user_pins = self._pins_in(g, key, r.wall, r.along, hand, r.free)
-                    self.recompute()
+                if not (gen == self._gen and self.layout is lay and self.sel_key == key):
+                    return self._stale_done()
+                self.app.worked()
+                if got is None:
+                    return self.app.say(u"{0} not moved: {1}, also in a room 5' larger.".format(
+                        _role_label(key), why), SV.WARN)
+                g, r = got
+                self._move_note = (key, lay, None)
+                self.user_pins = self._pins_in(g, key, r.wall, r.along, hand, r.free)
+                self.recompute()
             self.w.Dispatcher.BeginInvoke(Action(apply))
         th = Thread(ThreadStart(work))
         th.IsBackground = True

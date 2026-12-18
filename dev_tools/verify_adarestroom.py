@@ -4613,6 +4613,67 @@ def test_unread_walls_tell_the_truth():
     check(u"the right wall" in t1 and u"the back wall" not in t1 and u"the left wall" in t1,
           "the text names only the walls that could move")
 
+def test_every_wait_shows_it():
+    print("\n=== every step that can take a while shows it is working (UI standard 7, Waiting) ===")
+    srcs = dict((n, io.open(os.path.join(LIB_DIR, "adarestroom", n + ".py"), encoding="utf-8").read())
+                for n in ("app", "createtab", "multitab"))
+
+    def methods(text):
+        parts = re.split(r"\n    def (\w+)\(", text)
+        return dict(zip(parts[1::2], parts[2::2]))
+    app = methods(srcs["app"])
+    check(u'WK.first_text(u"the restroom") if WK.first_use(WORK_KEY)' in app["working"] and
+          u"WK.ready(WORK_KEY)" in app["worked"], "the first step after Revit starts says why it is slower, once")
+    threaded = []
+    for name in ("createtab", "multitab"):
+        for m, body in methods(srcs[name]).items():
+            if u"Thread(ThreadStart(" in body:
+                threaded.append(m)
+                check(u"self.app.working(" in body or m == "_m_look",
+                      "{0}.{1} runs in the background and shows the bar".format(name, m))
+                check(u"self.app.worked()" in body, "{0}.{1}: the bar stops when it is done".format(name, m))
+                check(u"_stale_done()" in body or m == "_m_look",
+                      "{0}.{1}: a result that came too late stops the bar unless newer work goes on".format(name, m))
+    check(set(("recompute", "_m_start", "_m_look")) <= set(threaded),
+          "laying out, arranging the stalls and their fixes run in the background ({0})".format(sorted(threaded)))
+    m_show = methods(srcs["multitab"])["m_show"]
+    check(m_show.index(u"looking = self._m_look()") < m_show.index(u'self.app.working(u"Looking for what would make it pass') and
+          m_show.rindex(u"self.app.say(") < m_show.index(u'self.app.working(u"Looking'),
+          "the stalls' fixes: the bar starts after the result is said, which comes back when they are found")
+    for m in ("_read_picked", "request_refresh"):
+        check(u"self.working(u\"Checking the room" in app[m], "Check: {0} shows the bar while the room is read".format(m))
+    go = app["_read_picked"]
+    check(go.index(u"self.worked()") < go.index(u"self._create_follows("),
+          "Check stops its bar before Create lays the room out (with its own bar)")
+    rn = app["_refresh_now"]
+    check(rn.index(u"self.worked()") < rn.index(u"self.create.room_changed("), "the same after a change in the model")
+    # the stalls are arranged off the window's thread: the same arrangement as before
+    path = os.path.join(LIB_DIR, "adarestroom", "multitab.py")
+    tree = ast.parse(srcs["multitab"])
+    from adarestroom import multistall as M
+    scope = {"M": M}
+    run_defs([n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "_m_arrange"], path, scope)
+    for sex, W, D in (("men", 200.0, 170.0), ("women", 130.0, 110.0)):
+        cnt = M.first_counts(sex)
+        less = [M.Counts(*n) for n in M.SMALLER[sex][1:]]
+        job = dict(cnt=cnt, less=less, size=(W, D), specs=(None, None, None), sex=sex, door=None, obstacles=[],
+                   baby=False, asked=cnt, typed=False, old=None,
+                   extra=dict(setup=["auto"] * 4, room=None, walls={}, door_fixed=False, in_room=False))
+        st = scope["_m_arrange"](job)
+        want = M.arrange(cnt, W, D, None, None, None, sex, None, [], baby=False)
+        if M.realize(want).failures:
+            for c in less:
+                w2 = M.arrange(c, W, D, None, None, None, sex, None, [], baby=False)
+                if not M.realize(w2).failures:
+                    want = w2
+                    break
+        got, exp = M.realize(st), M.realize(want)
+        check((len(got.stalls), len(got.urinals), len(got.lavs)) == (len(exp.stalls), len(exp.urinals), len(exp.lavs))
+              and st["assumed"] and st["setup"] == ["auto"] * 4,
+              "{0}'s room {1:.0f}x{2:.0f}: arranged off the window's thread as before ({3} stalls)".format(
+                  sex, W, D, len(got.stalls)))
+
+
 
 if __name__ == "__main__":
     test_formatting()
@@ -4682,6 +4743,7 @@ if __name__ == "__main__":
     test_clean_new_build_conduit()
     test_compass_steps_and_baby_station()
     test_unread_walls_tell_the_truth()
+    test_every_wait_shows_it()
     print("")
     print("{0} failure(s)".format(len(FAILS)))
     sys.exit(1 if FAILS else 0)

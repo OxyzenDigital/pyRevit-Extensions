@@ -454,7 +454,7 @@ def too_small(c, h):
         s = Sender()
         s.Tag = f
         c._m_offer_clicked(s, None)
-        h.pump(0.5)
+        wait(c, h)                              # the stalls are arranged again in the background
     c.c["cbMWc"].SelectedIndex, c.c["cbMUr"].SelectedIndex, c.c["cbMLav"].SelectedIndex = 2, 2, 1     # 2 WC, 1 urinal, 1 lav
     wait(c, h)
     walls = [] if c.layout.passed else [f for f in offers() if f["action"] == "walls"]
@@ -550,6 +550,7 @@ def several_users(c, h):
     c.c["tbOccLoad"].Text = u"1200"
     wait(c, h)
     c.m_arrange()
+    wait(c, h)
     c.select(None)
     was = (c.layout.W, c.layout.D)
     c.c["chkFitSpace"].IsChecked = True

@@ -3,6 +3,11 @@
 ## Unreleased
 
 ### Added
+- **Every wait shows what the tool is doing.** A moving bar under the status line, the step, and the seconds so far: while a
+  room is laid out, the stalls are arranged, the WC looks for its next corner, an item looks for room in a larger room,
+  the tool works out what would make it pass, Check reads a room, and while anything is placed or updated in Revit. The
+  first step after Revit starts says why it is slower. The warm-up while the window opens stays: the first room shows
+  about 0.3 s sooner with it (4.2–4.5 s against 4.6–4.8 s from the click, three cold starts each).
 - **The compass goes one step at a time.** South, then west: the drain leaves at the south end and then turns west, and
   Place builds it that way. Auto starts again.
 - **A baby changing station in a multi-user room**, when its box is ticked: on a wall of the walkway, never in a stall
